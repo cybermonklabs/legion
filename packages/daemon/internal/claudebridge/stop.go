@@ -26,6 +26,7 @@ type turnStop struct {
 	requests        []stopRequest
 	queued          int
 	deferred, retry bool
+	probeFailed     bool
 	bound           <-chan time.Time
 	started         time.Time
 }

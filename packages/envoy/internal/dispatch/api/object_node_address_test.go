@@ -115,7 +115,7 @@ const laterNodeState = "proposed"
 func markNodeState(t *testing.T, database *store.Store, kind, id, state string) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, kind, id)
 	if err != nil || !held {
 		t.Fatalf("read the node %s %s to mark it %s: held %t, %v", kind, id, state, held, err)
 	}
@@ -155,7 +155,7 @@ func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 		}
 	}
 	requireProjectsComplete(t, database)
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
 	if err != nil || !held || node.State != laterNodeState {
 		t.Errorf("after the backfill the node of %s is %+v (held %t, %v), want it %s", document.RefKey, node, held, err, laterNodeState)
 	}

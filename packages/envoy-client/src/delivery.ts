@@ -42,7 +42,7 @@ import { deletedMark, withEditedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -157,6 +157,11 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  * carries a key of its own, is asked again under it while Dispatch gives no definitive answer,
  * and throws Dispatch's refusal as a `DispatchServiceError`.
  *
+ * The listener's delivery path or an agent's turn waits for this call, so it names its own minute
+ * (`DISPATCH_IN_PROCESS_DEADLINE_MS`). A reply still running then throws
+ * `DispatchWriteUnsettledError` with `running` set and its key. A reply Dispatch holds finishes
+ * without this side, so callers post no other error reply over it (`writeStillRunning`).
+ *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
  * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
@@ -171,7 +176,10 @@ export async function postDeliveryReply(
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;
-  const client = new DispatchClient(config.url, config.credential, fetch, { userAgent });
+  const client = new DispatchClient(config.url, config.credential, fetch, {
+    deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
+    userAgent,
+  });
   await client.deliveryReply(
     delivery.resource,
     delivery.id,
@@ -1193,21 +1201,16 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-/** `event` with the whole body of the item it carried only the first part of, or none of: the
- *  body the server answered, with the edited mark after it for an item edited since, or the
- *  deleted line for an item deleted since (`wholeCarriedBody`), and neither flag that said the
- *  body on the event was not the item's own (`bodyWasCut`). The event is left as it arrived when
- *  the caller read no body. */
+/** Replace a carried body when the caller provides the body read from Dispatch. Clear the
+ * truncation markers because they describe only the body the event originally carried. */
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload) || !bodyWasCut(event.payload)) return event;
+  if (body === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
   return { ...event, payload: { ...carried, body } };
 }
 
-/** The frame one Dispatch envelope's payload carries, read by readDispatchPayload, the reader the
- *  edge listener's verdict is held to. `wholeBody` is the body of the item the event named as
- *  cut, read from the server since (`renderInbound`'s `cutItem`); the event then reads as though
- *  it had carried that body whole. */
+/** Read the Dispatch frame. When the caller provides a canonical body read from Dispatch,
+ *  render it instead of the carried body. */
 function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
   let value: unknown;
   try {
@@ -1447,7 +1450,7 @@ export function renderInbound(
         // question — whether to wake the issue's route and claimant — and it is false for every
         // event an agent wrote, so skipping on it dropped exactly the activity a session that
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+        // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
         // them, and a replay must not start showing their receipts and autosaves.
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;

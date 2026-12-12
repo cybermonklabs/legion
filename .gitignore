@@ -172,9 +172,10 @@ packages/*/dist/
 # rest of the package, and `npm pack` reads package.json's "files" list rather than git, so an
 # ignored path is packed all the same.
 packages/claude-envoy/legion/
-# The Dispatch API's TypeScript types, one module per API version. Root postinstall
-# assembles the JSON documents from committed per-path/component entries and renders
-# these modules. Only type checks read them; Bun erases their type-only exports.
+# The Dispatch API's TypeScript types, one module per API version. The developer root
+# postinstall assembles the documents from committed per-path/component entries and
+# renders these modules; CI's --ignore-scripts installs use explicit producers.
+# Only type checks read the modules; Bun erases their type-only exports.
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 # OpenAPI aggregates are assembled from the committed per-path/component entries.
@@ -319,3 +320,8 @@ __pycache__/
 # The quality report's command, which the lint job's step "Build the quality report" writes with
 # `go -C tools/quality/cmd/quality build .` (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job).
 /tools/quality/cmd/quality/quality
+
+# Linked worktrees some setups keep at the repository root. Untracked, they made `git add -A`
+# stage whole checkouts, and biome, which reads this file (biome.json's vcs.useIgnoreFile),
+# walked every file in them on each run.
+/.worktrees/

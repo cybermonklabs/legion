@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-12",
+  "source": "dispatch",
+  "source_event_id": "12",
+  "topic": "notifications.dispatch.issue.ACME-2.issue.pull_request_attribution_changed",
+  "dedupe_key": "dispatch-12",
+  "issued_at": 1796574646347,
+  "payload_summary": "ACME-2 issue pull_request_attribution_changed",
+  "payload": "{\"id\":12,\"issue_key\":\"ACME-2\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":4,\"type\":\"issue.pull_request_attribution_changed\",\"actor\":{\"kind\":\"system\",\"id\":\"delivery-attribution\"},\"notify\":false,\"created_at\":\"2026-12-06T16:30:46.347328Z\",\"payload\":{\"from\":null,\"number\":5,\"repo\":\"acme/widgets\",\"source\":\"branch\",\"to\":\"ACME-2\",\"url\":\"https://github.com/acme/widgets/pull/5\"},\"quiet\":false}",
+  "trace_id": "dispatch-12"
+}

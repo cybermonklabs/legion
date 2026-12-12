@@ -146,11 +146,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/verification.sh
 ```
 
-`e2e/acceptance/write-guards.sh` drives the three guards on a write the same way, through the
-real CLI and the HTTP API beside it. A person approves an issue's specification and the question
-`dispatch ask` opens on that issue names the review: who gave it, when, that they approved, their
-reason, and the line asking the sender to say what changed since it. An agent uploads a document
-holding a question, the person answers it, and the agent uploads the body it composed again,
+`e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
+real CLI and the HTTP API beside it. An agent uploads a document holding a question, a person
+answers it, and the agent uploads the body it composed again,
 writing the same question with no `#id`: the uploaded block takes the live block's id, so the
 issue still holds that one answered ask and the settlement writes the answer onto the block
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
@@ -159,9 +157,8 @@ non-zero, nothing is written, and the same upload naming the token `dispatch doc
 taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
 command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
-`DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
-writes. It writes three issues in
-`PROJECT` and closes all three, also when a check fails. Against `bun run dispatch:local`:
+`DEV_SIGNIN_LOGIN`, which is required here because the answer is a person's write. It writes two
+issues in `PROJECT` and closes both, also when a check fails. Against `bun run dispatch:local`:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \
@@ -331,6 +328,88 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
+on R1's corpus of production's counts it holds that each load of the priority page sends a first
+page of at most 200 rows, and measures the reads the page draws its first rows from, which must
+answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
+Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
+naming a loopback Postgres server, from `packages/dispatch`:
+
+1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
+   and fills `priority_members` into a database of the run's own and leaves it there;
+2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
+   with the server's access log in a file of the run, and the last open issue of `priority-01` in
+   the server's order is given an assignee no other issue has;
+3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
+   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
+   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
+   the read the first rows come from (the first to answer among the reads whose rows hold them:
+   the first page, unless the whole read answered first), and reads the whole result once every
+   issue is in: the Assignee filter and the Key sort, descending. It then opens
+   the page with that sort, and with the sort and that filter, already set, holds each load's
+   whole read in the browser until it has read the table drawn from the first page alone, and
+   reads it again once the whole read is in: the table must draw no part of the result as the
+   whole. It counts the whole reads it held for each of those two loads and writes the counts to
+   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
+   earlier line already missed, which keeps exit 1;
+4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
+   and the in-flight list as the web app reads it, its first page and one whole read together.
+   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
+   read through a `fetch` that passes it on to the server, and a read's span runs from its first
+   request to the end of its last answer, on that one process's clock. Each run first sends
+   `main`'s single read of the listing alone, then the checkout's own `listAll`
+   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
+   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
+   timer records every request it sends, and a `listAll` that sends anything else - pages in
+   sequence, or a first page and then every later page at once - fails the check. Its time is
+   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
+   same Job, both reads' server times, the first page's p90 and the node the run is on
+   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
+   into the server's time for that request and the client and connection overhead.
+
+The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
+cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
+import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
+whole form, and the script cannot measure a checkout that exports the count under it.
+
+It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
+1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
+200, whichever read its first rows came from: where the whole read answers first, a person sees
+the whole list at once, and a line no grep reads counts those loads. Any read of a load that
+answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
+alone, as information.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
+against stand-ins of every tool the steps after it start.
+
+The paged work table starts its first page and one whole read together. It draws the first page
+as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
+whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
+Once the whole list is in, nothing reads the first page again: a refresh, `listAll` and Start next
+use the whole read. The wait adds no request to an ordinary load or to an action on a table whose
+whole read is in.
+
+`e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
+it measures in production the server's time for the read the priority page draws its first rows
+from, the page's own first request for its table's rows, which it sends itself through the API,
+as `priority-list-production.sh` above sends its forms. On the live priority with the most open
+issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
+in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+it, `priority-page-request.json`, holds them: its rows per page, its path and query with
+`{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
+package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
+`ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
+at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
+container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
+browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
+lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
+(`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
+`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
+the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
+stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
@@ -431,6 +510,159 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
+`e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
+It checks the machine-readable clauses from one completed `staging.yaml` run, its jobs, and its `staging-test-stores-moved-<run id>` artifact.
+This verifier serves exactly `STAGING_TEST_NAME=stores-moved`, not arbitrary staging tests.
+It verifies the run-owned database route, not a reservation-with-backup route.
+It starts no run, waits for none and writes nothing: its only remote reads are `gh api` reads, as the account `gh` is signed in with, of the run, of its jobs and artifacts (100 to a page) and of the artifact's zip.
+It reads nothing of staging's cloud project, and it names no repository, address or credential of its own.
+Its six inputs are required, and an unset or malformed one exits 2 before any read: `STAGING_REPOSITORY` (`owner/name`), `STAGING_TEST_NAME`, `STAGING_RUN_ID`, `CANDIDATE_SHA` (this head), `CANDIDATE_IMAGE_DIGEST` (`sha256:<64 hex digits>`, read from the build of this head's image) and `BASELINE_SHA` (the source commit of the baseline build the tester recorded).
+It needs `gh` with `api --paginate --slurp` support, `jq` and `unzip`.
+The staging reader is the workflow's test Job that reads the candidate API and preserves its result.
+The ordinary binding is the database Secret used by the main deployment outside the test.
+The candidate uses a different, run-owned binding during the test.
+From `packages/dispatch`:
+
+```bash
+STAGING_REPOSITORY='<owner>/<repository>' STAGING_TEST_NAME=stores-moved \
+  STAGING_RUN_ID='<run-id>' CANDIDATE_SHA="$(git rev-parse HEAD)" \
+  CANDIDATE_IMAGE_DIGEST='sha256:<digest>' BASELINE_SHA='<commit>' \
+  bash e2e/acceptance/stores-moved-staging.sh
+```
+
+Each section, under `== <section>`, prints the values it reads, and each clause that holds prints `PASS: <section> <what>`; the last line is `PASS: stores-moved-staging …`.
+Without replacement inputs, the final line says all machine-readable clauses passed and requires the tester's production-record comparison before recording a result.
+With either replacement input, the final line says `CONTROL - not staging evidence` and lists the replaced reads.
+The first clause that fails prints `FAIL: <section> <what>: <what it read>`, with the values the clause compares, and exits 1; so does a `gh api` read that fails.
+No line it prints starts with `SKIP`.
+The sections read these fields, the run's from the run and jobs answers and the rest from `staging-test-result.json` unless named otherwise:
+
+- `run`: `path` is `.github/workflows/staging.yaml`, `head_branch` is `main`, and `event` is `workflow_dispatch`.
+  The run has `status=completed` and `conclusion=success`.
+  The jobs `staging test stores-moved`, `staging head-apply <program> at #<n>` and `staging restore <program> from main` each completed with `success`.
+  The run's `head_sha` is the commit of the workflow's `main`: the driver prints it as that, and never reads it as the deployment pull request's head or as `CANDIDATE_SHA`.
+
+- `artifact`: the run holds the artifact, unexpired, with `output.txt` and `staging-test-result.json`; `test`, `runId` and `result` (`passed`) are this test's and this run's, and `commit`, printed as the deployment pull request's head the run applied, is `lifecycle.ownership.headCommit`; `lifecycle.ownership.state` is `closed`, and neither the ownership record nor `lifecycle.cleanup` holds a `recovery`; and the record's six `stages`, from `baseline` to `cleanup`, each succeeded for this run, head and database, in order.
+  An original run whose objects a later recovery removed never publishes this artifact, and an artifact that records a recovery fails here.
+
+- `applied`: the digest of `applied.image` is `CANDIDATE_IMAGE_DIGEST` (both printed), and the same image is the recorded candidate pin (`lifecycle.ownership.images.candidate`), the image of `candidate.deployment`, of each pod in `candidate.pods` (with its `imageID`) and of `candidate.versionsGate`; `applied.sourceCommit` and `candidate.health.commit`, the candidate's own `/healthz`, are `CANDIDATE_SHA`.
+
+- `isolation`: `lifecycle.ownership.resources` names this run's database and login (`stores_moved_<run id>`), binding Secret (`stores-moved-<run id>-database`), and objects.
+  Every resource ID must match its run-owned name.
+  `claimedAt` is not after any recorded Job creation, and the record includes the baseline Job's creation time.
+  Equality is allowed because these timestamps have second precision.
+  Each capture's `binding` names this database, private deployment head, images and fixture script.
+  The candidate Deployment, pods and versions gate read `DATABASE_URL` from the run-owned binding.
+  `lifecycle.quiescence.closed` must be true: ordinary callers were closed during the candidate's use of that isolated database.
+
+- `provenance`: `baseline.productionProvenance` equals `lifecycle.ownership.baselineProvenance`, holds the keys of the agreed bridge, was read from the pull request and head the run applied, and its `objectText` is the JSON of its `object`; the `object` is `{record, observation}` in the agreed form; `observation.baselineSha` and `selectedBaseline.sourceCommit` are `BASELINE_SHA`, and the selected image's digest is `observation.baselineImageDigest`; and either `BASELINE_SHA` is `observation.production.sourceCommit` with equal digests and no guards, or both `sqlComparisons` (production to `BASELINE_SHA`, `BASELINE_SHA` to `preMoveBaselineSha`, over the same store SQL paths) read `unchanged`.
+  A missing guard fails as missing, and a changed one as a change.
+
+- `baseline`: `baseline.api` has stage `baseline`, working database health, and both health and baseline commits equal to `BASELINE_SHA`.
+  `ownership.baselineCommit` also equals `BASELINE_SHA`.
+  `baseline.image` and `baseline.api.baseline.image` equal the selected image, and the baseline pods' image IDs identify its digest.
+  The baseline Job completed before each candidate pod was created.
+  `baseline.seedSha256` matches the recorded fixture script.
+  `baseline.api.fixtures` preserves three priorities, their rank move and deletion, asserted and retracted advances, two step attempts, a handoff report, their plan, and a rated retro.
+  It also preserves an issue finished without a run or plan, and both nonempty priority fault lists.
+
+- `old-tables`: `baseline.snapshot.relkinds` holds `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` as `r`, and `baseline.snapshot.populations` more than 0 rows and tuples of `priority`, `step` and `plan`.
+  The API capture time must not follow the snapshot capture time.
+  The snapshot must precede every candidate pod's creation.
+  Missing or unparseable timestamps fail.
+  No freshness duration is imposed.
+  A view there is a staging whose stores have already moved, and it fails, naming the moved baseline.
+
+- `boot`, from `output.txt`: the move's complete log comes from container `envoy-dispatch` in one of the candidate pods.
+  Its migrations begin/end and move begin/end markers occur in order.
+  The driver prints the preserved lines between the first and last markers.
+  Every census comparison reports `0 differing`.
+  Each store's node-row and tuple comparison has equal old/moved counts and valid, equal 32-digit lowercase MD5 digests.
+  Census counts must be zero and no first-difference line may appear.
+  Both migrations and move durations must be present, nonempty strings.
+  The driver prints them without a staging-time bound.
+
+- `move`: each store's nodes and tuples, and each kind's (`stores.<store>.kinds.<kind>`), carry a count above 0 and a SHA-256 digest in both snapshots; `postmove.snapshot` reads the four names as views (`v`) and was captured before the writes through them (`postmove.snapshot.captured_at` before `postmove.api.captured_at`), so it is the moved rows before any compatibility write; and the counts, digests and `normalization` of the two snapshots are equal.
+
+- `ready`: the head-apply job names the recorded pull request, and `applied.ready` is true.
+  The candidate Deployment has all wanted replicas updated and ready at its observed generation.
+  Each candidate pod is `Ready`, and `candidate.versionsGate` is `Complete` and not `Failed`.
+
+- `writes`: `postmove.api` reports baseline commit `BASELINE_SHA` and the selected baseline image.
+  Its candidate health reports `CANDIDATE_SHA` and `db=true`.
+  Its writes are a priority, the retracted issue advancing it, and a run.
+  `postmove.imageAttestation` records the selected digest, and every writer Pod image ID identifies that digest.
+  Before and after these writes, both builds return complete fixture readbacks.
+  The prewrite read equals the original baseline fixture capture, and each write reads back through both builds.
+  `candidate.readbacks` preserves the postwrite fixture shapes.
+
+- `restore`: `lifecycle.restore.success` is true and its `versionsGate` is `Complete` and not `Failed`, running the image main pins (`lifecycle.ownership.images.baseline`) on the ordinary binding; its `route` is named; its `record` is an untargeted `restore` of main at the run's `head_sha`, by this run, with no pull request; `lifecycle.servedBuild` serves `BASELINE_SHA` with its database; `lifecycle.binding` names one ordinary Secret for the Deployment and the versions gate, not the run's own; `lifecycle.reopen.reopened` is true; and `lifecycle.cleanup` is closed, names exactly the ownership record's objects, each removed, the run's own database among them.
+  The workflow asserts the restored Deployment's ordinary binding and cleanup outcomes.
+  Native Deployment/Pod readiness, image IDs, health reads and the versions Job provide the corresponding API readbacks where present.
+  The verifier retains consistency checks between these assertions and copies, including served-build, binding and cleanup-resource equality.
+  A restore record may belong to an earlier successful attempt of the same run.
+  The verifier binds its run ID and main commit without requiring its attempt to equal the latest run attempt.
+
+- `output`: the final nonempty line of `output.txt` must start with `PASS: `.
+  The file must contain no `SKIP` line and must retain all seven lifecycle section headers in order.
+
+The tester's own Dispatch record of the production build it observed is the authority on the baseline.
+The production-observation transport copies that record's observation through the deployment pull-request body into the artifact.
+Its envelope contains the exact JSON text, body hash, read time, private pull-request/head identity and selected baseline image.
+The driver prints the copy and checks its structure and bindings, but it does not read the tester's private record.
+Before recording a result, the tester must compare the complete printed observation with that prior record.
+For an alternate baseline, this comparison includes the exact SQL path set recorded by `c-stores-moved`, not just equality between the two transported guard lists.
+The syntax filter on `.go` and `.sql` paths does not prove SQL path completeness.
+
+Two inputs replace a live read, after it ran, for the check's negative controls alone: `STAGING_RUN_FILE`, the run as `gh api` answers it with one key added, `jobs`, every job of the run in the order of its pages; and `STAGING_EVIDENCE_DIR`, the artifact's files.
+The run file must carry the live run's `id`, `run_attempt` and `head_sha`, and every check reads the copies as it reads the live answers.
+Once a staging run of this head has completed, the tester copies its answer and its artifact into a directory outside the checkout, because the copies hold the deployment's run and job identifiers and jj snapshots every file under the checkout:
+
+```bash
+export STAGING_REPOSITORY='<owner>/<repository>' STAGING_RUN_ID='<run-id>' STAGING_TEST_NAME=stores-moved
+export CANDIDATE_SHA="$(git rev-parse HEAD)" CANDIDATE_IMAGE_DIGEST='sha256:<candidate-digest>' BASELINE_SHA='<baseline-commit>'
+copies="$(mktemp -d)" &&
+(
+  set -o pipefail
+  runs="repos/$STAGING_REPOSITORY/actions/runs/$STAGING_RUN_ID"
+  gh api "$runs" >"$copies/run.json" &&
+    gh api --paginate "$runs/jobs?per_page=100" --jq '.jobs[]' | jq -s '{jobs: .}' >"$copies/jobs.json" &&
+    jq -s '.[0] + .[1]' "$copies/run.json" "$copies/jobs.json" >"$copies/run-copy.json" &&
+    id="$(gh api --paginate "$runs/artifacts?per_page=100" \
+      --jq ".artifacts[] | select(.name == \"staging-test-$STAGING_TEST_NAME-$STAGING_RUN_ID\") | .id")" &&
+    gh api "repos/$STAGING_REPOSITORY/actions/artifacts/$id/zip" >"$copies/artifact.zip" &&
+    unzip -q "$copies/artifact.zip" -d "$copies/evidence"
+)
+```
+
+Apply one control change to fresh copies, then run the driver from `packages/dispatch` with the six inputs and both replacement paths, each an absolute path under `$copies`.
+The restore control changes two fields as one control.
+For control 1, set `other` to the digest of a different image and create a separate evidence copy:
+
+```bash
+other='sha256:<64-hex-digest-of-another-image>'
+[[ "$other" != "$CANDIDATE_IMAGE_DIGEST" ]] &&
+  cp -R "$copies/evidence" "$copies/evidence-control-1" &&
+  jq --arg other "$other" '.applied.image |= (split("@")[0] + "@" + $other)' \
+    "$copies/evidence/staging-test-result.json" >"$copies/evidence-control-1/staging-test-result.json" &&
+  STAGING_RUN_FILE="$copies/run-copy.json" STAGING_EVIDENCE_DIR="$copies/evidence-control-1" \
+    bash e2e/acceptance/stores-moved-staging.sh
+```
+
+Each control must exit 1 on the `FAIL:` line listed below:
+
+| Control | The change | The `FAIL:` line |
+|---|---|---|
+| 1 | `.applied.image \|= (split("@")[0] + "@" + $other)`, with `--arg other <another image's digest>` | `applied`, printing both digests |
+| 2 | `.baseline.snapshot.populations.priority.nodes = 0` | `old-tables`, naming the missing population of priority rows |
+| 2, again | `.baseline.snapshot.relkinds \|= map_values("v")` | `old-tables`, naming the moved baseline |
+| 2, a third time | `del(.postmove.snapshot.stores.priority.kinds.priority.tuples.digest)` | `move`, naming the missing digest |
+| 3 | in `$copies/run-copy.json`, `.status = "in_progress"` | `run`, naming the run's status |
+| 3, again | in `$copies/run-copy.json`, `(.jobs[] \| select(.name == "staging test stores-moved") \| .conclusion) = "failure"` | `run`, naming that job |
+| 4 | `.lifecycle.restore.success = false \| .lifecycle.restore.versionsGate.status.conditions = [{type: "Failed", status: "True", reason: "BackoffLimitExceeded"}]` | `restore`, naming the restore and its versions gate |
+
+A copy changed this way, or any artifact made off staging, is a control of the driver and never staging evidence: only a completed staging run of this head answers the check.
+
 `e2e/acceptance/replace-blocks.sh` drives what `doc-edit`'s `replace` does with a `with` that
 names blocks: a list written over a paragraph's whole text, a list written over the text of a
 nested list item, the refusals in a heading, in a table cell and for a `with` opening with the
@@ -504,23 +736,31 @@ share: it refuses an unset input or a missing command with exit 2, reads the bea
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
 script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
 `query` each of them checks with.
-It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
+It also holds the steps the three looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
 `p90_rank`, the rank of the p90 among n values;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
+`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
+an access log line holds; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
-`probe_inputs`, an earlier look's probe given back to it; `send_probe`, the
+`probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such
+a probe back and sends nothing; `fleet_serves_merge`, the fleet's commit and its three hours before
+a probe is sent; `largest_priority`, the live priority with the most open issues;
+`probe_starts`, the probe's id and start; `send_probe`, the
 probe sent now; `probe_sent`, what it sent of each form; `read_probe_log`, its lines the log holds
-now; `probe_complete`, whether the log holds every line it sent; `probe_lines`, its lines read
-until they are all there or the window ends; `probe_verdicts`, each form's p90 by the server's
+now; `probe_complete`, whether the log holds every line it sent; `probe_log_wait`, the one loop
+that reads a probe's lines again until they are all there or the window ends; `probe_lines`, the
+probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
-comes where the lines decided nothing yet.
+comes where the lines decided nothing yet, with the span a lost line names.
+It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
+`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
+`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
@@ -669,17 +909,18 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` checks
-that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
-holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
-T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
-These two files and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
-This includes the absent-target runs.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs eight credential-protection cases against stand-ins, three of them families of rows.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
+They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
+Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
-Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
-Up to eight concurrent runs may share the host, so the need is eight times that peak.
-The file rounds that product up to a power-of-two number of MiB.
-The comment above each file's `memoryRoot` call gives its peak and its need.
+It checks free space without reserving it.
+The credential-protection file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

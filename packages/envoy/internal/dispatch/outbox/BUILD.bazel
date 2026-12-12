@@ -33,6 +33,7 @@ go_library(
         "role_expiry_notices.go",
         "role_undelivered_notes.go",
         "send_answer.go",
+        "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -46,6 +47,7 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
@@ -54,6 +56,8 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -107,6 +111,7 @@ go_test(
         "role_address_bound_test.go",
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
+        "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
@@ -136,6 +141,7 @@ go_test(
         "unpinned_role_settled_mention_test.go",
         "unpinned_role_unresolved_test.go",
         "window_test.go",
+        "write_recipients_test.go",
     ],
     args = [
         "-test.skip",
@@ -148,6 +154,9 @@ go_test(
         "//packages/envoy/internal/dispatch:tree",  # keep
     ],
     embed = [":outbox"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -166,6 +175,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
@@ -179,6 +189,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -198,5 +209,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from outbox_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

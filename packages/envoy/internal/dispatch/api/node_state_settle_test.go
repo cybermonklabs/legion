@@ -117,7 +117,7 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.StoredKindOf(kind), id)
+	node, held, err := graphstore.ReadAnyNode(context.Background(), database.Pool, refs.StoredKindOf(kind), id)
 	if err != nil || !held {
 		t.Fatalf("read the row of %s: held %t, %v", address, held, err)
 	}
@@ -205,7 +205,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	// requireMadeBy holds the requirement blockID to the author who wrote it: the test's premise.
 	requireMadeBy := func(blockID string, author model.Actor) {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#"+blockID)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#"+blockID)
 		if err != nil || !held || !node.MadeBy.SameCredential(author) || node.MadeBy.Proven != author.Proven {
 			t.Fatalf("%s is made by %+v (held %t, %v), want %+v: the test's premise is who wrote each requirement", blockID, node.MadeBy, held, err, author)
 		}
@@ -298,7 +298,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("write the requirement of alice's first token: status=%d body=%s", written.Code, written.Body.String())
 	}
 	aliceLogin := "alice"
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#r-token"); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#r-token"); err != nil || !held ||
 		!node.MadeBy.SameCredential(model.Actor{Kind: "session", ID: firstTokenSession, Owner: &aliceLogin}) {
 		t.Fatalf("r-token is made by %+v (held %t, %v), want the session alice's first token named, hers", node.MadeBy, held, err)
 	}
@@ -511,7 +511,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if taken := writeStateAs(t, rig.handler, issue.Key, holding.Address, graphstore.StateGone, "alice"); taken.Code != http.StatusOK {
 		t.Fatalf("alice takes the first agent's lens %s gone: status=%d body=%s, want 200", holding.Address, taken.Code, taken.Body.String())
 	}
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindRisk, aliceRisk.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.RiskAttributes](ctx, rig.database.Pool, graphstore.KindRisk, aliceRisk.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("alice's gone on %s left her risk %s at %q (held %t, %v), want gone with its lens", holding.Address, aliceRisk.Address, node.State, held, err)
 	}
 }
@@ -563,7 +563,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 			t.Fatalf("%s's %s lens: status=%d body=%s", by.name, visibility, written.Code, written.Body.String())
 		}
 		lens := decodeBody[lensInvoked](t, written)
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindLens, lens.ID)
+		node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, lens.ID)
 		if err != nil || !held || !node.MadeBy.SameCredential(madeBy) || node.MadeBy.Proven {
 			t.Fatalf("%s's %s lens is made by %+v (held %t, %v), want %+v", by.name, visibility, node.MadeBy, held, err, madeBy)
 		}
@@ -635,7 +635,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	if claimed.Code != http.StatusCreated {
 		t.Fatalf("worker a's lens with a body claiming proven: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindLens, decodeBody[lensInvoked](t, claimed).ID); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, decodeBody[lensInvoked](t, claimed).ID); err != nil || !held ||
 		node.MadeBy.Proven || !node.MadeBy.SameCredential(model.Actor{Kind: "session", ID: workerA.session, Service: &subject}) {
 		t.Fatalf("the lens whose body claimed proven is made by %+v (held %t, %v), want the body's session with no mark", node.MadeBy, held, err)
 	}
@@ -734,7 +734,7 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	}
 	lensID := decodeBody[lensInvoked](t, written).ID
 	lens := graphstore.KindLens + "/" + lensID
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindLens, lensID); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lensID); err != nil || !held ||
 		!node.MadeBy.SameCredential(model.Actor{Service: &workload}) || node.MadeBy.Proven {
 		t.Fatalf("the pod's lens is made by %+v (held %t, %v), want the workload with no proven mark", node.MadeBy, held, err)
 	}

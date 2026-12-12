@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  `WriteAdvice` no longer has the optional `standing_review` field, and the `StandingReview`
+  schema is gone from both Dispatch API snapshots.
+time: 2026-12-09T07:00:51Z
+custom:
+  Issue: standing-review-note

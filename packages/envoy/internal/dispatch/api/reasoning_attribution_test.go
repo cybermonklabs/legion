@@ -64,7 +64,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	// the session session or none, and answers its row.
 	requireStored := func(t *testing.T, kind, id, visibility, session string) graphstore.Node {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(ctx, database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read %s/%s: held %t, %v", kind, id, held, err)
 		}

@@ -4,6 +4,7 @@
 package refuse
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,22 @@ type Failure struct {
 func (f *Failure) Error() string { return f.What + ": " + f.Err.Error() }
 
 func (f *Failure) Unwrap() error { return f.Err }
+
+type retryKey struct{}
+
+// WithRetry names the command a Next asks the author to run again.
+func WithRetry(ctx context.Context, command string) context.Context {
+	return context.WithValue(ctx, retryKey{}, command)
+}
+
+// Retry ends a fix in Next by asking the author to run the refused command again: the one
+// WithRetry named, else the carry.
+func Retry(ctx context.Context) string {
+	if command, ok := ctx.Value(retryKey{}).(string); ok {
+		return "run `" + command + "` again"
+	}
+	return "run legion-carry again"
+}
 
 // Print writes err as legion-carry reports it and returns the exit code it stands for: 0 for nil;
 // 1 for a refusal, in the form "legion-carry: REFUSED [<kind>]: <subject>: <reason>"; 3 for a

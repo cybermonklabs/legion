@@ -71,6 +71,8 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-broker.sh"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
@@ -95,7 +97,8 @@ trap cleanup EXIT
 # dev-postgres.sh reuses it) or, with DEV_BROKER_TEST_PG_IMAGE_ID set, on that other image (so
 # dev-postgres.sh refuses it), answers every "exec ... pg_isready"/"exec ... psql -c ..." with
 # success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
-# pg_stat_statements,pg_textsearch (the libraries it requires to reuse a container), and records the exact
+# pg_stat_statements,pg_textsearch and of its pg_textsearch.compress_segments with off (what it
+# requires to reuse a container), and records the exact
 # command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
 # instance below gets its own, so two concurrent instances' calls never interleave in one file).
 # With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
@@ -105,7 +108,7 @@ trap cleanup EXIT
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
+pinned_id="sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.
@@ -126,6 +129,7 @@ case "$1 $2" in
   "exec dispatch-pg")
     case "$*" in
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf 'off\n' ;;
       *" pg_isready -h 127.0.0.1 -U postgres")
         if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ] &&
           [ "$(grep -cxF -- "$*" "$DEV_BROKER_TEST_DOCKER_CALL_FILE")" -le "$DEV_BROKER_TEST_PG_FRESH" ]; then
@@ -349,6 +353,7 @@ echo "fake broker jobs: job-accounts=${BROKER_EXCHANGE_JOB_ACCOUNTS:-} job-workf
 echo "fake broker: sign-in issuer=${BROKER_SIGNIN_ISSUER:-} client=${BROKER_SIGNIN_CLIENT_ID:-} secret-file=${BROKER_SIGNIN_CLIENT_SECRET_FILE:-} domain=${BROKER_SIGNIN_DOMAIN:-}" >&2
 echo "fake broker: metrics-listen=${BROKER_METRICS_LISTEN_ADDR:-} public-url=${BROKER_PUBLIC_URL:-}" >&2
 echo "fake broker: store=${BROKER_SECRETS_STORE:-} prefix=${BROKER_SECRETS_PREFIX:-} key-arn=${BROKER_SECRETS_KMS_KEY_ARN:-} key-name=${BROKER_SECRETS_KMS_KEY_NAME:-} memory-secrets=${BROKER_MEMORY_SECRETS_FILE:-}" >&2
+echo "fake broker onepassword: vault=${BROKER_ONEPASSWORD_VAULT:-} token-file=${BROKER_ONEPASSWORD_TOKEN_FILE:-} daily-requests=${BROKER_ONEPASSWORD_DAILY_REQUESTS:-}" >&2
 echo "fake broker airlock: profiles=${BROKER_PROFILES_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
 echo "fake broker: App token host=${BROKER_AIRLOCK_TEST_GITHUB_API_HOST:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
@@ -496,7 +501,7 @@ printf 'PASS: pg-url.sh under xtrace traces neither the password nor its encoded
 # TMPDIR names this test's own directory and the EXIT trap's rm -rf takes every instance's workdir
 # with it.
 run_instance() {
-  local which="$1" log_file="$2" docker_call_file="$3" curl_call_file="$4" postgres_url="${5:-}"
+  local which="$1" log_file="$2" docker_call_file="$3" curl_call_file="$4" postgres_url="${5:-}" temp_base="${6:-$temporary_dir}"
   : >"$log_file"
   : >"$docker_call_file"
   : >"${docker_call_file}.passwords"
@@ -504,7 +509,7 @@ run_instance() {
   : >"${docker_call_file}.go"
   # KUBERNETES_SERVICE_HOST is set as Kubernetes sets it in every container of a pod, which the
   # broker, a local process with a proxy, must not inherit.
-  PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temporary_dir" \
+  PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temp_base" \
     DEV_BROKER_TEST_DOCKER_CALL_FILE="$docker_call_file" DEV_BROKER_TEST_CURL_CALL_FILE="$curl_call_file" \
     DEV_BROKER_TEST_GO_CALL_FILE="${docker_call_file}.go" KUBERNETES_SERVICE_HOST=34.118.224.1 \
     DEV_BROKER_TEST_PSQL_PASSWORD_FILE="${docker_call_file}.passwords" \
@@ -519,7 +524,7 @@ run_instance() {
 wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 300); do
-    grep -q 'dev-broker: ready\.' "$log_file" 2>/dev/null && return 0
+    rig_banner_complete "$log_file" "${DEV_BROKER_BANNER[@]}" && return 0
     sleep 0.1
   done
   return 1
@@ -572,10 +577,17 @@ curled_port() {
 }
 
 exported_port() {
-  # dev-broker.sh's own printed "export AGENT_SECRETS_URL=http://127.0.0.1:<port>" line: the
-  # value a human or agent-secrets would actually be told to use.
-  local log_file="$1"
-  grep -o 'AGENT_SECRETS_URL=http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | sed -E 's/.*:([0-9]+)$/\1/' || true
+  # dev-broker.sh's own printed "export AGENT_SECRETS_URL=http://127.0.0.1:<port>" line, from its
+  # banner's own block (lib/rig-banner.sh): the value a human or agent-secrets would actually be told
+  # to use.
+  exported "$1" AGENT_SECRETS_URL | sed -nE 's|^http://127\.0\.0\.1:([0-9]+)$|\1|p'
+}
+
+exported() {
+  # The value of one "export NAME=..." line of dev-broker.sh's banner, from the banner's own block
+  # of the log alone (lib/rig-banner.sh): the banner prints each path with printf %q, so the reader
+  # decodes each value without eval rather than cutting at its "=".
+  rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
@@ -655,8 +667,10 @@ assert_instance_isolated() {
   # With no DEV_BROKER_GCP_* the store is the memory one over the file this run wrote, and no
   # AWS key is set: the memory store refuses a variable of another store.
   local workdir signin_file
-  workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log_file" | head -n1 | cut -d' ' -f3 || true)"
-  if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file"; then
+  # Every field after the second, so a TMPDIR with a space in its name is read whole.
+  workdir="$(grep -o 'dev-broker: workdir .*' "$log_file" | head -n1 | cut -d' ' -f3- || true)"
+  if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file" \
+    || ! grep -qxF "fake broker onepassword: vault= token-file= daily-requests=" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker is not started on the memory store over its own file" >&2
     exit 1
@@ -673,7 +687,7 @@ assert_instance_isolated() {
     echo "FAIL: $label's broker does not trust its own issuer (${issuer:-none logged}) with both dev callers, the exchange account and the read entry listed" >&2
     exit 1
   fi
-  token_file="$(grep -o 'AGENT_SECRETS_ACCOUNT_TOKEN_FILE=[^ ]*' "$log_file" | head -n1 | cut -d= -f2- || true)"
+  token_file="$(exported "$log_file" AGENT_SECRETS_ACCOUNT_TOKEN_FILE)"
   if [[ -z "$token_file" ]] || [[ "$(cat "$token_file" 2>/dev/null)" != "fake-token-for-system:serviceaccount:example-ns:example-dispatch" ]]; then
     echo "FAIL: $label's AGENT_SECRETS_ACCOUNT_TOKEN_FILE (${token_file:-none printed}) does not hold the token its issuer wrote for the listed caller" >&2
     exit 1
@@ -705,12 +719,12 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s signs people in to its broker at that same issuer, with a 0600 secret it never prints, and names its broker'"'"'s approval page\n' "$label"
 
-  # The exports name this run's own sign-in store and no machine identity, whatever the shell
-  # they are pasted into carried before (dev-broker.sh's header says what each of a person's own
-  # would do to a session here). Pasted into a shell that carries a person's own of both, they
-  # leave the run's.
+  # The banner's exports, from its own block of the log alone (rig_banner_exports), name this run's
+  # own sign-in store and no machine identity, whatever the shell they are pasted into carried
+  # before (dev-broker.sh's header says what each of a person's own would do to a session here).
+  # Pasted into a shell that carries a person's own of both, they leave the run's.
   local exports pasted
-  exports="$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$log_file")"
+  exports="$(rig_banner_exports "$log_file" "${DEV_BROKER_BANNER[@]}")"
   # shellcheck disable=SC2016 # the pasted shell expands both variables, after the exports ran
   pasted="$(env AGENT_SECRETS_SIGNIN_DIR=/the-persons-own/signins AGENT_SECRETS_MACHINE_IDENTITY=metadata \
     bash -c "${exports}"$'\n''printf "%s|%s" "$AGENT_SECRETS_SIGNIN_DIR" "${AGENT_SECRETS_MACHINE_IDENTITY:-none}"' || true)"
@@ -730,7 +744,7 @@ assert_instance_isolated() {
   local read_token="${workdir}/read-token"
   if [[ "$(cat "$read_token" 2>/dev/null)" != "fake-token-for-${reader}" ]] \
     || ! grep -qF "dev-oidc-issuer: ${read_token} holds ${reader}'s token for audience legion-broker-exchange (pod pod-uid-of-${reader##*:})" "$log_file" \
-    || ! grep -qF "  read token:          ${read_token}  (${reader}'s pod, audience legion-broker-exchange: exchanges under example-reader-session for a token of the scope read alone, which Dispatch serves on every GET route it classes as a read and answers 403 READ_ONLY_TOKEN on every other route)" "$log_file"; then
+    || ! grep -qF "  read token:          ${read_token}  (${reader}'s pod, audience legion-broker-exchange: exchanges under example-reader-session for a token of the scope read alone, which Dispatch serves on its read and caller-introspection routes)" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's issuer does not write the read entry's pod token at the exchange's audience into ${read_token}, or its banner does not name that file and what its token may do" >&2
     exit 1
@@ -818,7 +832,7 @@ assert_instance_isolated() {
   # that named another file would leave the store holding something else.
   local stands_url stands_owners
   stands_url="$(grep -o 'github stand: *http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | grep -o 'http://.*' || true)"
-  stands_owners="$(grep -o 'fake stands: dir=[^ ]* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
+  stands_owners="$(grep -o 'fake stands: dir=.* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
   if [[ "$stands_owners" != "acme-org=7 ada=8 Ada=9" ]] || [[ -z "$stands_url" ]] \
     || ! grep -qF "github=${stands_url}" "$log_file" \
     || ! grep -qxF "fake broker: App token host=api.github.test" "$log_file"; then
@@ -904,7 +918,7 @@ assert_instance_isolated() {
        | select(. as $n | $named | index($n) | not)] | join(" ")' 2>/dev/null || echo unread)"
   if [[ "$kinds" != github || "$namespaces" != demo || "$profiles" != "$want_profiles" || -n "$unnamed" ]] \
     || ! grep -qF "fake stands: dir=${workdir}/stands owners=[acme-org=7 ada=8 Ada=9] hosts=[github-tls=api.github.test] addresses=[] held=[]" "$log_file" \
-    || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${workdir}/profiles.json" "$log_file" \
+    || [[ "$(exported "$log_file" DEV_BROKER_PROFILES_FILE)" != "${workdir}/profiles.json" ]] \
     || ! grep -qF "export DEV_BROKER_GITHUB_READ_PROFILE=DEMO_GITHUB_READ" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_ADMIN_READ_PROFILE=DEMO_GITHUB_ADMIN_READ" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_PROXIED_URL=https://api.github.test" "$log_file" \
@@ -921,7 +935,7 @@ assert_instance_isolated() {
   # is pointed at the proxy port the broker logged, by its backends file.
   local front_pid front_backends broker_pid
   front_pid="$(grep -o 'fake front: pid=[0-9]\+' "$log_file" | head -n1 | cut -d= -f2 || true)"
-  front_backends="$(grep -o 'fake front: pid=[0-9]* backends-file=[^ ]*' "$log_file" | head -n1 | sed -E 's/.*backends-file=//' || true)"
+  front_backends="$(grep -o 'fake front: pid=[0-9]* backends-file=.*' "$log_file" | head -n1 | sed -E 's/.*backends-file=//' || true)"
   broker_pid="$bound"
   if [[ -z "$front_pid" ]] \
     || ! grep -qF "fake broker airlock: profiles=${workdir}/profiles.json listen=127.0.0.1:0 proxy_url=http://127.0.0.1:${front_pid} ca_cert=${workdir}/stands/ca.crt ca_key=${workdir}/stands/ca.key upstream_ca=${workdir}/stands/ca.crt resolve=[] dial_allow=[] kubernetes_service_host=[]" "$log_file" \
@@ -1174,7 +1188,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_GCP_* run, whose profiles file declares no kind and holds no dpop block, never reached ready" >&2
   exit 1
 fi
-gcp_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+gcp_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 if ! grep -qF "fake broker: store=gcp-secret-manager prefix=${gcp_prefix} key-arn= key-name=${gcp_key} memory-secrets=" "$log1" \
   || [[ -e "${gcp_workdir}/memory-secrets.json" ]] \
   || [[ "$(jq -c . "${gcp_workdir}/profiles.json" 2>/dev/null || true)" != '{"profiles":[]}' ]] \
@@ -1232,7 +1246,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_PROXIED_GITHUB_IP run never reached ready" >&2
   exit 1
 fi
-if ! grep -qE "^fake stands: dir=[^ ]* owners=\[acme-org=7 ada=8 Ada=9\] hosts=\[github-tls=api\.github\.test\] addresses=\[github-tls=127\.0\.0\.9:443\] held=\[acme-org=contents:read,administration:read ada=\]$" "$log1" \
+if ! grep -qE "^fake stands: dir=.* owners=\[acme-org=7 ada=8 Ada=9\] hosts=\[github-tls=api\.github\.test\] addresses=\[github-tls=127\.0\.0\.9:443\] held=\[acme-org=contents:read,administration:read ada=\]$" "$log1" \
   || ! grep -qF " resolve=[api.github.test=127.0.0.9] dial_allow=[api.github.test:443] " "$log1" \
   || ! grep -qF "(the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: at 127.0.0.9:443;" "$log1" \
   || ! grep -qF "  github holds:        acme-org=contents:read,administration:read ada=  (" "$log1"; then
@@ -1263,7 +1277,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_BROKER_BIN run never reached ready" >&2
   exit 1
 fi
-override_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+override_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 built="$(sort "${docker_calls1}.go" | tr '\n' ' ')"
 if ! grep -qF "override broker: started with profiles=${override_workdir}/profiles.json" "$log1" \
   || grep -q '^fake broker:' "$log1" \
@@ -1288,12 +1302,13 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_PROFILES_WITHOUT_NAMESPACES run never reached ready" >&2
   exit 1
 fi
-without_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+# Every field after the second, so a TMPDIR with a space in its name is read whole.
+without_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 without_file="${without_workdir}/profiles.json"
 without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
 if ! jq -e 'has("namespaces") | not' "$without_file" >/dev/null 2>&1 \
   || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
-  || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${without_file}" "$log1"; then
+  || [[ "$(exported "$log1" DEV_BROKER_PROFILES_FILE)" != "$without_file" ]]; then
   cat "$log1" >&2
   echo "FAIL: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES did not write a profiles file without the namespaces list and without github.demo.app (profiles: ${without_names:-unread})" >&2
   exit 1
@@ -1318,3 +1333,74 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
   fi
 done
 printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
+
+# --- DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE give the broker that
+# 1Password vault as its store, read with the token file's service account under the title prefix
+# agent-secrets-, at a daily budget of 900 requests or DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS,
+# with no memory secrets file, a profiles file naming none, a real public URL and none of the
+# airlock's test settings, and the banner says so. ---
+onepassword_vault="vault0000000000000000000aa"
+# Exercise the 1Password workdir and token file with characters that need shell quoting and
+# regex-safe issuer log matching, even when this harness's own TMPDIR has none of them.
+quoted_temp="${temporary_dir}/a dir's [q]"
+mkdir -p "$quoted_temp"
+onepassword_token="${quoted_temp}/onepassword-token"
+printf 'a-token-for-the-test\n' >"$onepassword_token"
+for budget in "" 500; do
+  want_budget="${budget:-900}"
+  DEV_BROKER_ONEPASSWORD_VAULT="$onepassword_vault" DEV_BROKER_ONEPASSWORD_TOKEN_FILE="$onepassword_token" \
+    DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS="$budget" \
+    run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "" "$quoted_temp"
+  if ! wait_for_ready "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: a DEV_BROKER_ONEPASSWORD_* run never reached ready" >&2
+    exit 1
+  fi
+  op_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
+  if ! grep -qF "fake broker: store=onepassword prefix=agent-secrets- key-arn= key-name= memory-secrets=" "$log1" \
+    || ! grep -qxF "fake broker onepassword: vault=${onepassword_vault} token-file=${onepassword_token} daily-requests=${want_budget}" "$log1" \
+    || [[ -e "${op_workdir}/memory-secrets.json" ]] \
+    || [[ "$(jq -c . "${op_workdir}/profiles.json" 2>/dev/null || true)" != '{"profiles":[]}' ]] \
+    || grep -qE 'fake broker: metrics-listen=[^ ]* public-url=[^ ]*:0$' "$log1" \
+    || ! grep -qE 'fake broker airlock: .* upstream_ca= resolve=\[\] dial_allow=\[\]' "$log1" \
+    || ! grep -qE 'fake broker: .* github= *$' "$log1" \
+    || ! grep -qF "  secret store:        onepassword vault ${onepassword_vault} under agent-secrets-, ${want_budget} requests a day; the broker serves none of the demo secrets below" "$log1" \
+    || grep -qF "a-token-for-the-test" "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: a DEV_BROKER_ONEPASSWORD_* run (budget '${budget}') does not start its broker on that vault, with the token file, a budget of ${want_budget}, no memory secrets file and a profiles file naming none, and say so without the token" >&2
+    exit 1
+  fi
+  kill -TERM "${instance_pid[1]}"
+  wait "${instance_pid[1]}" 2>/dev/null || true
+  instance_pid[1]=""
+done
+printf 'PASS: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE start the broker on that vault, at 900 requests a day or DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS, with no memory secrets file and a profiles file naming no profile\n'
+
+# --- Either of the vault and the token file alone, a budget with no vault, and a 1Password vault
+# beside the GCP settings are each refused with exit 2 before anything is created. ---
+for refused in "DEV_BROKER_ONEPASSWORD_VAULT=${onepassword_vault}|DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" \
+  "DEV_BROKER_ONEPASSWORD_TOKEN_FILE=${onepassword_token}|DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" \
+  "DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS=500|DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS is the budget of a broker on a 1Password vault, and DEV_BROKER_ONEPASSWORD_VAULT is not set"; do
+  : >"$docker_calls1"
+  refused_status=0
+  env "${refused%%|*}" PATH="${fake_bin_dir}:${PATH}" \
+    DEV_BROKER_TEST_DOCKER_CALL_FILE="$docker_calls1" DEV_BROKER_TEST_CURL_CALL_FILE="$curl_calls1" \
+    bash "$driver" >"$log1" 2>&1 || refused_status=$?
+  if [[ "$refused_status" -ne 2 ]] || ! grep -qF "dev-broker: ${refused#*|}" "$log1" || [[ -s "$docker_calls1" ]]; then
+    cat "$log1" >&2
+    echo "FAIL: ${refused%%|*} alone exited ${refused_status}; want 2 with the refusal and nothing created" >&2
+    exit 1
+  fi
+done
+: >"$docker_calls1"
+both_status=0
+env DEV_BROKER_ONEPASSWORD_VAULT="$onepassword_vault" DEV_BROKER_ONEPASSWORD_TOKEN_FILE="$onepassword_token" \
+  DEV_BROKER_GCP_PREFIX="$gcp_prefix" DEV_BROKER_GCP_KMS_KEY_NAME="$gcp_key" PATH="${fake_bin_dir}:${PATH}" \
+  DEV_BROKER_TEST_DOCKER_CALL_FILE="$docker_calls1" DEV_BROKER_TEST_CURL_CALL_FILE="$curl_calls1" \
+  bash "$driver" >"$log1" 2>&1 || both_status=$?
+if [[ "$both_status" -ne 2 ]] || ! grep -qF "dev-broker: DEV_BROKER_GCP_* and DEV_BROKER_ONEPASSWORD_* each choose the broker's store: set one of them" "$log1" || [[ -s "$docker_calls1" ]]; then
+  cat "$log1" >&2
+  echo "FAIL: the GCP and the 1Password settings together exited ${both_status}; want 2 with the refusal and nothing created" >&2
+  exit 1
+fi
+printf 'PASS: either DEV_BROKER_ONEPASSWORD_* setting alone, a budget with no vault, and a vault beside the GCP settings are refused with exit 2 before anything is created\n'

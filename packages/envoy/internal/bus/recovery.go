@@ -215,14 +215,17 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 // the connection is closed rather than hand deliveries to a process that is exiting. A reconnect
 // that came before Drain stopped the client is the drain's: nats.go can run its callback only once
 // the drain is under way, and by then the drain itself is draining what nats.go re-sent, so closing
-// there would cut off the deliveries still in their handlers.
+// there would cut off the deliveries still in their handlers. nats.go's Stats waits for its
+// connection lock, which nats.go holds through a reconnect's dial and handshake, so it is read with
+// c.mu let go: the current connection and the count Drain took under c.mu are read in one hold of
+// it, and a held handshake then keeps no caller of c.mu waiting behind this callback.
 func (c *Client) closeStopped(nc *nats.Conn) {
 	c.mu.Lock()
+	current, drained := nc == c.Conn, c.drainedReconnects
+	c.mu.Unlock()
 	// A callback reports at least one reconnect, and a client stopped by Close alone leaves the
 	// count at 0, so only a reconnect Drain counted at its stop matches.
-	reconnectedBeforeTheDrain := nc == c.Conn && nc.Stats().Reconnects == c.drainedReconnects
-	c.mu.Unlock()
-	if !reconnectedBeforeTheDrain {
+	if !current || nc.Stats().Reconnects != drained {
 		nc.Close()
 	}
 }

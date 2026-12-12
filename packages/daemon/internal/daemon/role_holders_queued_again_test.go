@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -50,6 +51,12 @@ func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string,
 		}
 	}
 	return d.Client.PutRoleHolders(ctx, key, holders)
+}
+
+// IssueEvent reads back through the client the fake wraps: a real Dispatch's, or a stand-in's with
+// an IssueEvent of its own, never none (newHeldRoleHoldersPublish).
+func (d *heldRoleHoldersPublish) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.Client.IssueEvent(ctx, key, id)
 }
 
 // inFlight waits until the held publication is inside its PUT and answers the set it carries.

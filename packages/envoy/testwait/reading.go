@@ -5,45 +5,55 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"unicode/utf8"
-	"unsafe"
 )
 
-// descriptionLimit is the most bytes a give-up prints of its last reading, descriptionCut
-// included. A reading's slices and maps are printed whole, so one that holds many values, or
-// holds the same ones many times, would otherwise make a failure line megabytes long.
+// descriptionLimit is the most bytes a give-up line prints of its last reading, descriptionCut
+// included, counted as the line prints them: each module's announce writes a newline or a carriage
+// return as its two-byte escape (printedSize). The reading is the one part of the line with a
+// bound. A reading's slices and maps are printed whole, so one that holds many values, or holds the
+// same ones many times, would otherwise make a failure line megabytes long.
 const descriptionLimit = 4 << 10
 
 // descriptionCut ends a reading that descriptionLimit cut.
 const descriptionCut = "<the reading is cut here, at 4 KiB>"
 
 // Describe is how a give-up prints a wait's last reading: as fmt's %+v prints it at its top level,
-// so a pointer to a struct, an array, a slice or a map prints & and what it points to, a map
-// prints its entries in the order %+v sorts their keys, and a value with a Format, Error or String
-// method prints by it. Below the top, where %+v prints any pointer as its address, a pointer
-// prints what it points to where that is a basic value (a bool, a number or a string) or a value
-// with a Format, Error or String method, such as a *time.Time, and <nil> where it is nil; any other
-// pointer prints as its address, as %+v prints it, so a give-up reads no struct, slice or map
-// behind a pointer that the code under test may still write. A method of an unexported field is
-// called as one of an exported field is. A slice or map met again inside its own printing prints
-// <cycle>, and the text stops at descriptionLimit with descriptionCut.
+// so a pointer to a struct, an array, a slice or a map prints & and what it points to, any other
+// pointer its address (<nil> where it is nil), a map prints its entries in the order %+v sorts
+// their keys, and a value with a Format, Error or String method prints by it, a nil pointer's
+// method among them. Below the top, a pointer of an
+// exported field prints the basic value it points to (a bool, a number or a string), or prints by
+// a Format, Error or String method, as a *time.Time does, <nil> where it is nil, and its address
+// otherwise; an element of a slice or a map counts as an exported field's unless an unexported
+// field holds that slice or map. Describe reads nothing behind an unexported field: it calls no
+// method of the field's value or of anything in it, and follows no pointer in it, so the field
+// prints a pointer as its address (<nil> where it is nil), and a basic value, a
+// struct, a slice or a map the field holds by value as what it holds. Below the top, no struct,
+// slice or map behind any pointer is read. Since Describe reads what an exported field's pointer
+// points to, a reading that holds such a pointer to a value a goroutine still writes must be a
+// snapshot its caller takes. A slice or map met again inside its own printing prints <cycle>.
+// Describe's text stays as %+v writes it, and stops with descriptionCut where a give-up line would
+// print more than descriptionLimit bytes of it, each newline and carriage return counted as the
+// two of its escape.
 func Describe(value any) string {
 	if value == nil {
 		return "<nil>"
 	}
-	root := reflect.New(reflect.TypeOf(value)).Elem()
-	root.Set(reflect.ValueOf(value))
 	d := describer{path: map[place]bool{}}
-	d.top(root)
+	d.top(reflect.ValueOf(value))
 	return string(d.out)
 }
 
-// describer is one Describe: the text so far, whether descriptionLimit cut it, and the slices and
-// maps it is printing, so a reading that holds itself ends.
+// describer is one Describe: the text so far, the bytes a give-up line prints of it, whether
+// descriptionLimit cut it, and the slices and maps it is printing, so a reading that holds itself
+// ends.
 type describer struct {
-	out  []byte
-	cut  bool
-	path map[place]bool
+	out     []byte
+	printed int
+	cut     bool
+	path    map[place]bool
 }
 
 // place is a slice or a map by its type, its address and, for a slice, its length: a value at the
@@ -54,100 +64,155 @@ type place struct {
 	length  int
 }
 
-// text adds s to the text, or, where s would take it past descriptionLimit, as much of s as leaves
-// room for descriptionCut, in whole runes, then descriptionCut, and nothing after.
+// text adds s to the text, or, where a give-up line would then print more than descriptionLimit
+// bytes of it, cuts the text to leave room for descriptionCut, then adds descriptionCut and nothing
+// after. The cut keeps as much of s as fits, or, where the text so far leaves no room, drops the
+// end of that text. It cuts between whole runes, so never inside a newline's escape, and copies
+// each byte it keeps as it is, an invalid UTF-8 byte among them.
 func (d *describer) text(s string) {
 	if d.cut {
 		return
 	}
-	if len(d.out)+len(s) <= descriptionLimit {
-		d.out = append(d.out, s...)
-		return
+	if len(s) <= descriptionLimit-d.printed {
+		if size := printedSize(s); d.printed+size <= descriptionLimit {
+			d.out = append(d.out, s...)
+			d.printed += size
+			return
+		}
 	}
 	keep := descriptionLimit - len(descriptionCut)
-	if len(d.out) > keep {
-		for keep > 0 && !utf8.RuneStart(d.out[keep]) {
-			keep--
+	if d.printed > keep {
+		for d.printed > keep {
+			_, n := utf8.DecodeLastRune(d.out)
+			d.printed -= printedSize(string(d.out[len(d.out)-n:]))
+			d.out = d.out[:len(d.out)-n]
 		}
-		d.out = d.out[:keep]
 	} else {
-		n := keep - len(d.out)
-		for n > 0 && !utf8.RuneStart(s[n]) {
-			n--
+		n := 0
+		for n < len(s) {
+			_, size := utf8.DecodeRuneInString(s[n:])
+			width := printedSize(s[n : n+size])
+			if d.printed+width > keep {
+				break
+			}
+			d.printed += width
+			n += size
 		}
 		d.out = append(d.out, s[:n]...)
 	}
 	d.out = append(d.out, descriptionCut...)
+	d.printed += len(descriptionCut)
 	d.cut = true
 }
 
-// top prints v, the reading itself, as %+v prints the value it is handed.
+// printedSize is how many bytes a give-up line prints of text: each module's announce writes a
+// newline or a carriage return as its two-byte escape, and every other byte as it is.
+func printedSize(text string) int {
+	return len(text) + strings.Count(text, "\n") + strings.Count(text, "\r")
+}
+
+// top prints v, the reading itself, as %+v prints the value it is handed. A pointer prints by its
+// Format, Error or String method where it has one, a nil one too, so fmt calls a method whose
+// receiver may be nil; otherwise it prints <nil> where it is nil, & and what it points to where
+// that is a struct, an array, a slice or a map, and its address where it is anything else.
 func (d *describer) top(v reflect.Value) {
-	if v.Kind() == reflect.Pointer && !v.IsNil() && !printsByMethod(v) {
+	if v.Kind() != reflect.Pointer {
+		d.value(v, false)
+		return
+	}
+	switch {
+	case printsByMethod(v):
+		d.text(fmt.Sprintf("%+v", v.Interface()))
+	case v.IsNil():
+		d.text("<nil>")
+	default:
 		switch v.Elem().Kind() {
 		case reflect.Struct, reflect.Array, reflect.Slice, reflect.Map:
 			d.text("&")
-			d.value(v.Elem())
-			return
+			d.value(v.Elem(), false)
+		default:
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
 		}
 	}
-	d.value(v)
 }
 
-// value prints v, part of the reading or the reading itself where top leaves it to value.
-func (d *describer) value(v reflect.Value) {
+// value prints v, part of the reading, or the reading itself where it is no pointer (top).
+// private stays true below an unexported field, even where reflect clears its restriction on
+// interfacing an exported descendant. Such a value prints by no method and follows no pointer.
+func (d *describer) value(v reflect.Value, private bool) {
 	if d.cut {
 		return
 	}
-	v = readable(v)
+	private = private || !v.CanInterface()
 	switch v.Kind() {
-	case reflect.Invalid:
-		d.text("<nil>")
-		return
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			d.text("<nil>")
 			return
 		}
 	}
-	if printsByMethod(v) {
+	if !private && printsByMethod(v) {
 		d.text(fmt.Sprintf("%+v", v.Interface()))
 		return
 	}
 	switch v.Kind() {
+	case reflect.String:
+		d.text(v.String())
 	case reflect.Interface:
-		d.value(v.Elem())
+		d.value(v.Elem(), private)
 	case reflect.Pointer:
-		if basic(v.Elem().Kind()) {
-			d.value(v.Elem())
+		if !private && basic(v.Elem().Kind()) {
+			d.value(v.Elem(), private)
 			return
 		}
 		d.text(fmt.Sprintf("0x%x", v.Pointer()))
 	case reflect.Struct:
 		d.text("{")
 		for i := range v.NumField() {
+			if d.cut {
+				return
+			}
 			if i > 0 {
 				d.text(" ")
 			}
 			d.text(v.Type().Field(i).Name + ":")
-			d.value(v.Field(i))
+			d.value(v.Field(i), private)
 		}
 		d.text("}")
 	case reflect.Array:
-		d.elements(v)
+		d.elements(v, private)
 	case reflect.Slice:
-		d.within(v, func() { d.elements(v) })
+		d.within(v, func() { d.elements(v, private) })
 	case reflect.Map:
-		d.within(v, func() { d.entries(v) })
-	default:
-		// A basic value prints as %+v prints it; a channel, a function and an unsafe.Pointer, which
-		// hold nothing a reader could read, print as their address or <nil>, as %+v prints them.
-		d.text(fmt.Sprintf("%+v", v))
+		d.within(v, func() { d.entries(v, private) })
+	// fmt can invoke the underlying methods of a reflect.Value. Give it only native scalars here.
+	case reflect.Bool:
+		d.text(fmt.Sprintf("%+v", v.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		d.text(fmt.Sprintf("%+v", v.Int()))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		d.text(fmt.Sprintf("%+v", v.Uint()))
+	case reflect.Float32:
+		d.text(fmt.Sprintf("%+v", float32(v.Float())))
+	case reflect.Float64:
+		d.text(fmt.Sprintf("%+v", v.Float()))
+	case reflect.Complex64:
+		d.text(fmt.Sprintf("%+v", complex64(v.Complex())))
+	case reflect.Complex128:
+		d.text(fmt.Sprintf("%+v", v.Complex()))
+	case reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		if v.IsNil() {
+			d.text("<nil>")
+		} else {
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
+		}
+	case reflect.Invalid:
+		d.text("<invalid reflect.Value>")
 	}
 }
 
 // elements prints the elements of v, an array or a slice, as %+v prints them.
-func (d *describer) elements(v reflect.Value) {
+func (d *describer) elements(v reflect.Value, private bool) {
 	d.text("[")
 	for i := range v.Len() {
 		if d.cut {
@@ -156,20 +221,23 @@ func (d *describer) elements(v reflect.Value) {
 		if i > 0 {
 			d.text(" ")
 		}
-		d.value(v.Index(i))
+		d.value(v.Index(i), private)
 	}
 	d.text("]")
 }
 
 // entries prints the entries of v, a map, as %+v prints them: in the order of their keys.
-func (d *describer) entries(v reflect.Value) {
+func (d *describer) entries(v reflect.Value, private bool) {
+	d.text("map[")
+	if d.cut {
+		return
+	}
 	type entry struct{ key, value reflect.Value }
 	entries := make([]entry, 0, v.Len())
 	for key, value := range v.Seq2() {
 		entries = append(entries, entry{key, value})
 	}
 	slices.SortStableFunc(entries, func(a, b entry) int { return compareKeys(a.key, b.key) })
-	d.text("map[")
 	for i, e := range entries {
 		if d.cut {
 			return
@@ -177,9 +245,9 @@ func (d *describer) entries(v reflect.Value) {
 		if i > 0 {
 			d.text(" ")
 		}
-		d.value(e.key)
+		d.value(e.key, private)
 		d.text(":")
-		d.value(e.value)
+		d.value(e.value, private)
 	}
 	d.text("]")
 }
@@ -204,33 +272,22 @@ func (d *describer) within(v reflect.Value, print func()) {
 	print()
 }
 
-// readable is v with its methods callable and its fields addressable, so a value with a Format,
-// Error or String method prints by it wherever it sits: an unexported field's value, which reflect
-// lets no caller interface or call, is read through its address, and a struct or an array that has
-// no address (an interface's or a map's value) is copied to one that does, so its fields have one.
-func readable(v reflect.Value) reflect.Value {
-	if !v.CanInterface() && v.CanAddr() {
-		v = reflect.NewAt(v.Type(), unsafe.Pointer(v.UnsafeAddr())).Elem()
-	}
-	if v.CanInterface() && !v.CanAddr() && (v.Kind() == reflect.Struct || v.Kind() == reflect.Array) {
-		addressed := reflect.New(v.Type()).Elem()
-		addressed.Set(v)
-		v = addressed
-	}
-	return v
-}
-
-// printsByMethod reports whether v prints by a Format, Error or String method, as %+v prints it.
+// printsByMethod reports whether v can print by a Format, Error or String method, as %+v prints it.
+// Its caller separately excludes values below an unexported ancestor.
 func printsByMethod(v reflect.Value) bool {
 	if !v.CanInterface() {
 		return false
 	}
-	switch v.Interface().(type) {
-	case fmt.Formatter, error, fmt.Stringer:
-		return true
-	default:
-		return false
+	typ := v.Type()
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return false
+		}
+		typ = v.Elem().Type()
 	}
+	return typ.Implements(reflect.TypeFor[fmt.Formatter]()) ||
+		typ.Implements(reflect.TypeFor[error]()) ||
+		typ.Implements(reflect.TypeFor[fmt.Stringer]())
 }
 
 // basic reports whether a value of kind holds no pointer: a bool, a number or a string.

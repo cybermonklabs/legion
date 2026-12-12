@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `IssueAddMenu`'s `MutationObserver` now ignores mutation batches whose targets all lie inside
+  Details' history (`[data-testid="issue-history"]`), avoiding repeated synchronous
+  `checkVisibility()` layouts while history references and agent names hydrate.
+time: 2026-12-09T07:10:00Z
+custom:
+    Issue: pr8365

@@ -2,11 +2,22 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createInboxNotifier, stopTurn, watchTurns } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
-const scratch = temporaryDirectories("claude-inbox")
+// Each inbox's unix socket stands in for the bridge's, which Go binds
+// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
+// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
+// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
+// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+const prefix = "claude-inbox"
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("legion-inbox.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
 const servers: Server[] = []
 const sockets = new Set<Socket>()
 afterEach(() => {

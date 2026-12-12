@@ -1,8 +1,3 @@
-// Package routes assembles the Dispatch HTTP server routes.
-//
-// Authenticated people use a signed cookie issued when they sign in through a Cognito sign-in
-// pool or with Google directly. Test and local harnesses can inject header identity. The web
-// app's GitHub reads go to GitHub as the GitHub App.
 package routes
 
 import (
@@ -189,11 +184,12 @@ type AppContextOptions struct {
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
-	TestModels    map[string]reviewer.Model
-	Events        *events.Broker
-	App           *auth.AppConfig
-	GitHubAPIBase string
-	OIDC          api.ServiceTokenVerifier
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	ResolveWriteDestinations api.WriteDestinationResolver
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -218,14 +214,21 @@ type AppContextOptions struct {
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is shared by the API and the merge-window evaluator.
+	ConflictWorker *api.ForwardMergeWorker
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs the search items worker. See
+	// api.Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -236,6 +239,9 @@ type AppContextOptions struct {
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced; zero keeps the server's twelve seconds. See api.Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces how long one Define may run; zero keeps the server's 150 seconds. See
+	// api.Deps.DefineBound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -325,55 +331,60 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                  opts.Store,
-		Identity:               opts.Identity,
-		AgentTokens:            opts.AgentTokens,
-		NewIssueLabel:          opts.NewIssueLabel,
-		NewIssueSession:        opts.NewIssueSession,
-		SpecForm:               opts.SpecForm,
-		ServerURL:              opts.ServerURL,
-		ServedOrigins:          opts.ServedOrigins,
-		FormerOrigins:          opts.FormerOrigins,
-		WhoamiOrigins:          hosts.origins,
-		EnvoyURL:               opts.EnvoyURL,
-		EnvoyToken:             opts.EnvoyToken,
-		EnvoyAccountTokenFile:  opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:    opts.EnvoyGoogleAudience,
-		Docs:                   opts.Docs,
-		Embedder:               opts.Embedder,
-		Answerer:               opts.Answerer,
-		RewriteDefine:          opts.RewriteDefine,
-		TestModels:             opts.TestModels,
-		Events:                 opts.Events,
-		Renames:                opts.Renames,
-		MergeWindowRepos:       opts.MergeWindowRepos,
-		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
-		App:                    opts.App,
-		GitHubAPIBase:          opts.GitHubAPIBase,
-		GitHubRate:             opts.GitHubRate,
-		OIDC:                   opts.OIDC,
-		BrokerTokens:           opts.BrokerTokens,
-		AgentStream:            opts.AgentStream,
-		AgentPublisher:         opts.AgentPublisher,
-		AgentSecretsURL:        opts.AgentSecretsURL,
-		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
-		LegionStatusScope:      opts.LegionStatusScope,
-		SearchHedgeAfter:       opts.SearchHedgeAfter,
-		Files:                  opts.Files,
-		TestHooksEnabled:       opts.TestHooksEnabled,
-		RouteRosterTTL:         opts.RouteRosterTTL,
-		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
-		HorizonStallAfter:      opts.HorizonStallAfter,
-		HorizonWarnEvery:       opts.HorizonWarnEvery,
-		ListenerRosterUncached: opts.ListenerRosterUncached,
-		OutboxPublishes:        opts.OutboxPublishes,
-		Metrics:                opts.Metrics,
-		AnswersLatency:         opts.AnswersLatency,
-		DashboardEntry:         opts.DashboardEntry,
-		BuildCommit:            opts.BuildCommit,
-		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:        dashboardAssets,
-		ParentStatusRule:       opts.ParentStatusRule,
+		Store:                    opts.Store,
+		Identity:                 opts.Identity,
+		AgentTokens:              opts.AgentTokens,
+		NewIssueLabel:            opts.NewIssueLabel,
+		NewIssueSession:          opts.NewIssueSession,
+		SpecForm:                 opts.SpecForm,
+		ServerURL:                opts.ServerURL,
+		ServedOrigins:            opts.ServedOrigins,
+		FormerOrigins:            opts.FormerOrigins,
+		WhoamiOrigins:            hosts.origins,
+		EnvoyURL:                 opts.EnvoyURL,
+		EnvoyToken:               opts.EnvoyToken,
+		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		Docs:                     opts.Docs,
+		Embedder:                 opts.Embedder,
+		Answerer:                 opts.Answerer,
+		RewriteDefine:            opts.RewriteDefine,
+		TestModels:               opts.TestModels,
+		Events:                   opts.Events,
+		ResolveWriteDestinations: opts.ResolveWriteDestinations,
+		Renames:                  opts.Renames,
+		MergeWindowRepos:         opts.MergeWindowRepos,
+		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
+		ConflictWorker:           opts.ConflictWorker,
+		App:                      opts.App,
+		GitHubAPIBase:            opts.GitHubAPIBase,
+		GitHubRate:               opts.GitHubRate,
+		OIDC:                     opts.OIDC,
+		BrokerTokens:             opts.BrokerTokens,
+		AgentStream:              opts.AgentStream,
+		AgentPublisher:           opts.AgentPublisher,
+		AgentSecretsURL:          opts.AgentSecretsURL,
+		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
+		LegionStatusScope:        opts.LegionStatusScope,
+		IssueCreateScope:         opts.IssueCreateScope,
+		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
+		Files:                    opts.Files,
+		TestHooksEnabled:         opts.TestHooksEnabled,
+		RouteRosterTTL:           opts.RouteRosterTTL,
+		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
+		DefineBound:              opts.DefineBound,
+		HorizonStallAfter:        opts.HorizonStallAfter,
+		HorizonWarnEvery:         opts.HorizonWarnEvery,
+		ListenerRosterUncached:   opts.ListenerRosterUncached,
+		OutboxPublishes:          opts.OutboxPublishes,
+		Metrics:                  opts.Metrics,
+		AnswersLatency:           opts.AnswersLatency,
+		DashboardEntry:           opts.DashboardEntry,
+		BuildCommit:              opts.BuildCommit,
+		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:          dashboardAssets,
+		ParentStatusRule:         opts.ParentStatusRule,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -471,6 +482,11 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
 }
 
+// ConflictWorker is the client the API and the merge-window evaluator share.
+func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
+	return ctx.apiDeps.ConflictWorker
+}
+
 // oauthStateTTL is how long a sign-in may take between /auth/start and the issuer's callback.
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
@@ -541,22 +557,22 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
 	// dashboard's own files, served by staticHandler, write none.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
+	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
+	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
+	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
+	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	mux.HandleFunc("/", r.staticHandler)
+	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
-		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
+		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
 	}
 	return r, background
 }
@@ -665,7 +681,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
+	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return

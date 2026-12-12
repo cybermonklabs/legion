@@ -15,15 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake. A
 // store the registry holds with no row fails TestEachRegisteredStoreRunsTheContract.
 var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
-	"aws":    awsRig,
-	"gcp":    gcpRig,
-	"memory": memoryRig,
+	"aws":         awsRig,
+	"gcp":         gcpRig,
+	"memory":      memoryRig,
+	"onepassword": onePasswordRig,
 }
 
 // TestEachRegisteredStoreRunsTheContract runs the store contract on every store the registry holds,
@@ -150,4 +153,16 @@ func memoryRig(*testing.T) secretstoretest.StoreRig {
 		},
 		Remove: func(_ *testing.T, slug string) { store.Delete(prefix + slug) },
 	}
+}
+
+// onePasswordVault is the vault the rigs read: an id of 1Password's form, and no real vault's.
+const onePasswordVault = "vault0000000000000000000aa"
+
+// onePasswordRig is the 1Password store over its fake vault, on the rig the live run gives a real
+// vault (onepasswordtest.StoreRig), with a fake clock that Pass moves.
+func onePasswordRig(*testing.T) secretstoretest.StoreRig {
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
+	fake := &onepasswordtest.Fake{Now: at.Now}
+	return onepasswordtest.StoreRig(fake, onePasswordVault, "cipher-", at.Now,
+		func(_ *testing.T, d time.Duration) { at.Advance(d) })
 }

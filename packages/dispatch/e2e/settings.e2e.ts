@@ -57,6 +57,19 @@ function offered(page: Page, label: string): Promise<string[]> {
 
 const coreDefaultRepository = "/api/v1/projects/CORE/default-repository";
 
+/** A write's answer without the write's recipients, which every write whose answer is an object
+ * carries beside its own fields (write_recipients): the recipients must be there in their shape,
+ * and the rest is the row the test compares whole. */
+function writeAnswerRow(answer: Record<string, unknown>): Record<string, unknown> {
+  const { write_recipients: recipients, ...row } = answer;
+  expect(recipients).toEqual({
+    known: expect.any(Boolean),
+    items: expect.any(Array),
+    event_ids: expect.any(Array),
+  });
+  return row;
+}
+
 // SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None", async ({
   browser,
@@ -110,7 +123,10 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const setAnswer = await runClockUntil(page, set);
     expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(writeAnswerRow(await setAnswer.json())).toEqual({
+      project: "CORE",
+      repo: "acme/widgets",
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
@@ -156,7 +172,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
-    expect(await clearAnswer.json()).toEqual({ project: "CORE", repo: null });
+    expect(writeAnswerRow(await clearAnswer.json())).toEqual({ project: "CORE", repo: null });
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "None");
     await expect(clear).toHaveCount(0);
@@ -566,6 +582,11 @@ test("a person sets and changes a project's default assignee, and no write clear
     await expect(
       page.getByText("Every project names a default assignee, and it cannot be cleared")
     ).toBeVisible();
+    await expect(
+      page.getByText("Every project names a default assignee, and it cannot be cleared")
+    ).toContainText(
+      "A question without an explicit recipient also reaches that person when its issue is unassigned or it is on a project document."
+    );
     // Each project names the person who created it until somebody moves it.
     await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();

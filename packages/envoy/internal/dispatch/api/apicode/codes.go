@@ -176,6 +176,7 @@ var (
 	AssigneeNotAllowed             = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
+	BlockIndexOwed                 = both("BLOCK_INDEX_OWED", http.StatusConflict)
 	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
 	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
@@ -257,17 +258,31 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError        = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError    = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	// InvalidCICheck is INVALID_CI_CHECK.
+	//
+	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
+	// The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
+	// and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
+	// A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
+	// Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
+	// and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
+	// A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
+	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
+	// an edit elsewhere in a document never meets another writer's block.
+	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
+	// This build creates no `ci_repo`, which block schema version 17 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+	// A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -310,10 +325,13 @@ var (
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType      = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput          = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured  = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput   = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
+	// credential holds neither person nor issue-create; its challenge names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -411,7 +429,7 @@ var (
 	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
 	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
 	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that does not state ResultsScope (refuseLimitedToken)
+	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -424,6 +442,7 @@ var (
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -466,8 +485,9 @@ var (
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
@@ -513,13 +533,13 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
-	// ReadOnlyToken is a read-only token's call of a route outside the read class
-	// (refuseLimitedToken).
+	// ReadOnlyToken is a read-only token's call of a route outside the read class and
+	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is an approve-only token's call of a route the approve list does not name
-	// (refuseLimitedToken), its send of a state of a route that takes several by state that the
-	// list does not give it (gateApproveOnlyStates), or its answer of an ask that is no approval
-	// request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// ApproveOnlyToken is an approve-only token's call outside the approve list and
+	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
+	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
+	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
 	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
@@ -671,6 +691,7 @@ var (
 // row is served in both versions by one declaration), while every route of the /api/v1 table
 // keeps the answer it gave.
 var (
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
@@ -684,6 +705,10 @@ var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid is a position parameter that is not one of the route's position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// PreconditionRequired is a write that takes effect only over the state its caller read, and
+	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
+	// with `*` (the api package's ifMatchMissingRefusal).
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
@@ -895,16 +920,18 @@ var (
 	// file report.jsonl within the bound, a go test -json report.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
-	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
-	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
-	// after /api/v2's freeze, which await their /api/v2 routes
-	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until those routes land.
+	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
+	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
+	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), and the list, GET
+	// /comments/{id}/followers, which both versions serve.
 	//
-	// AskThread refuses a comment in an ask's thread, which is the ask's to follow.
-	AskThread = v1Only("ASK_THREAD", http.StatusConflict)
+	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
+	// followers the ask's routes list.
+	AskThread = both("ASK_THREAD", http.StatusConflict)
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
-	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
+	// 409 and /api/v2 under its own.
+	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
 	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
@@ -912,9 +939,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)

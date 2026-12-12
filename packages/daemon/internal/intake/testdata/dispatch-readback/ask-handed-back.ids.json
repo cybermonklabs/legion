@@ -1,0 +1,73 @@
+[
+  {
+    "id": 27,
+    "issue_key": "ACME-8",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 5,
+    "type": "ask.handed_back",
+    "actor": {
+      "kind": "session",
+      "id": "00000000-0000-7000-8000-000000000001"
+    },
+    "notify": false,
+    "created_at": "2026-12-01T11:18:14.345728Z",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "approval": {
+        "artifact_id": "fbfba7f1-6da0-4ce8-94ea-9a5bd8138480",
+        "documents": [
+          {
+            "artifact_id": "fbfba7f1-6da0-4ce8-94ea-9a5bd8138480",
+            "name": "spec.md",
+            "requested_version": 2,
+            "version": 2
+          }
+        ],
+        "name": "spec.md",
+        "requested_version": 2,
+        "version": 2
+      },
+      "approval_artifact": {
+        "project": "ACME",
+        "slug": "spec",
+        "name": "spec.md",
+        "primary": true
+      },
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "00000000-0000-7000-8000-000000000001",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "2026-12-01T11:18:07.865999Z",
+      "edited_at": "2026-12-01T11:18:07.961961Z",
+      "id": "69520ec9-3e77-4d68-a1c2-f97fcef393e7",
+      "issue_key": "ACME-8",
+      "kind": "approval",
+      "multiple": false,
+      "opened_event_id": 24,
+      "options": [
+        {
+          "description": "Approve this version of the document.",
+          "id": "b2",
+          "label": "Approve"
+        },
+        {
+          "description": "Say what must change before it can be approved.",
+          "id": "b3",
+          "label": "Request changes"
+        }
+      ],
+      "question": "Approve spec.md (version 2)? Approve the spec of ACME-8.",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "state": "open",
+      "urgency": "high"
+    }
+  }
+]

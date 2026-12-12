@@ -41,7 +41,7 @@ a GitHub that never answered, an answer that is not 2xx (GitHub's 401 for a toke
 A stage proof calls it once in `prerequisites`, after `require_app_inputs` and `write_github_apps` and before its first write anywhere and any check that needs a login.
 `role_app ROLE` then prints the login of the App the role acts as (the implement App's for the implementer and the merger, the review App's for every other role, the controller's included), as REST and git name it;
 it fails, saying so, when `read_app_logins` has not run.
-`lib/app-logins.test.ts` runs the helper, and `read_app_logins` over it, against a stand-in GitHub, and `lib/github-apps.test.ts` runs the input checks over the same stand-in.
+`lib/app-logins.test.ts` runs the helper against a stand-in GitHub, and `lib/github-apps.test.ts` runs the input checks over the same stand-in.
 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:

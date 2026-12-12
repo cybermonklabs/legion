@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -40,7 +39,13 @@ type signInStatus struct {
 // it as parsed and as read.
 func fetchSignInStatus(t *testing.T, base string) (signInStatus, string) {
 	t.Helper()
-	res, err := http.Get(base + "/signin/status")
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/signin/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("GET /signin/status: %v", err)
 	}
@@ -86,7 +91,7 @@ func unreachableIssuer(t *testing.T) string {
 func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
 
@@ -164,9 +169,10 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var logged clientCheckLog
+	ctx := testwait.Context(t)
 	for _, pass := range passes {
 		before := len(capture.Records())
-		checkSignInClient(context.Background(), pass.signIn, pass.st, &logged)
+		checkSignInClient(ctx, pass.signIn, pass.st, &logged)
 		if got := clientCheckLines(capture.Records()[before:]); !slices.Equal(got, pass.want) {
 			t.Fatalf("%s logged %q, want %q", pass.name, got, pass.want)
 		}
@@ -215,7 +221,7 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var logged clientCheckLog
-	checkSignInClient(context.Background(), signIn, st, &logged)
+	checkSignInClient(testwait.Context(t), signIn, st, &logged)
 	var lines []string
 	for _, r := range capture.Records() {
 		line := r.Level.String() + " " + r.Message
@@ -262,7 +268,7 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 		{"the first pass that writes again", signIn, st, []string{"INFO " + clientCheckWrittenMessage + " state=" + ready}},
 		{"a second pass that writes", signIn, st, nil},
 	})
-	if status, err := st.SignInStatus(context.Background()); err != nil || status.ClientCheckState == nil || *status.ClientCheckState != ready {
+	if status, err := st.SignInStatus(testwait.Context(t)); err != nil || status.ClientCheckState == nil || *status.ClientCheckState != ready {
 		t.Fatalf("after the passes that wrote, the row holds %v (%v), want %q", status.ClientCheckState, err, ready)
 	}
 }
@@ -432,13 +438,14 @@ func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 	if !strings.Contains(out, "browser_sessions") {
 		t.Fatalf("the refusal does not name the missing table: %q", out)
 	}
-	st, err := store.Open(context.Background(), databaseURL)
+	ctx := testwait.Context(t)
+	st, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	var tables int
-	if err := st.Pool.QueryRow(context.Background(),
+	if err := st.Pool.QueryRow(ctx,
 		`select count(*) from information_schema.tables where table_schema = 'public'`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
@@ -451,21 +458,15 @@ func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 // requires the exit code wantExit, and answers everything it printed.
 func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantExit int, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
+	env := append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL="+databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL="+publicURL,
 	)
-	out, err := cmd.CombinedOutput()
-	exit := 0
-	if exitErr, ok := err.(*exec.ExitError); ok {
-		exit = exitErr.ExitCode()
-	} else if err != nil {
-		t.Fatalf("broker %v: %v\n%s", args, err, out)
+	ran := runAtStart(t, "broker "+strings.Join(args, " "), binary, env, args...)
+	out := ran.output()
+	if ran.exit != wantExit {
+		t.Fatalf("broker %v exited %d, want %d:\n%s", args, ran.exit, wantExit, out)
 	}
-	if exit != wantExit {
-		t.Fatalf("broker %v exited %d, want %d:\n%s", args, exit, wantExit, out)
-	}
-	return string(out)
+	return out
 }

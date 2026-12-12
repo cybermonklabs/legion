@@ -94,7 +94,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		}
 		pairs[i] = p
 	}
-	if err := refuseMovedUnderSource(m, moved); err != nil {
+	if err := refuseMovedUnderSource(ctx, m, moved); err != nil {
 		return "", err
 	}
 	for i := range pairs {
@@ -270,7 +270,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	outside := slices.DeleteFunc(slices.Clone(entries), func(e gitx.Entry) bool { return inPass[e.Path] })
 	_, clashes := placements(outside, moved, blob)
 	if clashes = append(clashes, nestedPaths(entries, moved)...); len(clashes) > 0 {
-		return "", occupiedDestination(m, clashes)
+		return "", occupiedDestination(ctx, m, clashes)
 	}
 	var passed map[string]specified
 	if len(pass.files) > 0 {
@@ -312,7 +312,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	// mode or other bytes once the move rewrote them.
 	final, same := placements(entries, moved, blob)
 	if len(same) > 0 {
-		return "", occupiedDestination(m, same)
+		return "", occupiedDestination(ctx, m, same)
 	}
 	var edits []gitx.Edit
 	for _, e := range entries {
@@ -385,7 +385,7 @@ func nestedPaths(entries []gitx.Entry, moved map[string]string) []string {
 // occupiedDestination is the occupied-destination refusal of a tree on which map m puts a path at
 // each of clashes, where the tree already holds other content. clashes may name a path twice, a
 // nested path that entries also land on with other bytes; the refusal names each once, in order.
-func occupiedDestination(m manifest.Manifest, clashes []string) error {
+func occupiedDestination(ctx context.Context, m manifest.Manifest, clashes []string) error {
 	slices.Sort(clashes)
 	clashes = slices.Compact(clashes)
 	first := refuse.Path(clashes[0])
@@ -397,7 +397,7 @@ func occupiedDestination(m manifest.Manifest, clashes []string) error {
 		Subject: first,
 		Reason: fmt.Sprintf("map %s moves a path here, and the tree already holds other content at %s (%d such paths: %s)",
 			m.ID, first, len(clashes), strings.Join(clashes, ", ")),
-		Next: fmt.Sprintf("move or remove %s in your branch, commit, and run legion-carry again: map %s puts the moved files there", strings.Join(clashes, ", "), m.ID),
+		Next: fmt.Sprintf("move or remove %s in your branch, commit, and %s: map %s puts the moved files there", strings.Join(clashes, ", "), refuse.Retry(ctx), m.ID),
 	}
 }
 
@@ -414,7 +414,7 @@ func newPath(moved map[string]string, p string) string {
 // under, so one tree always names the same path. It fires on the map's own apply, whose author
 // can still split the map, and on a carry, where a branch added the path under a merged map or
 // the merge base holds a path the target branch deleted before the map merged.
-func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
+func refuseMovedUnderSource(ctx context.Context, m manifest.Manifest, moved map[string]string) error {
 	var old, place, source string
 	for o, p := range moved {
 		if source != "" && cmp.Or(strings.Compare(p, place), strings.Compare(o, old)) > 0 {
@@ -427,13 +427,14 @@ func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error 
 	if source == "" {
 		return nil
 	}
+	retry := refuse.Retry(ctx)
 	return &refuse.Refusal{
 		Kind:    "moved-under-source",
 		Subject: refuse.Path(place),
 		Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
 			m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
-		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and run legion-carry again; if %s is already gone on the target branch, first run `legion-carry <commit>` with the target branch's commit just before map %s, which merges that commit into your branch and carries the branch across any map before it, then run legion-carry again",
-			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), refuse.Path(old), m.ID),
+		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and %s; if %s is already gone on the target branch, first run `legion-carry <commit>` with the target branch's commit just before map %s, which merges that commit into your branch and carries the branch across any map before it, then %s",
+			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), retry, refuse.Path(old), m.ID, retry),
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestOneServicesTwoAccountsEachGetItsSecret drives the REAL compiled broker on a real Postgres,
@@ -61,7 +62,7 @@ func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 	if strings.Contains(boot, "agent secret policy refused") || strings.Contains(boot, policy.ReasonOwnerTagMalformed) {
 		t.Fatalf("boot log refuses the secret %s owns, which BROKER_SERVICES registers for two accounts:\n%s", service, boot)
 	}
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	t.Log("--- the service logs in once with its own token")
 	launcher := broker.LogIn(service, loginAccount)
@@ -87,4 +88,8 @@ func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 	if status, code := broker.EnrollRefused(launcher, "pod-c", accountC); status != http.StatusForbidden || code != "POD_NOT_LAUNCHED" {
 		t.Fatalf("enroll pod C as %s = %d %s, want 403 POD_NOT_LAUNCHED", accountC, status, code)
 	}
+}
+
+func testPods(t *testing.T, base string, token func(account, podUID string) string) podclient.Pods {
+	return podclient.Pods{T: t, Base: base, Token: token, Context: testwait.Context(t), HTTP: brokerHTTP}
 }

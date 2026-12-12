@@ -90,10 +90,9 @@ var ProjectedColumns = map[string]map[string]string{
 		"to_kind":     "the link's tuple, as its far end",
 		"to_id":       "the link's tuple, as its far end",
 		"created_at":  "the link's tuple, as its time",
-		// A block_refs row's source_seq is the event that stamped it, which the backfill reads as
-		// the cause of the row's tuple and as that tuple's legacy_source_seq (graphcensus's
-		// backfillBlockRefs), and which a pass's own tuple takes from its cause where the row is
-		// stamped in the same transaction (graphstore.UncausedTuple's LegacyFromCause).
+		// source_seq is the mention's publication position, which its tuple carries as
+		// legacy_source_seq. A late index's publication event is independent of the version
+		// event the tuple keeps as its cause.
 		"source_seq": "the link's tuple, as its legacy_source_seq",
 	},
 }

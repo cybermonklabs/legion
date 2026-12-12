@@ -1,8 +1,11 @@
 import { useCallback } from "react";
 
+import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
+import { detailsDialogOpeningFocus } from "./reader-acts";
 import { firstUsable, firstUsableIn } from "./usable-control";
 
 /** The attribute each row of Details carries, by the property it holds (`IssueMargin.tsx`), so
@@ -47,6 +50,13 @@ const MARKS_ITS_OPENER: Readonly<Record<DetailsRow, boolean>> = {
  *  closed section, which is hidden, is shown and can take the focus. */
 export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";
 
+/** A followed address keeps reveal/scroll work for its live following, separately from the
+ *  focus permission that a reader act may end. */
+export interface DetailsAddressRequest {
+  readonly focus: AbortController;
+  readonly reveal: AbortSignal;
+}
+
 /**
  * Opens Details at one of its rows: the drawer opens, it is asked for the row
  * (`DETAILS_ROW_REQUEST_EVENT`), the row is brought into its view, and the focus goes to the
@@ -61,25 +71,56 @@ export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";
  * control that takes a press pressed. The focus is placed two frames on, after the drawer has
  * given it to its own Close as it opens (`Margin.tsx`) and after the row's editor, where one
  * opens, has mounted. Outside a shell that draws Details the panel is in the page's own column,
- * and the row is reached there.
+ * and the row is reached there. The module doc of `components/focus-place.ts` states the focus
+ * rule. An address supplies its separate focus permission and reveal lifetime; a current command
+ * keeps both its placement and focus only while its own watch remains live.
  */
-export function useOpenDetailsAt(): (row: DetailsRow, press?: boolean) => void {
+export function useOpenDetailsAt(): (
+  row: DetailsRow,
+  press?: boolean,
+  address?: DetailsAddressRequest
+) => void {
   const drawer = useMarginDrawer();
+  const watch = useDelayedFocus();
   return useCallback(
-    (row: DetailsRow, press = false) => {
-      drawer?.setOpen(true);
+    (row: DetailsRow, press = false, address?: DetailsAddressRequest) => {
+      if (address?.reveal.aborted === true) return;
+      const landing =
+        address?.focus ??
+        watch(
+          (into) =>
+            into instanceof Element &&
+            ((drawer?.open === false &&
+              (into.matches(`aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"]`) ||
+                detailsDialogOpeningFocus(into))) ||
+              into.closest(`[${DETAILS_ROW_ATTRIBUTE}="${row}"]`) !== null)
+        );
+      const revealing = address?.reveal ?? landing.signal;
+      const expired = landing.signal.aborted;
+      if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+        if (expired && drawer !== undefined && !drawer.open && !drawer.closedByReader())
+          drawer.page?.leaveFocusOnNextOpen();
+        drawer?.setOpen(true, address === undefined ? "reader" : "automatic");
+      }
       if (drawer !== undefined) {
         document
           .querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`)
           ?.dispatchEvent(new CustomEvent<DetailsRow>(DETAILS_ROW_REQUEST_EVENT, { detail: row }));
       }
-      requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (revealing.aborted) return;
         requestAnimationFrame(() => {
+          if (revealing.aborted) return;
           const found = document.querySelector<HTMLElement>(
             `${drawer === undefined ? "" : `aside[${DETAILS_ATTRIBUTE}] `}[${DETAILS_ROW_ATTRIBUTE}="${row}"]`
           );
-          if (found === null) return;
+          if (found === null) {
+            landing.abort();
+            return;
+          }
           placeInView(found, { block: "nearest" });
+          if (landing.signal.aborted) return;
+          landing.abort();
           if (!press) {
             firstUsableIn(found)?.focus({ preventScroll: true });
             return;
@@ -95,9 +136,9 @@ export function useOpenDetailsAt(): (row: DetailsRow, press?: boolean) => void {
           } else {
             firstUsable(opener)?.click();
           }
-        })
-      );
+        });
+      });
     },
-    [drawer]
+    [drawer, watch]
   );
 }

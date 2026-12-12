@@ -15,7 +15,16 @@ export function isHuman(principal: Pick<AuthenticatedUser, "kind"> | undefined):
 }
 
 /** `isHuman` over the sign-in read, so a surface waits for that read before it asks and nothing
- *  without the scope cycles on a 403. */
-export function useIsHuman(options?: EventFreshness): boolean {
-  return isHuman(useQuery({ ...whoAmIQuery(), ...options }).data);
+ *  without the scope cycles on a 403. `freshness` reads the sign-in check as a caller whose reads
+ *  events keep fresh reads them (`EVENT_FRESH`). `subscribed` false reads the sign-in check the
+ *  cache holds as the caller renders, without following it: a card far off the screen in a long
+ *  list (`features/refs/reference-reads-held.ts`). */
+export function useIsHuman({
+  freshness,
+  subscribed = true,
+}: {
+  readonly freshness?: EventFreshness;
+  readonly subscribed?: boolean;
+} = {}): boolean {
+  return isHuman(useQuery({ ...whoAmIQuery(), ...freshness, subscribed }).data);
 }

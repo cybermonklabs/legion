@@ -27,21 +27,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// Querier is what a read or a write in this package needs of its connection: the pool, or a
-// transaction already open on it, which a consumer that writes the rows and its cursor in one
-// commit holds (store.Pool refuses a second connection to a caller holding one).
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 // Row is one issue's stored Legion facts, the row issue_facts holds: the facts the computation
 // closed at the newest input they read (metrics.ClosedFacts, embedded, so each fact has the one
@@ -152,7 +142,7 @@ func ComputeProject(ctx context.Context, pool *store.Pool, project string, now t
 // (ReadRepos). The count of the tuples of each issue's plans is the population's, read in the
 // statement that read its plans (metrics.Issue.PlanTuples), and so is the count of the tuples of
 // its runs, read in the statement that read its runs (metrics.Issue.RunTuples).
-func rowsOf(ctx context.Context, q Querier, population *metrics.Population, project string, wanted map[string]bool, now time.Time) ([]Row, error) {
+func rowsOf(ctx context.Context, q store.Queryer, population *metrics.Population, project string, wanted map[string]bool, now time.Time) ([]Row, error) {
 	line := legion.NewWaitingLine(legion.WaitingLineInput{
 		Admission: population.Admission,
 		Issue:     func(key string) (legion.LineIssue, bool) { return lineIssue(population, key) },
@@ -216,7 +206,7 @@ var reposStatement = `
 // such an issue rather than answer its project's default, which would be a wrong one, and a
 // refusal here would stop every pass of the project's facts for good. The row holds no repository
 // for it.
-func ReadRepos(ctx context.Context, q Querier, keys []string) (map[string]string, error) {
+func ReadRepos(ctx context.Context, q store.Queryer, keys []string) (map[string]string, error) {
 	repos := map[string]string{}
 	if len(keys) == 0 {
 		return repos, nil

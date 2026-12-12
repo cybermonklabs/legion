@@ -6,11 +6,10 @@
 // of its own tuples, and one transaction moves both
 // (store/migrations/20261112024320_priority_nodes.up.sql).
 //
-// The vocabulary is the node and tuple store's, which legion/INFRA-1149 is to add and this tree
-// does not hold yet, so these rows copy into that store's tables column for column the day it
-// lands: a state is StateLive or StateGone, a visibility is VisibilityProject, an attribute is a
-// tuple whose ToKind is KindValue and whose ToID is the value itself, and a write no event
-// recorded carries NoEvent.
+// This package uses graphstore's vocabulary. Its table columns match the corresponding columns
+// in graph_nodes and graph_tuples. A state is StateLive or StateGone. The visibility is VisibilityProject.
+// An attribute tuple uses KindValue for ToKind and the value itself for ToID.
+// A write with no recorded event uses NoEvent.
 //
 // A caller that wants a priority as it stands asks Read or List, one that wants how a fact got
 // here asks History, which serves an attribute and a relation alike, or Timeline, which is one
@@ -22,14 +21,14 @@
 // that answers them splices AdvancesTupleRead, the one reading of the log they rest on, into a
 // statement of its own (api/priority_queries.go, api/issue_queries.go, cmd/dispatch-seed),
 // because one statement over a page is not a read per issue.
+//
+// Priority reads reject unknown attributes. To keep both builds reading during a rolling
+// release, ship a new Attributes field in a release before any writer stores that key.
 package prioritystore
 
 import (
-	"context"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -97,22 +96,28 @@ var (
 // them however often it is written again.
 type Node struct {
 	Kind, ID, Supertag, Visibility, State string
-	Attributes                            map[string]any
+	Attributes                            Attributes
 	MadeAt                                time.Time
 	MadeBy                                model.Actor
 	SourceEvent                           int64
 }
 
-// Attribute answers one of the node row's attributes as the text it was written as, and whether
-// the row carries it. A caller reads the current title, description, owner or order here rather
-// than off the log, which holds every value each of them was ever written with (History).
-func (n Node) Attribute(name string) (string, bool) {
-	held, carried := n.Attributes[name]
-	if !carried {
-		return "", false
-	}
-	text, isText := held.(string)
-	return text, isText
+// Attributes holds the values projected from a priority's attribute tuples.
+type Attributes struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Owner       string `json:"owner"`
+	Rank        string `json:"rank"`
+}
+
+func (Attributes) HasSupertag(name string) bool { return name == KindPriority }
+
+// AttributesPatch leaves a field unchanged when its pointer is nil.
+type AttributesPatch struct {
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Owner       *string `json:"owner,omitempty"`
+	Rank        *string `json:"rank,omitempty"`
 }
 
 // Tuple is one fact stated about a priority. ToKind KindValue makes it an attribute, whose ToID
@@ -127,12 +132,4 @@ type Tuple struct {
 	Who              model.Actor
 	SourceEvent      int64
 	Asserted         bool
-}
-
-// Queryer is the query surface shared by a pool and a transaction, as internal/dispatch/refs has
-// it. A write takes a pgx.Tx instead, because it moves the node row and appends its tuples
-// together.
-type Queryer interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Query(context.Context, string, ...any) (pgx.Rows, error)
 }

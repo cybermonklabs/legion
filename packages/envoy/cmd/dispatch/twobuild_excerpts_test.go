@@ -51,13 +51,13 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed and the Decisions page's queues. legacyRefsFormsLease is the lease an
-	// older build can drain refs_forms_owed alone under. This build's forms drain runs under
-	// docs.RefsFormsLease, which neither takes (cmd/dispatch's README, "The duty's lease,
-	// `refs-forms-store`"). So a row that holds the forms drain of a database an earlier build
-	// serves holds all three names (formsLeases).
-	previousRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease   = "refs-forms"
+	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
+	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
+	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
+	// database an earlier build serves holds all four names (formsLeases).
+	previousRefsFormsLease  = "refs-forms-store"
+	decisionsRefsFormsLease = "refs-forms-decisions"
+	legacyRefsFormsLease    = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -205,16 +205,15 @@ func (o processOutputs) String() string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by. They are
-// this build's docs.RefsFormsLease, the release before's previousRefsFormsLease and an older
-// build's legacyRefsFormsLease.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, legacyRefsFormsLease}
+// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
+// build's docs.RefsFormsLease and all three earlier names.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under each of its three names, formsLeases), keyed exactly as duty.takeLease keys them
+// drain, under each name formsLeases holds), keyed exactly as duty.takeLease keys them
 // (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees all five locks once, requiring the session held
+// skipped"). The returned release function frees every lock it took, requiring the session held
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -1065,6 +1064,50 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: smallText3,
 	})
 
+	// Add a ready mention in its own block, without moving the existing cited paragraph.
+	tAdded := newTarget("ready-added")
+	addedText := "An independent paragraph cites dispatch://" + tAdded + "."
+	readyMarkdown := "# Notes\n\n" + smallText3 + "\n\nAnother uncited paragraph.\n\n" + addedText + "\n"
+	releaseReadyPrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
+	releaseReadyCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
+	uploadExcerptDoc(t, prev.process, holderKey, "notes.md", readyMarkdown)
+	uploadExcerptDoc(t, curr.process, holderKey, "notes.md", readyMarkdown)
+	for _, side := range []struct {
+		side *excerptSide
+		doc  uploadedExcerptDoc
+	}{{prev, notesPrev}, {curr, notesCurr}} {
+		if indexed := readDocumentBlockIndexVersion(t, side.side.name, side.side.database, side.doc.ID); indexed == nil || *indexed != 4 {
+			t.Fatalf("%s: new-citation request indexed at %v, want ready version 4", side.side.name, indexed)
+		}
+		verifyInsertedArtifactMentionEvent(t, side.side.name, side.side.database, side.doc.ID, tAdded, 4)
+	}
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "new ready citation in independent block (v4)",
+		toRef:           "dispatch://" + tAdded,
+		targetKind:      "issue",
+		targetID:        tAdded,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   4,
+		wantNodeKind:    "block",
+		wantExcerptText: addedText,
+	})
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "new citation preserves existing cut",
+		toRef:           smallRef,
+		targetKind:      "issue",
+		targetID:        tSmall,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   1,
+		wantNodeKind:    "block",
+		wantExcerptText: smallText3,
+	})
+	releaseReadyPrev()
+	releaseReadyCurr()
+
 	// State 5: an upload of a version over 2,000 blocks, before and after its drains.
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
@@ -1392,9 +1435,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
 		// The owed queues this side's schema holds, in the order the rewind empties them. The
-		// delete from refs_forms_owed relays its row into the Decisions and store forms queues
-		// (migrations 20261126040100 and 20261206140100) at the end of its statement. Either
-		// queue's drain (docs.drainFormsDocument) re-indexes the document at its latest version,
+		// delete from refs_forms_owed relays its row into the Decisions, store and result forms
+		// queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
+		// re-indexes the document at its latest version,
 		// which writes back the block_refs this rewind deleted: the side whose drain ran first
 		// would answer the mention from its block. So the relayed rows go too, each in a
 		// statement of its own after the one that relayed them.
@@ -1405,6 +1448,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_decisions_forms_owed",
 			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
+			// kept for one release: result-forms-ref-repair
+			"refs_result_forms_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)
@@ -1522,6 +1567,20 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: behindNew,
 		wantBlockID:     true,
 	})
+	compareAcrossSides(t, prev, curr, crossSideCheck{
+		stage:           "ready added citation after both processes restart",
+		toRef:           "dispatch://" + tAdded,
+		targetKind:      "issue",
+		targetID:        tAdded,
+		citingRefKey:    notesCurr.RefKey,
+		prevDocID:       notesPrev.ID,
+		currDocID:       notesCurr.ID,
+		insertVersion:   4,
+		wantNodeKind:    "block",
+		wantExcerptText: addedText,
+	})
+	verifyInsertedArtifactMentionEvent(t, prev.name, prev.database, notesPrev.ID, tAdded, 4)
+	verifyInsertedArtifactMentionEvent(t, curr.name, curr.database, notesCurr.ID, tAdded, 4)
 }
 
 // compareBothBuildsOnShared reads GET /api/v1/references and GET /api/v2/references through both
@@ -1690,6 +1749,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	tKeep := newTarget("keep")
 	tEdit := newTarget("edit")
 	tSecond := newTarget("second")
+	tReadyKeep := newTarget("ready-keep")
+	tReadyCurrent := newTarget("ready-current-addition")
+	tReadyPrevious := newTarget("ready-previous-addition")
 	keepRef := "dispatch://" + tKeep
 	editRef := "dispatch://" + tEdit
 	secondRef := "dispatch://" + tSecond
@@ -1713,6 +1775,41 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v1 upload by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit}, map[string]string{tKeep: keepText, tEdit: editV1})
+
+	// Keep the established roll document's version numbers and survivor assertions intact.
+	// This second document adds independently blocked citations through each actual build.
+	readyKeep := "Ready original cites dispatch://" + tReadyKeep + "."
+	readyCurrent := "Ready current addition cites dispatch://" + tReadyCurrent + "."
+	readyPrevious := "Ready previous addition cites dispatch://" + tReadyPrevious + "."
+	readyMD := "# Ready roll\n\n" + readyKeep + "\n\nReady uncited paragraph one.\n"
+	readyDoc := uploadExcerptDoc(t, curr, holderKey, "ready-roll.md", readyMD)
+	readyTwin := uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	readyTargets := []string{tReadyKeep, tReadyCurrent, tReadyPrevious}
+	readyCuts := map[string]string{tReadyKeep: readyKeep, tReadyCurrent: readyCurrent, tReadyPrevious: readyPrevious}
+	readyInserted := map[string]int{tReadyKeep: 1, tReadyCurrent: 2, tReadyPrevious: 3}
+	releaseReady := holdExcerptWorkerLeases(t, "shared ready insertion", builds.database, prev, curr)
+	releaseReadyTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
+	verifyInsertedArtifactMentionEvent(t, "current ready creation", builds.database, readyDoc.ID, tReadyKeep, 1)
+	readyMD += "\n" + readyCurrent + "\n"
+	uploadExcerptDoc(t, curr, holderKey, "ready-roll.md", readyMD)
+	uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	verifyInsertedArtifactMentionEvent(t, "current ready addition", builds.database, readyDoc.ID, tReadyCurrent, 2)
+	compareBothBuildsOnShared(t, "ready addition by current before any drain", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), readyDoc.RefKey, readyDoc.ID,
+		[]string{tReadyKeep, tReadyCurrent}, map[string]string{tReadyKeep: readyKeep, tReadyCurrent: readyCurrent})
+	readyMD += "\n" + readyPrevious + "\n"
+	uploadExcerptDoc(t, prev, holderKey, "ready-roll.md", readyMD)
+	uploadExcerptDoc(t, twin.process, holderKey, "ready-roll.md", readyMD)
+	verifyInsertedArtifactMentionEvent(t, "previous ready addition", builds.database, readyDoc.ID, tReadyPrevious, 3)
+	compareBothBuildsOnShared(t, "ready addition by previous before any drain", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), readyDoc.RefKey, readyDoc.ID, readyTargets, readyCuts)
+	readyUncited := []map[string]any{{"op": "replace", "find": "Ready uncited paragraph one.", "with": "Ready uncited paragraph two."}}
+	if version := editExcerptDoc(t, curr, readyDoc.ID, readyUncited, "Uncited edit after ready additions"); version != 4 {
+		t.Fatalf("ready document uncited version=%d, want 4", version)
+	}
+	editExcerptDoc(t, twin.process, readyTwin.ID, readyUncited, "Uncited edit after ready additions")
+	releaseReady()
+	releaseReadyTwin()
 
 	// v2: edit of an uncited block by this build.
 	v2Ops := []map[string]any{{"op": "replace", "find": "Uncited paragraph alpha.", "with": "Uncited paragraph beta."}}
@@ -1856,6 +1953,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	twin.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
+	writeBackoffOneHour(t, "shared ready document", builds.database, readyDoc.ID, 4)
 	prev = builds.startPrevious(t, referenceEnv())
 	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr = builds.startCurrent(t, referenceEnv())
@@ -1868,6 +1966,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 			rollDoc.RefKey + " issue:" + tKeep,
 			rollDoc.RefKey + " issue:" + tEdit,
 			rollDoc.RefKey + " issue:" + tSecond,
+			readyDoc.RefKey + " issue:" + tReadyKeep,
+			readyDoc.RefKey + " issue:" + tReadyCurrent,
+			readyDoc.RefKey + " issue:" + tReadyPrevious,
 		}
 		slices.Sort(wantOwed)
 	}
@@ -1878,15 +1979,22 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "after previous build restart while backoff holds reconciliation",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		rollDoc.RefKey, rollDoc.ID, []string{tKeep, tEdit, tSecond}, nil)
+	compareBothBuildsOnShared(t, "ready additions after previous restart while backoff holds reconciliation",
+		builds.database, prev, curr, builds.previousName(), builds.currentName(),
+		readyDoc.RefKey, readyDoc.ID, readyTargets, nil)
 
 	// Delete the backoff row, notify dispatch_excerpts_owed, and once drift lists no document read
 	// both routes through both builds again: both answer the latest excerpts.
 	clearBackoffAndNotify(t, "shared database", builds.database, rollDoc.ID)
+	clearBackoffAndNotify(t, "shared ready document", builds.database, readyDoc.ID)
 	waitForExcerptSettlement(t, "shared database", builds.database, nil, prev, curr)
 	compareBothBuildsOnShared(t, "after previous build restart reconciliation settled",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		rollDoc.RefKey, rollDoc.ID, []string{tKeep, tEdit, tSecond},
 		map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
+	compareBothBuildsOnShared(t, "ready additions after previous restart settled",
+		builds.database, prev, curr, builds.previousName(), builds.currentName(),
+		readyDoc.RefKey, readyDoc.ID, readyTargets, readyCuts)
 
 	// Rollback: stop this build's process; the previous build alone writes a version changing one
 	// excerpt (v10) and then a version changing none (v11), draining each, and after each drain
@@ -1925,6 +2033,24 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 				wantNodeKind:    "block",
 				wantExcerptText: wantCuts[target],
 			})
+		}
+		waitForExcerptSettlementAs(t, "rolled-back ready document", rolledBack.database, hasTable(t, twin.database, "reference_excerpt_owed"), []string{readyDoc.ID}, rolledBack.process)
+		waitForExcerptSettlement(t, twin.name, twin.database, []string{readyTwin.ID}, twin.process)
+		for _, target := range readyTargets {
+			compareAcrossSides(t, rolledBack, twin, crossSideCheck{
+				stage:           stage + " (ready addition " + target + ")",
+				toRef:           "dispatch://" + target,
+				targetKind:      "issue",
+				targetID:        target,
+				citingRefKey:    readyDoc.RefKey,
+				prevDocID:       readyDoc.ID,
+				currDocID:       readyTwin.ID,
+				insertVersion:   readyInserted[target],
+				wantNodeKind:    "block",
+				wantExcerptText: readyCuts[target],
+			})
+			verifyInsertedArtifactMentionEvent(t, rolledBack.name, rolledBack.database, readyDoc.ID, target, readyInserted[target])
+			verifyInsertedArtifactMentionEvent(t, twin.name, twin.database, readyTwin.ID, target, readyInserted[target])
 		}
 		rolledOwed := owedMentionKeysByRefKey(t, rolledBack.name, rolledBack.database)
 		twinOwed := owedMentionKeysByRefKey(t, twin.name, twin.database)
@@ -2215,4 +2341,30 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
 	requireOwedLikeTwin("after the rollback's drains", rolledBack)
+}
+
+// Check provenance on the actual artifact mention. An inbound block edge can hide this row,
+// and event ids and creation times are meaningful only within their own database.
+func verifyInsertedArtifactMentionEvent(t *testing.T, label string, database *store.Store, document, target string, insertedVersion int) {
+	t.Helper()
+	var kind string
+	var created, versionAt time.Time
+	var source *int64
+	var event int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select r.kind, r.created_at, r.source_seq, v.created_at,
+		       (select e.id from events e where
+		          ($3 = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = $1)
+		          or ($3 > 1 and e.type = 'artifact.version' and e.payload->>'artifact_id' = $1
+		              and e.payload->'version'->>'number' = $3::text)
+		        order by e.id desc limit 1)
+		from refs r join artifact_versions v on v.artifact_id = r.from_id::uuid and v.number = $3
+		where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2
+	`, document, target, insertedVersion).Scan(&kind, &created, &source, &versionAt, &event); err != nil {
+		t.Fatalf("%s: read artifact mention provenance for %s -> %s: %v", label, document, target, err)
+	}
+	if kind != "mentions" || source == nil || *source != event || !created.Equal(versionAt) {
+		t.Fatalf("%s: artifact mention kind=%q source_seq=%v created_at=%s, want mentions, event %d and v%d time %s",
+			label, kind, source, created, event, insertedVersion, versionAt)
+	}
 }

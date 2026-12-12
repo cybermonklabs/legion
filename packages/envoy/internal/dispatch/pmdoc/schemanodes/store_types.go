@@ -32,33 +32,32 @@ type StoreAttribute struct {
 // opens read-only at repeatable read as Read opens its own, so a migration that commits between
 // its reads is read whole or not at all, and a read beside it - api's schema read of the lens
 // catalogue - reads the same snapshot. It is read from the store on each call, so a type written
-// later is answered by the next call of every process. Its three reads - the attribute nodes, the
-// supertag nodes and the `attribute_of` tuples tying the first to the second - go to the store as
-// one batch, in one round trip, and each attribute is placed as the block schema places a block
-// type's (orderedAttributes).
+// later is answered by the next call of every process. Its four reads - the block schema's
+// version, which decides how strictly the type nodes decode (schemaReadOptions), so a store a
+// newer build migrated reads as Read reads it, the attribute nodes, the supertag nodes and the
+// `attribute_of` tuples tying the second to the third - go to the store as one batch, in one round
+// trip, and each attribute is placed as the block schema places a block type's
+// (orderedAttributes).
 func StoreTypesIn(ctx context.Context, tx pgx.Tx) ([]StoreType, error) {
+	var version int
 	var attributeNodes, supertags []graphstore.Node
 	var ties map[string][]string
+	options := func() []graphstore.AttributeReadOption { return schemaReadOptions(version) }
 	batch := &pgx.Batch{}
-	graphstore.QueueNodesOfKind(batch, KindAttribute, &attributeNodes)
-	graphstore.QueueNodesOfKind(batch, KindSupertag, &supertags)
+	queueSchemaVersion(batch, &version)
+	graphstore.QueueNodesOfKind[AttributeAttributes](batch, KindAttribute, &attributeNodes, options)
+	graphstore.QueueNodesOfKind[SupertagAttributes](batch, KindSupertag, &supertags, options)
 	queueAttributeTies(batch, &ties)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
-	attributes, err := heldAttributes(attributeNodes)
-	if err != nil {
-		return nil, err
-	}
+	attributes := heldAttributes(attributeNodes)
 	var types []StoreType
 	for _, node := range supertags {
 		if node.State == graphstore.StateGone {
 			continue
 		}
-		var carried supertagAttributes
-		if err := decodeNodeAttributes(node, &carried); err != nil {
-			return nil, err
-		}
+		carried := node.Attributes.(SupertagAttributes)
 		if carried.BlockType {
 			continue
 		}

@@ -17,8 +17,9 @@ import (
 // cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
-// is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
-// task stops there, standing stopped before its first step (waitForFirstStep brings it back).
+// is settled (planFirstStep): its current-generation plan, or, without one, the project's default
+// steps for a next change and the newest plan its owner gave or the default steps for other runs.
+// The task stops there, standing stopped before its first step (waitForFirstStep brings it back).
 //
 // The stop itself: the end of the step the copy stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
@@ -231,9 +232,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // took plans, has no task to stop, and a task the plan does not hold is none either (TaskNotFound,
 // which lists the plan's tasks only where it has some): an issue with no plan rows changes
 // nothing. An issue that stands before its first step has no plan rows yet, and its task is one
-// that is not done: its task is one of the plan that step would walk, the newest plan its owner
-// gave or the project's default steps, and stopTask settles that plan as it stops the task. A task
-// that plan does not hold is refused first, naming the plan's tasks, and nothing is written. A
+// that is not done: its task is one of the plan that step would walk. A next change takes no plan
+// of an earlier generation (planFirstStep), so without a plan of its own it stops only the task
+// default. Other runs take the newest plan their owner gave or the project's default steps, and
+// stopTask settles that plan as it stops the task. A task that plan does not hold is refused first,
+// naming the plan's tasks, and nothing is written. A
 // stop of a task already stopped changes nothing and is no refusal, so a retry of a stop already
 // applied finds it stopped. A task that is done, or left the workflow with its issue before it was
 // done, has nothing left to stop (FinishedTask): each is refused here, before the store's
@@ -280,9 +283,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		// The stop's task is one of the plan the issue's first step would walk: the newest its
-		// owner gave, or the task default of the project's default steps.
-		waiting, err := record.OwnersNewestPlan(ctx, e.store, tx, *issue)
+		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -449,7 +450,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true,
+	report, err := startReport(moved, record.PhaseRow{}, pr)
+	if err != nil {
+		return err
+	}
+	begun := record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil)

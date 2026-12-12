@@ -635,8 +635,6 @@ describe("AskGate at the dispatch CLI", () => {
     expect(messagePosts()).toHaveLength(4);
   });
 
-  // Seven runs of the CLI, each its own process: the 30 s limit of this file's other rows that
-  // start several, since Bun's default 5 s is less than seven starts take on a loaded machine.
   test("help, a dry run and every ungated command need no marker under a live record", async () => {
     writeFileSync(join(stateDir, "shot.png"), "image bytes");
     // A name with an extension decides the kind whatever the path (uploadTypeFrom): cases.txt
@@ -658,7 +656,7 @@ describe("AskGate at the dispatch CLI", () => {
       expect(stdout).not.toContain("AskGate");
       expect(posts.length).toBeGreaterThan(0);
     }
-  }, 30_000);
+  });
 
   // An upload is a document when its name says so whatever the path (x.markdown sent from x.txt),
   // or when its name has no extension and the path, as the command resolves it, ends in .md or
@@ -905,12 +903,7 @@ describe("AskGate at the dispatch entry, across processes", () => {
     PATH: path,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   });
-  // The row spawns two child processes that each start the dispatch entry, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang: under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out, 3 runs of 3, at 5,104 to 5,202 ms with this file
-  // alone. Measured there: 0.71 s idle in a whole-suite run and 3.00 s with this file alone; under
-  // those loops, 8.78 s at most in a whole-suite run and 5.20 s with this file alone. A child that
-  // never exits fails the wait for the two exits by name.
+  // A child that never exits fails the wait for the two exits by name.
   test("one marker and two concurrent calls of its argv: exactly one posts", async () => {
     writeRecord();
     mint(MESSAGE, null);

@@ -52,7 +52,7 @@ func TestASessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics
 	ctx := testwait.Context(t)
 	requireNext := func(id string, want uint64) {
 		t.Helper()
-		pull, err := rig.consumers.Pull(ctx, id)
+		pull, err := rig.consumers.Pull(ctx, id, fixedConsumerName(t, id))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", id, err)
 		}

@@ -37,7 +37,7 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -46,6 +46,7 @@ import {
   followedAskDetails,
   notSubscribed,
   resolvedTopic,
+  withWriteRecipients,
   writeResultDetails,
 } from "./results";
 import { approvalFormLines } from "./spec-form";
@@ -286,26 +287,29 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // the next guarded edit passes it as `precondition.document` with no read in between. A
   // Dispatch server predating it returns none, and the result reads as it always did.
   const tokenTrailer = edited.token === undefined ? [] : [`Document token: ${edited.token}`];
-  return {
-    text: [
-      `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
-      ...checkLines,
-      ...declinedLines,
-      ...unguardedLines,
-      ...writtenLines,
-      ...tokenTrailer,
-      ...adviceLines,
-    ].join("\n"),
-    details: writeResultDetails(resolved, {
-      applied: edited.applied,
-      ...(edited.version === null ? {} : { version: edited.version.number }),
-      ...(nothingChanged ? { changed: false } : {}),
-      ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
-      ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
-      ...(edited.token === undefined ? {} : { token: edited.token }),
-      ...(edited.advice === undefined ? {} : { advice: edited.advice }),
-    }),
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        ...checkLines,
+        ...declinedLines,
+        ...unguardedLines,
+        ...writtenLines,
+        ...tokenTrailer,
+        ...adviceLines,
+      ].join("\n"),
+      details: writeResultDetails(resolved, {
+        applied: edited.applied,
+        ...(edited.version === null ? {} : { version: edited.version.number }),
+        ...(nothingChanged ? { changed: false } : {}),
+        ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
+        ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
+        ...(edited.token === undefined ? {} : { token: edited.token }),
+        ...(edited.advice === undefined ? {} : { advice: edited.advice }),
+      }),
+    },
+    edited
+  );
 }
 
 /** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content; at a
@@ -340,6 +344,7 @@ export async function docReadCommand(
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
@@ -353,6 +358,7 @@ export async function docReadCommand(
     const trailer = [
       ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
+      ...retired,
     ];
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
@@ -396,7 +402,8 @@ export async function docReadCommand(
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
-      cut
+      cut,
+      retired
     );
   }
   const documentPromise = client.docRead(resolved.artifact.id, version, cut);
@@ -411,7 +418,11 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
+  const approval = approvalLine(
+    resolved.artifact,
+    typeof resolved.issue?.closed_at === "string",
+    resolved.retired === true
+  );
   // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
   // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
   // stored bytes, which are the record a person approved, and names none.
@@ -424,6 +435,7 @@ export async function docReadCommand(
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
+    ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
@@ -495,19 +507,22 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
         ];
   const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
   if (result.ask === null) {
-    return {
-      text: [
-        `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-        ...trailing,
-      ].join("\n"),
-      details: {
-        ...(resolved.owner.kind === "project"
-          ? documentResultDetails(resolved.artifact)
-          : { issue: resolved.issue?.key }),
-        artifact: resolved.artifact.id,
-        version: result.version,
+    return withWriteRecipients(
+      {
+        text: [
+          `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+          ...trailing,
+        ].join("\n"),
+        details: {
+          ...(resolved.owner.kind === "project"
+            ? documentResultDetails(resolved.artifact)
+            : { issue: resolved.issue?.key }),
+          artifact: resolved.artifact.id,
+          version: result.version,
+        },
       },
-    };
+      result
+    );
   }
   const details = await followedAskDetails(client, result.ask, resolved.artifact);
   // A call that opened, reworded or handed back the request says so; one that found it already
@@ -518,13 +533,16 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   // Every branch here carries a question, a new request and a hand-back alike, so each names the
   // person it reaches. The settled branch above carries none and names nobody.
   const waitsOn = waitsOnPerson(result.ask);
-  return {
-    text: [
-      `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-      ...trailing,
-    ].join("\n"),
-    details: { ...details, artifact: resolved.artifact.id, version: result.version },
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+        ...trailing,
+      ].join("\n"),
+      details: { ...details, artifact: resolved.artifact.id, version: result.version },
+    },
+    result
+  );
 }
 
 /** `dispatch plan-approve`: record the plan review's approval of an issue's plan. */
@@ -542,14 +560,17 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const resolved = await resolveDocument(planOwner, named ?? (byRole || "plan.md"));
   const version = numberArg(args, "version");
   const review = await client.planApprove(resolved.artifact.id, { actor, version });
-  return {
-    text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way.`,
-    details: {
-      issue: resolved.issue?.key,
-      artifact: resolved.artifact.id,
-      version: review.version,
+  return withWriteRecipients(
+    {
+      text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way.`,
+      details: {
+        issue: resolved.issue?.key,
+        artifact: resolved.artifact.id,
+        version: review.version,
+      },
     },
-  };
+    review
+  );
 }
 
 /** What an upload's answer calls the kind Dispatch stored it as, before the stored word itself:
@@ -727,28 +748,31 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     isPrimarySpec: result.artifact.primary || result.artifact.name === "spec.md",
     isPlan: documentPlaysPlan(result.artifact),
   });
-  return {
-    text: [
-      path === undefined && content === undefined
-        ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
-        : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
-      ...reordered,
-      ...adviceLines,
-    ].join("\n"),
-    details:
-      artifactOwner.kind === "project"
-        ? {
-            ...documentResultDetails(result.artifact),
-            version: result.version.number,
-            ...(result.advice === undefined ? {} : { advice: result.advice }),
-          }
-        : {
-            issue: issue(),
-            artifact: result.artifact.id,
-            version: result.version.number,
-            ...(result.advice === undefined ? {} : { advice: result.advice }),
-          },
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        path === undefined && content === undefined
+          ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
+          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
+        ...reordered,
+        ...adviceLines,
+      ].join("\n"),
+      details:
+        artifactOwner.kind === "project"
+          ? {
+              ...documentResultDetails(result.artifact),
+              version: result.version.number,
+              ...(result.advice === undefined ? {} : { advice: result.advice }),
+            }
+          : {
+              issue: issue(),
+              artifact: result.artifact.id,
+              version: result.version.number,
+              ...(result.advice === undefined ? {} : { advice: result.advice }),
+            },
+    },
+    result
+  );
 }
 
 /** `text` as the end of a sentence: with a full stop added unless it already ends one. */

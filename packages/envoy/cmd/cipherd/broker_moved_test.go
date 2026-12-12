@@ -27,7 +27,6 @@
 package main
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"slices"
@@ -35,12 +34,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -115,12 +113,8 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 		t.Fatalf("both brokers bound %s, want an address each: the move this test drives is between two broker addresses", brokerA.Addr)
 	}
 
-	ctx := context.Background()
-	db, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect to the brokers' database: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close(ctx) })
+	db := connectToBroker(t, databaseURL)
+	ctx := testwait.Context(t)
 
 	// A rig per broker, each naming its own broker's address as the address it dials and the
 	// base every proof and request object is signed for, as TestASessionsGrantFollowsItToANewBox

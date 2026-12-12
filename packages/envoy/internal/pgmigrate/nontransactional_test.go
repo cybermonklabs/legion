@@ -3,8 +3,10 @@ package pgmigrate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -242,12 +244,14 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
 // the build's bound and not LockTimeout's five seconds, each text setting at its value
-// (textSettings), and session_authorization, role and search_path at the values that RESET gives
-// them (resetSettings), whatever the session set, and gives the session each setting back after,
-// its own lock_timeout of 123ms among them. The event trigger fails the build where one of them
-// differs: it compares search_path, role, current_user and session_user with what the connection
-// read when it was new, before the session set all seven to other values. The session sets
-// session_authorization to the role other and role to group, a role that other is a member of.
+// (textSettings), session_authorization, role and search_path at the values that RESET gives them
+// (resetSettings), and statement_timeout and transaction_timeout at 0 and client_min_messages at
+// error (indexBuildSettings), whatever the session set, and gives the session each setting back
+// after, its own lock_timeout of 123ms among them. The event trigger fails the build where one of
+// them differs: it compares search_path, role, current_user and session_user with what the
+// connection read when it was new, before the session set each of them to another value. The
+// session sets session_authorization to the role other and role to group, a role that other is a
+// member of.
 // Each role takes the name of the test's own database, which is random, since a role spans the
 // cluster that every test shares.
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
@@ -278,15 +282,19 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 			begin
 				if current_setting('lock_timeout') <> '5min' or current_setting('standard_conforming_strings') <> 'on'
 					or current_setting('backslash_quote') <> 'safe_encoding' or current_setting('client_encoding') <> 'UTF8'
+					or current_setting('client_min_messages') <> 'error' or current_setting('statement_timeout') <> '0'
+					or current_setting('transaction_timeout') <> '0'
 					or current_setting('search_path') <> %L or current_setting('role') <> %L
 					or current_user <> %L or session_user <> %L then
-					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%',
-						current_setting('search_path'), current_setting('role'), current_user, session_user;
+					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%, client_min_messages %%, statement_timeout %%, transaction_timeout %%',
+						current_setting('search_path'), current_setting('role'), current_user, session_user, current_setting('client_min_messages'),
+						current_setting('statement_timeout'), current_setting('transaction_timeout');
 				end if;
 			end $fn$$f$, current_setting('search_path'), current_setting('role'), current_user, session_user);
 		end $do$;
 		create event trigger check_build_settings on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_settings();
 		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set client_min_messages = warning; set statement_timeout = '7min'; set transaction_timeout = '8min';
 		set session authorization `+other+`; set role `+group+`; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +315,9 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 		{"standard_conforming_strings", "off"},
 		{"backslash_quote", "off"},
 		{"client_encoding", "SJIS"},
+		{"client_min_messages", "warning"},
+		{"statement_timeout", "7min"},
+		{"transaction_timeout", "8min"},
 		{"session_authorization", other},
 		{"role", group},
 		{"search_path", "x"},
@@ -627,6 +638,119 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			}
 			if want := (relation{OID: got.OID, Index: true, Table: "things"}); got.OID == 0 || got != want {
 				t.Errorf("things_kind = %+v, want the INVALID index the timed-out build left", got)
+			}
+		})
+	}
+}
+
+// A Locking's WatchConn is where the lock watch and a holder's diagnosis take the connection they
+// read on, and the call's signIn is then not read: each row's signIn fails the watch if it is
+// called. A concurrent build waits behind a writer's open transaction under an IndexBuildTimeout of
+// 2 s on the wall clock, whose watch reads every 80 ms, and gives up at that bound. The test closes
+// the build's connection before it calls DiagnoseLockTimeout, as a caller must after releasing
+// its locks. Before that call, the diagnosis is still pending.
+//   - Where WatchConn gives a connection, one of the row's own to the row's database, the watch
+//     reads the wait on it: the error names the virtualxid wait queued behind the writer, and the
+//     writer's diagnosis, read on a second connection WatchConn gives. Each connection WatchConn
+//     gave is released once, after it was closed.
+//   - Where WatchConn answers an error, the watch reads nothing: the error names no wait and holds
+//     WatchConn's error as the watch's, and the build still gives up at its own bound, so a
+//     WatchConn that fails fails no statement.
+//
+// The control is a watchExec that dials a connection of its own whatever WatchConn: WatchConn is
+// then never asked, and the row's signIn, which that dial calls, fails the watch. Omitting
+// DiagnoseLockTimeout leaves the diagnosis empty and gives only the watch's connection, so the
+// diagnosis and connection-count assertions fail.
+func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
+	t.Parallel()
+	errNoConnection := errors.New("no connection for the lock watch")
+	for _, row := range []struct {
+		name string
+		// gives says WatchConn gives a connection rather than answer errNoConnection.
+		gives bool
+	}{
+		{"a connection it gives", true},
+		{"a connection it cannot give", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			conn := connect(t, ctx, url)
+			if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'), ('b')"); err != nil {
+				t.Fatal(err)
+			}
+			writer := connect(t, ctx, url)
+			writing, err := writer.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A write holds a snapshot the concurrent build must wait for, as in
+			// TestExecNonTransactionalRebuildsAfterATimedOutBuild.
+			if _, err := writing.Exec(ctx, "insert into things values ('x')"); err != nil {
+				t.Fatal(err)
+			}
+			writerPID := writer.PgConn().PID()
+			// gave counts the connections WatchConn gave, released the releases of them, and
+			// releasedOpen names each release of a connection still open. The watch's goroutine
+			// and then the diagnosis, once the watch has stopped, call them.
+			var mu sync.Mutex
+			var gave, released int
+			var releasedOpen []uint32
+			locking := Locking{IndexBuildTimeout: 2 * time.Second, WatchConn: func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if !row.gives {
+					return nil, nil, errNoConnection
+				}
+				given, err := pgx.Connect(ctx, url)
+				if err != nil {
+					return nil, nil, err
+				}
+				mu.Lock()
+				gave++
+				mu.Unlock()
+				return given, func() {
+					mu.Lock()
+					defer mu.Unlock()
+					released++
+					if !given.IsClosed() {
+						releasedOpen = append(releasedOpen, given.PgConn().PID())
+					}
+				}, nil
+			}}
+			signIn := func(context.Context, *pgx.ConnConfig) error {
+				return errors.New("signIn was read though the Locking's WatchConn is set")
+			}
+			err = locking.ExecNonTransactional(ctx, conn, indexMigration(), signIn)
+			var timedOut *LockTimeoutError
+			if !errors.As(err, &timedOut) {
+				t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError: the build gives up behind the writer at its own bound", err)
+			}
+			if timedOut.Diagnoses != nil {
+				t.Errorf("the error's diagnoses before the build connection is closed are %q, want none", timedOut.Diagnoses)
+			}
+			if err := conn.Close(ctx); err != nil {
+				t.Fatalf("close the build connection before diagnosis: %v", err)
+			}
+			DiagnoseLockTimeout(ctx, err)
+			if !row.gives {
+				if timedOut.Wait != nil || !errors.Is(timedOut.WatchErr, errNoConnection) || timedOut.Diagnoses != nil {
+					t.Errorf("the error's wait is %+v, its watch error %v and its diagnoses %q; want no wait, %v and none", timedOut.Wait, timedOut.WatchErr, timedOut.Diagnoses, errNoConnection)
+				}
+				if !strings.Contains(err.Error(), errNoConnection.Error()) {
+					t.Errorf("error %q does not say why the watch read nothing (%v)", err, errNoConnection)
+				}
+				return
+			}
+			if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == writerPID }) {
+				t.Errorf("the error's wait is %+v (watch error %v), want a virtualxid wait queued behind the writer, pid %d, read on WatchConn's connection", wait, timedOut.WatchErr, writerPID)
+			}
+			if want := fmt.Sprintf("diagnosis of pid %d", writerPID); len(timedOut.Diagnoses) != 1 || !strings.HasPrefix(timedOut.Diagnoses[0], want) {
+				t.Errorf("the error's diagnoses are %q, want one starting %q, read on WatchConn's connection", timedOut.Diagnoses, want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if gave < 2 || released != gave || len(releasedOpen) != 0 {
+				t.Errorf("WatchConn gave %d connections, %d were released and %v released while open; want at least two, the watch's and the diagnosis's, each released once it was closed", gave, released, releasedOpen)
 			}
 		})
 	}
@@ -1005,59 +1129,8 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 	}
 }
 
-// A marked concurrent drop of an index on a table above the census limit is admitted, as the
-// catalog-only drop index (catalogOnlyDrop) that reads no row of the table, and not as the
-// concurrent build's exception (ConcurrentIndex). The census runs with the limit at one byte, so
-// big, the table behind big_pad, is above it. The census judges the lock holders of big against
-// the index build's bound, five minutes, the one ExecNonTransactional runs the drop under, and
-// takes no first lock for it (firstLockTables); the control is the same drop unmarked, a plain
-// drop index in the runner's transaction, whose holders of big are judged against the two
-// seconds of the first lock the runner takes on big.
-func TestCensusAdmitsAMarkedConcurrentDropAboveTheTableLimit(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	conn := catalogOnlyDatabase(t, ctx, 1)
-	const marked = "-- pgmigrate:non-transactional\ndrop index concurrently if exists big_pad"
-	entry := censusOf(t, ctx, conn, []string{marked})[0]
-	if len(entry.Refusals) != 0 || entry.TableSizeExemption != "drop index" || entry.ConcurrentIndex {
-		t.Fatalf("%s: refusals %q, exemption %q, concurrent index %v; want no refusal, exempt as drop index, and not a concurrent build", entry.Migration.Name, entry.Refusals, entry.TableSizeExemption, entry.ConcurrentIndex)
-	}
-	if _, ok := tableNamed(entry, "big"); !ok || !sizesATableAboveTheLimit(entry) {
-		t.Fatalf("%s sized no big above the limit, so the admission proved nothing: %+v", entry.Migration.Name, entry.Tables)
-	}
-
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	var bigOID uint32
-	if err := tx.QueryRow(ctx, "select 'big'::regclass::oid").Scan(&bigOID); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		sql       string
-		setting   string
-		firstLock bool
-	}{
-		{marked, "300000ms", false},
-		{"drop index big_pad", "2000ms", true},
-	} {
-		migration := Migration{Version: 2, Name: "0002_row.up.sql", SQL: row.sql, NonTransactional: nonTransactionalHeader(row.sql)}
-		code := readMigration(row.sql).code
-		bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &MigrationCensus{Migration: migration}, code, matchedTouches(code), nil)
-		if err != nil {
-			t.Fatalf("lockBoundsOf(%q): %v", row.sql, err)
-		}
-		if bound := bounds.forTable(bigOID); bound.setting != row.setting || bound.ofFirstLock != row.firstLock {
-			t.Errorf("the holders of big under %q are judged against %+v, want lock_timeout %s, of the first lock %t", row.sql, bound, row.setting, row.firstLock)
-		}
-	}
-}
-
-// concurrentIndex (called by Load and ExecNonTransactional) and concurrentIndexOf (called by
-// Census on already-parsed statements) must preserve every refusal's exact error text and
-// precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
+// concurrentIndex (called by Load and ExecNonTransactional) keeps every refusal's exact error text
+// and precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
 // single-statement check, and statements that are neither an IndexStmt nor a DropStmt fail the
 // statement-kind check, each naming both admitted shapes; UNIQUE is refused before the
 // CONCURRENTLY / IF NOT EXISTS checks, keeping the parsed indexStatement fields on post-read
@@ -1091,23 +1164,20 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 	drop := concurrentStatement{Drop: true}
 
 	for _, tc := range []struct {
-		name      string
-		sql       string
-		syntaxErr bool
-		want      concurrentStatement
-		wantErr   string
+		name    string
+		sql     string
+		want    concurrentStatement
+		wantErr string
 	}{
 		{
-			name:      "syntax error near on",
-			sql:       marker + "create index concurrently if not exists on",
-			syntaxErr: true,
-			wantErr:   `parse non-transactional migration: syntax error at or near "on"`,
+			name:    "syntax error near on",
+			sql:     marker + "create index concurrently if not exists on",
+			wantErr: `parse non-transactional migration: syntax error at or near "on"`,
 		},
 		{
-			name:      "syntax error at end of input",
-			sql:       marker + "create index concurrently if not exists i on t (",
-			syntaxErr: true,
-			wantErr:   "parse non-transactional migration: syntax error at end of input",
+			name:    "syntax error at end of input",
+			sql:     marker + "create index concurrently if not exists i on t (",
+			wantErr: "parse non-transactional migration: syntax error at end of input",
 		},
 		{name: "no statement", sql: marker + "-- only a comment\n", wantErr: count},
 		{name: "two statements", sql: marker + "create index concurrently if not exists i on t (a); select 1;", wantErr: count},
@@ -1117,7 +1187,7 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 			name:    "unique index refused before concurrently",
 			sql:     marker + "create unique index if not exists i on t (a)",
 			want:    makeIndex("i", false, true, true, "", "t"),
-			wantErr: "non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit",
+			wantErr: "non-transactional migration must create a non-unique index",
 		},
 		{
 			name:    "without concurrently",
@@ -1155,27 +1225,6 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("concurrentIndex statement = %+v, want %+v", got, tc.want)
-			}
-
-			stmts, ok := parseStatements(tc.sql)
-			if tc.syntaxErr {
-				if stmts != nil || ok {
-					t.Fatalf("parseStatements(%q) = %v, %v; want nil, false", tc.sql, stmts, ok)
-				}
-				if _, ofErr := concurrentIndexOf(nil); ofErr == nil {
-					t.Errorf("concurrentIndexOf(nil) err = nil, want refusal")
-				}
-				return
-			}
-			if !ok {
-				t.Fatalf("parseStatements(%q) ok=false, want true", tc.sql)
-			}
-			of, ofErr := concurrentIndexOf(stmts)
-			if of != got {
-				t.Errorf("concurrentIndexOf statement = %+v, concurrentIndex = %+v", of, got)
-			}
-			if (ofErr == nil) != (err == nil) || (ofErr != nil && ofErr.Error() != err.Error()) {
-				t.Errorf("concurrentIndexOf err = %v, concurrentIndex err = %v", ofErr, err)
 			}
 		})
 	}

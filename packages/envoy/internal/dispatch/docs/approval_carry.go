@@ -106,9 +106,7 @@ import (
 // reader, and no code of Dispatch tells a carry by it: a person's own reason can hold the same
 // words, so the carry is recorded on the review itself (carries_version, writeCarriedReview). The
 // rule of migration 20261130181700 spells the sentences the releases before carries_version wrote,
-// for the rows only those releases write, so a change of their words here changes no row. The
-// Legion daemon reads the same words from its own module (intake.CarriedApprovalReasonPrefix),
-// which no import can share.
+// for the rows only those releases write, so a change of their words here changes no row.
 const CarriedReviewReasonPrefix = "Carried forward from the approval of version "
 
 // restoreReason is the reason a review carried to a version restoring the approved text records,
@@ -361,8 +359,7 @@ func restoredReason(newest model.ArtifactReview) (string, int) {
 // wrote in a carry's words is the reason of a review that records no carry, and newest's own
 // version stands. The comparison itself is with newest's own version, whose text the carry stands
 // on (restoresApprovedText, approvedVersion), and which the reason names beside the person's where
-// the two differ (restoreCarriedReason, carriedChainReasonEnd). The Legion daemon reads a carried
-// reason's opening alone (intake.CarriedApprovalReasonPrefix), never its number.
+// the two differ (restoreCarriedReason, carriedChainReasonEnd).
 func approvalOrigin(newest model.ArtifactReview) int {
 	if newest.CarriesVersion != nil {
 		return *newest.CarriesVersion
@@ -685,9 +682,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}
 	// The carry's own approval is this document's newest review from here on, and no read of the
 	// table sees it until the write phase runs, so the read of the newest review that the write
-	// advice makes later in this transaction (supersededApprovalAdvice, the standing review a
-	// question's advice names) takes it off the ledger. The carry makes no such read itself: it
-	// runs at most once for a document in a transaction (refuseSecondCarry).
+	// advice makes later in this transaction (supersededApprovalAdvice) takes it off the ledger.
+	// The carry makes no such read itself: it runs at most once for a document in a transaction
+	// (refuseSecondCarry).
 	//
 	// The ledger's review is dated with tx's now() (recordPendingReview, Ledger.Now), and the row
 	// QueueReview inserts is dated by its column's default, now() (artifact_reviews.created_at,
@@ -724,18 +721,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // transaction whose writes are queued runs it in its read phase, and that parse and render hold
 // no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	var stored *string
-	var stamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
 }
@@ -758,13 +746,15 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 // and the refusal is logged, to logger (logTo). Any other error is the write's.
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer.Version = number
+		return newer
 	}
 	if !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}
 	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
-		"room", artifactID, "version", number, "error", err)
+		"room", artifactID, "version", number, "error", LoggedError(err))
 	return nil
 }
 
@@ -805,7 +795,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 // a document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
 	}

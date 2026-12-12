@@ -1,7 +1,6 @@
 package secrets_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -799,7 +798,7 @@ func TestGitHubAppMintKeepsARateLimited422Upstream(t *testing.T) {
 // 500, which the Retry asks three times, all of them the token itself) is logged at WARN, never
 // naming the token, and the wider token is still refused.
 func TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	key, err := testAppKey()
 	if err != nil {
@@ -849,7 +848,7 @@ func TestGitHubAppMintReadsARetriedRevokesRefusalAsRevoked(t *testing.T) {
 		{"a 404 to the first DELETE", []reply{notFound}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			retry, _, _ := testRetry(atTheBottom)
 			up := newScripted(t, append([]reply{installed, wider}, tc.revokes...)...)

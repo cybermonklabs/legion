@@ -803,10 +803,13 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	t.Run("C23_recorded_merge_changes_during_collection", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
+		first := rig.issue(waitRoot).Merge
 		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
 		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
 		readAt := rig.now.Add(time.Minute)
 		rig.laterMerge()
+		latest := rig.issue(waitRoot).Merge
+		seedPR(t, rig.pool, mergedRowOf(waitRoot, latest))
 		rig.now = readAt.Add(time.Second)
 		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
 		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
@@ -814,8 +817,10 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 		}
 		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
 		rig.read(waitRoot, inFlight)
-		if check := rig.check(waitRoot); check.MergeSHA != waitLaterMerge || !check.Open() {
-			t.Fatalf("fresh proof for the new recorded merge opened %+v, want its normal check", check)
+		for _, check := range checkOfEachMerge(t, rig.pool, waitRoot, "the fresh proof for the new recorded merge", first, latest) {
+			if !check.Open() {
+				t.Fatalf("fresh proof for the new recorded merge opened %+v, want each merge's normal check open", check)
+			}
 		}
 	})
 	rig := newWaitRig(t, "")

@@ -93,7 +93,7 @@ const LiveSocketRoute = "/ws/live"
 
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
-// (auth.previousTokenCallerBytes).
+// (auth.PreviousTokenCallerBytes).
 const fieldBytes = 256
 
 // StatusClientClosed is the status the line gives a request whose client closed it before its
@@ -113,6 +113,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
+	// route is the registered pattern, shared by access and handler-error lines.
+	route string
 	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu   sync.Mutex
 	kind string
@@ -166,7 +168,12 @@ type recorder struct {
 // waits for a pooled connection, as db_wait_ms (that tracer again), and its reads of the
 // listener's session list, as roster_wait_ms (api's readRouteRoster). They add through the
 // request's context (TimingOf), so work run on another context - the server's lifetime, a
-// background worker's, a context Detached masks - adds nothing to the line. Each add is atomic:
+// background worker's, a context Detached masks - adds nothing to the line. That work is the
+// listener fetch behind roster_wait_ms and its write of the stored copy (api's readRouteRoster),
+// the work a request hands to the background, which is a broadcast's delivery, a question's
+// answering run and the store of display trees (api's detachedFrom, each on a context that
+// masks the request's line), and a websocket's heartbeat checks of its caller (api's
+// whileCallerResolves). Each add is atomic:
 // statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
@@ -356,12 +363,13 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
+		route:          route,
 		kind:           KindAnonymous,
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 	}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -433,6 +441,16 @@ func Caller(ctx context.Context) (kind, id string) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	return rec.kind, rec.id
+}
+
+// RouteOf returns the request's registered route pattern, never its path or path values.
+// A context with no recorder, or one Detached masks, returns an empty string.
+func RouteOf(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	return rec.route
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -732,7 +750,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
@@ -765,7 +783,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// between them.
 	attrs := []any{
 		"method", Clip(r.Method),
-		"route", route,
+		"route", rec.route,
 		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
 		"caller", Clip(id),
@@ -805,7 +823,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}
-	if build := pageBuild(route, r); build != "" {
+	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {

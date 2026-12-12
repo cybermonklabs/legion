@@ -134,7 +134,7 @@ run() {
   "$@" > run.out 2>&1
   status=$?
   note "\$ $* -> exit $status"
-  sed 's/^/    /' run.out
+  if [ -s run.out ]; then sed 's/^/    /' run.out; fi
 }
 
 failed=0
@@ -150,17 +150,16 @@ case_result() {
 
 # modes DIR: every name under DIR with its mode, sorted.
 modes() {
-  (cd "$1" && find . | sort | while IFS= read -r name; do printf '%s %s\n' "$name" "$(stat -c %a "$name")"; done)
+  (cd "$1" && find . -exec stat -c '%n %a' {} + | sort)
 }
 
-# same_tree DIR: 0 when DIR has the names, contents and modes of src.
+# same_tree DIR: 0 when DIR has the names, contents and modes of src, whose modes are in modes.src.
 same_tree() {
   if ! diff -r src "$1" > diff.out 2>&1; then
     note "diff -r src $1:"
     sed 's/^/    /' diff.out
     return 1
   fi
-  modes src > modes.src
   modes "$1" > modes.got
   if ! cmp -s modes.src modes.got; then
     note "the modes under $1 differ from src's:"
@@ -183,6 +182,7 @@ case_result create-nested "$status"
 run "$tar_bin" -tf n.tar
 listed=$(cat run.out)
 if [ "$status" -eq 0 ] && [ "$listed" = a/b/c/f1 ]; then case_result list-nested 0; else case_result list-nested 1; fi
+modes src > modes.src
 same_tree out1
 case_result tree-plain "$?"
 same_tree out2

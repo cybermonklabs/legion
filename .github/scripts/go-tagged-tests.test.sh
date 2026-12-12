@@ -218,19 +218,27 @@ printf '//go:build probe_\xce\xb2\n\npackage lib\n\nfunc Beta() {}\n' > "$root/m
 printf '// +build legacy,!probe\n\npackage lib\n\nfunc Legacy() {}\n' > "$root/mod/lib/legacy.go"
 printf '//go:build !probe\n\npackage lib\n\nfunc NoProbe() {}\n' > "$root/mod/lib/noprobe.go"
 printf '//go:build odatrace\n\npackage lib\n\nconst Hooked = true\n' > "$root/mod/lib/hooked.go"
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' python3 .github/scripts/go_build_tags.py mod darwin arm64)
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
 check "prints every application tag, then the set without probe" \
   "$(is "$sets" $'-tags=hidden,legacy,probe,probe_\xce\xb2\n-tags=hidden,legacy,probe_\xce\xb2')"
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'GO'
+#!/usr/bin/env bash
+echo 'stand-in go: refusing the listing' >&2
+exit 2
+GO
+chmod +x "$work/refusing-go/go"
 status=0
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOFLAGS=-no-such-flag python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
+sets=$(cd "$root" && PATH="$work/refusing-go:$PATH" python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
 check "a failed Go listing fails the helper" "$(is "$status" 1)"
-check "the failure names the Go command" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... failed')"
+check "the failure names the Go command and exit code" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... exited 2; its standard error is above')"
+check "the failure keeps Go's standard error" "$(contains "$sets" 'stand-in go: refusing the listing')"
 
 echo "case: tag sets read constraint headers as Go does"
 printf '/* A block comment. */\n//go:build blocked\n\npackage lib\n\nfunc Blocked() {}\n' > "$root/mod/lib/blocked.go"
 printf '  //go:build indented\n\npackage lib\n\nfunc Indented() {}\n' > "$root/mod/lib/indented.go"
 printf '\xef\xbb\xbf//go:build marked\n\npackage lib\n\nfunc Marked() {}\n' > "$root/mod/lib/marked.go"
-covered=$(GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+covered=$(GOPROXY=off PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -244,14 +252,13 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
-echo "case: the replacement Darwin vet command vets the file under a negated tag"
-root=$(fixture vet-negated)
-mkdir -p "$root/.github/scripts" "$root/deep/module"
-cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
-printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
+# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
+# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
+vet_fixture() {
+  local root=$1
+  mkdir -p "$root/.github/scripts" "$root/deep/module"
+  cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
 import ast
 import sys
 from pathlib import Path
@@ -265,10 +272,38 @@ scope["go_vet_darwin"]("fixture")
 command = steps[0]["command"]
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY
+}
+
+echo "case: the replacement Darwin vet command vets the file under a negated tag"
+root=$(fixture vet-negated)
+vet_fixture "$root"
+printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
 status=0
 loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
+
+# go vet put the tag set into the cache key of every package's vet (.github/scripts/go-vet-tool.sh
+# says how), so each set vetted every package again. -x prints each run of the vet tool after the
+# `cd` into the package's directory; the build cache is the case's own, so the first set finds none.
+echo "case: the Darwin vet command vets a package that both tag sets build alike once"
+root=$(fixture vet-shared)
+vet_fixture "$root"
+mkdir -p "$root/deep/module/plain"
+printf 'module example.com/shared\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
+printf 'package plain\n\nfunc Plain() {}\n' > "$root/deep/module/plain/plain.go"
+mkdir "$root/gocache"
+status=0
+loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-x GOCACHE="$root/gocache" bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
+vets() { grep -A1 -x -F "cd $1" <<<"$loop" | grep -c 'vet\.cfg$' || true; }
+check "the vet command passes" "$(is "$status" 0)"
+check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
+check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
+check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
 summary "go-tagged-tests.sh"

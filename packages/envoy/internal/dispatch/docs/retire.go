@@ -270,7 +270,7 @@ func (r *documentRetirement) putBack(ctx context.Context, tx pgx.Tx, artifactID 
 
 // documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.
-func documentRetired(ctx context.Context, q Queryer, room string) (bool, error) {
+func documentRetired(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var retired bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, room).Scan(&retired); err != nil {
 		return false, fmt.Errorf("read whether the document is retired: %w", err)
@@ -322,7 +322,7 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	if !graphstore.AddressFits(refKey) {
 		return graphstore.Uncaused{}, nil
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, refKey)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

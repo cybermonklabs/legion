@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -22,10 +22,12 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
+import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
   MOD_ROUTE_REQUESTS,
@@ -41,10 +43,12 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
-import { startModLink } from "../src/mod-link"
+import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { TmuxPaneInput } from "../src/session-title"
+import { recordTakenMessage } from "../src/taken-messages"
 import {
+  acceptLanded,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
@@ -61,10 +65,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -202,6 +203,8 @@ async function harness(input: {
    *  recorded, then this is thrown. */
   readonly repliesFail?: Error
   readonly replied?: () => void
+  readonly beforeReply?: () => Promise<void>
+  readonly recordTakes?: boolean
   /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
    *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
   readonly servesPicture?: boolean
@@ -222,6 +225,10 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    taken: (take) => {
+      if (!input.recordTakes) return
+      void recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
+    },
     dispatch: async () =>
       ({
         acceptMessageDelivery: async (id: string, attempt: number) => {
@@ -244,6 +251,7 @@ async function harness(input: {
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
+      await input.beforeReply?.()
       order.push(`reply:${result.body ?? result.error ?? ""}`)
       replies.push({ delivery, ...result })
       replySessions.push(acceptingSessionId)
@@ -570,7 +578,11 @@ for (const [name, body] of [
     const mod = fakeMod({
       "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
     })
-    const session = await harness({ link: mod.link, accept: () => accepted(body) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
     try {
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
@@ -584,6 +596,7 @@ for (const [name, body] of [
       expect(mod.madeOf("session.message")).toHaveLength(1)
       expect(mod.madeOf("command.run")).toEqual([])
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1307,6 +1320,21 @@ test("a BTW is answered from the model's fork and adds nothing to the conversati
   }
 })
 
+// Each line about a reply or a BTW answer whose post ended in an error says how it ended, which is
+// how the person or agent learns whether the post exists: still running on Dispatch under its key,
+// landed with no copy of its answer, may or may not have been posted, or not posted. The rows read
+// that classification, the words after the message the post answers, and of the error's account
+// after it only the Dispatch code a refusal names.
+
+/** A reply a named deadline ended while Dispatch still runs it, under the key `reply-key`. */
+const REPLY_RUNNING = new DispatchWriteUnsettledError(
+  new DOMException("The operation timed out.", "TimeoutError"),
+  3,
+  "reply-key",
+  "the reply is still running",
+  { told: true },
+)
+
 // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
 // after it would answer the person a second time with the error of a write that was made, and
 // the line says it landed, never that it did not reach Dispatch.
@@ -1320,9 +1348,30 @@ test("a BTW answer that landed with no answer back is followed by no error reply
     await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
 
     expect(session.order).toEqual(["reply:It is the migration guard."])
-    expect(session.warnings).toEqual([
-      `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(`a BTW answer to message ${MESSAGE} landed on Dispatch`)
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// A reply Dispatch is still running when its deadline ends settles the attempt when it lands: an
+// error reply under a key of its own could settle the attempt first, with an error the person
+// would read in place of the answer. The line names the running reply's key.
+test("a BTW answer still running on Dispatch gets no replacement error reply", async () => {
+  const mod = fakeMod({
+    "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
+  })
+  const session = await harness({ link: mod.link, repliesFail: REPLY_RUNNING })
+  try {
+    await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
+    await waitFor(async () => session.warnings.length === 1, "the running reply's line")
+
+    expect(session.order).toEqual(["reply:It is the migration guard."])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(
+      `a BTW answer to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1340,9 +1389,30 @@ test("a reply that landed with no answer back is not said to have missed Dispatc
     await waitFor(async () => session.warnings.length === 1, "the reply's line")
 
     expect(session.order).toEqual(["refresh", `reply:${modelPicked("anthropic/claude-opus-4-1")}`])
-    expect(session.warnings).toEqual([
-      `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} landed on Dispatch`)
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// A reply Dispatch is still running when its deadline ends lands under its key later: the line
+// names that key and says it is still running, never that it may or may not have been posted.
+test("a reply still running on Dispatch is named on its line with its key", async () => {
+  const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/model anthropic/claude-opus-4-1"),
+    repliesFail: REPLY_RUNNING,
+  })
+  try {
+    await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
+    await waitFor(async () => session.warnings.length === 1, "the reply's line")
+
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(
+      `a reply to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1366,19 +1436,17 @@ test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch
   try {
     await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
     await waitFor(async () => session.warnings.length === 1, "the reply's line")
-    expect(session.warnings).toEqual([
-      `a reply to message ${MESSAGE} was not posted — ATTEMPT_SETTLED: attempt 1 is settled`,
-    ])
+    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
+    expect(session.warnings[0]).toContain("ATTEMPT_SETTLED")
 
     await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
     await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
     expect(session.order.slice(-2)).toEqual([
       "reply:It is the migration guard.",
-      "reply:ATTEMPT_SETTLED: attempt 1 is settled",
+      `reply:${messageFor(refusal)}`,
     ])
-    expect(session.warnings[1]).toBe(
-      `a BTW answer to message ${MESSAGE} was not posted — ATTEMPT_SETTLED: attempt 1 is settled`,
-    )
+    expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
+    expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1392,7 +1460,7 @@ test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch
 // BTW answer. Each error is injected as the host's reply fails, so the 5xx and 408 rows hold the
 // router's own reading of an error that reaches it unclassified; the Dispatch client's keyed POST
 // ends both statuses as `DispatchWriteUnsettledError` before any host sees them.
-for (const [name, failure, tail] of [
+for (const [name, failure] of [
   [
     "a write left unsettled",
     new DispatchWriteUnsettledError(
@@ -1400,18 +1468,9 @@ for (const [name, failure, tail] of [
       2,
       "reply-key",
     ),
-    "RATE_LIMITED: slow down (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.",
   ],
-  [
-    "a 5xx",
-    new DispatchServiceError("INTERNAL", 500, "internal error"),
-    "INTERNAL: internal error",
-  ],
-  [
-    "a gateway's 408",
-    new DispatchGatewayError(408, "answered 408", "ask again"),
-    "HTTP_408: answered 408, so ask again.",
-  ],
+  ["a 5xx", new DispatchServiceError("INTERNAL", 500, "internal error")],
+  ["a gateway's 408", new DispatchGatewayError(408, "answered 408", "ask again")],
 ] as const) {
   test(`a reply that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
@@ -1423,9 +1482,10 @@ for (const [name, failure, tail] of [
     try {
       await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
       await waitFor(async () => session.warnings.length === 1, "the reply's line")
-      expect(session.warnings).toEqual([
-        `a reply to message ${MESSAGE} may or may not have been posted — ${tail}`,
-      ])
+      expect(session.warnings).toHaveLength(1)
+      expect(session.warnings[0]).toStartWith(
+        `a reply to message ${MESSAGE} may or may not have been posted`,
+      )
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1439,10 +1499,14 @@ for (const [name, failure, tail] of [
     try {
       await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
       await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
-      expect(session.order).toEqual(["reply:It is the migration guard.", `reply:${tail}`])
-      expect(session.warnings).toEqual([
-        `a BTW answer to message ${MESSAGE} may or may not have been posted — ${tail}`,
+      expect(session.order).toEqual([
+        "reply:It is the migration guard.",
+        `reply:${messageFor(failure)}`,
       ])
+      expect(session.warnings).toHaveLength(1)
+      expect(session.warnings[0]).toStartWith(
+        `a BTW answer to message ${MESSAGE} may or may not have been posted`,
+      )
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1471,9 +1535,7 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     expect(await session.router.route(frame(personSends("ship it")))).toBe(false)
 
     expect(mod.calls).toEqual([])
-    expect(session.warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
+    expect(session.warnings).toEqual([acceptLanded(MESSAGE, landed)])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1577,6 +1639,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
   })
   const text = "@literal-file\nSecond line"
   const session = await harness({
+    recordTakes: true,
     link: mod.link,
     pane: {
       verify: async () => undefined,
@@ -1612,11 +1675,15 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     })
     expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
     expect(answered).toBe(false)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
       { row: "exact-Claude-row", message_id: MESSAGE },
     ])
+    await until("the recovered terminal take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -2290,3 +2357,215 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
     await rm(session.directory, { recursive: true, force: true })
   }
 })
+
+for (const [body, mode] of [
+  ["plain Send", "steer"],
+  ["!plain bang input", "aside"],
+] as const) {
+  test(`${mode} becomes take evidence only at the actual Claude terminal row`, async () => {
+    const session = await harness({
+      link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
+    try {
+      await session.router.route(frame(personSends(body, { mode })))
+      await session.state.idle()
+      // The prompt API can resolve undefined before any row exists.
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      session.observe({
+        kind: "append",
+        uuid: `actual-${mode}`,
+        door: "prompt",
+        origin: { kind: "user" },
+        message: { type: "user", content: [{ type: "text", text: body }] },
+      })
+      await session.state.idle()
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+        { row: `actual-${mode}`, message_id: MESSAGE },
+      ])
+      await until("the actual terminal row's marker", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+test("a pane take is recorded after the bridge took the step, under the original recipient", async () => {
+  const reached = Promise.withResolvers<void>()
+  const bridge = Promise.withResolvers<"taken">()
+  let recipient = SESSION
+  const session = await harness({
+    link: fakeMod({}).link,
+    recordTakes: true,
+    sessionId: () => recipient,
+    accept: () => accepted("pane take"),
+    inbox: async () => {
+      reached.resolve()
+      return bridge.promise
+    },
+  })
+  try {
+    const delivery = session.router.route(frame(personSends("pane take")))
+    await reached.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    recipient = "new-session"
+    bridge.resolve("taken")
+    await delivery
+    await until("the pane take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+    expect(await recordedTakes(session.directory, recipient)).toEqual(new Set())
+  } finally {
+    bridge.resolve("taken")
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+for (const result of ["withdrawn", "failed"] as const) {
+  test(`a ${result} pane delivery leaves no take`, async () => {
+    const session = await harness({
+      link: fakeMod({}).link,
+      recordTakes: true,
+      accept: () => accepted("never taken"),
+      inbox: async () => {
+        if (result === "failed") throw new Error("bridge disconnected")
+        return { outcome: "withdrawn", reason: "Stop withdrew it" }
+      },
+    })
+    try {
+      const delivery = session.router.route(frame(personSends("never taken")))
+      if (result === "failed") await expect(delivery).rejects.toThrow("bridge disconnected")
+      else expect(await delivery).toBe("withdrawn")
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+for (const landed of [false, true]) {
+  test(`a BTW take follows its posted side answer${landed ? ", including a known-landed write" : ""}`, async () => {
+    const posting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const session = await harness({
+      link: fakeMod({
+        "model.fork": () => ({ isAnswered: true as const, text: "the side answer" }),
+      }).link,
+      recordTakes: true,
+      repliesLand: landed,
+      beforeReply: async () => {
+        posting.resolve()
+        await release.promise
+      },
+    })
+    try {
+      await session.router.route(frame(personSends("side question", { mode: "btw" })))
+      await posting.promise
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      release.resolve()
+      await until("the posted BTW take", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+      expect(session.replies).toHaveLength(1)
+    } finally {
+      release.resolve()
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
+test("a failed side question's posted error is not a take", async () => {
+  const session = await harness({
+    link: fakeMod({
+      "model.fork": () => {
+        throw new Error("side question failed")
+      },
+    }).link,
+    recordTakes: true,
+  })
+  try {
+    await session.router.route(frame(personSends("side question", { mode: "btw" })))
+    await until("the side question's error", () => session.replies.length === 1)
+    expect(session.replies[0]?.error).toContain("side question failed")
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a command still-running notice is not a take; only the posted final reply records it", async () => {
+  const running = Promise.withResolvers<void>()
+  const postingFinal = Promise.withResolvers<void>()
+  const finalReply = Promise.withResolvers<void>()
+  let posts = 0
+  const session = await harness({
+    link: fakeMod({
+      "command.run": async () => {
+        await running.promise
+        return { text: "final output" }
+      },
+    }).link,
+    accept: () => accepted("/clear"),
+    commandWaitingMs: 1,
+    recordTakes: true,
+    beforeReply: async () => {
+      if (++posts !== 2) return
+      postingFinal.resolve()
+      await finalReply.promise
+    },
+  })
+  try {
+    await session.router.route(frame(personSends("/clear")))
+    // The wait observes the real command-notice timer, not a guessed duration.
+    await until("the still-running notice", () => session.replies.length === 1)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    running.resolve()
+    await postingFinal.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    finalReply.resolve()
+    await until("the final command take", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+  } finally {
+    running.resolve()
+    finalReply.resolve()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+for (const posted of ["success", "landed", "failed"] as const) {
+  test(`a command with no final acknowledgment gets a local take only if its final reply was posted (${posted})`, async () => {
+    const failure = new Error("the final reply was not posted")
+    const session = await harness({
+      link: fakeMod({
+        "command.run": () => {
+          throw new ModRequestUnansweredError("command acknowledgment lost")
+        },
+      }).link,
+      accept: () => accepted("/clear"),
+      recordTakes: true,
+      repliesLand: posted === "landed",
+      ...(posted === "failed" ? { repliesFail: failure } : {}),
+    })
+    try {
+      await session.router.route(frame(personSends("/clear")))
+      if (posted === "failed") {
+        await until("the failed final post", () => session.warnings.length === 1)
+        expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      } else {
+        await until("the posted final reply's take", async () =>
+          (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+        )
+      }
+      expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}

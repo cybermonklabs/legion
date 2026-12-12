@@ -19,9 +19,11 @@ import {
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { until } from "@legion/test-fixtures/wait";
 
 // On the real Oh My Pi: the `task` subagent of a Legion role pane makes a jj commit, and the
@@ -167,8 +169,8 @@ async function startRolePane(role: Role): Promise<RolePane> {
   // The pane's PATH is the harness's fixed one and `bin`, and CI's jj is in ~/.local/bin
   // (.github/actions/install-jj). So the jj of this process goes in `bin`: the plugin finds it for
   // the base of the overlay chain (`userConfigChain`), and the subagent's shell commits with it.
-  const jj = Bun.which("jj");
-  if (jj === null) throw new Error("jj is not on PATH");
+  // It is the binary itself (`jjBinary`), not the first `jj` on this process's PATH.
+  const jj = await jjBinary(root);
   await symlink(jj, path.join(bin, "jj"));
 
   const held: Held[] = [];
@@ -323,7 +325,9 @@ function roleReply(turn: number): readonly Block[] {
  * The description of `@-` in `repo`, as this process's own jj reads it. `JJ_CONFIG` names an empty
  * file, so no config of the runner takes part in the read. `HOME` is the home of the pane, so jj
  * finds the config of the repository where the pane's jj put it, and writes nothing in the home of
- * the runner. `--ignore-working-copy` stops the read from making a snapshot of its own.
+ * the runner. It runs in `repo`, its `-R`, since jj reads the repository its working directory is
+ * in before it applies `-R` (docs/testing.md). `--ignore-working-copy` stops the read from making a
+ * snapshot of its own.
  */
 async function committedDescription(pane: RolePane, repo: string): Promise<string> {
   const emptyConfig = path.join(pane.root, "empty-jj-config.toml");
@@ -344,6 +348,7 @@ async function committedDescription(pane: RolePane, repo: string): Promise<strin
       "description",
     ],
     {
+      cwd: repo,
       env: {
         ...bunCacheOff,
         PATH: process.env.PATH ?? "",
@@ -411,8 +416,8 @@ for (const role of ROLES) {
       // Then it prints the description of the commit and the three variables of `PRINTED`.
       const first = await pane.next("the subagent's first model request");
       const command = [
-        `jj git init '${repo}'`,
-        `cd '${repo}'`,
+        `jj git init ${shellQuote(repo)}`,
+        `cd ${shellQuote(repo)}`,
         "printf 'probe\\n' > probe.txt",
         `jj commit -m '${COMMIT_MESSAGE}'`,
         "jj --no-pager --color=never log -r @- --no-graph -T description",

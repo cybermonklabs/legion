@@ -455,3 +455,32 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 }
+
+// A round over a drift that breaks the pod keeps roundKeeps's rule: a read that finds no path of
+// the pod that can read it is replaced over as any read that could not be made is, with no person's
+// confirmation, and the architect is told what the replacement took. No decline is recorded, no
+// record of a pod no path can read is written and no notice of one is queued: no role could keep
+// working in that pod.
+func TestBreakingDriftStillReplacesAnOrdinaryNoReaderPod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	readsNoReader(rig.rt, podUpdateIssue, podUpdatePod)
+	rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
+	rig.awaitReplacement(1, "over a drift that breaks the pod, whose read found no reader")
+	rig.roundEnded(claim.RoleImplementer)
+	if reason, pod := rig.keptReason(); reason != "" {
+		t.Fatalf("the decline row reads %q of pod %q, want none: the round replaced the pod", reason, pod)
+	}
+	records, err := rig.st.WorkspaceReleaseRecords(rig.ctx, "legion", podUpdateIssue)
+	if err != nil || len(records.Observations) != 0 || len(records.Confirmations) != 0 {
+		t.Fatalf("the records of %s = %+v, %v; want no read of a pod no path can read and no confirmation", podUpdateIssue, records, err)
+	}
+	if rows := len(rig.rows(record.OutboxKindControllerNotice)); rows != 0 {
+		t.Fatalf("controller notices queued = %d, want none", rows)
+	}
+	taken := rig.architectNotices(record.WorkspaceTakenNotice)
+	if len(taken) != 1 || !strings.Contains(taken[0].Reason, "No read of the workspace could be made before the replacement") ||
+		!strings.Contains(taken[0].Reason, "a drift that breaks the pod") {
+		t.Fatalf("the architect was told %+v, want one workspace-taken notice of the breaking round over a read that could not be made", taken)
+	}
+}

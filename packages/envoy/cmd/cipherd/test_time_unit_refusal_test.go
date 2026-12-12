@@ -122,6 +122,15 @@ var refusalStoreEnv = map[string]func(t *testing.T) []string{
 			"BROKER_SECRETS_KMS_KEY_ARN=",
 		}
 	},
+	"onepassword": func(*testing.T) []string {
+		return []string{
+			"BROKER_SECRETS_PREFIX=cipher-",
+			"BROKER_ONEPASSWORD_VAULT=abcdefghijklmnopqrstuvwxyz",
+			"BROKER_ONEPASSWORD_TOKEN_FILE=/run/refusal-test/token",
+			"BROKER_ONEPASSWORD_DAILY_REQUESTS=900",
+			"BROKER_SECRETS_KMS_KEY_ARN=",
+		}
+	},
 }
 
 // stackProjectAccessEnv is the Dispatch BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL depends on, as a
@@ -243,7 +252,7 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 func startRefusedBroker(t *testing.T, binary string, env []string) (exit int, output string) {
 	t.Helper()
 	ran := runAtStart(t, "the broker", binary, refusedBrokerEnv(t, env))
-	return ran.exit, ran.stdout + ran.stderr
+	return ran.exit, ran.output()
 }
 
 // agentSecretsRefusesTheTestTimeUnit runs cli, the ordinary agent-secrets, as each row's renewer,
@@ -364,6 +373,10 @@ func startNotLiveBroker(t *testing.T) *notLiveBroker {
 type ranAtStart struct {
 	exit           int
 	stdout, stderr string
+}
+
+func (r ranAtStart) output() string {
+	return r.stdout + r.stderr
 }
 
 // runAtStart runs binary with args and env under the shared wait's bound (testwait.Context). A

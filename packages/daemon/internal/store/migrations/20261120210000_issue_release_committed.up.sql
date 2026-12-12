@@ -17,4 +17,8 @@
 -- Every mark standing at this migration is uncommitted, and its teardown decides as the release
 -- before decided it. A rollback leaves the column in place, and the release before writes none
 -- of it.
+--
+-- It carries no way back: a rollback leaves the column in place, and the release before writes
+-- none of it. The strip of the key wakeDetail that its release owes a rollback is the way back of
+-- 20261126001514_pod_release_give_ups, the newest migration of that release.
 alter table issue_releases add column committed boolean not null default false;
