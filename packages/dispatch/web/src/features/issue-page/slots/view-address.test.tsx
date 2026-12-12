@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-import type { NavigateFunction } from "react-router-dom";
+import { BrowserRouter, type NavigateFunction } from "react-router-dom";
 
-import { nextFrame } from "../../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { framesByHand, TWO_THREADS } from "../outline-fixtures";
-import { STATE_LINES } from "../page-words";
+import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
+import { CONTROL_LABELS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { nodeRowSelectorOf } from "../tree-focus";
+import { FAILED_READ_RETRY, nodeRowSelectorOf } from "../tree-focus";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import {
   AddressedStage,
@@ -31,6 +31,8 @@ import {
   retryTakesFocus,
   rowTakesFocus,
   stubReads,
+  stubViewRowReads,
+  ViewRowAndStage,
 } from "./stage-fixtures";
 
 /**
@@ -681,6 +683,74 @@ test("an approval request marked on the Spec view's address draws the view, with
   );
 });
 
+/** The views that draw a comment the address names as a row after their first: that row, and
+ *  the first row, which holds the tree's tab stop where the address's row takes none. */
+const COMMENT_AFTER_FIRST = [
+  ["Spec", "spec", SPEC_COMMENT_ROW, SPEC_STATEMENT_ROW],
+  [
+    "Verification",
+    "verification",
+    `[data-verification-body] ${nodeRowSelectorOf("head-b")}`,
+    "[data-verification-body] [data-verification-issue]",
+  ],
+] as const;
+
+// A switched view mounts a frame and a task after its following's first commit (`StageSlot`'s
+// `useViewMount`), so a press on blank space during its acknowledgment is already an act of that
+// following when the view first renders. With its reads cached from an earlier visit, that first
+// render finds the address's row: the reader's act keeps the tab stop on the view's first row,
+// and the focus stays where they left it.
+for (const [name, preset, addressedRow, firstRow] of COMMENT_AFTER_FIRST) {
+  test(`a blank-space press while the cached ${name} view opens keeps its addressed row from taking the tab stop`, async () => {
+    answerVerificationReads();
+    const held: { navigate?: NavigateFunction } = {};
+    const address = `${presetPath(KEY, preset)}?comment=head-b`;
+    const view = drawStage("?comment=head-b", { held, issue: verifiedIssue(), preset });
+    // With no act, the address's row takes the tab stop once every read has settled, which also
+    // leaves those reads cached for the visit below.
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(addressedRow),
+        `the first visit's address gave its row of ${name} no tab stop; the stage drew ${drawnSlot(view)}`
+      ).toHaveAttribute("tabindex", "0")
+    );
+    act(() => held.navigate?.(presetPath(KEY, "plan")));
+    await afterFrameAndTasks();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-plan-body]"), "Plan did not mount").not.toBeNull()
+    );
+    act(() => held.navigate?.(address));
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES[preset] }),
+      `the ${name} view mounted with no acknowledgment before it`
+    ).toHaveAttribute("aria-busy", "true");
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await afterFrameAndTasks();
+    const addressed = await waitFor(() => {
+      const row = view.container.querySelector<HTMLElement>(addressedRow);
+      expect(
+        row,
+        `the reopened ${name} view drew no addressed row; the stage drew ${drawnSlot(view)}`
+      ).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(
+      addressed,
+      `the act during the switch let ${name}'s addressed row take the stop`
+    ).toHaveAttribute("tabindex", "-1");
+    expect(
+      view.container.querySelector(firstRow),
+      `the act during the switch left ${name}'s first row without the stop`
+    ).toHaveAttribute("tabindex", "0");
+    expect(document.activeElement, "the reopened view moved the reader's focus").toBe(
+      document.body
+    );
+  });
+}
+
 test("a Spec address whose absent line arrives after the reader's act and a live loss keeps focus on the body", async () => {
   answerVerificationReads();
   const comments = Promise.withResolvers<Comment[]>();
@@ -884,3 +954,96 @@ test.each(["reader act", "unrelated focus loss"] as const)(
     }
   }
 );
+
+// Plain Spec names no node beside its view, so it leaves the stage's last fallback answer at A.
+// Back restores A's original location key. Its old Retry must no longer override the new
+// following's focus permission, even though that remembered answer draws the outline directly.
+test("Back to a retried Plan fallback after pressing plain Spec focuses its heading with the fresh following", async () => {
+  answerVerificationReads();
+  const answered = Promise.withResolvers<ArtifactBlock[]>();
+  let retrying = false;
+  spyOn(api, "getArtifactBlocks").mockImplementation(async (id) => {
+    if (id !== PLAN_DOCUMENT.id) return [...(BLOCKS[id] ?? [])];
+    if (!retrying) throw REFUSED;
+    return answered.promise;
+  });
+  const originalURL = location.href;
+  const originalState: unknown = history.state;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let restoreReads: (() => void) | undefined;
+  let restoreFrames: (() => void) | undefined;
+  try {
+    restoreReads = stubViewRowReads([]);
+    const frames = framesByHand();
+    restoreFrames = frames.restore;
+    const address = `${presetPath(KEY, "plan")}#b-no-such-block`;
+    const entryKey = "retried-plan";
+    history.replaceState({ key: entryKey }, "", address);
+    const view = render(
+      <BrowserRouter>
+        <AppProviders client={client}>
+          <ViewRowAndStage issue={verifiedIssue()} />
+        </AppProviders>
+      </BrowserRouter>
+    );
+    const retry = await rowTakesFocus(
+      view,
+      `[data-plan-body] ${FAILED_READ_RETRY}`,
+      "the refused Plan read"
+    );
+    retrying = true;
+    await act(async () => retry.click());
+    await act(async () => answered.resolve([...(BLOCKS[PLAN_DOCUMENT.id] ?? [])]));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "No row for this block" })).toHaveFocus()
+    );
+    expect(drawnSlot(view)).toBe("the body");
+    expect(view.container.querySelector("[data-plan-body]")).toBeNull();
+    expect(location.pathname + location.hash).toBe(address);
+    expect(history.state.key).toBe(entryKey);
+
+    act(() => view.getByRole("button", { name: PRESET_NAMES.spec, pressed: false }).click());
+    expect(view.getByRole("status", { name: PRESET_NAMES.spec })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await waitInAct(0, frames.runNow);
+    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "plain Spec's real statement row");
+    expect(location.pathname).toBe(presetPath(KEY, "spec"));
+    expect(location.hash).toBe("");
+    expect(history.state.key).not.toBe(entryKey);
+    expect(view.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+
+    await act(async () => history.back());
+    await waitFor(() => expect(location.pathname + location.hash).toBe(address));
+    expect(history.state.key, "Back did not restore Plan's original location key").toBe(entryKey);
+    expect(view.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await waitInAct(0, frames.runNow);
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "No row for this block" })).toHaveFocus()
+    );
+    expect(drawnSlot(view)).toBe("the body");
+    expect(view.container.querySelector("[data-plan-body]")).toBeNull();
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      try {
+        client.clear();
+      } finally {
+        try {
+          restoreFrames?.();
+        } finally {
+          try {
+            restoreReads?.();
+          } finally {
+            history.replaceState(originalState, "", originalURL);
+          }
+        }
+      }
+    }
+  }
+});

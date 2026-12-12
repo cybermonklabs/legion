@@ -15,11 +15,16 @@ The first line of the report is the verdict, in exactly this form, because a PR 
 - `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
 - `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
 
-Trace each finding end to end before you rate it. Minor changes no behavior, hides no error and breaks no gate. Any other finding is Medium, or High when the report holds its trace: developers who get false High findings stop listening.
+Trace each finding before rating it.
+Rate unrelated improvements Minor.
+For defects the change causes, Minor changes no behavior, hides no error and breaks no gate.
+Rate other defects Medium, or High when the evidence establishes their impact.
 
 ## Scope
 
-Audit the range your brief names, or the checked-out branch against its base when it names none. Report issues in code the pull request (the checked-out branch against its base) adds or modifies, in the unchanged consumers check 2 finds, and in the PR body's claims (check 6), because the author fixes only the pull request's diff and that diff never shows them. A range limits what you must read, never what you report: a defect you see in code the pull request changed before the range starts is a finding.
+Audit the supplied range, or the checked-out branch against its base when no range is supplied.
+Report defects the pull request causes in changed code, consumers it breaks, or claims in its body.
+Include such defects in earlier commits of the pull request even when the supplied range starts later.
 
 ## Checks
 

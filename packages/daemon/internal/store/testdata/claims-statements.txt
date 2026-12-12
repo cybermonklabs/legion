@@ -13,7 +13,10 @@
 # embedded migration: no read at run time, so no plan row holds it, and migration time and its
 # tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
 # this list to the statements and the migration sends the source sends; the plan rows of
-# internal/store and internal/record hold each line but the migration's to its index and bound.
+# internal/store and internal/record hold each of their lines but the migration's to its index and
+# bound. The internal/daemon line is the boot's replay of unapplied launches, which runs once a boot,
+# and no plan row holds it.
+internal/daemon workflowRuntime.replayLaunches 1 changed boot-database
 internal/record Postgres.ArchitectIssueOfSession 1 changed session
 internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
@@ -41,6 +44,7 @@ internal/store PodRecords.ClaimBySession 1 changed session
 internal/store PodRecords.ClaimByToken 1 same token
 internal/store PodRecords.ClaimInReleaseBySession 1 changed session
 internal/store PodRecords.ClaimInReleaseByToken 1 same token
+internal/store ReadPhaseCompletion 1 changed token
 internal/store ReleasedClaimsOf 1 same issue
 internal/store StoppingPauseTx 1 same issue
 internal/store Store.ClaimActivity 1 same token
@@ -84,6 +88,8 @@ internal/store Store.UnownedPods 1 same issue-probe
 internal/store Store.apply 1 same migration
 internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
+internal/store advancePhaseWork 1 changed token
+internal/store advancePhaseWork 2 changed token
 internal/store confirmationHolds 1 changed issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
@@ -91,6 +97,7 @@ internal/store holdKeptDecisions 1 same token
 internal/store holdKeptDecisions 2 same token
 internal/store issueStopFences 1 same issue
 internal/store liveClaimsOf 1 changed live
+internal/store lockCompletionTarget 1 changed token
 internal/store lockedClaim 1 same token
 internal/store lockedClaim 2 same issue
 internal/store markClaimSignOffTx 1 same token
@@ -110,3 +117,4 @@ internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue
 internal/store tellKeptDecisions 1 same token
 internal/store upsertClaim 1 changed upsert
+internal/store writePhaseCompletion 1 changed token

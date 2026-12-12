@@ -275,6 +275,12 @@ test("a menu a choice ends opens on the taken choice, and a choice or a press of
       "a press of the taken choice left the menu open"
     ).not.toBeInTheDocument();
     expect(trigger, "a press of the taken choice left the focus off the trigger").toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await user.keyboard("{ArrowUp}");
+    expect(sorts, "Up did not choose another option").toEqual(["newest", "urgency"]);
+    expect(screen.queryByRole("dialog"), "Up left the menu open").not.toBeInTheDocument();
+    expect(trigger, "Up left the focus off the trigger").toHaveFocus();
   } finally {
     view.unmount();
   }

@@ -317,18 +317,18 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
-// shape the broker mints. Changing the consented arm to accept a missing person, a missing
-// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
-// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
-// answer holding approve before the consented arm runs, so a row holding approve reaches no code
-// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
-// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
-// run goes beside a results token alone, and shapeOf refuses it beside every other token before
+// TestAConsentedTokenCarriesOnlyReaderSupportedScopes holds the consented project-scope word to
+// the reader-supported shape, including issue-create before a writer can grant it. Changing the
+// consented arm to accept a missing person, a missing sign-in, read, a cut, an unsupported word
+// or a word named twice makes one of the refusal rows pass. The unsupported word is legion-status,
+// not approve: approveShapeOf refuses any answer holding approve before the consented arm runs,
+// so a row holding approve reaches no code of that arm. p0 is reader-supported beside person or
+// alone, as is issue-create; removing either from the reader list makes its acceptance rows fail.
+// A run goes beside a results token alone, and shapeOf refuses it beside every other token before
 // the consented arm runs, so the row with a run fails where that rule stops covering a consented
 // token. The Caller carries the answer's sign-in, from which its principal is built
 // (Caller.Principal).
-func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
@@ -340,6 +340,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
 	p0Alone := consented
 	p0Alone.Scope = oauthwire.ScopeP0
+	issueCreate := consented
+	issueCreate.Scope = oauthwire.ScopeIssueCreate
+	issueCreatePerson := consented
+	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
+	issueCreateP0 := consented
+	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -349,6 +355,12 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
 		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+		"issue-create alone": {issueCreate, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate}, SignIn: signIn}},
+		"issue-create and person": {issueCreatePerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
+		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
@@ -374,6 +386,10 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
 	withRun := consented
 	withRun.CI = resultsRun()
+	issueCreateTwice := consented
+	issueCreateTwice.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeIssueCreate
+	readIssueCreate := consented
+	readIssueCreate.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopeIssueCreate
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"without a person":                noPerson,
 		"without a sign-in":               noSignIn,
@@ -382,6 +398,8 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"with a word no sign-in may hold": nonConsentable,
 		"with a word named twice":         twice,
 		"with a run":                      withRun,
+		"with issue-create named twice":   issueCreateTwice,
+		"with read and issue-create":      readIssueCreate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")

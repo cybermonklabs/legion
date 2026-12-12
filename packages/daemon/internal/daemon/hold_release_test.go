@@ -316,6 +316,142 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	<-done
 }
 
+// A hold's poll applies no position short of the hold's target, however often the consumer's ack
+// floor moves: admission's release would run a whole pass on each such reading and release
+// nothing, and while a backlog drains the floor moves at almost every tick. The reader below moves
+// the floor on every read, from 1 up to one short of the target, then reaches it: no position fact
+// may apply until the floor reaches the target, and the reached one releases the hold.
+func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
+			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		})
+	}); err != nil {
+		t.Fatalf("seed root: %v", err)
+	}
+	const target = 40
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
+	}, target, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	if !admission.Held() {
+		t.Fatal("Held() = false after seeding a behind record, want it held")
+	}
+
+	// The check must reject a short position applied while held, including a zero floor.
+	for _, control := range []struct {
+		name  string
+		floor int64
+	}{
+		{"zero", 0},
+		{"below-target", target - 1},
+	} {
+		positions := &positionCounter{admission: admission}
+		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:"+control.name,
+			intake.DispatchConsumerPosition{AckFloorStream: control.floor}, engine, admission, positions); err != nil {
+			t.Fatalf("apply the %s control position: %v", control.name, err)
+		}
+		if short := positions.shortOf(target); !slices.Equal(short, []int64{control.floor}) {
+			t.Fatalf("shortOf(%d) = %v, want [%d]: the check must reject the %s control position",
+				target, short, control.floor, control.name)
+		}
+		if !admission.Held() {
+			t.Fatalf("the %s short control position released the hold", control.name)
+		}
+	}
+
+	reader := &movingPositionReader{reach: target}
+	positions := &positionCounter{admission: admission}
+	w := &workflowRuntime{
+		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, positions},
+		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+
+	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
+	cancel()
+	<-done
+	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
+	// comes before cancel. Apply that position here, so the counter must omit it on every run.
+	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
+		intake.DispatchConsumerPosition{}, engine, admission, positions); err != nil {
+		t.Fatalf("apply the released control position: %v", err)
+	}
+
+	if short := positions.shortOf(target); len(short) > 0 {
+		t.Fatalf("counted %d position(s) short of target %d (ack floors %v), want none: the poll must apply no short position while held, and the counter must omit closing positions",
+			len(short), target, short)
+	}
+	if reached := positions.count(); reached == 0 {
+		t.Fatal("the poll applied no position, yet the hold released: the release must come from the reached position")
+	}
+}
+
+// movingPositionReader answers an ack floor one higher on every read, from 1, until it answers
+// reach, which it answers from then on.
+type movingPositionReader struct {
+	mu    sync.Mutex
+	floor int64
+	reach int64
+}
+
+func (r *movingPositionReader) DispatchPosition(context.Context) (intake.DispatchConsumerPosition, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.floor = min(r.floor+1, r.reach)
+	return intake.DispatchConsumerPosition{AckFloorStream: r.floor}, nil
+}
+
+// positionCounter records the ack floor of each committed DispatchConsumerPosition applied while
+// admission was held, and nothing of any other fact.
+type positionCounter struct {
+	admission *admit.Admission
+	mu        sync.Mutex
+	floors    []int64
+}
+
+func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	position, ok := fact.(intake.DispatchConsumerPosition)
+	// Admission clears its hold in an earlier commit hook, so decide before commit.
+	if !ok || !c.admission.Held() {
+		return intake.Result{}, nil
+	}
+	store.OnCommit(ctx, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.floors = append(c.floors, position.AckFloorStream)
+	})
+	return intake.Result{}, nil
+}
+
+// count is how many position facts applied while held committed.
+func (c *positionCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.floors)
+}
+
+// shortOf is the ack floors below target of position facts applied while held and committed.
+func (c *positionCounter) shortOf(target int64) []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var short []int64
+	for _, floor := range c.floors {
+		if floor < target {
+			short = append(short, floor)
+		}
+	}
+	return short
+}
+
 // failingOnceHandler fails ApplyFact's first call to it — rolling back that whole transaction,
 // admission's own effects included — and succeeds on every call after.
 type failingOnceHandler struct {

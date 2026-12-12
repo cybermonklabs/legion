@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -32,7 +33,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // and requires the SIGHUP it was started ignoring to stay ignored.
 const withoutMasks = skipWithoutIgnoreMasks("packages/dispatch/e2e/__tests__/harness-up.test.ts");
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const stubs = temporaryDirectory("harness-up-");
+const stubs = temporaryDirectory("harness-up-", { root: bunModuleRoot() });
 
 const pool = join(stubs, "harness-pool.ts");
 const preload = join(stubs, "preload.ts");
