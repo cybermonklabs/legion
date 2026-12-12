@@ -466,12 +466,11 @@ func (c *liveClaimant) endTurn() {
 // query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
 // spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with
-// the proof's base as its default branch, and, where the proof's also does not answer it first,
-// the read of the repository's role file that each launch of one of Legion's roles makes before
-// it starts (repositoryRoles.fetch), as answerRoleFileRead answers it: the commit main, every
-// proof's base, stands at, and no role file at that commit. Anything else is answered 404 unless
-// the proof's also answers it, so a read the proof did not foresee fails the step that waited on
-// it rather than reaching github.com. A liveIssueProof starts it with serveGitHub;
+// the proof's base as its default branch, and, where neither that nor the proof's also answers it
+// first, the reads of the repository's role file each launch of one of Legion's roles makes before
+// it starts (repositoryRoles.fetch), as answerRoleFileRead answers them. Anything else is answered
+// 404 unless the proof's also answers it, so a read the proof did not foresee fails the step that
+// waited on it rather than reaching github.com. A liveIssueProof starts it with serveGitHub;
 // late_completion_live_test.go, whose panes are real, starts one of its own.
 type liveGitHub struct {
 	t      *testing.T
@@ -531,7 +530,7 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
-	if req.Method == http.MethodGet && (g.answer(w, req.URL.Path) || answerRoleFileRead(w, req.URL.Path)) {
+	if (req.Method == http.MethodGet && g.answer(w, req.URL.Path)) || answerRoleFileRead(w, req) {
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)
