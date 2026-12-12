@@ -2,7 +2,8 @@
 // the subject builders of the native families and of the daemon's agent-input family, the context
 // id, the origin a library gives its host, the codecs and keys of the presence, session position
 // and transfer records, the publication and gap digests, the copy header a mailbox copy carries and
-// its bound, the service-frame builder and decoder, the role-receipt answer, and the encoded maxima
+// its bound, the service-frame builder and decoder, the role-receipt answer, the token answer's
+// fields and the scope predicate a context's copies pass (ScopePermits), and the encoded maxima
 // and stage budgets the provisioning sizes stores by.
 //
 // Each word, prefix and bound these share with TypeScript has its one source in
