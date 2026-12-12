@@ -1,0 +1,728 @@
+// compare.ts - every difference between two dumps of one input set, sorted by kind.
+//
+//   bun compare.ts --stage 1|2 --root <tree> --inputs <inputs.jsonl> --reference <dump.jsonl>
+//       --candidate <dump.jsonl> [--counts-only] [--report <file>] [--require-kind a|b|c]
+//
+// The reference is pmdoc's dump at the base (dump_test.go); the candidate is the engine's dump
+// (stage 1, engine-dump.ts) or pmdoc's dump at the head (stage 2). The three files hold one line
+// per input in one order. Each field of each input is equal, uncompared (one side gives no answer
+// there: the engine has no such fact, a revision lacks the call) or a difference of one kind:
+//
+//   (a) the spelling difference: the Markdown differs only where the candidate writes a backslash
+//       escape and the reference a character reference for the same character, and both read
+//       back as the same tree;
+//   (b) a change a requirement of the spec makes, through one of the named rules below
+//       (RULES), each citing one requirement;
+//   (c) every other difference, in a class named by its field and the shape of the difference.
+//
+// The report prints the count of each kind for each input class and field, and each class of
+// kinds (b) and (c) with its count and its smallest example. With --counts-only it prints the
+// counts alone: no class, id or text, since the inputs may be stored texts. --root names the tree
+// whose editor schema gives attribute defaults (canonical.ts). --require-kind fails the run where
+// that kind counts nothing: the negative control requires (c).
+import { parseArgs } from "node:util";
+import type { Schema } from "prosemirror-model";
+import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
+import { createParityEngine, type JSONNode } from "./engine.ts";
+import { jsonlWriter, records } from "./jsonl.ts";
+
+const { values } = parseArgs({
+  options: {
+    stage: { type: "string", default: "1" },
+    root: { type: "string" },
+    inputs: { type: "string" },
+    reference: { type: "string" },
+    candidate: { type: "string" },
+    "counts-only": { type: "boolean", default: false },
+    report: { type: "string" },
+    "require-kind": { type: "string" },
+  },
+});
+if (!values.root || !values.inputs || !values.reference || !values.candidate) {
+  console.error(
+    "usage: bun compare.ts --stage 1|2 --root <tree> --inputs <f> --reference <f> --candidate <f>"
+  );
+  process.exit(2);
+}
+const stage = values.stage === "2" ? 2 : 1;
+const countsOnly = values["counts-only"];
+const { schema } = await createParityEngine(values.root, "headless");
+
+interface Refusal {
+  classes?: string[];
+  message: string;
+  panic?: boolean;
+}
+interface Read {
+  tree?: JSONNode;
+  refusal?: Refusal;
+  unsupported?: string;
+}
+interface Fact {
+  value?: unknown;
+  refusal?: Refusal;
+  unsupported?: string;
+}
+interface Write {
+  markdown?: string;
+  refusal?: Refusal;
+  facts?: Record<string, Fact>;
+  read_back?: Read;
+}
+interface DumpRecord {
+  id: string;
+  source: string;
+  reads?: Record<string, Read>;
+  facts?: Record<string, Fact>;
+  write?: Write;
+  decode?: Refusal;
+}
+interface Input {
+  id: string;
+  source: string;
+  md?: string;
+  tree?: JSONNode;
+  expect?: { reading?: unknown; readsBack?: unknown };
+}
+
+type Kind = "a" | "b" | "c";
+type Outcome = { equal: true } | { uncompared: string } | { kind: Kind; class: string };
+const EQUAL: Outcome = { equal: true };
+
+/** A block id either side's dump minted (dump_test.go, engine.ts), held as one id. */
+const MINTED = /(?:parity|engine)-minted-\d{6}/g;
+
+function canonical(tree: JSONNode, options: { dropIds?: boolean; dropMarker?: boolean } = {}) {
+  return canonicalTree(JSON.parse(JSON.stringify(tree).replace(MINTED, "minted")), schema, options);
+}
+
+/** `node` without the marks pmdoc's writer does not write (dump_test.go writes through Render,
+ *  which strips them; engine-dump.ts strips the same). */
+function writtenMarksOnly(node: JSONNode): JSONNode {
+  const written: Record<string, true> = {
+    link: true,
+    strong: true,
+    emphasis: true,
+    strike_through: true,
+    inlineCode: true,
+  };
+  const out: JSONNode = { ...node };
+  if (node.marks) out.marks = node.marks.filter((mark) => written[mark.type]);
+  if (node.content) out.content = node.content.map(writtenMarksOnly);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Readings: a textblock as a reader reads it, for the rules about marks beside characters.
+
+interface Reading {
+  text: string;
+  marks: [string, number, number][];
+}
+
+const DELIMITER_MARKS: Record<string, true> = { strong: true, emphasis: true, strike_through: true };
+
+/** Each textblock of `tree` in document order: its text in code points (a hard break a line
+ *  feed, any other inline leaf U+FFFC), and each mark's ranges, adjacent runs joined. */
+function readings(tree: JSONNode): { blocks: string; readings: Reading[] } {
+  const out: Reading[] = [];
+  const shape: string[] = [];
+  const walk = (node: JSONNode) => {
+    const inline = (node.content ?? []).some((child) => child.type === "text" || !child.content);
+    if (!inline || node.content === undefined) {
+      shape.push(node.type);
+      for (const child of node.content ?? []) walk(child);
+      return;
+    }
+    shape.push(`${node.type}()`);
+    let text = "";
+    const open = new Map<string, number>();
+    const marks: [string, number, number][] = [];
+    for (const child of node.content) {
+      const at = [...text].length;
+      const held = new Set(
+        (child.marks ?? []).map((mark) =>
+          mark.type === "link" ? `link ${String(mark.attrs?.href)}` : mark.type
+        )
+      );
+      for (const [name, start] of open) {
+        if (!held.has(name)) {
+          marks.push([name, start, at]);
+          open.delete(name);
+        }
+      }
+      for (const name of held) if (!open.has(name)) open.set(name, at);
+      text += child.type === "text" ? (child.text ?? "") : child.type === "hardbreak" ? "\n" : "\uFFFC";
+    }
+    const end = [...text].length;
+    for (const [name, start] of open) marks.push([name, start, end]);
+    marks.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+    out.push({ text, marks });
+  };
+  walk(tree);
+  return { blocks: shape.join(" "), readings: out };
+}
+
+/** `reading` less each strong, emphasis or strikethrough range whose delimiter run stands right
+ *  beside U+000B or U+0085: a character just outside or just inside either end. */
+function lessMarksBesideControls(reading: Reading): Reading {
+  const points = [...reading.text];
+  const control = (index: number) => points[index] === "\u000b" || points[index] === "\u0085";
+  return {
+    text: reading.text,
+    marks: reading.marks.filter(
+      ([name, from, to]) =>
+        !DELIMITER_MARKS[name] || !(control(from - 1) || control(from) || control(to - 1) || control(to))
+    ),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rules of kind (b). Each names one requirement of the spec and is the only way a
+// difference is of kind (b).
+
+const R3_SPACES = /^[\t\u00a0\u3000\ufeff]|[\t\u00a0\u3000\ufeff]$/u;
+const ASTRAL = /^[\u{10000}-\u{10ffff}]|[\u{10000}-\u{10ffff}]$/u;
+const LETTER = /\p{L}/u;
+const PUNCTUATION = /^[\p{P}\p{S}]|[\p{P}\p{S}]$/u;
+const DELIMITERS_ONLY = /^[*_~`\\]+$/;
+/** A hard break (a backslash or two spaces before the line feed), then a line opening `</ `
+ *  and a letter. */
+const LATER_LINE_CLOSER = /(?:\\| {2,})\r?\n[ \t]*<\/ [A-Za-z]/;
+
+function delimiterMarks(node: JSONNode): string[] {
+  return (node.marks ?? []).filter((mark) => DELIMITER_MARKS[mark.type]).map((mark) => stableJSON(mark));
+}
+
+/** The requirement whose writer repair keeps `tree`'s marks: the first of R4, R3, R1, R5 and R2
+ *  whose shape a paragraph of the tree holds, or undefined. */
+function writerRequirement(tree: JSONNode): string | undefined {
+  const found = new Set<string>();
+  const walk = (node: JSONNode) => {
+    const children = node.content ?? [];
+    children.forEach((child, index) => {
+      if (child.type !== "text") return;
+      const marks = delimiterMarks(child);
+      if (marks.length === 0) return;
+      const text = child.text ?? "";
+      const before = children[index - 1];
+      const after = children[index + 1];
+      if (index === 0 && text.startsWith(" ")) found.add("R4 leading spaces stay with their mark");
+      if (R3_SPACES.test(text)) found.add("R3 U+0009, U+00A0, U+3000 or U+FEFF at a mark's edge");
+      const beforeText = before?.type === "text" ? (before.text ?? "") : "";
+      const afterText = after?.type === "text" ? (after.text ?? "") : "";
+      const letterBefore = LETTER.test([...beforeText].at(-1) ?? "");
+      const letterAfter = LETTER.test([...afterText][0] ?? "");
+      if (
+        ASTRAL.test(text) ||
+        ASTRAL.test([...beforeText].at(-1) ?? "") ||
+        ASTRAL.test([...afterText][0] ?? "") ||
+        (PUNCTUATION.test([...text][0] ?? "") && letterBefore && delimiterMarks(before ?? { type: "" }).length === 0)
+      ) {
+        found.add("R1 a run that starts or ends with punctuation or an astral symbol beside a letter");
+      }
+      const neighbourMarks = [before, after].filter((other) => other?.type === "text");
+      const touching = neighbourMarks.some((other) => {
+        const otherMarks = delimiterMarks(other as JSONNode);
+        return otherMarks.length > 0 && stableJSON(otherMarks) !== stableJSON(marks);
+      });
+      if (touching || DELIMITERS_ONLY.test(text)) {
+        found.add("R5 touching or nested marks, or a mark over a delimiter alone");
+      }
+      const underscore = (child.marks ?? []).some((mark) => mark.attrs?.marker === "_");
+      const strike = (child.marks ?? []).some((mark) => mark.type === "strike_through");
+      if ((underscore && (letterBefore || letterAfter)) || (strike && PUNCTUATION.test(text))) {
+        found.add("R2 a mark held with _ inside a word, or a strikethrough beside punctuation");
+      }
+    });
+    for (const child of children) walk(child);
+  };
+  walk(tree);
+  for (const prefix of ["R4", "R3", "R1", "R5", "R2"]) {
+    const rule = [...found].find((name) => name.startsWith(prefix));
+    if (rule) return rule;
+  }
+  return undefined;
+}
+
+/** The kind (b) rule a writing difference falls under, given the tree written and both sides'
+ *  read-backs, each canonical with ids and markers dropped; undefined where none does. */
+function writerRule(written: JSONNode, reference?: JSONNode, candidate?: JSONNode): string | undefined {
+  if (!candidate) return undefined;
+  const target = stableJSON(written);
+  const candidateKeeps = stableJSON(candidate) === target;
+  const referenceKeeps = reference !== undefined && stableJSON(reference) === target;
+  // R2: the writer writes no character as a reference its reader decodes as U+FFFD.
+  const replaced =
+    reference !== undefined &&
+    readings(reference).readings.some((reading) => reading.text.includes("\uFFFD")) &&
+    !readings(written).readings.some((reading) => reading.text.includes("\uFFFD"));
+  const fffd = "R2 no character written as a reference that reads as U+FFFD";
+  if (candidateKeeps && !referenceKeeps) {
+    if (replaced) return fffd;
+    const requirement = writerRequirement(written);
+    return requirement ? `writer keeps what the base loses: ${requirement}` : undefined;
+  }
+  if (!candidateKeeps) {
+    // R2: the writer writes U+000B and U+0085 themselves, so the character survives where the
+    // mark whose delimiter run stands beside it cannot; every other mark and all text stay.
+    const want = readings(written);
+    const have = readings(candidate);
+    const less = want.readings.map(lessMarksBesideControls);
+    if (
+      want.blocks === have.blocks &&
+      stableJSON(less) === stableJSON(have.readings) &&
+      stableJSON(less) !== stableJSON(want.readings)
+    ) {
+      return replaced ? fffd : "R2 U+000B or U+0085 written as itself, the mark beside it lost";
+    }
+  }
+  return undefined;
+}
+
+/** The kind (b) rule under which a write's refusal at the base is gone: the base's writer
+ *  misreads the tree (its read-back check refuses it) and the candidate's writing reads back as
+ *  the tree, where one of the writer rules names the base's loss. */
+function writeCheckRule(reference: DumpRecord, candidate: DumpRecord): string | undefined {
+  const tree = candidate.reads?.parse?.tree;
+  const back = candidate.write?.read_back?.tree;
+  if (!tree || !back) return undefined;
+  const options = { dropIds: true, dropMarker: true };
+  const rule = writerRule(
+    canonical(writtenMarksOnly(tree), options),
+    reference.write?.read_back?.tree ? canonical(reference.write.read_back.tree, options) : undefined,
+    canonical(back, options)
+  );
+  return rule ? `the write's read-back check passes: ${rule}` : undefined;
+}
+
+/** R7: a later line `</ tag` after a hard break is text, where the base refuses it or reads it
+ *  otherwise. */
+function laterLineRule(input: Input, candidate: Read): string | undefined {
+  if (input.md === undefined || !LATER_LINE_CLOSER.test(input.md) || !candidate.tree) return undefined;
+  let found = false;
+  const walk = (node: JSONNode) => {
+    (node.content ?? []).forEach((child, index) => {
+      const next = node.content?.[index + 1];
+      if (child.type === "hardbreak" && next?.type === "text" && /^[ \t]*<\/ /.test(next.text ?? "")) {
+        found = true;
+      }
+      walk(child);
+    });
+  };
+  walk(candidate.tree);
+  return found ? "R7 a later line `</ tag` after a hard break is text" : undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kind (a): a backslash escape against a character reference of the same character.
+
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
+
+interface Token {
+  kind: "escape" | "reference" | "literal";
+  char: string;
+  text: string;
+}
+
+function tokens(markdown: string): Token[] {
+  const out: Token[] = [];
+  const reference = /^&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{0,31}));/;
+  let at = 0;
+  while (at < markdown.length) {
+    const char = markdown[at] as string;
+    const next = markdown[at + 1];
+    if (char === "\\" && next !== undefined && ASCII_PUNCTUATION.test(next)) {
+      out.push({ kind: "escape", char: next, text: `\\${next}` });
+      at += 2;
+      continue;
+    }
+    const match = char === "&" ? reference.exec(markdown.slice(at, at + 40)) : null;
+    if (match) {
+      const point = match[1] ? Number(match[1]) : match[2] ? Number.parseInt(match[2], 16) : undefined;
+      const decoded =
+        point === undefined
+          ? NAMED[match[3] ?? ""]
+          : point > 0 && point <= 0x10ffff
+            ? String.fromCodePoint(point)
+            : "\uFFFD";
+      if (decoded !== undefined) {
+        out.push({ kind: "reference", char: decoded, text: match[0] });
+        at += match[0].length;
+        continue;
+      }
+    }
+    const point = String.fromCodePoint(markdown.codePointAt(at) ?? 0);
+    out.push({ kind: "literal", char: point, text: point });
+    at += point.length;
+  }
+  return out;
+}
+
+/** The kind of a run of tokens one writing holds where the other holds nothing. */
+function tokenRunKind(run: Token[]): string {
+  if (run.every((token) => token.kind === "literal" && /\s/u.test(token.char))) return "whitespace";
+  const kinds = new Set(run.map((token) => token.kind));
+  return kinds.size === 1 ? [...kinds][0] as string : "mixed";
+}
+
+/** How two writings of one tree differ, as the sorted set of their differing places' shapes,
+ *  after the writings' common start and end: "escape/reference" for the candidate's backslash
+ *  escape against the reference's character reference of the same character (and likewise for
+ *  the other pairs of a backslash escape, a character reference and the character itself),
+ *  "whitespace" for spaces, tabs and line feeds alone, "+kind" and "-kind" for what the candidate
+ *  adds or drops, "rewritten" for any other place, and "too long to align" where the middle the
+ *  two writings differ in is too long to diff. */
+function spelling(reference: string, candidate: string): string {
+  const left = tokens(reference);
+  const right = tokens(candidate);
+  let start = 0;
+  while (start < left.length && start < right.length && left[start]?.text === right[start]?.text) start++;
+  let end = 0;
+  while (
+    end < left.length - start &&
+    end < right.length - start &&
+    left[left.length - 1 - end]?.text === right[right.length - 1 - end]?.text
+  ) {
+    end++;
+  }
+  const a = left.slice(start, left.length - end);
+  const b = right.slice(start, right.length - end);
+  if (a.length * b.length > 4_000_000) return "too long to align";
+  // The longest common subsequence of the two middles, by token text.
+  const width = b.length + 1;
+  const table = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      table[i * width + j] =
+        a[i]?.text === b[j]?.text
+          ? (table[(i + 1) * width + j + 1] as number) + 1
+          : Math.max(table[(i + 1) * width + j] as number, table[i * width + j + 1] as number);
+    }
+  }
+  const shapes = new Set<string>();
+  let i = 0;
+  let j = 0;
+  let dropped: Token[] = [];
+  let added: Token[] = [];
+  const flush = () => {
+    if (dropped.length === 0 && added.length === 0) return;
+    if (dropped.length === added.length && dropped.every((token, index) => token.char === added[index]?.char)) {
+      dropped.forEach((token, index) => {
+        shapes.add(`${added[index]?.kind}/${token.kind}`);
+      });
+    } else if (added.length === 0) {
+      shapes.add(`-${tokenRunKind(dropped)}`);
+    } else if (dropped.length === 0) {
+      shapes.add(`+${tokenRunKind(added)}`);
+    } else if (tokenRunKind(dropped) === "whitespace" && tokenRunKind(added) === "whitespace") {
+      shapes.add("whitespace");
+    } else {
+      shapes.add("rewritten");
+    }
+    dropped = [];
+    added = [];
+  };
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i]?.text === b[j]?.text) {
+      flush();
+      i++;
+      j++;
+    } else if (
+      j >= b.length ||
+      (i < a.length && (table[(i + 1) * width + j] as number) >= (table[i * width + j + 1] as number))
+    ) {
+      dropped.push(a[i++] as Token);
+    } else {
+      added.push(b[j++] as Token);
+    }
+  }
+  flush();
+  return [...shapes].sort().join(",");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The comparison of one input.
+
+/** A refusal's class: pmdoc's sentinel errors where it names any, else its message with every
+ *  quoted part and number taken out and cut short, so refusals of one rule share a class. Only
+ *  the full report prints a class. */
+function refusalClass(refusal: Refusal): string {
+  if (refusal.panic) return "panic";
+  if (refusal.classes && refusal.classes.length > 0) return refusal.classes.join("+");
+  const general = refusal.message
+    .replace(/"[^"]*"|'[^']*'|`[^`]*`|“[^”]*”/g, "…")
+    .replace(/\d+/g, "N");
+  return general.length > 90 ? `${general.slice(0, 90)}…` : general;
+}
+
+function compareRefusals(reference: Refusal, candidate: Refusal): Outcome {
+  if (stage === 1) return EQUAL;
+  if (refusalClass(reference) === refusalClass(candidate)) return EQUAL;
+  return { kind: "c", class: `refusal ${refusalClass(reference)} became ${refusalClass(candidate)}` };
+}
+
+function compareReads(
+  input: Input,
+  field: string,
+  reference?: Read,
+  candidate?: Read,
+  writeCheck?: string
+): Outcome {
+  if (!reference) return { uncompared: "the base gives no answer" };
+  if (!candidate) return { uncompared: `the ${stage === 1 ? "engine" : "head"} gives no answer` };
+  if (candidate.unsupported) return { uncompared: candidate.unsupported };
+  if (reference.refusal && candidate.refusal) return compareRefusals(reference.refusal, candidate.refusal);
+  const rule = laterLineRule(input, candidate);
+  if (reference.refusal) {
+    if (rule) return { kind: "b", class: rule };
+    const misread = (reference.refusal.classes ?? []).some(
+      (name) => name === "ErrMisreadRendering" || name === "ErrRenderingRefused"
+    );
+    if (misread && writeCheck) return { kind: "b", class: writeCheck };
+    return { kind: "c", class: `the base refuses (${refusalClass(reference.refusal)}), the candidate reads` };
+  }
+  if (candidate.refusal) {
+    return { kind: "c", class: `the candidate refuses (${refusalClass(candidate.refusal)}), the base reads` };
+  }
+  const left = canonical(reference.tree as JSONNode);
+  const right = canonical(candidate.tree as JSONNode);
+  const shape = treeDifference(left, right);
+  if (shape === undefined) return EQUAL;
+  if (rule) return { kind: "b", class: rule };
+  return { kind: "c", class: shape };
+}
+
+function compareFacts(reference?: Fact, candidate?: Fact): Outcome {
+  if (!reference) return { uncompared: "the base gives no answer" };
+  if (!candidate) return { uncompared: `the ${stage === 1 ? "engine" : "head"} gives no answer` };
+  if (candidate.unsupported) return { uncompared: candidate.unsupported };
+  if (reference.refusal && candidate.refusal) return compareRefusals(reference.refusal, candidate.refusal);
+  if (reference.refusal) return { kind: "c", class: `the base refuses (${refusalClass(reference.refusal)})` };
+  if (candidate.refusal) return { kind: "c", class: `the candidate refuses (${refusalClass(candidate.refusal)})` };
+  const left = JSON.stringify(reference.value ?? null).replace(MINTED, "minted");
+  const right = JSON.stringify(candidate.value ?? null).replace(MINTED, "minted");
+  return stableJSON(JSON.parse(left)) === stableJSON(JSON.parse(right))
+    ? EQUAL
+    : { kind: "c", class: "value differs" };
+}
+
+/** The display JSON (pmdoc's DisplayJSON) against the engine's display read of the same mode. */
+function compareDisplayJSON(input: Input, field: string, reference?: Fact, candidate?: Read): Outcome {
+  if (!reference) return { uncompared: "the base gives no answer" };
+  const tree = reference.value as JSONNode | null;
+  if (tree === null || tree === undefined) {
+    return candidate?.tree && (candidate.tree.content ?? []).length > 0
+      ? { kind: "c", class: "the base writes no display JSON" }
+      : EQUAL;
+  }
+  return compareReads(input, field, { tree }, candidate);
+}
+
+function compareWrites(written: JSONNode | undefined, reference?: Write, candidate?: Write) {
+  const outcomes: [string, Outcome][] = [];
+  if (!reference || !candidate) {
+    const reason = !reference ? "the base writes nothing" : "the candidate writes nothing";
+    outcomes.push(["write:markdown", { uncompared: reason }]);
+    return outcomes;
+  }
+  if (reference.refusal || candidate.refusal) {
+    if (reference.refusal && candidate.refusal) {
+      outcomes.push(["write:markdown", compareRefusals(reference.refusal, candidate.refusal)]);
+    } else {
+      const which = reference.refusal ? "the base refuses to write" : "the candidate refuses to write";
+      outcomes.push(["write:markdown", { kind: "c", class: which }]);
+    }
+    return outcomes;
+  }
+  const backOptions = { dropIds: true, dropMarker: true };
+  const referenceBack = reference.read_back?.tree ? canonical(reference.read_back.tree, backOptions) : undefined;
+  const candidateBack = candidate.read_back?.tree ? canonical(candidate.read_back.tree, backOptions) : undefined;
+  const target = written ? canonical(writtenMarksOnly(written), backOptions) : undefined;
+  const rule = target ? writerRule(target, referenceBack, candidateBack) : undefined;
+  const backsEqual =
+    referenceBack !== undefined &&
+    candidateBack !== undefined &&
+    stableJSON(referenceBack) === stableJSON(candidateBack);
+  const markdownLeft = (reference.markdown ?? "").replace(MINTED, "minted");
+  const markdownRight = (candidate.markdown ?? "").replace(MINTED, "minted");
+  if (markdownLeft === markdownRight) {
+    outcomes.push(["write:markdown", EQUAL]);
+  } else if (backsEqual) {
+    const shape = spelling(markdownLeft, markdownRight);
+    outcomes.push([
+      "write:markdown",
+      shape === "escape/reference"
+        ? { kind: "a", class: "escape where the base writes a character reference" }
+        : { kind: "c", class: `spelling, read-backs equal: ${shape}` },
+    ]);
+  } else {
+    outcomes.push(["write:markdown", rule ? { kind: "b", class: rule } : { kind: "c", class: "bytes differ, read-backs differ" }]);
+  }
+  const backReference = reference.read_back;
+  const backCandidate = candidate.read_back;
+  if (backReference?.tree && backCandidate?.tree && !backsEqual) {
+    const shape = treeDifference(referenceBack as JSONNode, candidateBack as JSONNode) ?? "differs";
+    outcomes.push(["write:read_back", rule ? { kind: "b", class: rule } : { kind: "c", class: shape }]);
+  } else if (backReference?.refusal || backCandidate?.refusal) {
+    const both = backReference?.refusal && backCandidate?.refusal;
+    outcomes.push([
+      "write:read_back",
+      both
+        ? EQUAL
+        : { kind: "c", class: backReference?.refusal ? "the base's writing does not read back" : "the candidate's writing does not read back" },
+    ]);
+  } else {
+    outcomes.push(["write:read_back", EQUAL]);
+  }
+  const names = new Set([...Object.keys(reference.facts ?? {}), ...Object.keys(candidate.facts ?? {})]);
+  for (const name of [...names].sort()) {
+    outcomes.push([`write:${name}`, compareFacts(reference.facts?.[name], candidate.facts?.[name])]);
+  }
+  return outcomes;
+}
+
+function compareRecord(input: Input, reference: DumpRecord, candidate: DumpRecord): [string, Outcome][] {
+  const outcomes: [string, Outcome][] = [];
+  if (input.md === undefined) {
+    if (reference.decode) {
+      outcomes.push(["decode", candidate.decode ? EQUAL : { kind: "c", class: `the base cannot take the tree (${refusalClass(reference.decode)})` }]);
+      return outcomes;
+    }
+    if (candidate.decode) {
+      outcomes.push(["decode", { kind: "c", class: "the candidate cannot take the tree" }]);
+      return outcomes;
+    }
+    outcomes.push(...compareWrites(input.tree, reference.write, candidate.write));
+    return outcomes;
+  }
+  const readNames = new Set([...Object.keys(reference.reads ?? {}), ...Object.keys(candidate.reads ?? {})]);
+  for (const name of [...readNames].sort()) {
+    const writeCheck = name.startsWith("written") ? writeCheckRule(reference, candidate) : undefined;
+    outcomes.push([
+      `read:${name}`,
+      compareReads(input, name, reference.reads?.[name], candidate.reads?.[name], writeCheck),
+    ]);
+  }
+  const factNames = new Set([...Object.keys(reference.facts ?? {}), ...Object.keys(candidate.facts ?? {})]);
+  for (const name of [...factNames].sort()) {
+    const field = `fact:${name}`;
+    if (stage === 1 && name.startsWith("display_json_")) {
+      const mode = name.slice("display_json_".length);
+      outcomes.push([field, compareDisplayJSON(input, field, reference.facts?.[name], candidate.reads?.[`display_${mode}`])]);
+    } else if (stage === 1 && !candidate.facts?.[name]) {
+      outcomes.push([field, { uncompared: "the engine gives no such fact" }]);
+    } else {
+      outcomes.push([field, compareFacts(reference.facts?.[name], candidate.facts?.[name])]);
+    }
+  }
+  const leftParse = reference.reads?.parse?.tree;
+  const rightParse = candidate.reads?.parse?.tree;
+  if (leftParse && rightParse && stableJSON(canonical(leftParse)) === stableJSON(canonical(rightParse))) {
+    outcomes.push(...compareWrites(leftParse, reference.write, candidate.write));
+  } else {
+    outcomes.push(["write:markdown", { uncompared: "the readings differ or refuse" }]);
+  }
+  return outcomes;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run.
+
+/** The input class an input's source counts under: a test file's inputs count under their
+ *  language's test class (collect-inputs.ts writes each file's count to sources.tsv). */
+function inputClass(source: string): string {
+  const parts = source.split(":");
+  return source.startsWith("tests:") ? parts.slice(0, 2).join(":") : source;
+}
+
+interface ClassEntry {
+  count: number;
+  example?: { size: number; id: string; source: string; input: string; field: string };
+}
+
+const totals: Record<Kind | "equal" | "uncompared", number> = { a: 0, b: 0, c: 0, equal: 0, uncompared: 0 };
+const table = new Map<string, Record<Kind | "uncompared", number>>();
+const classes = new Map<string, ClassEntry>();
+const uncomparedReasons = new Map<string, number>();
+const report = values.report && !countsOnly ? jsonlWriter(values.report) : undefined;
+let texts = 0;
+let trees = 0;
+
+const inputs = records<Input>(values.inputs);
+const candidates = records<DumpRecord>(values.candidate);
+for (const reference of records<DumpRecord>(values.reference)) {
+  const input = inputs.next().value as Input | undefined;
+  const candidate = candidates.next().value as DumpRecord | undefined;
+  if (!input || !candidate || input.id !== reference.id || candidate.id !== reference.id) {
+    console.error("compare: the dumps do not follow the inputs line for line");
+    process.exit(1);
+  }
+  if (input.md === undefined) trees++;
+  else texts++;
+  const group = inputClass(input.source);
+  for (const [field, outcome] of compareRecord(input, reference, candidate)) {
+    const key = `${group}\t${field}`;
+    const row = table.get(key) ?? { a: 0, b: 0, c: 0, uncompared: 0 };
+    table.set(key, row);
+    if ("equal" in outcome) {
+      totals.equal++;
+      continue;
+    }
+    if ("uncompared" in outcome) {
+      totals.uncompared++;
+      row.uncompared++;
+      uncomparedReasons.set(`${field}: ${outcome.uncompared}`, (uncomparedReasons.get(`${field}: ${outcome.uncompared}`) ?? 0) + 1);
+      continue;
+    }
+    totals[outcome.kind]++;
+    row[outcome.kind]++;
+    if (countsOnly) continue;
+    const name = `(${outcome.kind}) ${field} | ${outcome.class}`;
+    const entry = classes.get(name) ?? { count: 0 };
+    entry.count++;
+    const text = input.md ?? JSON.stringify(input.tree);
+    if (!entry.example || text.length < entry.example.size) {
+      entry.example = { size: text.length, id: input.id, source: input.source, input: text, field };
+    }
+    classes.set(name, entry);
+    report?.write({ id: input.id, source: input.source, field, kind: outcome.kind, class: outcome.class });
+  }
+}
+report?.close();
+
+const lines: string[] = [];
+lines.push(`engine-parity compare: stage ${stage}, ${texts + trees} inputs (${texts} texts, ${trees} trees)`);
+lines.push(
+  `kinds: a=${totals.a} b=${totals.b} c=${totals.c}; fields equal=${totals.equal}, uncompared=${totals.uncompared}`
+);
+lines.push("", "input class\tfield\ta\tb\tc\tuncompared");
+for (const [key, row] of [...table].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  if (row.a + row.b + row.c + row.uncompared === 0) continue;
+  lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.uncompared}`);
+}
+if (!countsOnly) {
+  for (const kind of ["b", "c", "a"] as const) {
+    const held = [...classes].filter(([name]) => name.startsWith(`(${kind})`));
+    if (held.length === 0) continue;
+    lines.push("", `kind (${kind}) classes:`);
+    for (const [name, entry] of held.sort(([, x], [, y]) => y.count - x.count)) {
+      lines.push(`${String(entry.count).padStart(8)}  ${name}`);
+      if (entry.example) {
+        const shown = entry.example.input.length > 300 ? `${entry.example.input.slice(0, 300)}…` : entry.example.input;
+        lines.push(`          example ${entry.example.id}: ${JSON.stringify(shown)}`);
+      }
+    }
+  }
+  lines.push("", "uncompared, by field and reason:");
+  for (const [reason, count] of [...uncomparedReasons].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    lines.push(`${String(count).padStart(8)}  ${reason}`);
+  }
+}
+console.log(lines.join("\n"));
+const required = values["require-kind"] as Kind | undefined;
+if (required) {
+  console.log(`required kind (${required}): ${totals[required]}`);
+  if (totals[required] === 0) process.exit(1);
+}
