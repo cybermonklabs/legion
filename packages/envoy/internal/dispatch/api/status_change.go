@@ -212,7 +212,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		partialWriteRecipients(ctx)
 	}
 	run := &statusChangeRun{
-		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
+		server: s, key: key, change: change, writer: writer, caller: statusChangeCaller(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
 		adviceRoute: routeName(r.Context()),
 	}
@@ -577,8 +577,8 @@ func (s *server) planStatusChangeUnderLocks(
 	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
 }
 
-// statusChangeRun is one attempt of a status change that runs its steps. callerName is the caller
-// the comments of its steps name (statusChangeCallerName). resumed is the recovery point of the
+// statusChangeRun is one attempt of a status change that runs its steps. caller is the words the
+// comments of its steps name the caller with (statusChangeCaller). resumed is the recovery point of the
 // earlier attempt this one resumes (resumedStatusChange), nil for a first attempt. pointed is that
 // the request key holds a recovery point, which the call marks finished after its last step: the
 // point this attempt resumed, or one a step of this keyed attempt wrote. named is the result of
@@ -591,7 +591,7 @@ type statusChangeRun struct {
 	adviceRoute string
 	change      statusChange
 	writer      issueWriter
-	callerName  string
+	caller      commentWords
 	outliving   context.Context
 	resumed     *statusChangeRecovery
 	pointed     bool
@@ -751,7 +751,8 @@ func movesLeftOut(count int) commentWords {
 // each option that changed an issue (namedComment). A caller appends the words it returns to
 // words of its own, so they are never changed in place.
 func (run *statusChangeRun) because(options ...string) commentWords {
-	words := commentWords{}.text(fmt.Sprintf("because %s's status change of %s passed ", run.callerName, run.key))
+	words := append(commentWords{}.text("because "), run.caller...)
+	words = words.text(fmt.Sprintf("'s status change of %s passed ", run.key))
 	for index, option := range options {
 		if index > 0 {
 			words = words.text(" and ")
@@ -976,22 +977,22 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	return call
 }
 
-// statusChangeCallerName is the caller a status change's comments name, from what the request's
+// statusChangeCaller is the caller a status change's comments name, from what the request's
 // credential proved alone, as plain text: a person's login, the person a token acts for (Owner),
 // the service a token proves (Service), or a session a broker-issued token proved (Proven). Any
 // other caller is a session that only the request's body named, under a credential that proves
 // none (the deployment's shared token): its id is the caller's own text, in a comment that
 // Dispatch's system actor signs, so the comment quotes it as code (claimedSessionName).
-func statusChangeCallerName(actor model.Actor) string {
+func statusChangeCaller(actor model.Actor) commentWords {
 	switch {
 	case actor.Kind == "user":
-		return actor.ID
+		return commentWords{}.text(actor.ID)
 	case actor.Owner != nil:
-		return *actor.Owner
+		return commentWords{}.text(*actor.Owner)
 	case actor.Service != nil:
-		return *actor.Service
+		return commentWords{}.text(*actor.Service)
 	case actor.Proven:
-		return actor.ID
+		return commentWords{}.text(actor.ID)
 	}
 	return claimedSessionName(actor.ID)
 }
@@ -1002,15 +1003,15 @@ func statusChangeCallerName(actor model.Actor) string {
 const claimedSessionNameMax = 64
 
 // claimedSessionName is the id of a session that only a request's body named, as a comment quotes
-// it: an inline code span of the id with every backtick, every line ending, every other control
-// character, every format character (Unicode's Cf, which holds the bidirectional controls and the
-// zero-width spaces and joiners), every variation selector (Variation_Selector) and every other
-// character that Unicode lets a reader show with no width (Other_Default_Ignorable_Code_Point,
-// which holds the combining grapheme joiner and the Hangul fillers) removed, its spaces at both
-// ends trimmed, and cut to claimedSessionNameMax runes, so no text of the caller's leaves the span
-// as a link, a new line or a block, turns the direction of the text after it, or stays in it with
-// no width. An id with nothing left is "a session".
-func claimedSessionName(id string) string {
+// it: a code span, which pmdoc's writer writes, of the id with every backtick, every line ending,
+// every other control character, every format character (Unicode's Cf, which holds the
+// bidirectional controls and the zero-width spaces and joiners), every variation selector
+// (Variation_Selector) and every other character that Unicode lets a reader show with no width
+// (Other_Default_Ignorable_Code_Point, which holds the combining grapheme joiner and the Hangul
+// fillers) removed, its spaces at both ends trimmed, and cut to claimedSessionNameMax runes, so no
+// text of the caller's leaves the span as a link, a new line or a block, turns the direction of
+// the text after it, or stays in it with no width. An id with nothing left is "a session".
+func claimedSessionName(id string) commentWords {
 	quoted := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r == '`' || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return -1
@@ -1019,9 +1020,9 @@ func claimedSessionName(id string) string {
 	}, id))
 	quoted = strings.TrimSpace(text.HeadRunes(quoted, claimedSessionNameMax))
 	if quoted == "" {
-		return "a session"
+		return commentWords{}.text("a session")
 	}
-	return "`" + quoted + "`"
+	return commentWords{}.code(quoted)
 }
 
 // writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,

@@ -17,13 +17,19 @@ import (
 // spans in order, a code span being a text with the inlineCode mark.
 type commentWords []*pmdoc.Node
 
-// text is words with text after them.
+// text is words with text after them; an empty text adds nothing.
 func (words commentWords) text(text string) commentWords {
+	if text == "" {
+		return words
+	}
 	return append(words, &pmdoc.Node{Type: "text", Text: text})
 }
 
-// code is words with a code span of text after them.
+// code is words with a code span of text after them; an empty text adds nothing.
 func (words commentWords) code(text string) commentWords {
+	if text == "" {
+		return words
+	}
 	return append(words, &pmdoc.Node{Type: "text", Text: text, Marks: []pmdoc.Mark{{Type: "inlineCode"}}})
 }
 
