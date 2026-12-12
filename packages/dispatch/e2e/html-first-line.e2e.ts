@@ -9,7 +9,7 @@ import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type {} from "../web/src/features/doc/editor";
 import { createIssue, createPriority, createProject, getArtifactText, listPriorities } from "./api";
-import { documentEditor, openSpec, placeCaretIn } from "./editor";
+import { connectedDot, documentEditor, documentTransport, openSpec, placeCaretIn } from "./editor";
 import {
   type BatchReading,
   type BatchRequest,
@@ -112,10 +112,11 @@ function engineAnswer(request: BatchRequest): BatchReading {
   return answer;
 }
 
-/** A spec seeded with the corpus file, open in a context whose document socket is closed and
- *  which is offline, so no edit the row makes reaches the server. The context is never put back
- *  online: closing it drops the edits it holds. `unchanged` holds the stored text to the text
- *  before the context went offline. */
+/** A spec seeded with the corpus file, open in a context whose document sockets are severed and
+ *  whose reconnects are held (`documentTransport`; Chromium's offline switch leaves a document
+ *  socket open), so no edit the row makes reaches the server. The held reconnects are never
+ *  released: closing the context drops the edits it holds. `unchanged` holds the stored text to
+ *  the text before the sockets were severed. */
 async function offlineSpec(browser: Browser): Promise<{
   context: BrowserContext;
   editor: Locator;
@@ -129,17 +130,15 @@ async function offlineSpec(browser: Browser): Promise<{
   });
   const { context, page } = await recordingContext(browser);
   try {
-    const socket = page.waitForEvent("websocket", (opened) =>
-      new URL(opened.url()).pathname.startsWith("/ws/doc/")
-    );
+    const transport = await documentTransport(page);
     await openSpec(page, issue.key, "Bravo");
     const editor = documentEditor(page);
     await expectDrawnHandle(editor);
+    await expect(connectedDot(page)).toHaveText("connected");
     const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
-    const closed = (await socket).waitForEvent("close");
-    await context.setOffline(true);
-    await closed;
-    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+    transport.hold();
+    await transport.sever();
+    await expect(connectedDot(page)).not.toHaveText("connected");
     return {
       context,
       editor,
