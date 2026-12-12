@@ -99,7 +99,7 @@ func appliedFactKinds(t *testing.T) []string {
 			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline OwedPass P0BoundChanged SignalDeadline`,
+			LingerDeadline OwedPass SignalDeadline`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
