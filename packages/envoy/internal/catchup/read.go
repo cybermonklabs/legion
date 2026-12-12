@@ -22,7 +22,7 @@ import (
 // The read verb's two operations: the operation-scoped stored read of one subject of
 // ENVOY_NOTIFICATIONS, envoy.catchup.v1.read.<kind>.<caller>, and a Legion daemon's trusted read of
 // one mailbox of ENVOY_MAILBOXES, envoy.catchup.v1.read.daemon.<token>. Each reads its subject by
-// leader-routed message reads (bus.NextBySubject, bus.LastBySubject), never through a consumer,
+// leader-routed message reads (bus.Client.NextBySubject, LastBySubject), never through a consumer,
 // and writes nothing: no session, registration, interest or position.
 const (
 	// waitBound is the service's own bound on a read's wait: whatever the request's wait_ms, the
@@ -253,7 +253,7 @@ func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, sub
 	if err != nil {
 		return false, nil
 	}
-	newest, err := bus.LastBySubject(ctx, s.js, bus.Stream, key)
+	newest, err := lastBySubject(ctx, s.js, bus.Stream, key)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return false, nil
 	}
@@ -269,7 +269,7 @@ func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, sub
 	if len(seen) == 0 {
 		return false, nil
 	}
-	pass, err := bus.LastBySubject(ctx, s.js, bus.Stream, native.AuthorityPassSubject)
+	pass, err := lastBySubject(ctx, s.js, bus.Stream, native.AuthorityPassSubject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return false, nil
 	}
@@ -308,7 +308,7 @@ func (s *Service) lastSucceeded(ctx context.Context, pass *jetstream.RawStreamMs
 	if line.LastSucceededSeq == nil {
 		return time.Time{}, false, nil
 	}
-	named, err := bus.NextBySubject(ctx, s.js, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
+	named, err := nextBySubject(ctx, s.js, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return time.Time{}, false, nil
 	}
@@ -514,7 +514,7 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 	var sizes []int64
 	heldBack := uint64(0)
 	for next := cursor + 1; len(page.Messages) < r.max && next <= state.last; {
-		msg, err := bus.NextBySubject(ctx, s.js, r.stream, r.subject, next)
+		msg, err := nextBySubject(ctx, s.js, r.stream, r.subject, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			break
 		}
@@ -576,7 +576,7 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 	}
 	gapKind := ""
 	if before > 0 {
-		first, err := bus.NextBySubject(ctx, s.js, r.stream, ">", state.first)
+		first, err := nextBySubject(ctx, s.js, r.stream, ">", state.first)
 		switch {
 		case errors.Is(err, jetstream.ErrMsgNotFound):
 			gapKind = native.GapKindRetention
@@ -595,7 +595,7 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 // It halves the subject's sequences, one leader read for each step, since a stream stores its
 // messages in the order of their stored times.
 func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
-	newest, err := bus.LastBySubject(ctx, s.js, r.stream, r.subject)
+	newest, err := lastBySubject(ctx, s.js, r.stream, r.subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return state.last, nil
 	}
@@ -608,7 +608,7 @@ func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState
 	low, high := max(state.first, 1), newest.Sequence
 	for low < high {
 		mid := low + (high-low)/2
-		msg, err := bus.NextBySubject(ctx, s.js, r.stream, r.subject, mid)
+		msg, err := nextBySubject(ctx, s.js, r.stream, r.subject, mid)
 		if err != nil {
 			return 0, err
 		}

@@ -68,7 +68,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 			if err != nil {
 				t.Fatalf("the context subject: %v", err)
 			}
-			if _, err := bus.LastBySubject(testnats.Context(t), js, bus.Stream, record); !errors.Is(err, jetstream.ErrMsgNotFound) {
+			if _, err := (&bus.Client{Conn: js.Conn()}).LastBySubject(testnats.Context(t), bus.Stream, record); !errors.Is(err, jetstream.ErrMsgNotFound) {
 				t.Errorf("the context subject %s holds a record after the refused registration (%v), want none", record, err)
 			}
 		}

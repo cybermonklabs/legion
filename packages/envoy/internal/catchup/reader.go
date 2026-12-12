@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -90,7 +89,7 @@ func (s *Service) position(ctx context.Context, sid, cid string) (native.NativeP
 // keyValue is the newest value of a key, whose subject in its bucket's stream is subject, as that
 // stream's leader holds it, and false when the key holds none: no write, a delete or a purge.
 func (s *Service) keyValue(ctx context.Context, stream, subject string) (*jetstream.RawStreamMsg, bool, error) {
-	msg, err := bus.LastBySubject(ctx, s.js, stream, subject)
+	msg, err := lastBySubject(ctx, s.js, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return nil, false, nil
 	}

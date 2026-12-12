@@ -8,3 +8,7 @@ import "context"
 func SetBeforeWrite(b *Budget, hook func(ctx context.Context, sender string, last uint64)) {
 	b.beforeWrite = hook
 }
+
+// LastBySubject is the leader read the budget makes of a key (lastBySubject), for a test that reads
+// a record as the budget reads it.
+var LastBySubject = lastBySubject

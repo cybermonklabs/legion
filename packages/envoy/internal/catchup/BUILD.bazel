@@ -4,6 +4,7 @@ go_library(
     name = "catchup",
     srcs = [
         "budget.go",
+        "bus_subjects.go",
         "contexts.go",
         "deadletter.go",
         "endpoints.go",

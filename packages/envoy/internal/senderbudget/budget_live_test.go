@@ -122,7 +122,7 @@ func keySubject(sid string) string { return "$KV." + topology.SenderBudgetBucket
 // with its headers, and false when the key holds none.
 func (r *budgetRig) stored(sid string) (*jetstream.RawStreamMsg, bool) {
 	r.t.Helper()
-	msg, err := bus.LastBySubject(testnats.Context(r.t), r.js, budgetStream, keySubject(sid))
+	msg, err := senderbudget.LastBySubject(testnats.Context(r.t), r.js, budgetStream, keySubject(sid))
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return nil, false
 	}

@@ -230,7 +230,7 @@ func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
 func (s *Service) activationRecorded(ctx context.Context, sid, transferID string) (bool, error) {
 	filter := contextFilter(sid)
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, filter, next)
+		msg, err := nextBySubject(ctx, s.js, bus.Stream, filter, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return false, nil
 		}

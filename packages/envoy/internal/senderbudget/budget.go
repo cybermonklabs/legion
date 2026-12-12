@@ -348,7 +348,7 @@ type state struct {
 	last   uint64
 }
 
-// read is sender's record, read at the leader of the bucket's stream (bus.LastBySubject). A key
+// read is sender's record, read at the leader of the bucket's stream (bus.Client.LastBySubject). A key
 // never written, deleted or purged holds a full budget refilled at now: a sender's first record.
 // So does a key whose record expired at its TTL (write), which holds no message, since the stream
 // places no marker there (topology.SenderBudgetFixedSettings). A record that does not decode, or
@@ -356,7 +356,7 @@ type state struct {
 // its sender.
 func (b *Budget) read(ctx context.Context, sender string, now time.Time) (state, error) {
 	fresh := listenerwire.CatchupBudgetRecord{SessionID: sender, Balance: uint64(b.limit.Burst), RefilledAt: now}
-	msg, err := bus.LastBySubject(ctx, b.js, budgetStream, keyPrefix+sender)
+	msg, err := lastBySubject(ctx, b.js, budgetStream, keyPrefix+sender)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return state{record: fresh}, nil
 	}
@@ -391,7 +391,7 @@ const (
 
 // write stores record under its sender's key with no Nats-Msg-Id and with the per-message TTL
 // every write of a record carries (Budget.ttl, as Nats-TTL), conditional on last, the key's last
-// sequence the caller read (bus.PublishIfLastSubjectSequence), within attemptWait. On any answer
+// sequence the caller read (bus.Client.PublishIfLastSubjectSequence), within attemptWait. On any answer
 // but writeStored the caller reads the record again and decides on what it holds; a late landing
 // of an unconfirmed write is refused, since the caller's next write is conditional on the same
 // sequence or a later one. A refusal of the stream other than the condition's, such as a stream
@@ -407,7 +407,7 @@ func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRec
 	msg := &nats.Msg{Subject: keyPrefix + record.SessionID, Header: nats.Header{}, Data: data}
 	msg.Header.Set(jetstream.MsgTTLHeader, b.ttl.String())
 	attempt, cancel := context.WithTimeout(ctx, attemptWait)
-	_, err = bus.PublishIfLastSubjectSequence(attempt, b.js, budgetStream, msg, "", last)
+	_, err = publishIfLastSubjectSequence(attempt, b.js, budgetStream, msg, "", last)
 	failedAtOnce := attempt.Err() == nil
 	cancel()
 	var refusal *jetstream.APIError
@@ -430,4 +430,25 @@ func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRec
 		}
 	}
 	return writeUnconfirmed, nil
+}
+
+// lastBySubject and publishIfLastSubjectSequence are the bus's leader read and conditional write of
+// one subject (bus.Client.LastBySubject and PublishIfLastSubjectSequence), made on the connection
+// of js, the JetStream handle the budget holds, and answered in the forms the budget reads. A
+// bus.Client that holds only that connection makes them on it, as each method of the two does.
+// Their wire requests, their answers and their errors are the bus's: a key that holds no message is
+// bus.ErrNoMessage beside the stream's own *jetstream.APIError, which jetstream.ErrMsgNotFound
+// matches, and a refusal of the stream other than the condition's is bus.ErrStreamRefused beside
+// the stream's *jetstream.APIError (write).
+func lastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
+	msg, err := (&bus.Client{Conn: js.Conn()}).LastBySubject(ctx, stream, subject)
+	if err != nil {
+		return nil, err
+	}
+	return &jetstream.RawStreamMsg{Subject: msg.Subject, Sequence: msg.Sequence, Header: msg.Header, Data: msg.Data, Time: msg.Time}, nil
+}
+
+func publishIfLastSubjectSequence(ctx context.Context, js jetstream.JetStream, stream string, msg *nats.Msg, filter string, last uint64) (uint64, error) {
+	write := bus.SubjectWrite{Subject: msg.Subject, Header: msg.Header, Data: msg.Data}
+	return (&bus.Client{Conn: js.Conn()}).PublishIfLastSubjectSequence(ctx, stream, write, filter, last)
 }

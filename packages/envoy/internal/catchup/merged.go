@@ -181,7 +181,7 @@ func (s *Service) registrationOf(ctx context.Context, subject, sid, cid string, 
 		return state.record, state.seq, nil
 	}
 	named := state.registrationSeq()
-	msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, named)
+	msg, err := nextBySubject(ctx, s.js, bus.Stream, subject, named)
 	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
 		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the registration %d of %s: %w", named, subject, err)
 	}

@@ -1,7 +1,8 @@
-// The reads and the conditional write of one subject of any stream, named by the caller, on
-// nats.go's jetstream package: LastBySubject, NextBySubject and PublishIfLastSubjectSequence. The
-// catch-up service makes them against ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and
-// ENVOY_CATCHUP_REQUESTS.
+// The reads and the conditional write of one subject, or one sequence, of any stream the caller
+// names, as methods of a Client on its connection: LastBySubject, NextBySubject, MessageAt and
+// PublishIfLastSubjectSequence. The catch-up service makes them against ENVOY_MAILBOXES,
+// ENVOY_NOTIFICATIONS, ENVOY_CATCHUP_REQUESTS and the streams of its buckets. Each takes and answers
+// bus types alone (SubjectMessage, SubjectWrite), so a service holds no handle of nats.go's.
 //
 // Each read is a stream message get, `$JS.API.STREAM.MSG.GET.<stream>`, which the stream's leader
 // alone answers (nats-server v2.15.1 jetstream_api.go:3956-3958), and never a direct get,
@@ -12,7 +13,7 @@
 // a message being absent takes away what is still there. nats.go's own reads of a stream
 // (Stream.GetMsg, Stream.GetLastMsgForSubject) send a direct get to every stream created
 // AllowDirect, and open the stream with a read of its info first, so these send the stream message
-// get themselves, on the connection of the handle they are given.
+// get themselves, on the client's connection (Connection).
 //
 // The write carries no Nats-Msg-Id. A stream drops a message whose id it already holds, whatever
 // its subject (nats-server v2.15.1 server/stream.go, checkMsgId), and sessions publish into the
@@ -20,6 +21,10 @@
 // from what a record names could store a message under that id first, and the record would be
 // dropped as its duplicate. The write is fenced on the last sequence of its subject, or of a
 // filter, instead, which no session can take ahead of it.
+//
+// A ctx that carries no deadline bounds each call by the client's request wait (jetStreamWait:
+// WithRequestWait's, or RequestTimeout), which a zero-value Client holding only a connection in
+// Conn answers too.
 
 package bus
 
@@ -34,7 +39,27 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
+
+// SubjectMessage is one message as a stream stores it or a subscription receives it: its subject,
+// its headers, its data, its stream sequence (0 for a core message) and the time the stream stored
+// it (zero for a core message).
+type SubjectMessage struct {
+	Subject  string
+	Header   map[string][]string
+	Data     []byte
+	Sequence uint64
+	Time     time.Time
+}
+
+// SubjectWrite is one message to write: its subject, its headers and its data.
+type SubjectWrite struct {
+	Subject string
+	Header  map[string][]string
+	Data    []byte
+}
 
 // ErrWrongLastSequence is wrapped by the error of a PublishIfLastSubjectSequence the stream
 // refused because the last sequence of the subject, or of the filter, is no longer the one the
@@ -43,25 +68,27 @@ import (
 // 10164 from the leader of a replicated stream whose winning write is still being replicated.
 var ErrWrongLastSequence = errors.New("bus: the stream's last sequence is not the one the write names")
 
-// ErrPublishCarriesMsgID is wrapped by the error of a PublishIfLastSubjectSequence whose headers
-// carry Nats-Msg-Id, refused before anything is sent.
-var ErrPublishCarriesMsgID = errors.New("bus: a write fenced on a last sequence carries no Nats-Msg-Id")
+// ErrPublishCarriesMsgID is wrapped by the error of a write whose headers carry Nats-Msg-Id where
+// the operation sets it (StoreMessage, which takes the id apart) or forbids it
+// (PublishIfLastSubjectSequence), refused before anything is sent.
+var ErrPublishCarriesMsgID = errors.New("bus: the write's headers carry a Nats-Msg-Id the operation sets or forbids")
 
 // LastBySubject reads the newest message stream holds on subject from the stream's leader: one
 // stream message get naming last_by_subj, never a direct get (this file's header says why). It
 // answers the message as the stream stores it: its subject, its sequence, the time the stream
 // stored it, its headers and its data. A wildcard subject reads the newest message on any subject
-// it matches.
+// it matches. A key is read as its bucket's stream message: stream KV_<bucket>, subject
+// $KV.<bucket>.<key>, whose KV-Operation header is DEL or PURGE for a marker.
 //
-// A subject the stream holds no message on is an error errors.Is matches to
-// jetstream.ErrMsgNotFound; a stream that does not exist matches jetstream.ErrStreamNotFound; each
-// is the stream's own answer, a *jetstream.APIError. A subject NATS does not accept, an empty one
-// included, is ErrInvalidSubject, refused before anything is sent. ctx bounds the read
-// (streamMessageGet).
-func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
-	message, err := streamMessageGet(ctx, js, stream, subject, lastStoredMessageRequest{LastFor: subject})
+// A subject the stream holds no message on is ErrNoMessage, the leader's answer; a stream that does
+// not exist is ErrNoStream. Each wraps the stream's own answer, a *jetstream.APIError. A subject
+// NATS does not accept, an empty one included, is ErrInvalidSubject, refused before anything is
+// sent. A refusal of the send while nats.go reconnects the connection is ErrReconnecting. Any other
+// error decides nothing about the subject.
+func (c *Client) LastBySubject(ctx context.Context, stream, subject string) (SubjectMessage, error) {
+	message, err := c.streamMessageGet(ctx, stream, lastStoredMessageRequest{LastFor: subject}, subject)
 	if err != nil {
-		return nil, fmt.Errorf("bus: read the newest message on %s of stream %s from its leader: %w", subject, stream, err)
+		return SubjectMessage{}, fmt.Errorf("bus: read the newest message on %s of stream %s from its leader: %w", subject, stream, err)
 	}
 	return message, nil
 }
@@ -71,46 +98,69 @@ func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject 
 // next_by_subj, never a direct get (this file's header says why). A sequence below the stream's
 // first reads from the first message it still holds. It answers the message as LastBySubject does.
 //
-// A filter that matches no message at or after seq is an error errors.Is matches to
-// jetstream.ErrMsgNotFound; its other errors are LastBySubject's. An empty filter is refused too,
-// before anything is sent: the stream would answer it with the message at seq, whatever its
-// subject, where seq is not 0.
-func NextBySubject(ctx context.Context, js jetstream.JetStream, stream, filter string, seq uint64) (*jetstream.RawStreamMsg, error) {
-	message, err := streamMessageGet(ctx, js, stream, filter, struct {
+// A filter that matches no message at or after seq is ErrNoMessage; its other errors are
+// LastBySubject's. An empty filter is refused too, before anything is sent: the stream would answer
+// it with the message at seq, whatever its subject, where seq is not 0.
+func (c *Client) NextBySubject(ctx context.Context, stream, filter string, seq uint64) (SubjectMessage, error) {
+	message, err := c.streamMessageGet(ctx, stream, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: filter})
+	}{Seq: seq, NextFor: filter}, filter)
 	if err != nil {
-		return nil, fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
+		return SubjectMessage{}, fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
 	}
 	return message, nil
 }
 
-// streamMessageGet sends request, a stream message get naming subject, to stream's leader on js's
-// connection, and answers the message the stream stores. A subject a read cannot filter on
-// (CheckFilterSubject) is refused before anything is sent.
+// MessageAt reads the message stream holds at sequence seq from the stream's leader: one stream
+// message get naming seq alone, never a direct get (this file's header says why). It answers the
+// message as LastBySubject does. A writer reads with it the copy a StoredAck names as the stream's
+// duplicate, to learn whether that copy is the message it meant to store.
 //
-// ctx bounds the request; one carrying no deadline is bounded by js's DefaultTimeout, as nats.go
-// bounds every request of js. The request goes to the default JetStream API prefix (`$JS.API.`),
-// where every handle this module builds with jetstream.New sends its own. A refusal of the send
-// while nats.go reconnects the connection is ErrReconnecting (Reconnecting); the stream's error
-// answer is that *jetstream.APIError.
-func streamMessageGet(ctx context.Context, js jetstream.JetStream, stream, subject string, request any) (*jetstream.RawStreamMsg, error) {
-	if err := CheckFilterSubject(subject); err != nil {
-		return nil, err
+// A sequence that holds no message, one the stream never stored or no longer holds, is
+// ErrNoMessage, the leader's answer; its other errors are LastBySubject's.
+func (c *Client) MessageAt(ctx context.Context, stream string, seq uint64) (SubjectMessage, error) {
+	message, err := c.streamMessageGet(ctx, stream, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
+	if err != nil {
+		return SubjectMessage{}, fmt.Errorf("bus: read the message at sequence %d of stream %s from its leader: %w", seq, stream, err)
+	}
+	return message, nil
+}
+
+// streamMessageGet sends request, a stream message get, to stream's leader on the client's
+// connection, and answers the message the stream stores. subjects are the subject or filter the
+// request names, none for a read by sequence alone (MessageAt): one a read cannot filter on
+// (CheckFilterSubject), an empty one included, is refused before anything is sent, and so is a
+// stream name that would not stay one token of the request's subject (checkName).
+//
+// ctx bounds the request; one carrying no deadline is bounded by the client's request wait
+// (jetStreamWait). The request goes to the default JetStream API prefix (`$JS.API.`), where every
+// connection of this module sends its own. A refusal of the send while nats.go reconnects the
+// connection is ErrReconnecting (Reconnecting); the stream's error answer is named by streamAnswer.
+func (c *Client) streamMessageGet(ctx context.Context, stream string, request any, subjects ...string) (SubjectMessage, error) {
+	for _, subject := range subjects {
+		if err := CheckFilterSubject(subject); err != nil {
+			return SubjectMessage{}, err
+		}
+	}
+	if err := checkName("stream", stream); err != nil {
+		return SubjectMessage{}, err
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return nil, err
+		return SubjectMessage{}, err
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, js.Options().DefaultTimeout)
-		defer cancel()
-	}
-	reply, err := js.Conn().RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	conn, err := c.liveConnection()
 	if err != nil {
-		return nil, Reconnecting(err)
+		return SubjectMessage{}, err
+	}
+	ctx, cancel := c.requestBound(ctx)
+	defer cancel()
+	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	if err != nil {
+		return SubjectMessage{}, Reconnecting(err)
 	}
 	var response struct {
 		Message *struct {
@@ -123,28 +173,47 @@ func streamMessageGet(ctx context.Context, js jetstream.JetStream, stream, subje
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("decode the stream's answer: %w", err)
+		return SubjectMessage{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if response.Error != nil {
-		return nil, response.Error
+		return SubjectMessage{}, streamAnswer(response.Error)
 	}
 	if response.Message == nil {
-		return nil, errors.New("the stream's answer holds no message")
+		return SubjectMessage{}, errors.New("the stream's answer holds no message")
 	}
 	stored := response.Message
 	var header nats.Header
 	if len(stored.Header) > 0 {
 		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
-			return nil, fmt.Errorf("decode the headers of the message at %d: %w", stored.Sequence, err)
+			return SubjectMessage{}, fmt.Errorf("decode the headers of the message at %d: %w", stored.Sequence, err)
 		}
 	}
-	return &jetstream.RawStreamMsg{
+	return SubjectMessage{
 		Subject:  stored.Subject,
-		Sequence: stored.Sequence,
 		Header:   header,
 		Data:     stored.Data,
+		Sequence: stored.Sequence,
 		Time:     stored.Time,
 	}, nil
+}
+
+// liveConnection is the client's connection now (Connection), or an error for a client that holds
+// none.
+func (c *Client) liveConnection() (*nats.Conn, error) {
+	conn := c.Connection()
+	if conn == nil {
+		return nil, errors.New("bus: the client holds no connection")
+	}
+	return conn, nil
+}
+
+// requestBound is ctx, bounded by the client's request wait (jetStreamWait) on its clock
+// (WithClock) where ctx carries no deadline, so a request made under it ends.
+func (c *Client) requestBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return clock.WithShownTimeout(c.ownClock(), ctx, c.jetStreamWait())
 }
 
 // PublishIfLastSubjectSequence stores msg in stream only while the last sequence stream holds on
@@ -153,24 +222,29 @@ func streamMessageGet(ctx context.Context, js jetstream.JetStream, stream, subje
 // condition travels in the message's headers, Nats-Expected-Last-Subject-Sequence and, for a
 // filter, Nats-Expected-Last-Subject-Sequence-Subject, beside Nats-Expected-Stream naming stream,
 // so a subject another stream captures is refused rather than stored there. The stream's leader
-// judges the condition against every write it has taken.
+// judges the condition against every write it has taken. Every other header of msg, Nats-TTL among
+// them, goes out as given: a key-value write that must carry a per-message TTL is this write on the
+// key's own subject of its bucket's stream.
 //
 // A write that lost to one that landed after the caller's read is ErrWrongLastSequence: the caller
 // reads again (LastBySubject) and writes at the sequence it reads. The message carries no
 // Nats-Msg-Id (this file's header says why), and headers that carry one, with any value, are
-// refused with ErrPublishCarriesMsgID before anything is sent. So a write whose acknowledgement
-// was lost, ctx's end before the answer among them, cannot be sent again for the stream to drop as
-// a duplicate: the caller reads the subject to learn whether it landed, and the condition refuses a
-// second copy where it did. The condition is the one the arguments name: the expected-stream and
-// expected-last-subject-sequence headers msg carries give way to it, on a copy of its headers, and
-// msg itself is left as it came, so a retry sends its own condition alone. A subject or filter
-// NATS does not accept is ErrInvalidSubject, refused before anything is sent.
+// refused with ErrPublishCarriesMsgID before anything is sent. The condition is the one the
+// arguments name: the expected-stream and expected-last-subject-sequence headers msg carries give
+// way to it, on a copy of its headers, and msg itself is left as it came, so a retry sends its own
+// condition alone. A subject or filter NATS does not accept is ErrInvalidSubject, refused before
+// anything is sent. Any other refusal of the stream is ErrStreamRefused, beside the stream's own
+// answer, a *jetstream.APIError: nothing was stored.
 //
-// ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by js's
-// DefaultTimeout, as nats.go's PublishMsg bounds it. A refusal of the send while nats.go
-// reconnects the connection is ErrReconnecting (Reconnecting); every other error is nats.go's.
-// Each error names the subject, the stream and the condition.
-func PublishIfLastSubjectSequence(ctx context.Context, js jetstream.JetStream, stream string, msg *nats.Msg, filter string, last uint64) (uint64, error) {
+// It sends one request and never sends again by itself. A send that went out under a live ctx and
+// drew no answer, ctx's end before the answer among them, is ErrUnacknowledged: the stream may hold
+// the message, so the caller reads back the subject it wrote (LastBySubject or NextBySubject) to
+// learn whether it landed, and the condition refuses a second copy where it did. A refusal of the
+// send while nats.go reconnects the connection is ErrReconnecting (Reconnecting), and no stream
+// answering the subject is nats.ErrNoResponders: nothing of either was stored. ctx bounds the
+// publish and its acknowledgement; one carrying no deadline is bounded by the client's request wait
+// (jetStreamWait). Each error names the subject, the stream and the condition.
+func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64) (uint64, error) {
 	named := func(err error) error {
 		fenced := msg.Subject
 		if filter != "" {
@@ -184,7 +258,7 @@ func PublishIfLastSubjectSequence(ctx context.Context, js jetstream.JetStream, s
 	if err := checkSubject(msg.Subject); err != nil {
 		return 0, named(err)
 	}
-	header := maps.Clone(msg.Header)
+	header := nats.Header(maps.Clone(msg.Header))
 	if header == nil {
 		header = nats.Header{}
 	}
@@ -198,14 +272,49 @@ func PublishIfLastSubjectSequence(ctx context.Context, js jetstream.JetStream, s
 		}
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, filter)
 	}
-	ack, err := js.PublishMsg(ctx, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data})
+	conn, err := c.liveConnection()
 	if err != nil {
-		var refusal *jetstream.APIError
-		if errors.As(err, &refusal) && (refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
-			refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
-			return 0, named(fmt.Errorf("%w: %w", ErrWrongLastSequence, err))
+		return 0, named(err)
+	}
+	ctx, cancel := c.requestBound(ctx)
+	defer cancel()
+	live := ctx.Err() == nil
+	reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data})
+	if err != nil {
+		return 0, named(unacknowledged(Reconnecting(err), live && sendUnanswered(err)))
+	}
+	ack, err := readStoredAnswer(reply.Data)
+	if err != nil {
+		return 0, named(unacknowledged(err, true))
+	}
+	if refusal := ack.Error; refusal != nil {
+		if refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+			return 0, named(fmt.Errorf("%w: %w", ErrWrongLastSequence, refusal))
 		}
-		return 0, named(Reconnecting(err))
+		return 0, named(fmt.Errorf("%w: %w", ErrStreamRefused, refusal))
 	}
 	return ack.Sequence, nil
+}
+
+// storedAnswer is a stream's answer to a stored write: the stream, the sequence it stored the
+// message at (a duplicate's earlier sequence) and whether it was a duplicate, or its refusal.
+type storedAnswer struct {
+	Stream    string              `json:"stream"`
+	Sequence  uint64              `json:"seq"`
+	Duplicate bool                `json:"duplicate"`
+	Error     *jetstream.APIError `json:"error"`
+}
+
+// readStoredAnswer decodes data as a stream's answer to a stored write, and refuses one that is
+// neither a refusal nor names the stream and a stored sequence: such an answer decides nothing, so
+// each writer answers it as ErrUnacknowledged, since the stream may hold the message all the same.
+func readStoredAnswer(data []byte) (storedAnswer, error) {
+	var answer storedAnswer
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return storedAnswer{}, fmt.Errorf("decode the stream's answer %q: %w", data, err)
+	}
+	if answer.Error == nil && (answer.Stream == "" || answer.Sequence == 0) {
+		return storedAnswer{}, fmt.Errorf("the stream's answer %q names no stored sequence", data)
+	}
+	return answer, nil
 }

@@ -76,6 +76,7 @@ type connectOpts struct {
 	inboxPrefix                 string
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
+	withoutStreamSubjects       bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -412,10 +413,27 @@ func WithInboxPrefix(prefix string) DialOption {
 
 // WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
 // its configured NATS servers. It is the typed counterpart of the environment
-// opt-in for Dial only; URL and credential checks remain unchanged. Never derive
-// this decision from request input. Without it, Dial keeps the environment policy.
+// opt-in (AllowRemoteEnvVar), for Dial and for Connect and ConnectOwningStream
+// alike; URL and credential checks remain unchanged. Never derive this decision
+// from request input. Without it, or with false, each keeps the environment policy
+// (refuseRemoteNATS).
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
 	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
+}
+
+// WithoutStreamSubjects has Connect's client read none of ENVOY_NOTIFICATIONS' subjects: not at its
+// first connection, not every streamSubjectsRefresh after it, and not again for a judgement of a
+// publish. It is for an identity whose grant may not make that request (STREAM.INFO of the
+// stream), such as the catch-up service's answering user, for which the server would log a
+// permissions violation at each start. Such a client holds no deployed subjects: it decides each
+// topic's transport by the subjects this binary compiles, as a client whose read the server
+// refused does (subjectsRefused), and it refuses a stored publish of an envelope that the deployed
+// subjects would judge (Store, PublishStoredAck, PublishStoredAs) with an ErrRefused before anything is
+// sent (ErrNoStreamSubjects). StoreMessage, PublishIfLastSubjectSequence and the reads of a named
+// stream use no deployed subjects, so they work on such a client as on any other.
+// ConnectOwningStream ignores it: its client ensures the stream, which reads the subjects.
+func WithoutStreamSubjects() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.withoutStreamSubjects = true })
 }
 
 // WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key
@@ -940,6 +958,11 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
+	// withoutStreamSubjects is WithoutStreamSubjects: the client reads none of the deployed
+	// stream's subjects (subjectsRefused is set from its start), and refuses a stored publish of
+	// an envelope they would judge (publishStoredAck). It is set before the client connects and
+	// never changed.
+	withoutStreamSubjects bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
 	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
 	// never changed.
@@ -1054,7 +1077,8 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 // publisher owns (ConnectOwningStream), and leaves the stream itself alone. It reads the subjects
 // of the deployed stream at connect (at its first connection, with WithConnectInBackground),
 // waiting at most firstStreamSubjectsRead for them, and again every streamSubjectsRefresh, so it
-// publishes each topic on the transport the deployed stream calls for (UsesCoreTransport).
+// publishes each topic on the transport the deployed stream calls for (UsesCoreTransport); a
+// client made WithoutStreamSubjects reads none of them.
 //
 // Every client, from Connect or ConnectOwningStream, connects as the NATS user the environment
 // names: an nkey seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) or a service's platform token
@@ -1094,7 +1118,8 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 // newClient makes the client Connect and ConnectOwningStream return, from what every try of its
-// start shares: the servers it may reach (refuseRemoteNATS), and the credential and the proxy the
+// start shares: the servers it may reach (refuseRemoteNATS, unless WithRemoteNATSAuthorization
+// authorized them, as Dial does), and the credential and the proxy the
 // environment names, each refused before any dial. A start in the foreground (credentialStart)
 // with WithCredentialWait waits out a refusal of the credential (waitOutCredentialRefusals), each
 // of its tries a client of its own whose start dials once (startClient) and whose check then runs
@@ -1112,8 +1137,10 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(configured, opts.environment); err != nil {
+			return nil, err
+		}
 	}
 	credential, err := credential(opts.environment)
 	if err != nil {
@@ -1246,6 +1273,12 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
+	} else if opts.withoutStreamSubjects {
+		// The client holds no deployed subjects and reads none: subjectsRefused stops every later
+		// read, a judgement's (subjectsReadSince, rereadForTransport) and the periodic one
+		// (followDeployedSubjects), and the first read is not made below.
+		c.withoutStreamSubjects = true
+		c.subjectsRefused.Store(true)
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -1260,7 +1293,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// here: a pass before it could write back a subject the ensure replaced.
 		if ownsStream {
 			c.AddReconnectHook(c.startKeeperOnce(opts.keptBuckets, opts.keepInterval))
-		} else {
+		} else if !c.withoutStreamSubjects {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
 		// onConnect counts the first connection only once it is c.Conn, which install makes it. An
@@ -1280,7 +1313,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
 			return nil, stepInstall, err
 		}
-		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+		if !c.withoutStreamSubjects {
+			go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+		}
 		return c, stepInstall, nil
 	}
 	nc, err := dial(nil)
@@ -1300,13 +1335,13 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.closeSettled(nc, nc.Close)
 		return nil, stepInstall, err
 	}
-	readable := true
+	readable := !c.withoutStreamSubjects
 	if ownsStream {
 		// Registered before the caller can add a hook of its own, so after a connection event the
 		// stream is ensured before the hooks that rewatch state kept on it.
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, opts.keptBuckets, opts.keepInterval)
-	} else {
+	} else if readable {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
 	if readable {
@@ -3431,8 +3466,9 @@ func (c *Client) ReachesNoSession(topic string) bool {
 // ErrRefused is returned for an envelope that is refused the same way however often it is
 // published, or a KV key or value refused however often a call names it, so a caller answers it as
 // a refusal rather than a failure to retry. It is ErrTooLarge, ErrInvalidSubject, ErrInvalidKey,
-// ErrNoForwardMsgID, or internal/kvchunk's ReservedKey, a KV key under the chunk keys' prefix that
-// a store laying its records out in chunks takes for no record.
+// ErrNoForwardMsgID, ErrNoPublicationID, ErrNoStreamSubjects, or internal/kvchunk's ReservedKey, a
+// KV key under the chunk keys' prefix that a store laying its records out in chunks takes for no
+// record.
 var ErrRefused = errors.New("refused")
 
 // refusal is a kind of ErrRefused. Its text names only the kind, since every line and answer that
@@ -3761,10 +3797,11 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 }
 
 // StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin): the stream sequence of the copy the stream holds under the publish's message
-// id, whether an earlier publish stored that copy, and whether the acknowledgement answers a
-// resend. A duplicate's Sequence is that earlier copy's, which nats-server names in its answer, so
-// a caller can read the copy the stream already holds (NextStoredMessage at that sequence).
+// PublishAckWithin, StoreMessage): the stream that stored the copy, the stream sequence of the copy
+// the stream holds under the publish's message id, whether an earlier publish stored that copy, and
+// whether the acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
+// nats-server names in its answer, so a caller can read the copy the stream already holds
+// (MessageAt, or NextStoredMessage at that sequence).
 //
 // Resent is a publish sent a second time after the connection closed under the first
 // (sendStored). The first may have reached the stream before the close, so a Duplicate that comes
@@ -3773,7 +3810,9 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // verdict as the call's own copy rather than as a repeat. cmd/listener's publishPastInProcess sets
 // it for the same reason on the answer to a publish it made again after the stream refused, as
 // still in process, a send of the same call that nothing had answered (ErrUnacknowledged).
+// StoreMessage sends once, so it never sets it.
 type StoredAck struct {
+	Stream    string
 	Sequence  uint64
 	Duplicate bool
 	Resent    bool
@@ -3817,8 +3856,13 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
-// with the same refusal and acknowledgement for writes with or without a header.
+// with the same refusal and acknowledgement for writes with or without a header. A client made
+// WithoutStreamSubjects holds no deployed subjects to judge the subject by, so it refuses the
+// publish before anything is sent (ErrNoStreamSubjects).
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+	if c.withoutStreamSubjects {
+		return StoredAck{}, fmt.Errorf("%w: a stored publish on %s", ErrNoStreamSubjects, subject)
+	}
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -3827,6 +3871,12 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 	}
 	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
+
+// ErrNoStreamSubjects is the ErrRefused of a stored publish of an envelope (Store, PublishStoredAck,
+// PublishStoredAs) on a client made WithoutStreamSubjects: such a client holds none of the
+// deployed stream's subjects, which the publish is judged by, so nothing is sent, however often it
+// is made.
+var ErrNoStreamSubjects error = refusal("the client reads none of the deployed stream's subjects")
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
@@ -4072,7 +4122,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
-	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
+	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -4461,7 +4511,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return StoredAck{Stream: ack.Stream, Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)

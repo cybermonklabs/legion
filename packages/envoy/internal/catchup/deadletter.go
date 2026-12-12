@@ -154,7 +154,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 		return refusedCopy{}, err
 	}
 	notFound := refusedWith(listenerwire.CatchupRefusalCopyNotFound)
-	msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, native.SessionMailboxPrefix+sid+".*", seq)
+	msg, err := nextBySubject(ctx, s.js, native.MailboxStream, native.SessionMailboxPrefix+sid+".*", seq)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return refusedCopy{}, notFound
 	}
@@ -189,7 +189,7 @@ type storedDeadLetter struct {
 // subject that names the copy's publication digest (deadLetterOf), unless its nonce is taken, the
 // nonce a notice found another message under; else record, holding a fresh nonce where it names a
 // notice subject, stored with no Nats-Msg-Id conditional on the subject's last sequence
-// (bus.PublishIfLastSubjectSequence). So a retried refusal reads the subject for its record
+// (bus.Client.PublishIfLastSubjectSequence). So a retried refusal reads the subject for its record
 // before it stores, and stores none twice. A write that loses to a newer record of the subject
 // decides again on what the subject then holds; one whose acknowledgement does not come within
 // recordAttemptWait, or that fails otherwise, is resolved by the same read, which finds it by its
@@ -223,7 +223,7 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		}
 		s.hooks.recordWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		seq, err := bus.PublishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, "", last)
+		seq, err := publishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, "", last)
 		failedAtOnce := attempt.Err() == nil
 		cancel()
 		switch {
@@ -252,7 +252,7 @@ func (s *Service) deadLetterOf(ctx context.Context, subject string, record liste
 	var found *storedDeadLetter
 	var last uint64
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, next)
+		msg, err := nextBySubject(ctx, s.js, bus.Stream, subject, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return found, last, nil
 		}
@@ -316,7 +316,7 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 // message on letter's topic there whose envelope is from letter's source under letter's dedupe
 // key, which names the refused message and its recipient.
 func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.Envelope) (bool, error) {
-	msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, letter.Topic, seq)
+	msg, err := nextBySubject(ctx, s.js, bus.Stream, letter.Topic, seq)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return false, nil
 	}

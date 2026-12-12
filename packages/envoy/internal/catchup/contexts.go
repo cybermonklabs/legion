@@ -124,7 +124,7 @@ func (s *Service) contextStateOf(ctx context.Context, sid, cid string) (contextS
 // retirements that take no effect, holds none in force. The uncontended read is one message get
 // of the subject's newest record.
 func (s *Service) recordInForce(ctx context.Context, subject, sid, cid string) (contextState, error) {
-	msg, err := bus.LastBySubject(ctx, s.js, bus.Stream, subject)
+	msg, err := lastBySubject(ctx, s.js, bus.Stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return contextState{}, nil
 	}
@@ -172,7 +172,7 @@ func (s *Service) recordInForce(ctx context.Context, subject, sid, cid string) (
 func (s *Service) recordBefore(ctx context.Context, subject string, from, seq uint64) (*jetstream.RawStreamMsg, error) {
 	var last *jetstream.RawStreamMsg
 	for next := from; next < seq; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, next)
+		msg, err := nextBySubject(ctx, s.js, bus.Stream, subject, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			break
 		}
@@ -236,7 +236,7 @@ func (st sessionState) ids() []string {
 func (s *Service) sessionContexts(ctx context.Context, sid string) (sessionState, error) {
 	filter := contextFilter(sid)
 	state := sessionState{contexts: map[string]contextState{}}
-	newest, err := bus.LastBySubject(ctx, s.js, bus.Stream, filter)
+	newest, err := lastBySubject(ctx, s.js, bus.Stream, filter)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return state, nil
 	}
@@ -264,7 +264,7 @@ func (s *Service) sessionContexts(ctx context.Context, sid string) (sessionState
 
 // writeRecord stores record on subject with no Nats-Msg-Id, conditional on last, the last sequence
 // the service read of filter, or of subject itself where filter is empty
-// (bus.PublishIfLastSubjectSequence), and answers the sequence it is stored at. stored is false
+// (bus.Client.PublishIfLastSubjectSequence), and answers the sequence it is stored at. stored is false
 // when a write landed after that read: the caller reads again and decides on the newer record. A
 // write whose acknowledgement does not come within recordAttemptWait, or that fails otherwise, is
 // resolved by reading the subject: it is stored when the subject's newest record is this one, of
@@ -277,7 +277,7 @@ func (s *Service) writeRecord(ctx context.Context, subject string, record listen
 	}
 	s.hooks.recordWrites(ctx, subject)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	seq, err := bus.PublishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, filter, last)
+	seq, err := publishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, filter, last)
 	cancel()
 	switch {
 	case err == nil:
@@ -288,7 +288,7 @@ func (s *Service) writeRecord(ctx context.Context, subject string, record listen
 		return 0, false, ctx.Err()
 	}
 	s.logger.Info("catch-up reads back a context record whose store it could not confirm", "subject", subject, "kind", record.Kind, "request_id", record.RequestID, "error", err)
-	newest, err := bus.LastBySubject(ctx, s.js, bus.Stream, subject)
+	newest, err := lastBySubject(ctx, s.js, bus.Stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return 0, false, nil
 	}
@@ -474,7 +474,7 @@ func (s *Service) earlierContexts(ctx context.Context, sid string, contexts []st
 		if err != nil {
 			return nil, err
 		}
-		first, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, 1)
+		first, err := nextBySubject(ctx, s.js, bus.Stream, subject, 1)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			continue
 		}

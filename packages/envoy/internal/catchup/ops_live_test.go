@@ -461,7 +461,7 @@ func (r *rig) positionOf(sid, ctx string) positionEntry {
 	if err != nil {
 		r.t.Fatalf("the position key's subject: %v", err)
 	}
-	msg, err := bus.LastBySubject(testnats.Context(r.t), r.js, "KV_"+native.PositionsBucket, subject)
+	msg, err := catchup.LastBySubject(testnats.Context(r.t), r.js, "KV_"+native.PositionsBucket, subject)
 	if err != nil {
 		r.t.Fatalf("read the position key %s: %v", subject, err)
 	}

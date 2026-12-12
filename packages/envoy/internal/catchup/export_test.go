@@ -64,3 +64,10 @@ func SetHooks(cfg *Config, h Hooks) {
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
+
+// LastBySubject and NextBySubject are the leader reads the service makes of a stream
+// (lastBySubject, nextBySubject), for a test that reads a stream as the service reads it.
+var (
+	LastBySubject = lastBySubject
+	NextBySubject = nextBySubject
+)

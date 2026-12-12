@@ -153,7 +153,7 @@ func (r *rig) messagesOn(subject string) []*jetstream.RawStreamMsg {
 	r.t.Helper()
 	var out []*jetstream.RawStreamMsg
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
+		msg, err := catchup.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return out
 		}

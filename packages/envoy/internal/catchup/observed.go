@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -107,7 +106,7 @@ type owedReading struct {
 // context's own mailbox after mailbox_seq. A registration, rebuild or gap marker, of the context's
 // own mailbox or another's, is never that item. A position under another identity than the
 // captured one names no cursor of this stream, so the stream counts from its first item. Each item
-// is found by leader-routed reads of ENVOY_MAILBOXES (bus.NextBySubject), one for each item passed
+// is found by leader-routed reads of ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed
 // over and none past the captured tail, never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, sid, cid)
@@ -168,7 +167,7 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 	}
 	notifications := ""
 	for next <= position.ReadSeq {
-		msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, mailbox, next)
+		msg, err := nextBySubject(ctx, s.js, native.MailboxStream, mailbox, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return false, nil
 		}
@@ -202,7 +201,7 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 // is no data copy any frame carries, and is passed over with every marker and gap.
 func (s *Service) firstOwed(ctx context.Context, r owedReading, filter string, after uint64, view *mergedView) (*jetstream.RawStreamMsg, error) {
 	for next := after + 1; next <= r.tail; {
-		msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, filter, next)
+		msg, err := nextBySubject(ctx, s.js, native.MailboxStream, filter, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return nil, nil
 		}
