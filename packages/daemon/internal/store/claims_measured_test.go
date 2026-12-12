@@ -390,7 +390,7 @@ func claimsPages(t *testing.T, st *Store) int64 {
 
 // liveReads are the reads of the project's live claims, each by its inventory line: the reads that
 // plan with liveReadPageCost (claims.go).
-var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
 // liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
 // project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the minute sweeps
@@ -400,6 +400,7 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
 	}
 	return map[string]func() error{
+		"internal/store Store.IdlePods 1":     func() error { _, err := st.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.RecordClaimsTx(ctx, tx, "alpha", []string{"ALPHA-7", "ALPHA-1"})
@@ -434,7 +435,7 @@ type spreadSeed struct {
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
-// with liveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
+// with liveReadSettings, and the same statement with the same values as PostgreSQL plans it alone.
 type liveReadRow struct {
 	key         string
 	read, alone pgplan.Measurement
@@ -451,7 +452,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateThrough(t, seeding, claimsReadsVersion)
+	migrateClaimsReads(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -508,7 +509,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // The problem statements and each statement whose texts this change writes, main's and the new
 // one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
 // reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
-// PostgreSQL chooses; and the time the claims_reads migration takes on that seed. No autovacuum
+// PostgreSQL chooses; and the time claims_reads and claims_live_walks take on that seed. No autovacuum
 // worker vacuums or analyzes a table of the seed or of a copy of it, so no copy's visibility map
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
@@ -518,7 +519,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // main's (mainCalls), and it must be a text of main's walk of it. The statement a changed pair's
 // call sends must be a text of the statement now that main's texts of it lack, so the run never
 // measures a form main sent. It fails where a new statement's hits and reads are above main's, a
-// problem statement's are not below, or the migration takes 30 s or more. A statement whose
+// problem statement's are not below, or the migrations take 30 s or more. A statement whose
 // answer is every claim of the seed is held instead to main's hits and reads plus the pages the
 // migration adds to claims, measured on the seed: the stored column retired that the migration
 // adds widens each row, and such a read's cost is the whole table. That pair is also measured in
@@ -528,7 +529,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // and the serial measurements have their own rows in the table.
 // A migration that leaves claims fewer pages than main's fails it too.
 //
-// The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
+// The reads of the project's live claims (liveReads) plan with liveReadSettings, and two bounds
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
 // scans no claim sequentially. On a second seed of the same rows, whose live claims lie on every
 // page of claims (measuredSpreadSeed), each reads no more shared blocks a call through its store
@@ -552,15 +553,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	migrateThrough(t, migrating, claimsReadsVersion)
+	migrateClaimsReads(t, migrating)
 	took := time.Since(began)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
 	growth := migratedPages - mainPages
-	t.Logf("the migration took %s on %d claims, %d of them live, and adds %d pages to claims (%d → %d)",
+	t.Logf("claims_reads and claims_live_walks took %s on %d claims, %d of them live, and add %d pages to claims (%d → %d)",
 		took.Round(time.Millisecond), counts[0], counts[1], growth, mainPages, migratedPages)
 	if took >= 30*time.Second {
-		t.Errorf("the migration took %s on the seed, want under 30 s", took)
+		t.Errorf("claims_reads and claims_live_walks took %s on the seed, want under 30 s", took)
 	}
 	if growth < 0 {
 		t.Errorf("the migration leaves claims %d pages, fewer than main's %d on the seed", migratedPages, mainPages)
@@ -649,7 +650,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
 			return err
 		},
-		"internal/store Store.IdlePods 1":      func() error { _, err := nowStore.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
 		"internal/store Store.IssuesClaimsTx 1": func() error {
 			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
@@ -821,7 +821,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
-	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; the migration took %s; the migration adds %d pages to claims (%d → %d).\n\n",
+	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; claims_reads and claims_live_walks took %s and add %d pages to claims (%d → %d).\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond), growth, mainPages, migratedPages)
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
@@ -878,9 +878,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+
 		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
-		"Each live read sent through its store function (random_page_cost %s in a savepoint of its transaction), "+
+		"Each live read sent through its store function (%s, set local in a savepoint of its transaction), "+
 		"beside the same statement with the same values sent with no planner setting changed:\n\n",
-		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, liveReadPageCost)
+		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, strings.Join(liveReadSettings, ", "))
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range spread.rows {

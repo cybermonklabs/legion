@@ -7,11 +7,12 @@
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
-# the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
-# (claims_live), project and project-page (claims_project), boot-database (one statement over the
-# table, once a boot), and migration (the send of a migrations.Migration's SQL, which applies an
-# embedded migration: no read at run time, so no plan row holds it, and migration time and its
-# tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
+# the named issues' claims), issue-architects (claims_issue, that issue's claims, and
+# claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
+# tree-live and live (claims_live), project and project-page (claims_project), boot-database (one
+# statement over the table, once a boot), and migration (the send of a migrations.Migration's SQL,
+# which applies an embedded migration: no read at run time, so no plan row holds it, and migration
+# time and its tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
 # this list to the statements and the migration sends the source sends; the plan rows of
 # internal/store and internal/record hold each of their lines but the migration's to its index and
 # bound. The internal/daemon line is the boot's replay of unapplied launches, which runs once a boot,
@@ -32,7 +33,7 @@ internal/record Postgres.RoleHolders 1 same issue
 internal/record Postgres.SessionClaim 1 same token
 internal/record Postgres.SessionClaimsTree 1 changed session
 internal/record Postgres.SessionOfTree 1 changed session
-internal/record Postgres.StepAgentClaims 1 changed issue
+internal/record Postgres.StepAgentClaims 1 changed issue-architects
 internal/record Postgres.UnclaimedKept 1 same token
 internal/record agentNow 1 same token
 internal/record parkedDecisions 1 same token
