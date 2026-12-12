@@ -11,7 +11,8 @@ derivation of two lines moves here too, as that check's refusal says, and its pl
 is shell and stays with its command.
 The router's inline `scope` body runs before checkout; [Scope before checkout](#scope-before-checkout) explains why it cannot call a repository script.
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
-where every one of these comments first stood.
+where most of these comments first stood.
+Text moved here from .github/workflows/ci-job-models.yaml names that file, and the job, step or key it is about.
 
 ## How the changes job selects jobs and targets with Bazel
 
@@ -454,27 +455,30 @@ and it reports under names of its own
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-`schedule` starts one run a day at main's tip that selects every job a merge group can run,
-with no Bazel selection: the audit of Bazel selection
+`schedule` starts two runs at main's tip: one daily run (`37 16 * * *`) that selects every job a
+merge group can run with no Bazel selection (the audit of Bazel selection) plus daily deep models,
+and one weekly run (`7 0 * * 1`) that runs only the router and plan-workflow's deep compile,
+equality and shard parts
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
+`formal-models-shards`, `formal-models-models` and `round-trips` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
-The `schedule` trigger starts this workflow once a day. GitHub starts a scheduled run on the
+The `schedule` trigger starts two runs on main: the daily run (`37 16 * * *`) and the weekly run of
+plan-workflow's shards (`7 0 * * 1`, Monday 00:07 UTC). GitHub starts a scheduled run on the
 latest commit of the default branch, main, with main's copy of this file: a schedule starts from
 the default branch alone (GitHub's "Events that trigger workflows", `schedule`), so a change to
 the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
 request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
 deployment reads the scheduled runs by workflow file and event.
 
-What it runs, and why. A merge group runs only the jobs and targets Bazel reaches from the queue's
+What the daily run runs, and why. A merge group runs only the jobs and targets Bazel reaches from the queue's
 base, so a test with a missing Bazel dependency or `data` entry passes a merge group that changed
-that input, and fails later in a group that did not. The scheduled run selects every job a merge
+that input, and fails later in a group that did not. The daily run selects every job a merge
 group can run, whole and with no Bazel selection, so any test selection missed still runs at main's
 tip within a day: it is the audit of Bazel selection, and a job it fails that the merge groups
 before it skipped points at a missing dependency or `data` input in that target's `BUILD.bazel`.
@@ -482,10 +486,32 @@ What it does not run: cancel-started, which cancels the runs of the groups the q
 while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
 alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
-What it runs that no merge group runs: formal-models-deep, every model's deep parts, which the
-schedule starts once a day on main's tip and no verdict waits for (#what-formal-models-deep-runs).
+What it runs that no merge group runs: formal-models-deep, with `deep-scope: daily`: the fixture's
+and the airlock's deep parts, and plan-workflow's compile and its five daily parts, with no shard
+part and no equality part. No verdict waits for it (#what-formal-models-deep-runs).
 
-Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
+What the weekly run runs: the changes job and formal-models-deep alone, with `models: plan-workflow`
+and `deep-scope: weekly`, which is plan-workflow's family compile, its two logical equality parts
+in four equality jobs, and its 512 shard parts, at most 32 at once (#what-formal-models-deep-runs). The family's shards take
+hours of runner time that the daily run cannot give them, so they run once a week, in the hour the
+repository's runners are least used. The changes job's scope step reads the cron of the run
+(`github.event.schedule`) and writes `formal_models_deep=true` with no `every_job` for that cron,
+as for a deep dispatch, so the run has no base step, no Bazel query and no slow-suite statement.
+Every other job of this file carries `github.event.schedule != '7 0 * * 1'` in its `if:`: lint and
+priority-conflicts, which no output selects; each fail-open job, which would start where the
+changes job fails; each job an output selects, since the answer step writes every output true where
+it cannot answer; and pr-title, private-names and ci-ok. So the weekly run starts no other job
+whatever the changes job answers, and posts no verdict on main's tip: a run that tests one model
+says nothing about the commit, and a job the run skips posts its name expression's text, never a
+required check's name. Its failed run is its alert, as a failed part of the daily run is. GitHub
+compares the null `github.event.schedule` of every other event with the cron as numbers, 0 and
+NaN, so the term is true on a pull request, a merge group and a dispatch, and the daily run's cron
+is another string. Rule 16 of check-workflow-files.sh holds the term on pr-title, private-names and
+ci-ok (`.github/scripts/workflow_paths.py#NOT_WEEKLY_DEEP_SCHEDULE`), and
+ci-router-outputs.test.sh holds which jobs each of the two schedules starts, where the answer step
+answers false, answers true and fails, and where the changes job fails.
+
+The daily run's hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
 repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=…`, one query
 per half day, since the API returns at most 1,000 runs for a query). Per UTC hour of creation:
@@ -497,6 +523,13 @@ main took 45 min (run 46386407029), 56 min (46239011106) and 117 min (4427391299
 started at 16:37 ends well before any other schedule starts. Minute 37 is off the hour: GitHub's
 documentation of `schedule` says "High load times include the start of every hour"
 (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
+The weekly run's hour, Monday 00:07 UTC, and the reading it rests on: the runs of this repository
+that were queued or in progress in each hour of the week, over the three weeks from 2026-11-16
+(`gh api repos/cybermonklabs/legion/actions/runs?created=…`, each run counted in every hour it was
+open in). The hour from Monday 00:00 UTC had the fewest, a mean of 36.4 at once and at most 95,
+and the six hours from Monday 00:00 are the six lowest of the week; the busiest hour, from Sunday
+18:00, had a mean of 242.5 and at most 476. Minute 7 is off the hour, as minute 37 is.
 
 Its group. The workflow's group of a scheduled run is `ci-schedule-<run id>`, and its
 cancel-in-progress is false, so no run cancels it and it cancels none
@@ -516,7 +549,7 @@ schedule arm, which keys a scheduled run on its commit.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
-Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
+The daily run's verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
 head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main
 (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion): the verdict stands on main's
@@ -529,15 +562,15 @@ check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) h
 and ci-router-outputs.test.sh holds the scope step's schedule arm, with a copy of this file
 without it, which selects no job on a scheduled run when `steps.select.outputs` are all false.
 
-private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
+private-names (#the-private-names-job-on-a-merge-group) runs on the daily run too, over main's
 tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
 check main's ruleset requires, stays off every run a merge group did not start, as pr-title's
-`(schedule)` name keeps the plain pr-title off a scheduled run. What the job runs on that run is
+`(schedule)` name keeps the plain pr-title off the daily run. What the job runs on that run is
 main's own: a schedule runs main's copy of this file over main's tip, so no pull request changes
 it, and the job holds no list (PRIVATE_NAME_PUBLIC_ONLY=yes) and `contents: read` alone.
 check-workflow-files.sh rule 16 holds its name and its `if:`
 (`.github/scripts/workflow_paths.py#merge_group_check_name` and
-`.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
+`.github/scripts/workflow_paths.py#merge_group_check_job_if`).
 
 What a scheduled run ran is the list `bazel/coverage-list.py --compare` holds the Bazel targets to:
 `bazel/coverage-list.py` lists every test a run ran, every test the head's targets hold, and each
@@ -726,17 +759,19 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 ## A dispatch can run the formal models at deep depth
 
 `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true` runs every model's deep parts
-on that branch's head, and `-f formal-models-models='<id> ...'` limits them to the models it names
-(every model when it is empty): the formal-models-deep job (#what-formal-models-deep-runs), the
-job the daily schedule runs on main. So a branch's own deep parts run before it merges, through
-the copy of the workflow on that branch. The scope step writes
-`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, and refuses tags and
-combinations with `every-job` or `two-builds-previous`; a refusal fails the changes job, which
-formal-models-deep needs, so no part runs then.
+(excluding the 512 plan-workflow shards, `deep-scope: dispatch`) on that branch's head; adding
+`-f formal-models-shards=true` sets `deep-scope: all` to include the 512 shards as well, and
+`-f formal-models-models='<id> ...'` limits them to the models it names (every model when empty):
+the formal-models-deep job (#what-formal-models-deep-runs). So a branch's own deep parts run before
+it merges, through the copy of the workflow on that branch. The scope step writes
+`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, refuses
+`formal-models-shards=true` unless `formal-models-deep=true` (`formal-models-shards requires
+formal-models-deep`), and refuses tags and combinations with `every-job` or `two-builds-previous`;
+a refusal fails the changes job, which formal-models-deep needs, so no part runs then.
 A deep dispatch skips the base step, the Bazel query and the slow-suite statement, and no output
 of the changes job reads `steps.scope.outputs.formal_models_deep`, so it runs no job a change
-selects, the fast check of no model among them (#what-model-fixture-runs,
-#what-model-airlock-runs): formal-models-deep runs on the input itself.
+selects, including every model's fast check (#what-model-fixture-runs,
+#what-model-airlock-runs and #what-model-plan-workflow-runs): formal-models-deep runs on the input itself.
 The router's always-run jobs and final checks still run, and none of them waits for the deep job.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 Each deep router dispatch has its own workflow-level group, keyed on its run id
@@ -898,11 +933,14 @@ On every leg that runs Go test targets, .github/actions/bazel-test converts each
 Native Go test steps keep their events there too.
 Where a job uploads the events, its results step runs after the upload.
 Its `if:` is `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
-model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml) upload no go test events, and end with the same step, given `outcomes` in place of `report`: the lines that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
-Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub gives it.
+model-fixture, model-airlock, model-plan-workflow and formal-models-deep (.github/workflows/ci-job-models.yaml) upload no go test events, and end with the same step, given `outcomes` in place of `report`: the lines that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec (models.yaml for the fixture and the airlock, plan-workflow.yaml for the plan workflow) whose selector is `<model id> <check id>`; where a leg passes `--suffix`, the step's id leaves the suffix out, and its line is `<check id>=<outcome>`, its outcome as GitHub gives it.
+No other step of those jobs has an id that begins `check-`, since the script takes every step whose id does for a check step.
 The results step gives success a pass, failure a fail, and any other outcome, skipped and cancelled among them, could_not_run.
 The script fails the job, after it writes the lines, where a check step that ran has no check or a check of the job has no step.
-Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is passed over.
+Each fixture or airlock leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is passed over.
+A plan-workflow part passes its leg and the suffix that its read step writes (OUTCOMES_LEG, OUTCOMES_SUFFIX), selecting its one or more checker steps, and takes none of the other legs' in the same way.
+The plan-workflow fast check is five jobs under its one caller (#what-model-plan-workflow-runs): each declaration's test.job names the job that holds its step, so each job's outcomes step lists that job's checks alone; the checks-test, approved and gen legs of the job of the caller's id pass `--leg plan-workflow-<leg>`, the legs of model-plan-workflow-tests and model-plan-workflow-composition-tests pass the prefix of their one test module's check, each leg of the fixture job passes `--leg plan-workflow-fixtures`, or `--leg plan-workflow-fixtures-<part>` in a leg of one part, and its fixture as `--suffix`, with `-seed-0x6543` after it in a leg at seed 0x6543, and each leg of the witness job passes its group's check ids as `--checks`, as each of the two typecheck legs of the caller's job passes its own.
 The step hands the script the steps context in its env, as STEPS.
 envoy-go-race-forced-order has no results step: its targets are harnesses that run go test themselves and so are no Go test targets.
 Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a test can print a line that reads as its own pass.
@@ -1016,11 +1054,12 @@ The step log lists every finding, including findings past GitHub's annotation li
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
-`formal-models-deep` runs every model's deep parts on the daily schedule and on a deep dispatch,
-on no pull request and no merge group, and no gate, approval or merge waits for it: a part runs
-up to an hour, so the verdict, whose `needs:` would hold it, waits for nothing of it, and it
-carries no report step and is handed no `ci-ok-changes`. A part that fails fails its leg, and so
-the run, whose failed conclusion is the alert (#what-formal-models-deep-runs).
+`formal-models-deep` runs model deep parts on the daily and weekly schedules and on a deep dispatch.
+It runs on no pull request or merge group, and no gate, approval or merge waits for it.
+The jobs, dependencies and limits of plan-workflow's 519 logical parts are described in #what-formal-models-deep-runs.
+The verdict's `needs:` would wait for those parts, so it waits for none of them.
+The job carries no ci-ok-report step and receives no `ci-ok-changes`.
+A failed part fails its leg and the run, whose failed conclusion is the alert (#what-formal-models-deep-runs).
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
 classes. The list is a JSON array written over lines rather than one long one, and it is the one
@@ -2300,7 +2339,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 
 ## Two jobs that call one file
 
-`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+Rule 5 of `.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
 `large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
 `ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
 test and tooling-checks call ci-job-test.yaml,
@@ -2308,12 +2347,18 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
-model-fixture, model-airlock and formal-models-deep call ci-job-models.yaml.
+model-fixture, model-airlock, model-plan-workflow and formal-models-deep call ci-job-models.yaml,
+which holds the checks of the formal models.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
+`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each caller keeps
+`needs: changes` and the whole `if:` that decides whether its job runs, so the `if:` each job of
+the file carries only picks the jobs that run for that caller. Each job ends with the
 ci-ok-report step under its own id, unless ci-ok's accounting leaves it out, as it leaves out
 formal-models-deep (#the-jobs-outside-ci-oks-accounting). A call runs the one job named for its
-caller, and the others read `skipped` under it.
+caller, and the others read `skipped` under it. model-plan-workflow's checks take more than one job's five
+minutes, so four more jobs of ci-job-models.yaml run for that caller
+(#what-model-plan-workflow-runs): each has an id of its own, carries
+`if: inputs.job == 'model-plan-workflow'` and ends with the ci-ok-report step under the caller's id.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `bazel/bazel-select.sh units`, which ci-bazel-jobs.test.sh runs, holds
@@ -2325,6 +2370,12 @@ dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job 
 lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
 its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
+
+## Why GOPROXY falls through to direct
+
+The workflow-level env of .github/workflows/ci-job-models.yaml sets GOPROXY, which every job of that file reads, to `https://proxy.golang.org|direct`.
+A `|` between proxy entries makes a go command fall through to the next source after ANY error, where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
+A download from proxy.golang.org can fail mid-stream for a module whose hash go.sum already holds; with `|direct` the command then fetches the same bytes straight from the source and checks them against go.sum, so this is a second path, not a weaker check.
 
 ## What the tooling-checks job runs
 
@@ -3462,10 +3513,14 @@ tests, the hold property mutex in the simulator, the witness bothEntered as the 
 negation, the planted fault acquire-without-guard applied alone and reverted, mutex in TLC, and
 the replay test of packages/envoy/modelreplay/fixturelock. Each Quint step is one call of
 .github/scripts/quint-check.sh from the model's directory, the script every Quint model's steps
-call, whose header says what each kind runs. Quint exits 1 for a violation and for an error
+call, whose header says what each kind runs and passes on. Quint exits 1 for a violation and for an error
 alike, so the script reads the `status` of Quint's `--out` JSON with jq: a hold step passes only
-on `ok`, and a step that needs a trace only on `violation`. Where the simulator gives `ok` to a
-step that needs a trace, the script says the simulator gave no verdict and, with
+on `ok`, and a step that needs a trace only on `violation` with a trace in `--out-itf` of at least
+one state whose status is `violation`. Quint also reports `violation` with no trace where the
+module's init admits no state, which fails either step with no TLC run, and with a trace of the
+status `ok` where a later sample's init gives no state, which a step that needs a trace takes as
+`ok` and a hold step as a failure. Where the simulator gives `ok` to a step that needs a trace,
+the script says the simulator gave no verdict and, with
 `--tlc-fallback`, runs TLC itself, as its `tlc` kind does, on the module transpiled with the same
 invariant, which Quint writes as `q_inv`: only TLC's exit 12, an invariant broken, passes it, and
 the script keeps TLC's trace of it. It does not go through `quint verify --backend=tlc`, whose
@@ -3473,6 +3528,7 @@ the script keeps TLC's trace of it. It does not go through `quint verify --backe
 breaks would pass a step that must find a violation of the invariant. The simulator runs take the
 seed 0x51a7, 10000 samples, 12 steps and one thread, so two runs at one commit give the same
 verdicts.
+model-fixture's step check-fixture-go-lock-agrees-with-the-model replays the traces the pinned Quint writes against packages/envoy/modelreplay/fixturelock, and go test's `-v` prints the PASS row and each trace the test read.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
 test.job names this job's check run, and the job ends with the outcomes step, which writes one line
 for each, and the results step, before its ci-ok report
@@ -3480,14 +3536,17 @@ for each, and the results step, before its ci-ok report
 
 check-fixture-mutex-holds-in-tlc is the script's `tlc` kind, TLC's own command on the module Quint
 transpiles, which formal-models-deep's fixture-tlc part runs too, and not
-`quint verify --backend=tlc --invariants`. Both pass only where TLC exits 0; the `tlc` kind also
-prints TLC's output and keeps TLC's trace of a violation, where Quint's TLC path prints nothing
+`quint verify --backend=tlc --invariants`. Both pass only where TLC exits 0, and the `tlc` kind
+only where TLC counts at least one distinct state too; it also prints TLC's output and keeps TLC's
+trace of a violation, where Quint's TLC path prints nothing
 under `--out` and deletes its output. And a change to the script selects this job, which a merge
 waits for, so a change that breaks the `tlc` kind fails its own pull request rather than the next
 deep run.
 
-Each of the script's TLC runs passes on one exit status of TLC alone, the one for the kind of
-property it checks: 0 for a run that must hold; 12, VIOLATION_SAFETY, for one that must break an
+Each of the script's TLC runs passes on one exit status of TLC, the one for the kind of property
+it checks: 0 for a run that must hold, and then only where TLC's output counts at least one
+distinct state, since TLC exits 0 too where the module's init admits no state, and a hold over no
+state checks nothing; 12, VIOLATION_SAFETY, for one that must break an
 invariant, the `tlc` kind's `violation` and violate's fallback; and 13, VIOLATION_LIVENESS, for one
 that must break a temporal property, `tlc violation --temporal`. Any other status fails the step,
 13 for an invariant's run and 12 for a temporal property's among them, and the script names it.
@@ -3498,14 +3557,15 @@ this job passes `--temporal`.
 
 .github/actions/install-model-tools installs Quint, its evaluator, the JRE and Apalache from their
 pinned rows, and puts Quint and the JRE's bin directory on PATH, since Apalache's server runs as the
-`java` PATH finds. A step before the checks starts the pinned `apalache-mc server` on
-localhost:8822, where Quint looks for one before it starts its own, so every transpile of the job
-shares it. Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
+`java` PATH finds. model-fixture's step before the checks, "Start the pinned Apalache server", runs .github/scripts/start-apalache-server.sh, which starts the
+pinned `apalache-mc server` on localhost:8822, where Quint looks for one before it starts its own,
+so every transpile of the job shares it; each job and part that runs TLC starts it the same way.
+Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
 hands to TLC.
 
 The job runs in no legs. Its checks other than TLC took 7.3 s in a pod, where TLC does not run,
-since no pod holds a JDK; its timeout-minutes is 10, room for the install, the server's start, the
-TLC runs and the Go test's build.
+since no pod holds a JDK, so they end in under a minute there.
+model-fixture's timeout-minutes is 10, room for the install of the pinned tools, the Apalache server's start, the TLC runs and the Go test's build.
 
 A new model adds its job to ci-job-models.yaml under a ci.yaml job of its own, with Bazel units and
 its own steps target, in the same form, and its deep parts as legs of formal-models-deep
@@ -3516,7 +3576,7 @@ hold.
 
 model-airlock runs the fast check of the Lean model of the airlock,
 packages/envoy/internal/cipher/proxyrules/lean, as the job of the same id in ci-job-models.yaml,
-whose check run is `model-airlock / model-airlock`.
+which carries no `name:`, so its check run is `model-airlock / model-airlock`.
 Each step is one check, with an id of its own, and the same command line the model's README gives:
 lake build; packages/envoy/scripts/airlock-lean-axioms.sh; the comparison of the Go airlock with
 the model's program; the fuzz run of FuzzAirlock
@@ -3527,10 +3587,12 @@ names what must catch it. `lake build Airlock.<theorem>`: the build must fail, a
 names must be inside a theorem of Airlock/Proofs.lean, the named one among them, so a mutant that
 does not build, or breaks the build elsewhere, catches nothing. `comparison`: a test of the
 comparison must fail, not the build. Each mutant prints its name, what caught it and its time.
+The Go mutants' step, check-airlock-comparison-catches-each-go-mutant, applies each mutant whose line names the comparison, which must then fail on a test of its own, not on a build that failed.
+The Lean mutants' step, check-airlock-proofs-catch-each-lean-mutant, applies each mutant whose line names a theorem, and is model-airlock's last check step, since the model it leaves built is the last mutant's.
 AIRLOCK_MODEL names the program lake build writes, and each step that runs the comparison refuses
-an AIRLOCK_MODEL that names none, since a test that finds no model skips. The job restores the
+an AIRLOCK_MODEL that names none, since a test that finds no model skips. model-airlock's two cache restore steps restore the
 elan home (ci-caches.md#the-elan-home) and the fuzz corpus formal-models-deep's fuzz part keeps
-(ci-caches.md#the-fuzz-corpus-family), and saves nothing; its fuzz step starts from the committed
+(ci-caches.md#the-fuzz-corpus-family), and the job saves nothing; its fuzz step starts from the committed
 seeds and that corpus.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
 test.job names this job's check run, and the job ends with the outcomes step, which writes one line
@@ -3538,8 +3600,209 @@ for each, and the results step, before its ci-ok report
 (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
 The job runs in no legs: its checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step, within
-the five minutes a model's fast check has on the CI runner. Its timeout-minutes is 10, room for the
-checkout, the restores of the corpus and the elan home, and the Go builds.
+the five minutes a model's fast check has on the CI runner. model-airlock's timeout-minutes is 10, room for the
+checkout, the restores of the fuzz corpus and the elan home, and the Go builds.
+
+## What model-plan-workflow runs
+
+model-plan-workflow runs the fast check of the plan-workflow Quint model, tests/models/plan-workflow, on the approved plan-workflow text, which states root spec version 50.
+Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
+The job of the caller's own id has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
+`model-plan-workflow-tests` has three legs, `workflow`, `rules` and `faults`, and `model-plan-workflow-composition-tests` three, `workflow`, `continuation` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
+`model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of eleven fixtures, two for composition-interruption-scope, one at each seed, two for each of composition-needs and composition-cycle, one for each part, `typecheck` and `hold`, and three for composition-missing, one for its part `typecheck` and two for its part `hold`, one at each seed.
+None of the five carries a `name:`, so GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
+Each check step is one check, with the command line tests/models/plan-workflow/README.md gives.
+A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
+The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt, sim_deep.qnt and family_data.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
+The checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
+model-plan-workflow-tests tests workflow_test.qnt in its workflow leg, workflow_rules_test.qnt in its rules leg and faults_test.qnt in its faults leg, each at seed 0x6542 and one sample.
+workflow_test.qnt and workflow_rules_test.qnt were one module, workflow_test.qnt, whose one `quint test` call took 261 s in run 48364514902: 59 s before its first test and 201 s for its 114 tests.
+workflow_test.qnt keeps the first 65 of the module's tests, in their order, 52 of them `run` tests: the plan form, the witnesses, the findings of version 37 and the approved text's rules by the acts of those findings.
+workflow_rules_test.qnt holds the other 48, in their order, 45 of them `run` tests, and the shape test of INFRA-57 normal that its corpus import brings, 49 in all: the rules of version 40 where the model's variant4 departed from it, the owner's acts after a CI notice, the controls of dropped rules and the later versions of a plan.
+Each imports the instances its own tests use, and both hold the unreduced instance `w` and the acts report, passedGroup and independentLast, which tests of both use.
+Each module pays its own typecheck and load, so neither took half of 261 s: run 48396934736 measured them at 133 s and 90 s.
+model-plan-workflow-composition-tests tests v44_test.qnt in its workflow leg, v44_continuation_test.qnt in its continuation leg and faults_v44_test.qnt in its faults leg, the fixed-action tests and the planted faults of the rules of root spec version 44, each at seed 0x6542 and one sample.
+The catalog has 135 rules, seven refusal faults and four action faults, 146 planted faults in all.
+Of these, 130 name a breaking property and 16 explain why none breaks; three of the latter have fixed-action behavior tests in faults_v44_test.qnt for pending-check notices, post-close retro recipients and refusal completeness, with approved controls in v44_continuation_test.qnt.
+v44_test.qnt and v44_continuation_test.qnt were one module, v44_test.qnt, whose one `quint test` call took 192 s in run 48364514902 and 264 s in run 48396934736: there 68 s before its first test and 197 s for its 144 tests.
+v44_test.qnt keeps the first 76 of the module's tests, in their order, 72 of them `run` tests: the dispositions and compositions, the handovers and claims, the lost sessions, the CI fixes and the production looks.
+v44_continuation_test.qnt holds the other 68, in their order, all `run` tests: the requests for new work, the defects and retros, the reparents and legacy replacements, the continuations of an issue, the closes of roots and children, the run-bound references, the external interruptions and the owner's repairs.
+The boundary is where the production looks' tests end, four tests past half.
+Each module keeps the instances used only by its own tests.
+Both modules import plan_form, examples and `named`, and both hold the same instance `session` of session-loss because tests of both use it.
+A count-based estimate adds the unsplit module's 68 s of load to a proportional share of its 197 s of tests, giving about 172 s and 161 s.
+Neither module has a hosted time yet.
+The approved leg holds all 34 properties, lastStepPass, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
+No fast step expects an R2 property of the approved text to break.
+The leg reports the grouped property-list result, names every property checked and keeps counterexample traces.
+A successful conjunction shows only that none of the call's seeded runs breaks a listed property: it is a sample, not an exhaustive check, and a change that reorders the model's nondeterministic choices draws other runs at the same seed.
+A failed group does not certify the other properties.
+The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, the trace of a hold run that broke a property.
+The eleven legs of the witness job keep all 43 witness checks, three or four to a leg, grouped so that the slowest measured times of each group's checker steps sum to at most 240 s (the table below).
+Every witness check runs 2,000 samples of 30 steps at seed 0x6542, except didOwnDefectRecovery's 50 steps, its step's `WITNESS_STEPS`, since a run that reaches that witness takes more than 30 steps.
+The existing didMerge call also witnesses lastStepPass: workflow_test.qnt's independentMerged path reaches Done after a successful declared final-step report, as didMergeTest checks.
+No additional witness call or job is needed.
+Each witness check first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
+The fallback uses a 2G heap and one worker.
+Simulator `violation` with a trace of at least one state whose status is `violation`, or TLC exit 12, passes that check; a simulator `violation` with no trace, which Quint gives where the module's init admits no state, fails it with no TLC run, and so do simulator errors and every other TLC exit; a simulator `violation` with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is, so TLC decides.
+Only the witness legs install pinned Java and Apalache and start the shared server.
+model-plan-workflow's setup-go step, the anchor `fast-go`, installs the Go that packages/envoy/go.mod names, since the outcomes and results steps at a job's end build their commands with it; the other four jobs alias it.
+The gen leg runs the generator tests under .github/scripts/bun_test_run.py, keeps their reports, and typechecks tests/models/plan-workflow/tsconfig.json.
+For each measured leg, sizing sums each checker step's slowest time across run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f`.
+That sum must be at most 240 s: 20% under the 5 minutes within which R4 has a fast leg's checker steps end, which leaves room for a slower runner.
+Each leg's timeout-minutes is the larger of its earlier limit and twice its checker steps' slowest measured seconds plus its largest measured setup, rounded up to a minute, as the table below gives it; a new leg whose checker steps have no measured time keeps the limit of the leg it came from.
+The fixture legs' earlier limit is 6.
+model-plan-workflow's timeout-minutes gives each of its five legs its limit by that rule, and no leg of that job installs Java; model-plan-workflow-tests's timeout-minutes gives each of its three legs its own by the same rule.
+model-plan-workflow-fixtures's timeout-minutes gives each leg its fixture's limit by the rule of the other legs, but 6 to a leg that only typechecks and 7 to composition-interruption-scope's leg at 0x6543.
+
+Each leg of model-plan-workflow-fixtures samples one disposition or composition fixture of examples.qnt alone: disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle, composition-missing, composition-handover, composition-subset, composition-views, composition-default-child, composition-readiness, composition-legacy, composition-interruption, composition-interruption-scope or composition-labelled-handover.
+plan_workflow.qnt's init draws one setup of all of them, so the approved leg's run is no sample of each such fixture.
+gen/texts.ts writes each fixture's main module, `fixture_<fixture>_approved.qnt` with each `-` of the name an `_`, by its `write` command, and gen/texts.test.ts fails where a committed module differs from its output.
+Each module binds the one workflow to that one setup of FIXTURES, with its own bounds, proposals and reduction flag, REDUCE_ALL, the witness flags, no plan and no fault: REDUCE_ALL reduces the setup where it reduces, and every move interleaves where it does not.
+Its init starts from `onlyElement(wf::setups)`, so a run ends with Quint's status error, never a pass, where Legion admits no setup of that name or more than one; a name that FIXTURES lacks and a setup that Legion refuses both leave none.
+A leg typechecks its module, then holds all 34 properties there at seed 0x6542, 2,000 samples and 30 steps, and uploads the trace of a hold run that broke a property as `trace-plan-workflow-fixtures-<fixture>-<attempt>`.
+composition-needs, composition-cycle and composition-missing instead typecheck in one leg, the part `typecheck`, and hold in another, the part `hold`, which uploads the trace: in one leg their two steps took 250 s, 261 s and 290 s in run 48364514902, and each hold alone took at most 238 s.
+The three are only in the matrix's `include`, since GitHub merges an entry of `include` that keeps a listed fixture into that fixture's leg rather than adding a leg.
+Each of their legs names its part, so each step's `if:` and the outcomes step's `--leg` read it; a leg that kept the typecheck with no part would have the hold step's `if:` name the three fixtures.
+composition-interruption-scope instead holds in two legs, the two entries of the matrix's `include` that name it, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, uploads each leg's traces as `trace-plan-workflow-fixtures-composition-interruption-scope-<seed>-<attempt>`, and runs no typecheck in its leg at 0x6543; each leg's hold is a check of its own, plan-workflow-fixtures-hold-composition-interruption-scope and plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543, so the fixture holds only where both legs pass and both ran.
+composition-missing's part `hold` is two legs in the same way, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, since its one hold at seed 0x6542 and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892, the last over 240 s; neither of the two legs has a time yet.
+Each of the two legs uploads its traces as `trace-plan-workflow-fixtures-composition-missing-<seed>-<attempt>`, and each one's hold is a check of its own, plan-workflow-fixtures-hold-composition-missing and plan-workflow-fixtures-hold-composition-missing-seed-0x6543, so the fixture holds only where both legs pass and both ran; neither leg typechecks, as the leg of the part `typecheck` does that.
+Dispatch keeps each result of a check of the spec files as a row of its own and lists a commit's rows newest first (`packages/envoy/internal/dispatch/specresults/specresults.go#Results`), combining none into one verdict, so one check written by both legs would let the later leg's result stand above the earlier one's.
+Its two checker steps have the fixed ids `check-plan-workflow-fixtures-typecheck` and `check-plan-workflow-fixtures-hold`, and its outcomes step passes `--leg plan-workflow-fixtures --suffix -<fixture>`, `-<fixture>-seed-0x6543` for a leg at 0x6543, as a deep part passes its suffix, so each leg reports its own of the job's 32 declarations and none of another leg's.
+A leg of one part passes `--leg plan-workflow-fixtures-<part>` with its fixture's suffix, so it takes its part's check of the fixture alone: the leg that typechecks writes no result of a hold, which a leg of the part `hold` writes, and composition-missing's leg at 0x6543 takes plan-workflow-fixtures-hold-composition-missing-seed-0x6543 alone.
+`--leg` and `--suffix` together take one check of the pair, so .github/scripts/model-outcomes.sh needed no new option for these legs.
+After the merge, the setups part of formal-models-deep checks each of these fixtures exhaustively in deep.qnt at its own bounds, and no check before the merge waits for that result.
+The family, its shards and the corpus modules have no composition input and no later version, so no composition or disposition result rests on them.
+
+A leg's outcomes step takes the checks of its job whose ids begin with the leg's prefix (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks), so two legs of one job whose ids share a prefix would each take both legs' checks, and each would write the other's skipped steps as could_not_run over the results of the leg that ran them.
+So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does, beside `--leg plan-workflow-fixtures` or, in a leg of one part, `--leg plan-workflow-fixtures-<part>`; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the eight typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
+With `--checks`, .github/scripts/model-outcomes.sh takes the listed steps and declarations alone and passes over each other check step of the job that the leg skipped, so that no leg writes another leg's result; it fails the job, after it writes the listed lines, where a check step outside the list ran, and it refuses a listed id that no step or no declaration of the job has.
+Each witness step of model-plan-workflow-witnesses names its group in its `if:`, and that job's outcomes step's CHECKS lists the ids of that group's steps, which `--checks` takes alone, so a step that its group's list omits runs and fails its leg rather than losing its result.
+The two are not one list because each step's `if:` would then spell its own id, which takes .github/workflows/ci-job-models.yaml past its 64,000-byte limit.
+Each typecheck step names its leg in its `if:`, as a witness step names its group, and the outcomes step of model-plan-workflow, the caller's job, lists in its CHECKS the ids of each typecheck leg's steps, since the two legs' ids share one prefix; that step passes `--checks` in those two legs and `--leg plan-workflow-<leg>` in the other three.
+faults_test.qnt is a leg of model-plan-workflow-tests and not of the caller's job because its check id, plan-workflow-checks-test-faults, is a prefix of plan-workflow-checks-test-faults-deep, so no `--leg` of one job sets the two apart.
+Each declaration's test.job is its job's check-run name with no leg, as `packages/envoy/internal/dispatch/checkrunjob/checkrunjob.go#JobOf` maps the check run of a leg, so each job lists its own checks and its legs share them out.
+
+The legs follow each checker step's slowest time over two runs on ubuntu-24.04-arm, run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f`, since neither run is the slower on every step: didNoticeFailed, didMergeRefused, didSubstitute and didSessionReplacement took 33 s to 34 s in the first and 55 s to 58 s in the second, and v44_test.qnt 192 s and 264 s, while group 6's four witnesses took 233 s in the first and 153 s in the second.
+In run 48364514902 seven legs' checker steps took more than 240 s: checks-typecheck 342 s, the fixture legs composition-missing 290 s, composition-cycle 261 s and composition-needs 250 s, witness group 11 264 s and group 9 245 s, and model-plan-workflow-tests's workflow leg 261 s.
+checks-typecheck ran all seven typechecks there: plan_workflow.qnt 51 s, deep.qnt 52 s, sim_deep.qnt 66 s, family_1232_approved.qnt 45 s, corpus_INFRA_4681_normal_approved.qnt 41 s, corpus_INFRA_3193_normal_approved.qnt 45 s and corpus_INFRA_3585_normal_approved.qnt 42 s; it is two legs since, of 169 s and 173 s.
+After that run each of the three fixtures took a leg for its typecheck and one for its hold, didHandover moved from group 9 to group 4 and didManualClose from group 11 to group 7, and workflow_test.qnt became two modules, each in a leg of its own.
+In run 48396934736, of that layout, two legs' checker steps took more than 240 s: witness group 7, whose five witnesses took 283 s, and model-plan-workflow-composition-tests's workflow leg, v44_test.qnt, 264 s.
+So didManualClose moved on from group 7 to group 9, didLegacyScoped from group 11 to group 9 and didCompositionRefused from group 9 to group 11, and v44_test.qnt became two modules, each in a leg of its own.
+At their slowest the 43 witnesses take 2,528 s in all, more than ten times 240 s, so eleven groups is the fewest that fit.
+No five witnesses fit in one group, since the five fastest take 261 s, and didSubsetClaim's 96 s fits beside two others only, so ten groups hold four and its group three.
+Three moves are the fewest that fit: group 7 gives up its fifth witness, and group 9, which must take a fourth, has room for none beside didCompositionRefused's 79 s, so that witness goes to didSubsetClaim's group, which gives group 9 one of its own.
+disposition-cancel, composition-handover, composition-interruption and composition-labelled-handover took longer in run 48396934736, so by the rule their limits rose from 6, 7, 6 and 8 minutes to 7, 8, 9 and 9.
+Each step's time in a run is that of the leg where it ran; a leg that a layout added takes its steps' times and its setup from the leg it came from, and no time of a module before its split counts for the legs of its parts.
+Setup is the largest, over the two runs, of each job's measured steps besides its checker steps, and the witness legs take the largest setup of any witness job.
+The last column gives the sum of the same checker steps' times in each of the two runs:
+
+| Check run | Checker steps | Slowest seconds | Setup seconds | timeout-minutes | Seconds in 48364514902; in 48396934736 |
+| --- | --- | --- | --- | --- | --- |
+| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt, sim_deep.qnt and family_data.qnt | 51 + 52 + 66 + 45 = 214 | 31 | 8 | 169; 165, without family_data.qnt, which took 45 s in run 48637447414 at `24592322` |
+| `model-plan-workflow (checks-typecheck-facades)` | family_1232_approved.qnt and the three corpus modules | 45 + 44 + 45 + 43 = 177 | 30 | 8 | 173, in the leg checks-typecheck; 174 |
+| `model-plan-workflow (checks-test)` | faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt | 103 + 3 = 106 | 33 | 6 | 72; 106 |
+| `model-plan-workflow (approved)` | the hold run | 161 | 36 | 6 | 161; 155 |
+| `model-plan-workflow (gen)` | the generator tests and typecheck | 9 + 2 = 11 | 40 | 5 | 10; 10 |
+| `model-plan-workflow-tests (workflow)` | workflow_test.qnt | 133 | 51 | 10 | 261 of the module before its split; 133 |
+| `model-plan-workflow-tests (rules)` | workflow_rules_test.qnt | 90 | 23 | 10 | no leg; 90 |
+| `model-plan-workflow-tests (faults)` | faults_test.qnt | 191 | 34 | 7 | 191; 188 |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, 77 tests: the first 76 of the module of 144 it was split from, and one added since | 152 | 41 | 10 | 192 and 264 of the module before its split |
+| `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, 72 tests: the other 68 of that module, and four added since | 148 | 41 | 10 | no leg in either |
+| `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | 148 | 33 | 6 | 148; 147 |
+| `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 52 + 60 + 56 + 56 = 224 | 67 | 10 | 223; 220 |
+| `model-plan-workflow-witnesses (2)` | didReturnAfterAttestation, didFix, didSubReport, didRetro | 55 + 66 + 54 + 55 = 230 | 67 | 10 | 225; 230 |
+| `model-plan-workflow-witnesses (3)` | didFixNoCommit, didClose, didAgentWait, didJoinedReturn | 56 + 54 + 54 + 55 = 219 | 67 | 10 | 219; 138 |
+| `model-plan-workflow-witnesses (4)` | didStalePass, didCancellation, didQualifiedNeed, didHandover | 56 + 67 + 58 + 58 = 239 | 67 | 10 | 229; 239 |
+| `model-plan-workflow-witnesses (5)` | didStopAndRestart, didRestartedDone, didChildBoundary, didReadyBeforeVerification | 55 + 56 + 55 + 67 = 233 | 67 | 10 | 233; 231 |
+| `model-plan-workflow-witnesses (6)` | didVersion, didNextChange, didCanonicalPart, didCanonicalize | 56 + 52 + 51 + 74 = 233 | 67 | 10 | 233; 153 |
+| `model-plan-workflow-witnesses (7)` | didNoticeFailed, didMergeRefused, didSubstitute, didSessionReplacement | 55 + 56 + 57 + 58 = 226 | 67 | 10 | 134; 226 |
+| `model-plan-workflow-witnesses (8)` | didTakeHead, didEarlyStart, didOwnerOnly, didInterruptionRecovery | 55 + 55 + 69 + 56 = 235 | 67 | 10 | 232; 231 |
+| `model-plan-workflow-witnesses (9)` | didDefect, didCanonicalAdmission, didLegacyScoped, didManualClose | 56 + 57 + 59 + 57 = 229 | 67 | 10 | 224; 220 |
+| `model-plan-workflow-witnesses (10)` | didLateDefect, didDispositionRefused, didTransfer, didOwnDefectRecovery | 52 + 54 + 61 + 61 = 228 | 67 | 10 | 225; 216 |
+| `model-plan-workflow-witnesses (11)` | didSubsetClaim, didCompositionRefused, didDefectNotice | 96 + 79 + 57 = 232 | 67 | 10 | 232; 223 |
+| `model-plan-workflow-fixtures (disposition-cancel)` | the typecheck and the hold | 50 + 129 = 179 | 32 | 7 | 109; 179 |
+| `model-plan-workflow-fixtures (disposition-invalid)` | the typecheck and the hold | 51 + 131 = 182 | 34 | 7 | 178; 181 |
+| `model-plan-workflow-fixtures (disposition-check)` | the typecheck and the hold | 51 + 72 = 123 | 47 | 6 | 77; 123 |
+| `model-plan-workflow-fixtures (composition-needs, typecheck)` | the typecheck | 52 | 50 | 6 | 52; 52 |
+| `model-plan-workflow-fixtures (composition-needs, hold)` | the hold | 198 | 37 | 8 | 198; 193 |
+| `model-plan-workflow-fixtures (composition-cycle, typecheck)` | the typecheck | 50 | 37 | 6 | 49; 50 |
+| `model-plan-workflow-fixtures (composition-cycle, hold)` | the hold | 213 | 31 | 8 | 212; 213 |
+| `model-plan-workflow-fixtures (composition-missing, typecheck)` | the typecheck | 52 | 30 | 6 | 52; 47 |
+| `model-plan-workflow-fixtures (composition-missing, hold, 0x6542)` | the hold at 0x6542, 1,000 samples | 148 | 33 | 9 | 238 and 232 of the hold at 2,000 samples |
+| `model-plan-workflow-fixtures (composition-missing, hold, 0x6543)` | the hold at 0x6543, 1,000 samples | 139 | 33 | 9 | no leg in either |
+| `model-plan-workflow-fixtures (composition-handover)` | the typecheck and the hold | 53 + 146 = 199 | 64 | 8 | 192; 199 |
+| `model-plan-workflow-fixtures (composition-subset)` | the typecheck and the hold | 51 + 132 = 183 | 46 | 7 | 183; 114 |
+| `model-plan-workflow-fixtures (composition-views)` | the typecheck and the hold | 31 + 53 = 84 | 44 | 6 | 84; 84 |
+| `model-plan-workflow-fixtures (composition-default-child)` | the typecheck and the hold | 49 + 133 = 182 | 46 | 7 | 182; 113 |
+| `model-plan-workflow-fixtures (composition-readiness)` | the typecheck and the hold | 50 + 102 = 152 | 34 | 6 | 152; 145 |
+| `model-plan-workflow-fixtures (composition-legacy)` | the typecheck and the hold | 53 + 131 = 184 | 36 | 7 | 177; 184 |
+| `model-plan-workflow-fixtures (composition-interruption)` | the typecheck and the hold | 53 + 177 = 230 | 32 | 9 | 134; 230 |
+| `model-plan-workflow-fixtures (composition-labelled-handover)` | the typecheck and the hold | 51 + 166 = 217 | 47 | 9 | 211; 217 |
+| `model-plan-workflow-fixtures (composition-interruption-scope, 0x6542)` | the typecheck and the hold at 0x6542 | 51 + 178 = 229 | 50 | 9 | 229; 219 |
+| `model-plan-workflow-fixtures (composition-interruption-scope, 0x6543)` | the hold at 0x6543 | 173 | 43 | 7 | 170; 173 |
+
+The four legs that neither of those runs had took these times after them: the composition test job's workflow and continuation legs 152 s and 145 s in run 48420153892 at `592a603c` and 148 s each in run 48436404052 at `dccc402f`, and composition-missing's two hold legs 148 s at seed 0x6542 and 139 s at seed 0x6543 in run 48436404052, where the fixture's one hold at seed 0x6542 and 2,000 samples had taken 244 s in run 48420153892.
+Twice each of those, with the leg's setup, is under the limit the leg kept.
+
+Before run 48364514902, the layout followed run 48338379992 at `379df9f8`, also on ubuntu-24.04-arm, where five check runs of the earlier nine jobs reached their limits.
+There the checks leg was cancelled 134 s into faults_test.qnt after its seven typechecks, model-plan-workflow-composition-tests 84 s into faults_v44_test.qnt after v44_test.qnt, the first two witness jobs after ten of their twelve calls each, and the fixture leg composition-interruption-scope during its hold.
+The typecheck steps took 27 s to 52 s, the typechecks of the fifteen fixtures' main modules 31 s to 52 s.
+Its rows, and those of the typecheck split at `792064e1`, which took that leg's setup of 15 s, gave that layout's limits:
+
+| Check run | Checker steps | Measured seconds | Setup seconds | timeout-minutes |
+| --- | --- | --- | --- | --- |
+| `model-plan-workflow (checks-typecheck)` at `379df9f8`, before the split | the seven typechecks | 32 + 31 + 39 + 28 + 27 + 27 + 28 = 212 | 15 | 8 |
+| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt and sim_deep.qnt, at `792064e1` | 51 + 52 + 66 = 169 | 15 | 8 |
+| `model-plan-workflow (checks-typecheck-facades)` | family_1232_approved.qnt and the three corpus modules, at `792064e1` | 45 + 41 + 45 + 42 = 173 | 15 | 8 |
+| `model-plan-workflow (checks-test)` | faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt | not measured | 15 | 6 |
+| `model-plan-workflow (approved)` | the hold run | 160 | 29 | 6 |
+| `model-plan-workflow (gen)` | the generator tests and typecheck | 7 + 2 = 9 | 67 | 5 |
+| `model-plan-workflow-tests (workflow)` | workflow_test.qnt | 261 | 30 | 10 |
+| `model-plan-workflow-tests (faults)` | faults_test.qnt | not measured, cancelled after 134 | 30 | 6 |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt | 272 | 16 | 10 |
+| `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | not measured, cancelled after 84 | 16 | 6 |
+| `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 56 + 60 + 55 = 171; didConfirm not measured | 57 | 10 |
+| `model-plan-workflow-witnesses (2)` | didReturnAfterAttestation, didFix, didSubReport, didRetro | 52 + 65 + 56 + 54 = 227 | 57 | 10 |
+| `model-plan-workflow-witnesses (3)` | didFixNoCommit, didClose, didAgentWait, didJoinedReturn | 57 + 55 + 57 = 169; didClose not measured | 57 | 10 |
+| `model-plan-workflow-witnesses (4)` | didStalePass, didCancellation, didQualifiedNeed | 56 + 64 + 55 = 175 | 57 | 10 |
+| `model-plan-workflow-witnesses (5)` | didStopAndRestart, didRestartedDone, didChildBoundary, didReadyBeforeVerification | 56 + 52 + 54 + 67 = 229 | 57 | 10 |
+| `model-plan-workflow-witnesses (6)` | didVersion, didNextChange, didCanonicalPart, didCanonicalize | 56 + 52 + 54 + 68 = 230 | 57 | 10 |
+| `model-plan-workflow-witnesses (7)` | didNoticeFailed, didMergeRefused, didSubstitute, didSessionReplacement | 55 + 57 + 58 = 170; didNoticeFailed not measured | 57 | 10 |
+| `model-plan-workflow-witnesses (8)` | didTakeHead, didEarlyStart, didOwnerOnly, didInterruptionRecovery | 51 + 56 + 69 + 54 = 230 | 57 | 10 |
+| `model-plan-workflow-witnesses (9)` | didDefect, didCompositionRefused, didHandover, didCanonicalAdmission | 51 + 78 + 56 + 53 = 238 | 57 | 10 |
+| `model-plan-workflow-witnesses (10)` | didLateDefect, didDispositionRefused, didTransfer, didOwnDefectRecovery | 55 + 57 + 59 = 171; didLateDefect not measured | 57 | 10 |
+| `model-plan-workflow-witnesses (11)` | didSubsetClaim, didLegacyScoped, didManualClose, didDefectNotice | 87 + 51 + 56 + 53 = 247 | 57 | 10 |
+
+In that run four witnesses had no time, so each was in a group of three measured ones.
+A leg holds one test module at most, the finest split R4 allows, so a test module whose leg does not fit becomes two modules.
+A run at the final head measures each leg, v44_test.qnt's and v44_continuation_test.qnt's among them.
+
+Bazel selects the five jobs as one, through the unit `model-plan-workflow/model-plan-workflow`.
+Each of the five writes that unit and its targets the same way in its env, model-plan-workflow's anchor `fast-unit`, which the other four alias, so the selector reads one unit that every leg of the five runs, and it refuses a unit that two sub-jobs write differently.
+Its targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
+The Bun targets declare the whole model directory, including the README, corpus source and shape table, committed plans and generator fixtures.
+The steps target holds that directory, the committed fixture modules among them, the model tools and Bun setup, Bun install inputs, report wrapper and upload action, ci-ok reporting and the shared model result-reporting sources.
+The selector reads the called jobs' BAZEL_UNIT and BAZEL_TARGETS; there is no separate model path gate.
+A change that reaches a target of the unit runs all five jobs, and no unit selects one of them alone.
+The ci-filters job checks workflow structure, not a plan-workflow path filter.
+
+The deep run's schedules, compile, 519 approved-only parts and reporting are described in #what-formal-models-deep-runs.
+Its setups are examples.qnt's FIXTURES, WITNESSES and REFUSED_EXAMPLES at their own bounds, filtered by the model's existing admission rules.
+The normal hold binds empty fault/focus constants, so refused examples add no initial states.
+The refusal checks below bind one refused setup and only its approved refusal bypass.
+The approved, fixture, setups, family, corpus and simulator holds share one YAML anchor for HOLDS, the 29 hold properties, including lastStepPass, noLostWork, externalInterruption and defectNotice, and add the same five formerly violate properties.
+The family, shards and corpus plans have no composition input or later version, so no composition or disposition result rests on them.
+The ordinary holds expect no violation.
+Each refusal probe checks every property that the family data module declares, with the named-result requirements described in #what-formal-models-deep-runs.
+No expected family-plan violation step is configured.
+Historical variant results do not establish the current lists or limits.
+
+Version 37 runs only in the fixed-action tests of findings 1 to 7.
+The four variants have no production legs, parts or declarations; the model's README preserves their measured results, plans, traces and commits as historical evidence.
+Each checker step has one declaration in .dispatch/spec/plan-workflow.yaml under the check-run name of the job that holds it, with no matrix leg, and each checker step of a fixture leg has one for each fixture.
+The model has 94 fast checks and 532 deep checker steps, 626 declarations in total: thirteen checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543 and each leg of one part, which hold one.
+The jobs still run the ordinary Bun commands and .github/scripts/quint-check.sh, not a separate model runner.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 
@@ -3555,18 +3818,25 @@ committed seeds of testdata/fuzz/FuzzAirlock and the corpus that part keeps, and
 
 ## What formal-models-deep runs
 
-formal-models-deep runs every model's deep parts, each a leg of the matrix of the job of the same
-id in .github/workflows/ci-job-models.yaml. The legs are the fixture's `fixture-simulate` and
+formal-models-deep runs every model's deep parts in .github/workflows/ci-job-models.yaml.
+The legs of the job of the same id are the fixture's `fixture-simulate` and
 `fixture-tlc` (tests/models/fixture/README.md) and the airlock's `airlock-fuzz`
-(packages/envoy/internal/cipher/proxyrules/lean/README.md). Each model's README names its parts
-and gives each check step's commands line for line, at the deep bounds. The job carries no
-`name:`, so each leg's check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
-it on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
-and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
-(#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
-the legs of every model it does not name, and an ID that is no model's runs no part. No pull
-request or merge group runs it, and no verdict, gate or merge waits for it
-(#the-jobs-outside-ci-oks-accounting).
+(packages/envoy/internal/cipher/proxyrules/lean/README.md).
+Plan-workflow has 519 logical parts: five daily parts, 512 shards and two equality parts.
+The matrix jobs plan-workflow-tlc, plan-workflow-shards-0 and plan-workflow-shards-256 need plan-workflow-compile.
+Shard 0's equality part stays one matrix leg; INFRA-1232 normal uses two route jobs and a comparison job
+(#what-model-plan-workflow-runs and tests/models/plan-workflow/README.md, "The deep run's parts").
+Each model's README names its parts and gives each checker step's commands line for line, at the deep bounds.
+formal-models-deep carries no
+`name:`, so each of its legs' check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml's
+formal-models-deep runs these jobs in four ways, which the called file's `models` and `deep-scope` inputs select:
+
+- The daily schedule (`37 16 * * *`; `models` empty, `deep-scope: daily`), on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): the fixture's and the airlock's parts, plan-workflow-compile, and plan-workflow-tlc with its five daily parts, which are the setups part, the three corpus parts and the simulator part. It runs no shard part and no equality job.
+- The weekly schedule (`7 0 * * 1`; `models: plan-workflow`, `deep-scope: weekly`), on main's tip: the family compile, 512 shard parts at most 32 at once, and four equality jobs for two logical equality parts. The TLC matrix has only shard 0's equality leg; the other three equality jobs check INFRA-1232 normal. It runs no other part.
+- A deep dispatch of a branch (#a-dispatch-can-run-the-formal-models-at-deep-depth; `deep-scope: dispatch`), where `formal-models-models` selects the models: the family compile, five daily plan-workflow parts and four equality jobs, plus the other selected models' parts, and no shard part.
+- A deep dispatch with `formal-models-shards=true` (`deep-scope: all`): those parts and both shard jobs.
+
+The called file's `models` input excludes the legs of every model it does not name, and skips a job none of whose models it names, so that no matrix is left with no leg; an ID that is no model's runs no part. No pull request or merge group runs them, and no verdict, gate or merge waits for them (#the-jobs-outside-ci-oks-accounting).
 
 - `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
   thread, through the `hold` kind of .github/scripts/quint-check.sh with no `--seed`: the script
@@ -3575,7 +3845,7 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   name no seed; with one thread the seed alone replays the run. On a violation the script prints
   the states of the run's trace and keeps it at
   `$RUNNER_TEMP/traces/fixture-hold-mutex-<seed>.itf.json`, named by its one property, and it
-  writes the seed and that path to the step's outputs, which the upload reads.
+  writes the seed and that path to the outputs (GITHUB_OUTPUT) of formal-models-deep's step check-fixture-simulate, which the upload reads.
 - `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
   script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
   --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
@@ -3583,38 +3853,133 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   from Apalache's jar with the JVM stack and `-deadlock` that Quint's TLC path passes, and
   `-dumpTrace json`, which writes TLC's trace of a violation to
   `$RUNNER_TEMP/traces/fixture-hold-tlc.json`: Quint's TLC path keeps no trace and deletes its
-  output. It passes only on TLC's exit 0, and names any other exit status.
+  output. It passes only on TLC's exit 0 with at least one distinct state counted, and names any
+  other exit status.
+  formal-models-deep's step check-fixture-tlc runs after the leg's step "Start the pinned Apalache server", which starts that server on localhost:8822, where Quint looks for one before it starts its own, so every transpile of the leg shares it.
+  The job's install step gives both fixture legs Quint and its evaluator on PATH, and fixture-tlc the JRE and Apalache too, each from its pinned row.
 - `airlock-fuzz`: FuzzAirlock with `go test -fuzz` for 1,800 seconds, from the committed seeds and
   the corpus of `formal-models-fuzz-<os>-<arch>-airlock:` that the leg restores, and saves on main
   after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
   testdata/fuzz/FuzzAirlock under its hash, and the leg keeps it as the artifact
   `airlock-FuzzAirlock-<hash>`.
+  formal-models-deep's step check-airlock-fuzz refuses an AIRLOCK_MODEL that names no built model, since a test that finds no model skips.
+  Its step "Save the fuzz corpus on main" runs on main alone, after a run that passed: main's cache scope is the one every later run reads, and the key carries the run's id and attempt, so no two saves take one key.
+- plan-workflow-compile: one compile of tests/models/plan-workflow/family_data.qnt in each run that has the job, through the `compile` kind of .github/scripts/quint-check.sh.
+  The facade is generated by gen/texts.ts from the canonical family bounds and property lists; its committed-output drift test refuses an omitted property or changed bound.
+  It binds `workflow` at the family's bounds with its plans the TLA+ constant FAMILY_PLANS.
+  Its install sets install-model-tools' `patched-compile`, since stock Quint 0.35.0 cannot compile the model (.github/actions/install-model-tools/install.sh says why).
+  The installer refuses compiler patch bytes whose SHA-256 differs from its expected digest before accepting an existing install or fetching any tool.
+  The compile writes the module's SHA-256 beside it, in sha256sum's form, and gives it as the job's output `sha256`; it fails where the transpile writes no module.
+  It keeps the module and sidecar as the run's artifact `plan-workflow-compiled`, replacing that artifact on a compile-job rerun.
+  Its name has no attempt, so a failed-part-only rerun reads the original artifact.
+  The compile took 3,812 s in a build Job of 4 CPUs, and a compile with 1, 8 or 1,024 plans in the module as long or longer, so the deep run compiles once and each TLC part reads its plans as data.
+  On GitHub's runner, `ubuntu-24.04-arm`, the compile step took 8,438 s and the job 8,484 s in run 48592901212, so the job's limit is 283 minutes, twice the job's 141.4 minutes.
+- Each TLC part that uses the compiled family module, a leg of plan-workflow-tlc or of a shard job, needs the family compile and runs where it failed too (`!cancelled()` in its job's `if:`): it downloads the artifact, writes its data module with gen/families.ts, and runs the `tlc-data` kind on the downloaded module with the SHA-256 the compile job gave.
+  That kind refuses a missing module and one of another SHA-256, so a part whose download or check fails fails and never passes.
+  It writes the wrapper and its config with `CONSTANT FAMILY_PLANS <- PlansData`, and runs the tlc kind's TLC command with no Quint, no transpile and no Apalache server.
+- plan-workflow-tlc's legs, each a part named in its matrix (selected by `inputs.deep-scope`: five daily parts on `daily`, shard 0 equality alone on `weekly`, all six on `dispatch` or `all`), 360 minutes each:
+  - `plan-workflow-setups-approved`: fourteen check results from the two existing holds and twelve separate refusal probes.
+    A non-check step compiles deep.qnt once with the patched compiler after starting Apalache.
+    The normal hold and every refusal probe use that same module through the shared checker's data-binding mode.
+    The normal hold binds DROP and FOCUS to empty strings and checks every property that the family data module declares from every admitted setup at its own bounds.
+    A successful refusal probe is not a pass of the normal hold; the current compiled module still needs its own completed normal hold.
+    The family hold remains on the separate compiled family module, with INFRA-1232 normal as data at the family's bounds.
+    The helper .github/scripts/plan-workflow-refusal.sh takes PROBE, generates both bindings through the family generator's probe command, and reads the deep compile's SHA-256 sidecar.
+    It checks every property family_data.qnt declares, in order, with DROP=ProbeDrop and FOCUS=ProbeFocus.
+    The shared checker refuses a missing compiled module or a different digest before TLC starts.
+    Each focus has its own step under `check-plan-workflow-setups-refusal-<focus>` and its own declaration/result with the existing `-approved` suffix.
+    All twelve probes require exit 12 and a named break of a listed invariant.
+    The steps-and-owner check requires the new lastStepPass break: the sub-owner branch bypasses step entry, and the declared tester remains Idle with no successful own report at Done.
+    The unchanged setup and execution are workflow_test.qnt's ignoredDeclaredTesterTest; only its admission refusal is bypassed.
+    The README preserves the historical all-33 hold at scratch head 88c4da75, 43 states generated, 16 distinct, depth 8, before this audit existed.
+    That old hold establishes neither safe execution of both declarations nor that the refusal is unnecessary; no exhaustive 34-property result is inferred.
+    Each of the three keyed probes keeps own-pass enabled and disables only the keyed refusal and substitution.
+    It passes only on its prescribed Completion break: completionOnFixtures for both-author, completion for ineligible and review-by-implementer, never noOwnPass or another listed invariant.
+    Beside its probe, the same check runs the same all-property violation command with substitution enabled.
+    This control must fail with checker exit 1 after a completed no-error TLC search, TLC exit 0, a positive distinct total and an empty queue, with no invariant break.
+    An arbitrary tool failure, killed checker, empty search or truncated output cannot pass the control.
+    A failed primary probe still fails the check after a valid control.
+    Both logs and any violation traces stay under the existing trace artifact, with distinct probe and substitution-control prefixes.
+    The focused helper test uses the real generator/checker and only a bounded external TLC fake, so it establishes no model verdict.
+    It accepts each prescribed Completion break and rejects a different listed invariant or the other Completion name, even after a good substitution control.
+    Completion is the approved keyed-refusal interpretation; noOwnPass held in the historical probes, and the separate c-properties two-protection-off control still must break noOwnPass.
+    These probes run in daily/dispatch setups only, never in weekly compile/shards/equality runs.
+  - `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
+    `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone, on the compiled module with the plan as data.
+  - `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 34 properties; it installs no Java and reads no compiled module.
+  - `plan-workflow-equal-shard-approved-0`: .github/scripts/plan-workflow-equality.sh holds every property that the family data module declares on shard 0 of the 512 twice: on the patched compile of shards/approved_0.qnt and on the compiled family module with the same plans as data.
+    Its `run` mode attempts both routes even after the first fails, then compares their logs.
+- INFRA-1232 normal is the other logical equality part, in three jobs with unchanged properties and bounds:
+  - plan-workflow-equal-1232-compile has no dependencies, so it starts alongside the family compile.
+    It installs the patched compile, starts Apalache and holds every property that the family data module declares on family_1232_approved.qnt through the shared equality script's `compile` mode, with a 360-minute limit.
+  - plan-workflow-equal-1232-data needs only plan-workflow-compile, not the other equality route.
+    It downloads the compiled module and SHA-256, writes INFRA-1232 normal's data module with the family generator and holds every declared property through the script's `data` mode, with a 240-minute limit.
+    It transpiles nothing and starts no Apalache server.
+  - plan-workflow-equal-1232 needs both routes and uses the script's `compare` mode.
+    Its job and comparison step use `always()`, retaining the model and scope gates, so a route's failure or cancellation cannot skip the declared check.
+    A failed artifact download cannot skip comparison either.
+    The check requires both upstream jobs to have succeeded, even if a cancelled route left a complete log.
+    Its initial 15-minute limit includes Go setup and the outcomes/results steps and needs measurement before merge.
+  Each route keeps its log and violation traces as the artifact named for its job, `plan-workflow-equal-1232-compile` or `plan-workflow-equal-1232-data`, overwritten on a rerun, and comparison downloads both into one directory.
+  The first line of each route log names the route and its properties, and the last gives quint-check.sh's exit status, so a route that did not end leaves a log with no last line.
+  Both equality parts pass only where the two logs name the same properties, give the exit status 0, hold a TLC search that ended with no error, at least one distinct state and none left on queue, and agree in states generated, distinct states and depth.
+  Route jobs have no check step or declaration; only comparison reports INFRA-1232 equality.
+  The split's reason and the run that measured it are in tests/models/plan-workflow/README.md, "The deep run's parts".
+- `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511`: one TLC check per shard of the family's 16,377 plans, 32 plans to shard 504 and 31 from 505.
+  Each part first writes its shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 512 <shard>`, then holds every property family_data.qnt declares.
+  GitHub runs at most 256 legs of one matrix, so the shards are two jobs with distinct check-run names, plan-workflow-shards-0 for shards 0..255 and plan-workflow-shards-256 for 256..511; a leg is (first, x, y), the shard first + x + y.
+  Both shard jobs run only when `inputs.job == 'formal-models-deep'`, `models` is empty or names `plan-workflow`, and `inputs.deep-scope` is `weekly` or `all` (keeping `!cancelled()` so a failed compile still fails them on the missing artifact).
+  Each job's max-parallel is 16, 32 in all, which leaves pull-request CI the runners it holds at busy hours.
+  The values that differ between runner routes are each in one place in the file: the runner label, the anchor `tlc-runner` at plan-workflow-compile; the shard jobs' matrix layout; and their max-parallel, the anchor `shard-parallel`.
+  A part that passes 4 hours is a finding that splits the family further.
+- The family, shards and standalone corpus plans have no later versions and no composition input, and hold every property that the family data module declares, so no composition or disposition result rests on them.
+  The jobs' per-scope classification changes no generator catalogue or export.
+  New whole-module results and timings remain unmeasured.
 
 Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
 simulator, the seed before the checker runs, and the result after it. A leg that fails uploads its
 trace as an artifact of the run: `fixture-mutex-<seed>`, named by the model, the property and the
 seed; `fixture-hold-tlc`; or `airlock-FuzzAirlock-<hash>`, named by the model, the fuzz test and
-the hash of the input it failed on. TLC searches every state, so its trace is named by the checker
-rather than a seed. A failed leg fails the job and so the run, and that
+the hash of the input it failed on. Plan-workflow matrix parts keep `$RUNNER_TEMP/traces/` as `trace-<part>-<attempt>`; the two separate equality routes use the stable artifact names above.
+TLC searches every state, so its trace is named by the checker rather than a seed.
+A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
 branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
 scheduled run reaches Envoy as an event. The run has no Slack step, and its one secret is
 DISPATCH_RESULTS, the config of its results step.
-Each part's one check step is `check-<part>`. Its check in .dispatch/spec/models.yaml has the
-part's name as its id and, as its test.job, the job's check run with no leg,
-`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
-leg's check step alone (`--leg <part>`), and the results step
-(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go
-that packages/envoy/go.mod names, since both steps build commands of it.
+Each fixture or airlock part's one check step is `check-<part>`.
+A plan-workflow part runs one or more checker steps with the prefix `check-plan-workflow-`, except that INFRA-1232's two route jobs only supply evidence to its comparison check.
+Its check ids add the part's text, shard or plan as a suffix (tests/models/plan-workflow/README.md).
+A fixture or airlock part declares its check in .dispatch/spec/models.yaml, with the part's name as its id.
+Plan-workflow declares its checks in .dispatch/spec/plan-workflow.yaml.
+Each declaration's test.job is its job's check-run name with no leg: `formal-models-deep / formal-models-deep` for the fixture and the airlock, `formal-models-deep / plan-workflow-equal-1232` for INFRA-1232 equality, `formal-models-deep / plan-workflow-tlc` for plan-workflow's other non-shard parts, `formal-models-deep / plan-workflow-shards-0` for shards 0..255, and `formal-models-deep / plan-workflow-shards-256` for shards 256..511.
+Each declared-check job ends with the outcomes step and the results step
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
+The outcomes step runs .github/scripts/formal-models-deep-outcomes.sh, which runs model-outcomes.sh with the part's model id and selects a fixture or airlock part's one check step through `--leg <part>`.
+It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`, and its declarations through OUTCOMES_JOB, the check-run name of the part's job.
+The script holds what the step's expression held, the model id of each fixture and airlock part among it, so that ci-job-models.yaml stays within 64,000 bytes.
+Every job that reports checks installs the Go that packages/envoy/go.mod names through setup-go,
+since both reporting steps build commands of it; the airlock-fuzz leg runs go test with it too.
+A matrix plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its leg's matrix.
+It writes them to the job's environment with PART, OUTCOMES_MODEL, OUTCOMES_JOB, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, the paths of the compiled module and the data module and the generator's arguments for a part on the compiled module, and, for a part that is no shard, the keep lists of its text.
+The script holds the keep lists FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS, which the step's env held.
+Each is a JSON object of the formerly violate properties a text keeps, by text.
+Keeping the lists in the script leaves ci-job-models.yaml within 64,000 bytes.
+It writes an empty kind where the install failed, so no checker step of the part runs, while the outcomes step still reads the part's leg and suffix.
+INFRA-1232 comparison sets OUTCOMES_MODEL to plan-workflow, OUTCOMES_JOB to plan-workflow-equal-1232, OUTCOMES_LEG to plan-workflow-equal and OUTCOMES_SUFFIX to -corpus-infra1232-normal-approved directly.
+Its check step keeps the id check-plan-workflow-equal and its declaration keeps the selector plan-workflow-equal-corpus-infra1232-normal-approved.
 
-Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
+Each leg's timeout-minutes in the job formal-models-deep is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples
 took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixture takes seconds
 after the installs of the JRE and Apalache and the server's start, which model-fixture's 10
 minutes hold; and 60 for `airlock-fuzz`, its 30 minutes of fuzzing after the restores and the
-builds of the model and of the comparison, which model-airlock's 10 minutes hold. A leg that
-reaches its limit is cancelled and gives no pass. Each is within the 360 minutes a part may take.
+builds of the model and of the comparison, which model-airlock's 10 minutes hold.
+Plan-workflow's matrix parts keep provisional 360-minute limits, and the family compile has 283, twice its job's time on GitHub's runner (above).
+The separate INFRA-1232 routes have 360 minutes for compile and 240 for data; comparison starts with 15 minutes to measure before merge.
+The split's wall time remains unmeasured.
+A part that reaches its limit is cancelled and gives no pass; INFRA-1232 comparison explicitly fails a cancelled route.
 
 ## Why the container smoke test is a job of its own
 

@@ -97,7 +97,7 @@ test:
 claim: TLC finds no reachable state of the fixture model in which both clients hold the lock.
 procedure_text:
   - The program runs the repository's Quint check script with the kind tlc on the fixture model, with one TLC worker and a 2 GB heap, for the property mutex, and keeps TLC's trace of a violation, as the model's README gives the step check-fixture-mutex-holds-in-tlc.
-  - It must exit 0, which it does only where TLC searched every reachable state and exited 0.
+  - It must exit 0, which it does only where TLC searched every reachable state, exited 0 and counted at least one distinct state.
 failing_example:
   - An acquire that does not check that the lock is empty, which makes a state with both clients holding the lock reachable.
 ---
@@ -145,7 +145,7 @@ test:
 claim: TLC, at the deep part's workers and heap, finds no reachable state of the fixture model in which both clients hold the lock.
 procedure_text:
   - The program runs the repository's Quint check script with the kind tlc on the fixture model, with two TLC workers and a 4 GB heap, for the property mutex, and keeps TLC's trace of a violation, as the model's README gives the deep part fixture-tlc.
-  - It must exit 0, which it does only where TLC searched every reachable state and exited 0.
+  - It must exit 0, which it does only where TLC searched every reachable state, exited 0 and counted at least one distinct state.
 failing_example:
   - An acquire that does not check that the lock is empty, which makes a state with both clients holding the lock reachable.
 ---

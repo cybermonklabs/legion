@@ -457,6 +457,24 @@ tools:
     mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
     mirror_member: ""
 
+  # Quint's npm package, which .github/actions/install-model-tools installs and patches for the
+  # TLA+ compile of plan-workflow's deep run where its input patched-compile is 'true' (install.sh
+  # there says why). Its version moves with the quint row above. npm serves the tarball whole
+  # (npm_member is empty), so digest is the sha256 of quint-0.35.0.tgz itself.
+  - name: quint-npm
+    version: 0.35.0
+    digest: 138ca6a9447bf485675e986c44388d1ba0bf06d9b7791023214faf4d63ceed7e
+    digest_of: the npm package tarball @informalsystems/quint 0.35.0 (quint-0.35.0.tgz, 859949 bytes), whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+    npm_package: "@informalsystems/quint"
+    npm_member: ""
+
   # Quint's Rust evaluator for amd64, which .github/actions/install-model-tools installs.
   - name: quint-evaluator
     version: 0.8.0

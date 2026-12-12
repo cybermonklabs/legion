@@ -1,20 +1,33 @@
 name: Install model tools
 description: >-
-  Installs Quint and its Rust evaluator, and optionally Temurin and Apalache. It puts Quint's
-  directory on PATH, and with Java the JRE's bin directory too, since Apalache's server runs as the
-  `java` that PATH finds; .github/scripts/quint-check.sh runs TLC itself, as $JAVA_HOME/bin/java
-  with Apalache's jar on its class path.
+  Installs Quint and its Rust evaluator, and optionally Temurin and Apalache, and the patched Quint
+  compile. It puts Quint's directory on PATH, and with Java the JRE's bin directory too, since
+  Apalache's server runs as the `java` that PATH finds; .github/scripts/quint-check.sh runs TLC
+  itself, as $JAVA_HOME/bin/java with Apalache's jar on its class path.
 inputs:
   java:
     description: Install the Java runtime and Apalache for Quint's exhaustive checks.
     default: 'false'
+  patched-compile:
+    description: >-
+      Install Node and Quint's npm package with this directory's patch of its TLA+ compile, and
+      export QUINT_TLC_COMPILE, which .github/scripts/quint-check.sh runs for `quint compile
+      --target=tlaplus` alone (install.sh's header says why). Every other Quint command keeps the
+      standalone Quint.
+    default: 'false'
 runs:
   using: composite
   steps:
+    - name: Install Node for the patched Quint compile
+      if: inputs.patched-compile == 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: "24"
     - name: Install pinned model tools
       shell: bash
       env:
         MODEL_TOOLS_JAVA: ${{ inputs.java }}
+        MODEL_TOOLS_PATCHED_COMPILE: ${{ inputs.patched-compile }}
       run: |
         set -euo pipefail
         args=()
@@ -22,6 +35,11 @@ runs:
           true) args+=(--java) ;;
           false) ;;
           *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
+        esac
+        case "$MODEL_TOOLS_PATCHED_COMPILE" in
+          true) args+=(--patched-compile) ;;
+          false) ;;
+          *) echo 'install-model-tools: patched-compile must be true or false' >&2; exit 2 ;;
         esac
         tools_dir="$RUNNER_TEMP/model-tools"
         installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")

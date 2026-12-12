@@ -994,6 +994,7 @@ job_steps_test(
         ":action_install_model_tools",
         ":model_results",
         "//.github/scripts:quint-check.sh",
+        "//.github/scripts:start-apalache-server.sh",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//tests/models:README.md",
         "//tests/models:fixture",
@@ -1012,17 +1013,46 @@ job_steps_test(
     ],
 )
 
+# model-plan-workflow: the ordinary Quint and Bun steps of the five jobs ci-job-models.yaml runs for that caller
+# (the caller's own, -tests, -composition-tests, -witnesses and -fixtures), which all write its one unit;
+# the Bun test and typecheck have their own targets. //tests/models:plan-workflow holds every module those steps
+# read, the committed fixture main modules that gen/texts.ts writes among them.
+job_steps_test(
+    name = "model-plan-workflow_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_model_tools",
+        ":action_setup_bun",
+        ":model_results",
+        "//:bun_install_inputs",
+        "//.github/actions/bun-test-reports-upload:all_files",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
+        "//.github/scripts:quint-check.sh",
+        "//.github/scripts:start-apalache-server.sh",
+        "//tests/models:README.md",
+        "//tests/models:plan-workflow",
+    ],
+)
+
 job_steps_test(
     name = "formal-models-deep_steps",
     data = [
         ":action_install_elan",
         ":action_install_model_tools",
+        ":action_setup_bun",
         ":model_results",
+        "//.github/scripts:formal-models-deep-outcomes.sh",
+        "//.github/scripts:plan-workflow-deep-part.sh",
+        "//.github/scripts:plan-workflow-equality.sh",
+        "//.github/scripts:plan-workflow-refusal.sh",
         "//.github/scripts:quint-check.sh",
+        "//.github/scripts:start-apalache-server.sh",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
         "//tests/models:README.md",
         "//tests/models:fixture",
+        "//tests/models:plan-workflow",
     ],
 )
 

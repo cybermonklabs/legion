@@ -1,0 +1,3 @@
+# The shards that `gen/families.ts shards` writes at run time, for the deeper run's TLC stage: none is
+# committed (README.md, "Files").
+/shards/

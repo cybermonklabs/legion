@@ -30,12 +30,18 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
 # pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# The cron of ci.yaml's weekly run, which runs plan-workflow's deep shard parts and no other job
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and the
+# term every other job of a router that declares that run carries, to stay off it.
+WEEKLY_DEEP_CRON = "7 0 * * 1"
+NOT_WEEKLY_DEEP_SCHEDULE = f"github.event.schedule != '{WEEKLY_DEEP_CRON}'"
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
 # check's own id posts it on a pull request's head
 # (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
-# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# merge_group_check_job_if holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
+# scheduled run (SCHEDULE_IF, or DAILY_SCHEDULE_IF in a router that declares the weekly run, which
+# starts no such job), and carries the name merge_group_check_name gives it, which is the
+# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on that scheduled run: GitHub
 # evaluates no name for a job it skips, so every other run posts the expression's text and never
 # the check's name, a skip hands no event a passing required check, and a run no merge group
 # started carries no check of the required name. Those two jobs are the only ones that may carry
@@ -43,11 +49,26 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+DAILY_SCHEDULE_IF = f"{SCHEDULE_IF} && {NOT_WEEKLY_DEEP_SCHEDULE}"
 
 
-def merge_group_check_name(check: str) -> str:
-    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
+def has_weekly_deep_schedule(document: dict) -> bool:
+    """Whether the workflow's `on.schedule` declares the weekly deep-only cron (WEEKLY_DEEP_CRON)."""
+    schedule = events(document).get("schedule")
+    if not isinstance(schedule, list):
+        return False
+    return any(isinstance(entry, dict) and str(entry.get("cron", "")).strip() == WEEKLY_DEEP_CRON for entry in schedule)
+
+
+def merge_group_check_job_if(weekly_deep: bool) -> str:
+    """A MERGE_GROUP_CHECKS job's `if:`; `weekly_deep` is has_weekly_deep_schedule of its router."""
+    return f"({MERGE_GROUP_CHECK_IF}) || {DAILY_SCHEDULE_IF if weekly_deep else SCHEDULE_IF}"
+
+
+def merge_group_check_name(check: str, weekly_deep: bool) -> str:
+    """A MERGE_GROUP_CHECKS job's `name:`, which holds the conditions of merge_group_check_job_if."""
+    schedule = DAILY_SCHEDULE_IF if weekly_deep else SCHEDULE_IF
+    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {schedule} && '{check} (schedule)' || "
             f"'{check} (not run)' }}}}")
 
 

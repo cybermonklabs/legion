@@ -19,20 +19,44 @@
 #           <property>
 #       One simulator run of one property that must break: a definition's name, or an expression such as
 #       'not(<witness>)', so that a witness must be reached. The same `quint run`, with --invariant=<property>.
-#       Passes only where the `status` of --out is `violation`. `ok` is no verdict: a sampled search that finds no
-#       trace shows nothing about whether one exists. Without --tlc-fallback it fails the check. With it, TLC
-#       decides, through the same TLC run as the tlc kind (below) on the module transpiled with
-#       --invariant=<property>, which passes only on TLC's exit 12 and keeps TLC's trace of the violation at
+#       Passes only where the `status` of --out is `violation` and --out-itf holds a violation's trace: at least
+#       one state, with the `#meta` status `violation`. Where the module's init admits no state, Quint reports
+#       `violation` with no trace, and nothing was reached: that fails the check, with no TLC run, since TLC would
+#       check the same init. Where a later sample's init gives no state, which ends the run, Quint reports
+#       `violation` with an earlier sample's trace, of the status `ok`. That and `ok` are no verdict: a sampled
+#       search that finds no trace shows nothing about whether one exists. Without --tlc-fallback no verdict fails
+#       the check. With it, TLC decides, through the same TLC run as the tlc kind (below) on the module transpiled
+#       with --invariant=<property>, which passes only on TLC's exit 12 and keeps TLC's trace of the violation at
 #       $RUNNER_TEMP/traces/<model>-violate-<property>-tlc.json.
 #   tlc <hold|violation> [--temporal] <module.qnt> <trace file> <property>... [--heap <size>] [--workers <n>]
 #       TLC's own command on the module Quint transpiles (below), for bounds the simulator cannot reach, keeping
 #       TLC's trace of a violation at <trace file>. `violation` names exactly one property. Each property is an
 #       invariant, or with --temporal a temporal property, which TLC then checks apart from every invariant.
+#   compile <module.qnt> <out.tla>
+#       The transpile of a TLC run (below) alone, with --invariant true, and no TLC: writes the module's TLA+ to
+#       <out.tla>, whose file name must be the module's, <module>.tla, since TLC finds a module by its file's name,
+#       and its SHA-256 to <out.tla>.sha256 in sha256sum's form, and prints the SHA-256. Where GITHUB_OUTPUT is set,
+#       it writes `sha256=<SHA-256>` to it. Passes only where the transpile exits 0 and writes a TLA+ module. The deep
+#       run compiles tests/models/plan-workflow/family_data.qnt so, once, for the tlc-data runs of its parts.
+#   tlc-data <hold|violation> [--temporal] <compiled.tla> <SHA-256> <data.tla> <constant>=<definition>...
+#            <trace file> <property>... [--heap <size>] [--workers <n>]
+#       The TLC run of the tlc kind on a module that the compile kind wrote, with each constant <constant> bound to
+#       the definition <definition> of the TLA+ module <data.tla>, and with no Quint check, no transpile and no
+#       Apalache server. The argument after <data.tla> is the first binding, and each argument after it that holds
+#       = is one more, each binding a constant of the compiled module to a definition of that one data module; the
+#       first argument that holds no = is <trace file>. It refuses a <compiled.tla> that is missing or whose SHA-256
+#       is not <SHA-256>, before it reads anything else, a <data.tla> that is missing, and a binding that is not two
+#       names joined by =. Each property is a definition of the compiled module. `violation` without --temporal may
+#       name several invariants, each its own INVARIANT line, and then passes only where TLC names one of them
+#       broken (below); with --temporal it names one property, as the tlc kind's does. The expected result, the
+#       exit status that passes, the distinct state a hold needs and the trace file are the tlc kind's, so a module
+#       compiled once checks the plans of each part as that part's own compile would.
 #
 # Quint exits 1 for a violation and for an error alike, so hold and violate read Quint's verdict from the `status`
-# of its --out JSON with jq. Any other status fails the check, and so does none, which is what a load or typecheck
-# error writes; the script names the status it read, and prints Quint's message and errors. Quint's --out does not
-# say which of several properties broke: the last state of the trace is one where at least one does not hold.
+# of its --out JSON with jq, and violate a `violation` from its trace too. Any other status fails the check, and so
+# does none, which is what a load or typecheck error writes; the script names the status it read, and prints
+# Quint's message and errors. Quint's --out does not say which of several properties broke: the last state of the
+# trace is one where at least one does not hold.
 #
 # Simulator runs take one thread, so a seed alone replays a run. Where --seed is not given, the script draws a new
 # 64-bit seed from /dev/urandom, prints it and passes it, since Quint 0.35.0 prints a run's seed only where the run
@@ -52,37 +76,48 @@
 # <invariant>`, which calls the Apalache command that `quint verify --backend=tlc` calls and writes the same TLA+.
 # The module's name is its file's name, as Quint's default `--main` takes it. The tlc kind passes `--invariant true`,
 # which leaves Quint's own `q_inv` out, and each property it checks is a definition of the module by its own name;
-# violate's fallback passes its property, which Quint writes as `q_inv`. The script writes a wrapper module that
-# extends the transpiled one, and the wrapper's .cfg beside it: `INIT q_init`, `NEXT q_step`, and one `INVARIANT`
-# line for each property of the tlc kind, so that TLC's message names the property that broke, or with --temporal
-# one `PROPERTY` line for each and no `INVARIANT` line, so that a broken invariant cannot stand for a temporal
-# property's break, or the one line `INVARIANT q_inv` for the fallback. Then it runs TLC from Apalache's jar:
+# violate's fallback passes its property, which Quint writes as `q_inv`. The transpile, the compile kind's too, runs
+# $QUINT_TLC_COMPILE where it is set: the patched compile that .github/actions/install-model-tools installs with its
+# input patched-compile, since stock Quint 0.35.0 cannot compile a model as large as plan-workflow's (its install.sh
+# says why). Every other Quint command of every kind runs Quint. The script writes a wrapper module that extends
+# the transpiled one, or for tlc-data the compiled module and the data module, and the wrapper's .cfg beside it:
+# `INIT q_init`, `NEXT q_step`, and one `INVARIANT` line for each property of the tlc kind, so that TLC's message
+# names the property that broke, or with --temporal one `PROPERTY` line for each and no `INVARIANT` line, so that a
+# broken invariant cannot stand for a temporal property's break, or the one line `INVARIANT q_inv` for the
+# fallback, and for tlc-data one line `CONSTANT <constant> <- <definition>` for each binding after them. Then it
+# runs TLC from Apalache's jar:
 #   java -Xmx<heap> -Xss515m -cp <apalache.jar> tlc2.TLC -deadlock -workers <n> -metadir <dir> \
 #     -dumpTrace json <trace file> <wrapper>
 # and prints TLC's own output, the count of distinct states and the time. TLC's exit statuses are those of
 # tlc2.output.EC.ExitStatus (https://github.com/tlaplus/tlaplus, tlatools/org.lamport.tlatools/src/tlc2/output/EC.java).
-# Each run passes on one status alone: `hold` on SUCCESS 0, the model checked to the end with no property broken;
-# `violation`, and the fallback, on VIOLATION_SAFETY 12, an invariant broken; and `violation --temporal` on
-# VIOLATION_LIVENESS 13, a temporal property broken. Any other status fails the run, and the script names it, 13
-# for an invariant's run and 12 for a temporal property's among them: 10, 11 and 14 are another kind of violation
-# (an assumption, a deadlock, which -deadlock turns off, an assertion), 75 to 77 a failed evaluation, 150 to 153
-# and 255 an error, and a run that a signal or a deadline ended has a status of its own too. So the script runs
-# TLC itself rather than through `quint verify --backend=tlc`, whose --out reads `violation` for each of 10 to 14.
+# Each run passes on one status: `hold` on SUCCESS 0, the model checked to the end with no property broken, and
+# then only where TLC's output counts at least one distinct state, since TLC exits 0 too where the module's init
+# admits no state, and a hold over no state checks nothing; `violation`, and the fallback, on VIOLATION_SAFETY 12
+# alone, an invariant broken; and `violation --temporal` on VIOLATION_LIVENESS 13 alone, a temporal property
+# broken. A tlc-data `violation` of several invariants passes on 12 only where TLC's line `Error: Invariant <name>
+# is violated` names one of them, since the status does not say which invariant broke, and fails where that line
+# names another or there is none. Any other status fails the run, and the script names it, 13 for an invariant's
+# run and 12 for a temporal property's among them: 10, 11 and 14 are another kind of violation (an assumption, a
+# deadlock, which -deadlock turns off, an assertion), 75 to 77 a failed evaluation, 150 to 153 and 255 an error,
+# and a run that a signal or a deadline ended has a status of its own too. So the script runs TLC itself rather
+# than through `quint verify --backend=tlc`, whose --out reads `violation` for each of 10 to 14.
 # On a violation, TLC prints the trace in its output, which passes through to the log, and writes it as JSON to
 # the trace file (TLC's -dumpTrace json), which stays at that path; the script names that path. A run that breaks
 # nothing leaves no trace file. The trace file's path is made absolute, since TLC writes it relative to the
 # directory Java runs in.
 #
-# TLC runs Java, which runs only in CI or in a build Job, since no pod holds a JDK. The tlc kind, and violate's
-# --tlc-fallback where the simulator gives no verdict, refuse to run without the settings that
+# TLC runs Java, which runs only in CI or in a build Job, since no pod holds a JDK. The tlc, tlc-data and compile
+# kinds, and violate's --tlc-fallback where the simulator gives no verdict, refuse to run without the settings that
 # `.github/actions/install-model-tools/install.sh --java <tools dir>` prints (QUINT_HOME, JAVA_HOME and
-# APALACHE_VERSION) in the environment. Both put $JAVA_HOME/bin first on PATH, since Quint runs Apalache's server
-# as the `java` that PATH finds, and both transpile through the Apalache server that answers on localhost:8822,
-# which a step before them starts, or else through a server Quint starts itself. TLC's bounds are a heap of 12G
-# and 4 workers, for GitHub's runner of 4 CPUs and 16 GB, unless --heap and --workers say otherwise.
+# APALACHE_VERSION) in the environment. Each puts $JAVA_HOME/bin first on PATH, since Quint runs Apalache's server
+# as the `java` that PATH finds, and each transpile goes through the Apalache server that answers on
+# localhost:8822, which a step before it starts, or else through a server Quint starts itself; tlc-data transpiles
+# nothing and needs no server. TLC's bounds are a heap of 12G and 4 workers, for GitHub's runner of 4 CPUs and 16
+# GB, unless --heap and --workers say otherwise.
 #
-# Quint is $QUINT where it is set, else the quint on PATH, as install.sh and its action give it. The script prints
-# each Quint and TLC command it runs before it runs it, then the jq read of Quint's verdict, and the verdict.
+# Quint is $QUINT where it is set, else the quint on PATH, as install.sh and its action give it; tlc-data runs no
+# Quint and needs none. The script prints each Quint and TLC command it runs before it runs it, then the jq read of
+# Quint's verdict, and the verdict.
 # Exit 0: the check passed. Exit 1: it failed, or a tool failed. Exit 2: the arguments or the environment, each
 # refusal naming its cause.
 set -euo pipefail
@@ -93,8 +128,8 @@ refuse() {
   exit 2
 }
 usage() {
-  refuse "usage: quint-check.sh <typecheck|test|hold|violate|tlc> <argument>... [<option>]... (the script's header" \
-    "gives each kind's arguments and options)"
+  refuse "usage: quint-check.sh <typecheck|test|hold|violate|tlc|compile|tlc-data> <argument>... [<option>]... (the" \
+    "script's header gives each kind's arguments and options)"
 }
 # A command as a shell would read it back, each word quoted where it needs to be.
 shown() {
@@ -111,8 +146,9 @@ case $kind in
   test) takes=(--seed --samples) ;;
   hold) takes=(--seed --samples --steps) ;;
   violate) takes=(--seed --samples --steps --tlc-fallback --heap --workers) ;;
-  tlc) takes=(--heap --workers --temporal) ;;
-  *) refuse "the kind is typecheck, test, hold, violate or tlc, got '$kind'" ;;
+  tlc | tlc-data) takes=(--heap --workers --temporal) ;;
+  compile) takes=() ;;
+  *) refuse "the kind is typecheck, test, hold, violate, tlc, compile or tlc-data, got '$kind'" ;;
 esac
 
 seed='' samples='' steps='' heap='' workers='' fallback='' temporal=''
@@ -184,13 +220,29 @@ case $kind in
     [[ -n $fallback || -z $heap$workers ]] ||
       refuse "--heap and --workers bound TLC, which violate runs only with --tlc-fallback"
     ;;
-  tlc)
-    [[ ${#args[@]} -ge 4 ]] ||
-      refuse "tlc takes hold or violation, the module, the trace file and at least one property"
+  tlc | tlc-data)
+    if [[ $kind == tlc ]]; then
+      [[ ${#args[@]} -ge 4 ]] ||
+        refuse "tlc takes hold or violation, the module, the trace file and at least one property"
+      file=${args[1]}
+      trace=${args[2]}
+      properties=("${args[@]:3}")
+    else
+      # The argument after the data module is a binding, and so is each after it that holds =; the next is the
+      # trace file.
+      next=5
+      while [[ $next -lt ${#args[@]} ]] && [[ ${args[next]} == *=* ]]; do next=$((next + 1)); done
+      [[ ${#args[@]} -ge $((next + 2)) ]] ||
+        refuse "tlc-data takes hold or violation, the compiled module, its SHA-256, the data module," \
+          "one or more <constant>=<definition>, the trace file and at least one property"
+      file=${args[1]}
+      sha256=${args[2]}
+      data=${args[3]}
+      bindings=("${args[@]:4:next-4}")
+      trace=${args[next]}
+      properties=("${args[@]:next+1}")
+    fi
     expected=${args[0]}
-    file=${args[1]}
-    trace=${args[2]}
-    properties=("${args[@]:3}")
     case $expected in
       hold | violation) ;;
       *) refuse "the expected result is hold or violation, got '$expected'" ;;
@@ -198,8 +250,15 @@ case $kind in
     for property in "${properties[@]}"; do
       [[ $property =~ ^$name$ ]] || refuse "'$property' is no property's name"
     done
-    # A violate property runs alone, so that its break is its own.
-    [[ $expected == hold || ${#properties[@]} == 1 ]] || refuse "a run that must break names one property"
+    # A violate property runs alone, so that its break is its own. tlc-data's run of invariants alone may name
+    # several that must break, and passes only where TLC names one of them broken (check_tlc).
+    [[ $expected == hold || ${#properties[@]} == 1 || ($kind == tlc-data && -z $temporal) ]] ||
+      refuse "a run that must break names one property"
+    ;;
+  compile)
+    [[ ${#args[@]} == 2 ]] || refuse "compile takes the module and the TLA+ file it writes, got ${#args[@]} arguments"
+    file=${args[0]}
+    out=${args[1]}
     ;;
 esac
 case $kind in
@@ -210,15 +269,41 @@ case $kind in
     ;;
 esac
 
-[[ $file == *.qnt && -f $file ]] || refuse "no Quint module at '$file'"
-model=$(basename -- "$file" .qnt)
-[[ ($kind != tlc && -z $fallback) || $model =~ ^$name$ ]] ||
-  refuse "'$file' names no Quint module, which TLC's transpile needs: its name is the module's"
-quint=${QUINT:-quint}
-command -v -- "$quint" >/dev/null 2>&1 ||
-  refuse "no Quint at '$quint': set QUINT, or put quint on PATH, as tests/models/README.md (\"Run a model\") says"
+if [[ $kind == tlc-data ]]; then
+  # The compiled module is checked before anything else is read, so that a part whose run compiled no module, or
+  # another one, runs no TLC.
+  [[ $file == *.tla && -f $file ]] ||
+    refuse "no compiled module at '$file': tlc-data checks the module that the compile kind wrote in this run"
+  [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || refuse "a SHA-256 is 64 lower-case hexadecimal characters, got '$sha256'"
+  actual=$(sha256sum -- "$file" | cut -d ' ' -f 1)
+  [[ $actual == "$sha256" ]] ||
+    refuse "the compiled module $file has the SHA-256 $actual, not $sha256: it is not the module that was compiled"
+  model=$(basename -- "$file" .tla)
+  [[ $model =~ ^$name$ ]] || refuse "'$file' names no TLA+ module: TLC finds a module by its file's name"
+  [[ $data == *.tla && -f $data ]] || refuse "no data module at '$data'"
+  data_module=$(basename -- "$data" .tla)
+  [[ $data_module =~ ^$name$ && $data_module != "$model" ]] ||
+    refuse "'$data' names no TLA+ module but the compiled one: TLC finds a module by its file's name"
+  bound=
+  for binding in "${bindings[@]}"; do
+    [[ $binding =~ ^$name=$name$ ]] || refuse "the binding is <constant>=<definition>, got '$binding'"
+    bound+="${bound:+; }CONSTANT ${binding%%=*} <- ${binding#*=}"
+  done
+else
+  [[ $file == *.qnt && -f $file ]] || refuse "no Quint module at '$file'"
+  model=$(basename -- "$file" .qnt)
+  [[ ($kind != tlc && $kind != compile && -z $fallback) || $model =~ ^$name$ ]] ||
+    refuse "'$file' names no Quint module, which TLC's transpile needs: its name is the module's"
+  quint=${QUINT:-quint}
+  command -v -- "$quint" >/dev/null 2>&1 ||
+    refuse "no Quint at '$quint': set QUINT, or put quint on PATH, as tests/models/README.md (\"Run a model\") says"
+fi
 if [[ $kind == hold || $kind == violate ]]; then
   command -v jq >/dev/null 2>&1 || refuse "no jq on PATH, which reads Quint's verdict"
+fi
+if [[ $kind == compile && $(basename -- "$out") != "$model.tla" ]]; then
+  refuse "compile writes the module $model to a file named $model.tla, since TLC finds a module by its file's" \
+    "name, got '$out'"
 fi
 
 # The settings TLC needs, checked where a run of TLC starts; sets java and jar, and TLC's bounds.
@@ -242,9 +327,14 @@ need_tlc() {
 }
 
 commit=$(git rev-parse HEAD 2>/dev/null) || commit=
-say "$kind of model $model ($file) at ${commit:-no git commit}"
-if [[ -n $commit ]] && ! git diff --quiet HEAD -- "$(dirname -- "$file")/*.qnt" 2>/dev/null; then
-  say "the Quint files of the model's directory differ from that commit (git diff HEAD), as a planted fault makes them"
+if [[ $kind == tlc-data ]]; then
+  say "$kind of the compiled model $model ($file, SHA-256 $sha256) on $data_module ($data) at ${commit:-no git commit}"
+else
+  say "$kind of model $model ($file) at ${commit:-no git commit}"
+  if [[ -n $commit ]] && ! git diff --quiet HEAD -- "$(dirname -- "$file")/*.qnt" 2>/dev/null; then
+    say "the Quint files of the model's directory differ from that commit (git diff HEAD), as a planted fault makes" \
+      "them"
+  fi
 fi
 
 case $kind in
@@ -301,16 +391,31 @@ explain() {
   jq -r '(.message // empty | "Quint: \(.)"), (.errors[]? | "Quint error: \(.explanation // tojson)")' "$1" || true
 }
 
-# On a violation: keeps the run's trace at the path itf names, and prints each of its states.
+# On a violation: reads the run's trace (--out-itf), and keeps it at the path itf names and prints each state where
+# it is a violation's: at least one state, with the `#meta` status `violation`, which Quint 0.35.0 writes for each
+# violation its simulator finds. The simulator reports `violation` too where a sample's init gives no state, and
+# ends the run there. Where that sample is the first, as where the module's init admits no state, it writes no
+# trace, and unreached says so; else it writes an earlier sample's trace, of the status `ok`, and stopped says so.
+# Each is empty otherwise. A violation writes no trace either where a state holds the set Int or Nat, which Quint
+# cannot write, and logs that the ITF conversion failed; the script cannot show that run's violation.
 keep_trace() {
-  if [[ ! -s $work/run.itf.json ]]; then
-    say "Quint wrote no trace to $work/run.itf.json"
-    return
+  local written=$work/run.itf.json count= verdict=
+  unreached= stopped=
+  if [[ -s $written ]]; then
+    say "read: jq '.states | length' $(shown "$written"); jq -r '.[\"#meta\"].status // empty' $(shown "$written")"
+    count=$(jq '.states | length' "$written" 2>/dev/null) || count=
+    verdict=$(jq -r '.["#meta"].status // empty' "$written" 2>/dev/null) || verdict=
   fi
-  mv -f -- "$work/run.itf.json" "$itf"
-  say "the trace, $(jq '.states | length' "$itf") states in the Informal Trace Format:"
-  jq -c '.states[]' "$itf"
-  say "trace: $itf"
+  if [[ ! $count =~ ^[1-9][0-9]*$ ]]; then
+    unreached="Quint wrote no trace of a state: the module's init admits no state, so nothing was reached"
+  elif [[ $verdict != violation ]]; then
+    stopped="its trace breaks nothing, status ${verdict:-none}: a sample's init gave no state and ended the run"
+  else
+    mv -f -- "$written" "$itf"
+    say "the trace, $count states in the Informal Trace Format:"
+    jq -c '.states[]' "$itf"
+    say "trace: $itf"
+  fi
 }
 
 # One simulator run of the module with the invariant options given; sets status.
@@ -323,25 +428,18 @@ simulate() {
   read_status "$work/run.json"
 }
 
-# One TLC run, which the tlc kind and violate's --tlc-fallback share, with the arguments <expected> <trace>
-# <invariant> <keyword> <name>...: transpiles the module with that --invariant, writes a .cfg with one line of the
-# keyword (INVARIANT or PROPERTY) for each name, keeps a violation's trace at the trace file, and passes only on the
-# one exit status that expected (hold or violation) and the keyword name: 0 for hold, 12 for the violation of an
-# invariant, 13 for that of a temporal property.
-check_tlc() {
-  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0
-  shift 4
-  if [[ $expected == violation && $keyword == INVARIANT ]]; then pass=12; fi
-  if [[ $expected == violation && $keyword == PROPERTY ]]; then pass=13; fi
-  trace=$(realpath -m -- "$trace")
-  mkdir -p -- "$(dirname -- "$trace")"
-  rm -f -- "$trace" # A trace file there is from an earlier run.
-  say "TLC: expected $expected, which passes only on TLC's exit $pass; $keyword $*; $workers workers, a heap" \
-    "of $heap; its trace file $trace"
-
+# Transpiles the module with --invariant <invariant> to $work/$model.tla, through $QUINT_TLC_COMPILE where it is set
+# and else Quint, and fails the check where the transpile fails or writes no TLA+ module, naming <expected>, what
+# the check expected.
+transpile() {
+  local invariant=$1 expected=$2
+  local quint_compile=${QUINT_TLC_COMPILE:-$quint}
+  command -v -- "$quint_compile" >/dev/null 2>&1 ||
+    refuse "no Quint compile at '$quint_compile': set QUINT_TLC_COMPILE to the patched compile that" \
+      ".github/actions/install-model-tools installs with patched-compile 'true', or unset it to transpile with Quint"
   # The TLA+ is Quint's standard output, which begins with its `---- MODULE` line; anything else there is
   # Quint's notice of a failure or of a tool it tried to fetch.
-  local compile=("$quint" compile --target=tlaplus --main "$model" --invariant "$invariant"
+  local compile=("$quint_compile" compile --target=tlaplus --main "$model" --invariant "$invariant"
     --apalache-version "$APALACHE_VERSION" --verbosity=0 "$file")
   say "transpile: $(shown "${compile[@]}")"
   local started=$SECONDS
@@ -356,21 +454,57 @@ check_tlc() {
     exit 1
   fi
   say "transpiled in $((SECONDS - started)) s"
+}
+
+# One TLC run, which the tlc and tlc-data kinds and violate's --tlc-fallback share, with the arguments <expected>
+# <trace> <invariant> <keyword> <name>...: transpiles the module with that --invariant, or for tlc-data puts the
+# compiled module and the data module beside the wrapper, writes a .cfg with one line of the keyword (INVARIANT or
+# PROPERTY) for each name, and for tlc-data a line for each binding of a constant to the data, keeps a violation's
+# trace at the trace file, and passes only on the one exit status that expected (hold or violation) and the keyword
+# name: 0 for hold, and then only where TLC counted at least one distinct state, 12 for the violation of an
+# invariant, and then, where several names may break, only where TLC's output names one of them broken, 13 for that
+# of a temporal property.
+check_tlc() {
+  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0 counted= named= extends binding
+  shift 4
+  if [[ $expected == hold ]]; then counted=' with at least one distinct state counted'; fi
+  if [[ $expected == violation && $# -gt 1 ]]; then named=', with TLC naming one of them broken'; fi
+  if [[ $expected == violation && $keyword == INVARIANT ]]; then pass=12; fi
+  if [[ $expected == violation && $keyword == PROPERTY ]]; then pass=13; fi
+  trace=$(realpath -m -- "$trace")
+  mkdir -p -- "$(dirname -- "$trace")"
+  rm -f -- "$trace" # A trace file there is from an earlier run.
+  say "TLC: expected $expected, which passes only on TLC's exit $pass$counted$named; $keyword $*; $workers workers," \
+    "a heap of $heap; its trace file $trace"
+
+  if [[ $kind == tlc-data ]]; then
+    # TLC finds a module that the wrapper extends beside the wrapper, by the module's name.
+    cp -- "$file" "$work/$model.tla"
+    cp -- "$data" "$work/$data_module.tla"
+    extends="$model, $data_module"
+    say "the compiled module $model and the data module $data_module, beside the wrapper; $bound"
+  else
+    transpile "$invariant" "$expected"
+    extends=$model
+  fi
 
   # A TLA+ module name may begin with a digit and a Quint module name may not, so the wrapper's name is no
   # module's.
   local wrapper=1_run
-  printf -- '---- MODULE %s ----\nEXTENDS %s\n====\n' "$wrapper" "$model" >"$work/$wrapper.tla"
+  printf -- '---- MODULE %s ----\nEXTENDS %s\n====\n' "$wrapper" "$extends" >"$work/$wrapper.tla"
   {
     printf 'INIT q_init\nNEXT q_step\n'
     for entry in "$@"; do printf '%s %s\n' "$keyword" "$entry"; done
+    if [[ $kind == tlc-data ]]; then
+      for binding in "${bindings[@]}"; do printf 'CONSTANT %s <- %s\n' "${binding%%=*}" "${binding#*=}"; done
+    fi
   } >"$work/$wrapper.cfg"
   mkdir -- "$work/meta"
 
   local tlc=("$java" "-Xmx$heap" -Xss515m -cp "$jar" tlc2.TLC -deadlock -workers "$workers" -metadir "$work/meta"
     -dumpTrace json "$trace" "$work/$wrapper.tla")
   say "run: $(shown "${tlc[@]}")"
-  started=$SECONDS
+  local started=$SECONDS
   local status
   set +e
   "${tlc[@]}" 2>&1 | tee -- "$work/tlc.out"
@@ -401,6 +535,19 @@ check_tlc() {
   fi
   if [[ $status != "$pass" ]]; then
     say "expected $expected, and TLC's exit status $status is not $pass: fail"
+    exit 1
+  fi
+  # TLC's exit 12 does not say which invariant broke, so a run of several that must break passes only where TLC's
+  # output names one of them.
+  if [[ -n $named && " $* " != *" $broken "* ]]; then
+    say "expected violation of one of $*, and TLC names ${broken:-no invariant} broken: fail"
+    exit 1
+  fi
+  # TLC exits 0 too where the module's init admits no state, having checked none, so a hold also needs a count of
+  # at least one distinct state: a count with a digit other than 0.
+  if [[ $expected == hold && $states != *[1-9]* ]]; then
+    say "expected hold, and TLC's exit status is 0 with ${states:-no count of} distinct states: TLC checked no" \
+      "state, so the module's init admits no state, and a hold over no state checks nothing: fail"
     exit 1
   fi
   say "expected $expected, TLC's exit status $pass: pass"
@@ -435,6 +582,11 @@ case $kind in
       ok) say "status ok, expected ok: pass" ;;
       violation)
         keep_trace
+        # A run that a sample's init ended did not run its bounds, so a hold fails it too.
+        if [[ -n $unreached$stopped ]]; then
+          say "status violation, but $unreached$stopped; expected ok: fail"
+          exit 1
+        fi
         broken=${properties[*]}
         [[ ${#properties[@]} == 1 ]] || broken="at least one of $broken"
         say "status violation: the trace's last state breaks $broken; expected ok: fail"
@@ -458,18 +610,29 @@ case $kind in
     case $status in
       violation)
         keep_trace
-        say "status violation, expected violation: pass"
-        exit 0
+        # No TLC run follows a violation with no trace of a state: where the init admits no state, TLC checks the
+        # same init.
+        if [[ -n $unreached ]]; then
+          say "status violation, but $unreached; expected violation: fail"
+          exit 1
+        fi
+        if [[ -z $stopped ]]; then
+          say "status violation, expected violation: pass"
+          exit 0
+        fi
+        # The init gives states, so TLC can give the verdict that the run, like `ok`, does not.
+        say "status violation, but $stopped, so the simulator gave no verdict"
         ;;
-      ok) ;;
+      ok)
+        say "status ok: the simulator gave no verdict, since none of its $samples samples of $steps steps broke" \
+          "$property, and a search that finds no trace shows nothing about whether one exists"
+        ;;
       *)
         explain "$work/run.json"
         say "status ${status:-none} in Quint's --out, expected violation: fail"
         exit 1
         ;;
     esac
-    say "status ok: the simulator gave no verdict, since none of its $samples samples of $steps steps broke" \
-      "$property, and a search that finds no trace shows nothing about whether one exists"
     if [[ -z $fallback ]]; then
       say "expected violation, and with no --tlc-fallback nothing else decides: fail"
       exit 1
@@ -479,7 +642,7 @@ case $kind in
     check_tlc violation "$temp/traces/$model-violate-$label-tlc.json" "$property" INVARIANT q_inv
     ;;
 
-  tlc)
+  tlc | tlc-data)
     need_tlc
     # A temporal property is checked alone, with no INVARIANT line, so that no broken invariant stands for it.
     if [[ -n $temporal ]]; then
@@ -487,5 +650,16 @@ case $kind in
     else
       check_tlc "$expected" "$trace" true INVARIANT "${properties[@]}"
     fi
+    ;;
+
+  compile)
+    need_tlc
+    transpile true "a TLA+ module"
+    mkdir -p -- "$(dirname -- "$out")"
+    mv -f -- "$work/$model.tla" "$out"
+    sha256=$(sha256sum -- "$out" | cut -d ' ' -f 1)
+    printf '%s  %s\n' "$sha256" "$model.tla" >"$out.sha256"
+    if [[ -n ${GITHUB_OUTPUT-} ]]; then printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"; fi
+    say "compiled: $out, $(wc -c <"$out") bytes, SHA-256 $sha256 (also in $out.sha256): pass"
     ;;
 esac

@@ -901,6 +901,51 @@ STEP_TRANSITIVE_READS = [
         "model-airlock's Go steps build under the root Go workspace",
     ),
     (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        "tests/models/plan-workflow/",
+        "model-plan-workflow runs Quint and Bun over the model, its generators, corpus, plans and README",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        ".dispatch/spec/",
+        "model-plan-workflow's outcomes step lists the job's checks from .dispatch/spec with spec-check",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        ".github/scripts/model-outcomes.sh",
+        "model-plan-workflow lists each check step's outcome through the shared script",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        "packages/envoy/cmd/spec-check/main.go",
+        "model-plan-workflow's outcomes and dispatch-results steps build spec-check from packages/envoy",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        "packages/envoy/cmd/ci-report/main.go",
+        "model-plan-workflow's dispatch-results step builds ci-report from packages/envoy",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        "go.work",
+        "model-plan-workflow's reporting steps build under the root Go workspace",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        ".github/scripts/bun_test_run.py",
+        "model-plan-workflow's generator tests run through the Bun report wrapper",
+    ),
+    (
+        "//.github/ci/jobs:model-plan-workflow_steps",
+        ".github/scripts/bun_test_record.py",
+        "the Bun report wrapper imports the shared record format",
+    ),
+    (
+        "//.github/ci/jobs:formal-models-deep_steps",
+        "tests/models/plan-workflow/",
+        "formal-models-deep runs the approved model and writes each shard with its Bun generator",
+    ),
+    (
         "//.github/ci/jobs:formal-models-deep_steps",
         "tests/models/fixture/",
         "formal-models-deep's fixture legs run Quint on tests/models/fixture",

@@ -14,7 +14,8 @@ against its base, and a newer dispatch of a branch cancels that branch's older o
 while a dispatch naming as-pull-request-labels selects as a pull request with those labels and
 never runs a slow suite the same dispatch without them would not
 (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
-it holds a scheduled run to selecting every job, in a group keyed on its own run id
+it holds the daily schedule to selecting every job and the weekly schedule to deep plan-workflow
+parts alone, each in a group keyed on its own run id
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); it
 reads, with --steps, whether each step a called workflow gates on what the changes job hands it
 runs (the step gates go_notices and dispatch_two_builds_go), and, with --jobs, whether each job of
@@ -46,7 +47,7 @@ subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.run_attempt`, `github.event.pull_request.number`,
 `github.event.pull_request.draft` (false), `github.event.pull_request.base.sha`,
-`github.event.merge_group.base_sha`, `runner.temp` (the runner's temporary directory,
+`github.event.merge_group.base_sha`, `github.event.schedule`, `runner.temp` (the runner's temporary directory,
 /home/runner/work/_temp), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
 under --steps and --jobs an input of the called workflow), `vars.<name>` (a repository variable,
 read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
@@ -67,7 +68,7 @@ not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --event <name> [--ref <ref>] [--sha <sha>]
   [--run-id <id>] [--run-attempt <n>] [--base <sha>] [--pull-base <sha>] [--group-base <sha>]
-  [--input <name>=<value>]... [--label <name>]...
+  [--schedule <cron>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <output>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--concurrency | --step-env <step name> | --steps <job> [--changes-result <result>]
    | --jobs <job> [--changes-result <result>] | --ci-jobs [--changes-result <result>]]
@@ -80,8 +81,10 @@ steps.select.outputs.<name>. --verdicts sets the tool's answer for every job and
 `{}` and `false`). --ref defaults to a pull request's merge ref (on pull_request and
 pull_request_review, whose payload carries the pull request as well), the queue's branch, or
 refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's `github.run_id`, to
-eleven 1s; --run-attempt, its `github.run_attempt`, to 1. --base is the commit the run is measured
-against, forty 3s by default: the commit the
+eleven 1s; --run-attempt, its `github.run_attempt`, to 1. --schedule populates github.event.schedule
+and the event payload on a schedule event (empty by default, which selects the daily route rather
+than the weekly cron). --base is the commit the run is measured against, forty 3s by default: the
+commit the
 `base` step finds - the first parent of a pull request's merge commit, the merge base with main
 on a merge group and on a dispatch. --pull-base is the pull request event's own base.sha,
 --base by default, which is older than the first parent whenever main has moved since the
@@ -159,6 +162,7 @@ class Refused(Exception):
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
                       r"|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|github\.event\.schedule"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
@@ -482,8 +486,8 @@ def payload(context):
     """The event payload GitHub writes to GITHUB_EVENT_PATH for the run, in the fields a step of the
     changes job reads (bazel/bazel-select.sh event-fields): the pull request's number, draft, base
     and labels on pull_request and pull_request_review, the group's base and head on merge_group,
-    and on workflow_dispatch the ref and every input this workflow declares, each as text, as
-    GitHub writes them there."""
+    on schedule the cron, and on workflow_dispatch the ref and every input this workflow declares,
+    each as text, as GitHub writes them there."""
     github = context["github"]
     event = github["event_name"]
     pull_request = github["event"]["pull_request"]
@@ -493,6 +497,8 @@ def payload(context):
                                 "base": {"sha": pull_request["base"]["sha"]}, "labels": pull_request["labels"]}
     if event == "merge_group":
         body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github["sha"]}
+    if event == "schedule":
+        body["schedule"] = github["event"]["schedule"]
     if event == "workflow_dispatch":
         body["ref"] = github["ref"]
         body["inputs"] = {name: text_of(value) for name, value in context["inputs"].items()}
@@ -704,6 +710,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
     parser.add_argument("--event")
+    parser.add_argument("--schedule", default="")
     parser.add_argument("--ref")
     parser.add_argument("--sha", default="1" * 40)
     parser.add_argument("--run-id", default="1" * 11)
@@ -785,7 +792,8 @@ def main():
             "runner": {"temp": "/home/runner/work/_temp"},
             "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
                        "run_attempt": args.run_attempt,
-                       "event": {"pull_request": {"number": 1 if pull_request else None,
+                       "event": {"schedule": args.schedule if args.event == "schedule" else None,
+                                 "pull_request": {"number": 1 if pull_request else None,
                                                   "draft": False if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},

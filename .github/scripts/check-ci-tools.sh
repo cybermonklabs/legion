@@ -306,13 +306,15 @@ SECOND_FIELDS = {
     "pulumi-releases": ("second_url", "second_member"),
     "helm-releases": ("second_url", "second_member"),
 }
-# A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
-# `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
-# source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv.
+# A field whose value may be empty: `primary` on a row whose bytes a third party fetches or that
+# reads npm directly, `mirror_member` on a row that pushes an archive whole, `npm_member` on a row
+# that keeps an npm tarball whole, `second_member` on a row whose second source serves the pinned
+# bytes themselves, and the three `primary_*` fields on a row whose primary serves exactly what
+# the row pins, which is every row but uv.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",
+    "npm_member",
     "second_member",
     "primary_digest",
     "primary_digest_of",

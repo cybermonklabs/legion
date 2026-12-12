@@ -307,6 +307,9 @@ harness_test(
         "repo-paths.sh",
         "test-lib.sh",
         "//.github/actions/install-model-tools:install.sh",
+        "//.github/actions/install-model-tools:patched-files.sha256",
+        "//.github/actions/install-model-tools:quint-0.35.0-compact-export.patch",
+        "//.github/actions/install-model-tools:quint-0.35.0-package-lock.json",
     ],
 )
 
@@ -375,8 +378,42 @@ harness_test(
     name = "model_outcomes_test",
     src = "model-outcomes.test.sh",
     data = [
+        "formal-models-deep-outcomes.sh",
         "model-outcomes.sh",
+        "plan-workflow-deep-part.sh",
         "test-lib.sh",
+    ],
+)
+
+# Job test: quint-check.sh's compile and tlc-data kinds and its patched compile, with a stand-in java and quint.
+harness_test(
+    name = "quint_check_test",
+    src = "quint-check.test.sh",
+    data = [
+        "quint-check.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the equality check of plan-workflow's deep run, on two saved TLC logs and with a stand-in quint-check.sh.
+harness_test(
+    name = "plan_workflow_equality_test",
+    src = "plan-workflow-equality.test.sh",
+    data = glob(["testdata/plan-workflow-equality/**"]) + [
+        "plan-workflow-equality.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: refusal checks and their nonempty-hold controls, with the real generator/checker and a bounded TLC fake.
+harness_test(
+    name = "plan_workflow_refusal_test",
+    src = "plan-workflow-refusal.test.sh",
+    data = [
+        "plan-workflow-refusal.sh",
+        "quint-check.sh",
+        "test-lib.sh",
+        "//tests/models:plan-workflow",
     ],
 )
 
@@ -1287,6 +1324,7 @@ exports_files(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
+        "formal-models-deep-outcomes.sh",
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
@@ -1303,6 +1341,9 @@ exports_files(
         "mirror-ci-tools.sh",
         "model-outcomes.sh",
         "pg-connection-ceiling.sh",
+        "plan-workflow-deep-part.sh",
+        "plan-workflow-equality.sh",
+        "plan-workflow-refusal.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
@@ -1313,6 +1354,7 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "start-apalache-server.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",

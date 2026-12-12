@@ -4,6 +4,7 @@
 # (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 #
 # Usage: model-outcomes.sh <model id> '<caller id> / <job id>' [--leg <leg>] [--suffix <suffix>]
+#        model-outcomes.sh <model id> '<caller id> / <job id>' --checks '<check id> ...'
 #
 # STEPS is the job's steps context as JSON, `${{ toJSON(steps) }}`, which reaches the script in the
 # environment alone, never in the text of a `run:`. The steps taken are those whose id begins
@@ -11,12 +12,20 @@
 # one's check id is its id without `check-`, with <suffix> appended as given: the caller writes its
 # own leading `-`, as `--suffix -approved-3`.
 #
+# --checks is for the legs of a job whose check ids share one prefix, such as plan-workflow's
+# witness groups, so that no --leg sets one leg's checks apart: its value is the leg's check ids,
+# separated by spaces, each once. The steps taken are then those whose id is `check-<check id>` for
+# a listed id. Each other check step of the job is the step of another leg: where it was skipped it
+# is passed over, so that no leg writes another leg's result, and where it ran it is a failure that
+# names it, after the lines are written, since the leg ran a step that its list does not hold. It
+# takes no --leg and no --suffix: a listed id is already its step's check id.
+#
 # The declarations are the checks that `spec-check checks --job` lists for the second argument
 # from .dispatch/spec under the repository root this script is in, with the runner models and the
 # selector `<model id> <check id>` of the first argument. Those of the leg are the ones whose check
 # id ends with <suffix> exactly and, without it, is <leg> or begins `<leg>-` (each condition only
-# where its flag is given). A declaration's id is its check id, since the results step names a
-# check by its id.
+# where its flag is given), or, with --checks, those whose check id is listed. A declaration's id is
+# its check id, since the results step names a check by its id.
 #
 # Each taken step, in the order the job ran them, is one of these:
 #   - the step of a declaration of the leg: the line `<check id>=<outcome>`, its outcome as GitHub
@@ -31,17 +40,19 @@
 # each, before it fails on any of those, so the results step that reads the output still reports
 # what the job ran.
 #
-# Exit status: 0 when each taken step and each declaration of the leg is one above; 1 when one
-# fails, after the output is written; 2 for arguments it does not take, a STEPS that is no JSON
-# object of steps with an outcome each, a GITHUB_OUTPUT that is not set, or a spec-check that does
-# not build or does not list the job's checks, each before it writes anything.
+# Exit status: 0 when each taken step and each declaration of the leg is one above and, with
+# --checks, each check step outside the list was skipped; 1 when one fails, after the output is
+# written; 2 for arguments it does not take, a STEPS that is no JSON object of steps with an
+# outcome each, a GITHUB_OUTPUT that is not set, a spec-check that does not build or does not list
+# the job's checks, or, with --checks, a listed id that is no step of the job or no check of the
+# job, each before it writes anything.
 #
 # Run from anywhere, with Go on PATH: it builds packages/envoy/cmd/spec-check of the tree it is in.
 # CI runs it in each job of .github/workflows/ci-job-models.yaml, and its tests in ci.yaml's test
 # job.
 set -euo pipefail
 
-usage="usage: model-outcomes.sh <model id> '<caller id> / <job id>' [--leg <leg>] [--suffix <suffix>]"
+usage="usage: model-outcomes.sh <model id> '<caller id> / <job id>' [--leg <leg>] [--suffix <suffix>] | --checks '<check id> ...'"
 
 # refuse prints one error and exits 2, the status of a call this script cannot judge.
 refuse() {
@@ -49,7 +60,7 @@ refuse() {
   exit 2
 }
 
-positional=() leg='' suffix=''
+positional=() leg='' suffix='' only=() only_given=''
 while [ "$#" -gt 0 ]; do
   case $1 in
   --leg | --suffix)
@@ -63,6 +74,20 @@ while [ "$#" -gt 0 ]; do
     fi
     shift 2
     ;;
+  --checks)
+    [ -z "$only_given" ] || refuse "--checks is given twice; $usage"
+    [ "$#" -ge 2 ] || refuse "--checks takes the leg's check ids; $usage"
+    read -r -a only <<<"$2"
+    [ "${#only[@]}" -gt 0 ] || refuse "--checks takes the leg's check ids, and was given none; $usage"
+    declare -A seen=()
+    for id in "${only[@]}"; do
+      [[ $id =~ ^[A-Za-z0-9_-]+$ ]] || refuse "--checks takes check ids of letters, digits, _ and -, and was given '$id'; $usage"
+      [ -z "${seen[$id]+set}" ] || refuse "--checks lists $id twice; $usage"
+      seen[$id]=yes
+    done
+    only_given=yes
+    shift 2
+    ;;
   -*) refuse "it takes no option $1; $usage" ;;
   *)
     positional+=("$1")
@@ -70,6 +95,7 @@ while [ "$#" -gt 0 ]; do
     ;;
   esac
 done
+[ -z "$only_given" ] || [ -z "$leg$suffix" ] || refuse "--checks takes the leg's checks by their ids, so it is given with no --leg and no --suffix; $usage"
 [ "${#positional[@]}" -eq 2 ] || refuse "it takes a model id and a job, and was given ${#positional[@]} arguments besides its options; $usage"
 model=${positional[0]} job=${positional[1]}
 [[ $model =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || refuse "'$model' is no model id: lower-case letters and digits, in words joined by -"
@@ -78,11 +104,22 @@ model=${positional[0]} job=${positional[1]}
 jq -e 'type == "object" and all(.[]; type == "object" and (.outcome | type) == "string")' <<<"$STEPS" >/dev/null 2>&1 ||
   refuse "STEPS is no JSON object of steps with an outcome each"
 [ -n "${GITHUB_OUTPUT:-}" ] || refuse "GITHUB_OUTPUT is not set"
+only_json=$(printf '%s\n' "${only[@]}" | jq -R . | jq -cs '[.[] | select(. != "")]')
+if [ -n "$only_given" ]; then
+  stepless=$(jq -r --argjson only "$only_json" '. as $steps | $only[] | . as $id | select($steps | has("check-" + $id) | not)' <<<"$STEPS")
+  [ -z "$stepless" ] || refuse "--checks lists $(paste -sd ' ' <<<"$stepless"), which no step of the job is: each listed id is the id of a step check-<check id> of the job"
+fi
 
-# Each taken step as `<step id><TAB><outcome>`, in the order of STEPS, the order the steps ran.
-mapfile -t taken < <(jq -r --arg leg "$leg" '
+# Each taken step as `<step id><TAB><outcome>`, in the order of STEPS, the order the steps ran, and
+# with --checks each check step outside the list, which the script passes over.
+mapfile -t taken < <(jq -r --arg leg "$leg" --argjson only "$only_json" '
   to_entries[] | select(.key | startswith("check-")) | (.key | ltrimstr("check-")) as $base
   | select($leg == "" or $base == $leg or ($base | startswith($leg + "-")))
+  | select(($only | length) == 0 or ([$only[] | select(. == $base)] | length) > 0)
+  | "\(.key)\t\(.value.outcome)"' <<<"$STEPS")
+mapfile -t outside < <(jq -r --argjson only "$only_json" '
+  to_entries[] | select(.key | startswith("check-")) | (.key | ltrimstr("check-")) as $base
+  | select(($only | length) > 0 and ([$only[] | select(. == $base)] | length) == 0)
   | "\(.key)\t\(.value.outcome)"' <<<"$STEPS")
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -99,21 +136,38 @@ jq -e 'type == "array" and all(.[]; (.id | type) == "string" and (.runner | type
 
 # Each declaration of the leg as `<check id><TAB><id>`, the check id being its selector's second
 # word, in the order spec-check lists them.
-mapfile -t listed < <(jq -r --arg model "$model" --arg leg "$leg" --arg suffix "$suffix" '
+mapfile -t listed < <(jq -r --arg model "$model" --arg leg "$leg" --arg suffix "$suffix" --argjson only "$only_json" '
   .[] | select(.runner == "models" and (.selector | startswith($model + " ")))
   | (.selector | ltrimstr($model + " ")) as $check
   | select($check | endswith($suffix))
   | ($check | .[:length - ($suffix | length)]) as $base
   | select($leg == "" or $base == $leg or ($base | startswith($leg + "-")))
+  | select(($only | length) == 0 or ([$only[] | select(. == $check)] | length) > 0)
   | "\($check)\t\(.id)"' <<<"$checks")
 
 declare -A declared=() paired=()
 for entry in "${listed[@]}"; do
   declared[${entry%%$'\t'*}]=yes
 done
+if [ -n "$only_given" ]; then
+  undeclared=()
+  for id in "${only[@]}"; do
+    [ -n "${declared[$id]+set}" ] || undeclared+=("$id")
+  done
+  [ "${#undeclared[@]}" -eq 0 ] || refuse "--checks lists ${undeclared[*]}, which no check of .dispatch/spec for the job $job, model $model is: declare each with the runner models and the selector '$model <check id>'"
+fi
 
-where="the job $job, model $model${leg:+, leg $leg}${suffix:+, suffix $suffix}"
+where="the job $job, model $model${leg:+, leg $leg}${suffix:+, suffix $suffix}${only_given:+, checks ${only[*]}}"
 lines=() problems=() passed=0
+for entry in "${outside[@]}"; do
+  step=${entry%%$'\t'*} outcome=${entry#*$'\t'}
+  if [ "$outcome" = skipped ]; then
+    echo "model-outcomes: passed over step $step (skipped): its check id is not among the checks of $where"
+    passed=$((passed + 1))
+  else
+    problems+=("step $step ran ($outcome), and the leg's list of checks, ${only[*]}, does not hold its check id ${step#check-}: list it in the --checks of the leg whose step runs it, or keep the step out of this leg")
+  fi
+done
 for entry in "${taken[@]}"; do
   step=${entry%%$'\t'*} outcome=${entry#*$'\t'}
   check=${step#check-}$suffix
@@ -152,4 +206,4 @@ if [ "${#problems[@]}" -gt 0 ]; then
   done
   exit 1
 fi
-echo "model-outcomes: each of the ${#lines[@]} check steps is a check of .dispatch/spec for $where, and each of its checks a step; $passed skipped steps of no such check passed over"
+echo "model-outcomes: each of the ${#lines[@]} check steps is a check of .dispatch/spec for $where, and each of its checks a step; $passed steps of no such check passed over"

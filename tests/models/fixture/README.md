@@ -60,7 +60,7 @@ Each block below is the step of its leg with the id `check-<leg>`, line for line
 2. `fixture-tlc`, the TLC part, through the script's `tlc` kind, TLC's own command, since Quint's TLC path keeps no trace and deletes its output.
    The script transpiles the model with Quint, writes a config with one `INVARIANT` line for `mutex`, and runs TLC from Apalache's jar with 2 workers and a 4 GB heap.
    `-dumpTrace json` writes TLC's trace of a violation to `$RUNNER_TEMP/traces/fixture-hold-tlc.json`, which a failed run keeps as its artifact `fixture-hold-tlc`.
-   It runs only in CI or in a build Job, after the step "Start the pinned Apalache server", whose lines are the fast job's step of that name below:
+   It runs only in CI or in a build Job, after the step "Start the pinned Apalache server", the fast job's step of that name below:
 
    ```bash
    ../../../.github/scripts/quint-check.sh tlc --heap 4G --workers 2 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
@@ -75,29 +75,14 @@ The TLC commands (`check-fixture-mutex-holds-in-tlc`, the start of the Apalache 
 The simulator breaks `not(bothEntered)` and, with the fault applied, `mutex` at the fast bounds, so those two steps pass in a pod too.
 
 Each Quint step is one call of [`.github/scripts/quint-check.sh`](../../../.github/scripts/quint-check.sh), whose header says what each kind runs and passes on.
-Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation`.
+Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation` with a trace in `--out-itf` of at least one state whose status is `violation`; a `violation` with no trace, which Quint gives where the module's init admits no state, fails the step with no TLC run, and one with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is.
 Where the simulator gives `violate` an `ok`, it found no trace, and with `--tlc-fallback` TLC decides at the fast bounds, `--heap 2G --workers 1`: the script transpiles the model with the same invariant, which Quint writes as `q_inv`, runs TLC's own command on it, passes only on TLC's exit 12, and keeps TLC's trace at `$RUNNER_TEMP/traces/fixture-violate-<property>-tlc.json`.
-`check-fixture-mutex-holds-in-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0, and keeps TLC's trace of a violation at the path the call gives.
+`check-fixture-mutex-holds-in-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0 with at least one distinct state counted, and keeps TLC's trace of a violation at the path the call gives.
 
-Before the TLC steps, the step "Start the pinned Apalache server", which is no check:
+Before the TLC steps, the step "Start the pinned Apalache server", which is no check, runs [`.github/scripts/start-apalache-server.sh`](../../../.github/scripts/start-apalache-server.sh) by its path behind `$GITHUB_WORKSPACE`; from this directory:
 
 ```bash
-missing=()
-for setting in QUINT_HOME APALACHE_VERSION; do [[ -n ${!setting-} ]] || missing+=("$setting"); done
-[[ ${#missing[@]} -gt 0 || -x $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc ]] ||
-  missing=("an executable $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc")
-if [[ ${#missing[@]} -gt 0 ]]; then
-  echo "::error::the Apalache server cannot start: the environment lacks ${missing[*]}; export what '.github/actions/install-model-tools/install.sh --java <tools dir>' prints (tests/models/README.md, \"Run a model\")"
-  exit 1
-fi
-(cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
-for _ in $(seq 120); do
-  if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
-  sleep 1
-done
-cat "$RUNNER_TEMP/apalache-server.log"
-echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
-exit 1
+../../../.github/scripts/start-apalache-server.sh
 ```
 
 `check-fixture-model-typechecks`:

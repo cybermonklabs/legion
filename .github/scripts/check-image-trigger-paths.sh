@@ -78,9 +78,9 @@
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
 #     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
-#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
-#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
+#     two_builds_alone and formal_models_deep outputs, which that script leaves empty on every
+#     path event (only dispatch and the weekly schedule can set them). Widening disjuncts may also
+#     read its every_job output, and must end in 'true'. Unknown terms and unverified steps are
 #     refused. Such a policy cannot skip a path event, so every build input is checked against
 #     the workflow's triggers directly, with no Bazel filter.
 #     One more term is
@@ -371,10 +371,20 @@ EQUALS_TRUE = re.compile(r"needs\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'true'")
 # why a re-run of a group must do nothing). Only
 # that one comparison is admitted: `github.run_attempt` against any other value, or against
 # nothing at all, can skip the first attempt of a change, so it stays refused.
+#
+# `github.event.schedule != '<a cron of five fields>'` is neutral too: GitHub sets
+# `github.event.schedule` on a `schedule` event alone, which is no PATH_EVENT, and it is null on
+# every other event. GitHub compares null with a string as numbers: null is 0, and a string that
+# is no number, as five fields with a space between them never are, is NaN, so the term is true on
+# every PATH_EVENT. ci.yaml's jobs carry it to stay off the weekly run
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip). Only that
+# shape is admitted: against `''` or `'0'`, which GitHub reads as 0, the term is false on every
+# PATH_EVENT, so each stays refused.
 DRAFT = re.compile(r"!\s*github\.event\.pull_request\.draft", re.I)
 NEUTRAL = re.compile(
     r"always\(\)|success\(\)|!\s*cancelled\(\)|needs\.[\w-]+\.result(\s*[=!]=\s*'[A-Za-z_]+')?"
-    rf"|{DRAFT.pattern}|github\.event\.action\s*!=\s*'closed'|github\.run_attempt\s*==\s*'1'",
+    rf"|{DRAFT.pattern}|github\.event\.action\s*!=\s*'closed'|github\.run_attempt\s*==\s*'1'"
+    r"|github\.event\.schedule\s*!=\s*'[^'\s]+(?: [^'\s]+){4}'",
     re.I,
 )
 # The activity types a `pull_request` or `pull_request_target` trigger without `types` runs on.
@@ -1305,6 +1315,10 @@ def widening(disjunct: str) -> bool:
 # or output write could make a policy flag truthy on a path event. Pinning this small script
 # avoids interpreting shell control flow or importing a router helper absent from test fixtures.
 DISPATCH_SCOPE_RUN = """
+if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $FORMAL_MODELS_SHARDS == true && $FORMAL_MODELS_DEEP != true ]]; then
+  echo "::error::formal-models-shards requires formal-models-deep" >&2
+  exit 1
+fi
 [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
 if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
   echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
@@ -1316,7 +1330,9 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
   exit 1
 fi
 [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-[ "$GITHUB_EVENT_NAME" != schedule ] || v=true
+if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+  if [ "$SCHEDULE" = "7 0 * * 1" ]; then d=true; else v=true; fi
+fi
 echo "every_job=$v" >> "$GITHUB_OUTPUT"
 echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
 echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"

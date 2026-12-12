@@ -31,7 +31,14 @@
   For a chained `test` script, CI runs each test command under its own wrapper invocation.
   The "Test dispatch dashboard", "Test Envoy client", "Test pi-legion" and "Test pi-shared" steps check that the package's chained script matches the commands CI runs.
 
-- The job uploads that directory, its hidden files included, as the artifact `bun-test-reports-<job id>` in its step "Keep the bun test reports" (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step (after the pool's wait, for a run `harness-pool.sh` starts).
+- The job uploads that directory, its hidden files included, as the artifact `bun-test-reports-<job id>`.
+  Its step "Keep the bun test reports" uses `.github/actions/bun-test-reports-upload` after its last bun test ends.
+  For a run `harness-pool.sh` starts, the upload follows that run's next pool wait.
+  The upload uses `if: always()`, or exactly `if: always() && matrix.<key> == '<value>'`.
+  The gated form is for a matrix whose other legs run no bun test.
+  Every detected bun test step and its next pool wait must hold that same matrix comparison.
+  Their conditions may join it with other terms using `&&` only, with no `||`.
+  For example, plan-workflow's upload uses `always() && matrix.leg == 'gen'`.
   The job id is the check run id in the job's URL.
   A re-run attempt gives the jobs it re-runs new ids and artifacts of their own;
   a job it does not re-run is listed again under a new id with no artifact, and the artifact keeps the id of the attempt that ran the job.
@@ -40,7 +47,9 @@
 - `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses a bare `bun test` or `bun run test…` in a form the rule reads.
   If a step uses `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
   The job must use the upload action after its last bun test ends.
-  The rule checks the first such step for the name, condition and check run id above, even if a correct upload step follows.
+  The rule selects the first upload step after all detected bun test runs and their next pool waits end.
+  It checks that step's name, condition and check run id, even if a correct upload step follows.
+  An upload before those runs end is not selected.
   It also checks the upload action's artifact name, path and hidden-files setting.
 
 - bun writes a test that a `-t` pattern does not select as skipped, exactly as it writes a `test.skip`.
