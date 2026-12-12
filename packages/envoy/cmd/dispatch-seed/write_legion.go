@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -428,21 +427,16 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 	})
 }
 
-// copyLegionObservations copies rows into legion_observations under the observations' lock.
+// copyLegionObservations copies rows into legion_observations under the observations' lock
+// (legion.QueueLockObservations), sent ahead of the copy in tx.
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	if err := lockLegionObservations(ctx, tx); err != nil {
+	batch := &pgx.Batch{}
+	legion.QueueLockObservations(batch)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("take the Legion observations' lock: %w", err)
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
 	return err
-}
-
-// lockLegionObservations takes the Legion observations' lock (legion.ObservationsLockKey) in tx.
-// It waits past the role's default statement_timeout and keeps any bound tx set of its own
-// (store.ExecLockWait): a write of the observations ahead holds the lock through its whole
-// transaction.
-func lockLegionObservations(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, 0)`, legion.ObservationsLockKey)
 }
 
 // legionLife is when worked issue w's Legion life starts and ends: from its creation to its close

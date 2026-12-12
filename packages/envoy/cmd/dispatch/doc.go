@@ -521,8 +521,7 @@
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots) and the Legion
-//     observations' lock its seed's copy takes (lockLegionObservations).
+//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no

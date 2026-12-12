@@ -19,9 +19,12 @@ import (
 // storetest.LockWaitRoleDefault, and a transaction of the test's own holds comments, the last
 // table the analyze reads, in share update exclusive mode, which the analyze's own lock waits
 // behind, until storetest.LockWaitPastTheDefault after the analyze's backend queued. The control
-// sends walkedColumnsAnalysis on the same session with no bound of its own behind the same hold:
-// it must end with SQLSTATE 57014, so the hold outlasts the role's default. analyzeWalkedColumns
-// must then answer no error, and its session read the role's default again.
+// sends walkedColumnsAnalysis on the same session with no bound of its own while the same hold
+// stands: it must end with SQLSTATE 57014, so the role's default ends an analyze with no bound of
+// its own here. Its 57014 counts whether or not the test saw its backend queue first, since the
+// default can end it before the test's poll of the queue runs on a loaded runner.
+// analyzeWalkedColumns must queue behind the hold and then answer no error, and its session read
+// the role's default again; with no bound of its own it fails either way, early or after the wait.
 func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
@@ -39,8 +42,10 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 	}
 
 	// behindAHold runs call while a transaction of the test's own holds comments, and lets
-	// comments go storetest.LockWaitPastTheDefault after call's backend queued behind it.
-	behindAHold := func(what string, call func() error) error {
+	// comments go storetest.LockWaitPastTheDefault after call's backend queued behind it. A call
+	// that answers before its backend is seen queued fails the test, unless mayEndFirst, where that
+	// answer is returned while the hold still stands.
+	behindAHold := func(what string, mayEndFirst bool, call func() error) error {
 		t.Helper()
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -56,6 +61,9 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		answered := make(chan error, 1)
 		go func() { answered <- call() }()
 		if early, first := storetest.WaitForQueuedBehind(t, holder, pid, answered); first {
+			if mayEndFirst {
+				return early
+			}
 			t.Fatalf("%s answered %v before it queued behind the hold on comments", what, early)
 		}
 		time.Sleep(storetest.LockWaitPastTheDefault)
@@ -65,7 +73,7 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		return testwait.Receive(t, what+" to answer once comments was let go", answered)
 	}
 
-	control := behindAHold("the analyze with no bound of its own", func() error {
+	control := behindAHold("the analyze with no bound of its own", true, func() error {
 		_, err := session.Pool.Exec(ctx, walkedColumnsAnalysis)
 		return err
 	})
@@ -74,7 +82,7 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("control: the analyze with no bound of its own answered %v behind a hold of %s, want SQLSTATE 57014 at the role's default of %s: the hold does not outlast that default, so this test reads nothing",
 			control, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	if err := behindAHold("analyzeWalkedColumns", func() error { return analyzeWalkedColumns(ctx, session) }); err != nil {
+	if err := behindAHold("analyzeWalkedColumns", false, func() error { return analyzeWalkedColumns(ctx, session) }); err != nil {
 		t.Fatalf("analyzeWalkedColumns answered %v after waiting %s past the role's default of %s, want no error: it runs under walkedColumnsAnalysisTimeout (%s)",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault, walkedColumnsAnalysisTimeout)
 	}
