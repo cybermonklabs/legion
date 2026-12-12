@@ -107,3 +107,25 @@ func TestAHeldWriteAnswerKeepsTheValueAsTheHandlerAnsweredIt(t *testing.T) {
 		t.Fatalf("the held answer holds %q, want the value as the handler answered it: %s", answer.Value, canonical.body.Bytes())
 	}
 }
+
+// An attempt's answer past writeAttemptAnswerHeld passes through as it comes (writeHeader), and its
+// Vary values join the client's, which compressAnswers and varyOnDisplayTrees named, rather than
+// replacing them (copyAnswerHeaders).
+func TestAnAnswerPastTheHeldBoundKeepsTheClientsVary(t *testing.T) {
+	t.Parallel()
+	client := httptest.NewRecorder()
+	client.Header().Add("Vary", "Accept-Encoding")
+	client.Header().Add("Vary", displayTreesHeader)
+	answer := &keyedAnswer{w: client, request: httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil), followsClient: true}
+	answer.Header().Add("Vary", "Prefer")
+	body := bytes.Repeat([]byte("x"), writeAttemptAnswerHeld+1)
+	if _, err := answer.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if client.Body.Len() != len(body) {
+		t.Fatalf("the client got %d bytes, want the %d the answer wrote past the bound", client.Body.Len(), len(body))
+	}
+	if got := slices.Sorted(slices.Values(client.Header().Values("Vary"))); !slices.Equal(got, []string{"Accept-Encoding", displayTreesHeader, "Prefer"}) {
+		t.Fatalf("Vary = %q, want Accept-Encoding, Dispatch-Trees and Prefer, each once", got)
+	}
+}
