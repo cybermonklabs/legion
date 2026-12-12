@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useColorTokens } from "@legion/design/theme/color-tokens";
 import { borderDefault, surfaceBg } from "@legion/design/theme/shell-classes";
@@ -542,26 +543,24 @@ export function Timeline({
           without syncing with the chart's zoom and pan. Padding matches the echarts grid's
           left/right margins so columns line up. */}
       <div
-        className={`flex border-b pb-1 text-xs ${borderDefault} ${textMutedOnCanvas}`}
+        className={`flex border-b pb-1 type-meta ${borderDefault} ${textMutedOnCanvas}`}
         style={{ paddingLeft: LEFT_AXIS_WIDTH, paddingRight: RIGHT_SLIDER_WIDTH }}
       >
-        <div
-          className="flex-1 px-1 text-center leading-tight"
-          style={{ minWidth: MIN_LANE_WIDTH_PX }}
-          title="Successful deploys, pipeline failures, waiting-to-deploy PRs"
-        >
-          Deploys/fails
-        </div>
-        {laneList.map((lane) => (
-          <div
-            className="min-w-0 flex-1 px-1 text-center leading-tight"
-            key={lane.key}
-            style={{ minWidth: MIN_LANE_WIDTH_PX }}
-            title={`${lane.label} (${lane.count})`}
-          >
-            <div className="line-clamp-2 break-words">{lane.label}</div>
-            <div className="text-[10px] tabular-nums">{lane.count}</div>
+        <Tooltip content="Successful deploys, pipeline failures, waiting-to-deploy PRs">
+          <div className="flex-1 px-1 text-center" style={{ minWidth: MIN_LANE_WIDTH_PX }}>
+            Deploys/fails
           </div>
+        </Tooltip>
+        {laneList.map((lane) => (
+          <Tooltip content={`${lane.label} (${lane.count})`} key={lane.key}>
+            <div
+              className="min-w-0 flex-1 px-1 text-center"
+              style={{ minWidth: MIN_LANE_WIDTH_PX }}
+            >
+              <div className="line-clamp-2 break-words">{lane.label}</div>
+              <div className="type-meta tabular-nums">{lane.count}</div>
+            </div>
+          </Tooltip>
         ))}
       </div>
       {/* Clipped: ECharts draws its tooltip inside the host, and its first paint at a press can
@@ -570,7 +569,7 @@ export function Timeline({
       <div className="relative min-h-0 w-full flex-1 overflow-hidden">
         <div
           aria-label={summary}
-          className={`absolute inset-0 touch-none rounded-b-lg ${surfaceBg}`}
+          className={`absolute inset-0 touch-none rounded-card ${surfaceBg}`}
           data-testid="delivery-chart"
           ref={containerRef}
           role="img"

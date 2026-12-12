@@ -1,6 +1,7 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { Button, FieldControl, Tooltip } from "@legion/design";
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
-import { heldField } from "@legion/design/components/held-press";
+import { FIELD_LABEL_CLASS } from "@legion/design/components/recipes";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,11 +13,12 @@ import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
 import { useHoldUntilDrawn } from "./useHoldUntilDrawn";
+
+const fieldLabelClass = `grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 ${FIELD_LABEL_CLASS}`;
 
 /** The characters that separate the entries of a list field, as a character class's body: line
  *  breaks, and commas or spaces too, since neither a GitHub login nor an `owner/repo` can hold
@@ -193,7 +195,7 @@ const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
  *
  * Its groups, in this order: Fields (each field one item, two columns from `sm` and one below it)
  * and Save; a refusal shows under them. A one-line value longer than its field ends in an ellipsis
- * with the whole value as its title; a list wraps inside its own box. The fields the reader has
+ * with the whole value in its tooltip; a list wraps inside its own box. The fields the reader has
  * changed stay as they typed them when the record changes under them - anyone's save - and the
  * rest follow the record, as does a changed field once this tab's Save of it has landed: that
  * Save's answer is the record from then on.
@@ -230,7 +232,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * repositories, each one item - then Save, and under them the refusal of a save, or why the
  * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it; Save
  * stays on its own line under them. A one-line value longer than its field ends in an ellipsis
- * with the whole value as its title; a list wraps inside its own box.
+ * with the whole value in its tooltip; a list wraps inside its own box.
  *
  * Save and the fields are held while the save is out - and, where the caller holds the record
  * (`replacedByCaller`), as the Delivery page's live view does, drawing the timeline in the form's
@@ -239,10 +241,10 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * it changed at once, so no hold waits on the read that follows. Save is held as every held
  * control is (`held-press.ts`): by `aria-disabled`, never `disabled`, so it keeps its Tab stop and
  * the reader's focus through the whole hold. Each field is held by `aria-disabled` and read-only,
- * never `disabled`, so the field the reader submitted from with Enter keeps the focus too. A press
- * of Save still submits the form, by a click or by Enter, and so does Enter in a field: the form's
- * submit sends nothing while Save is held. The `refused:` variant paints a held Save as a disabled
- * one. The form, its fields and its Save stay the same elements through the save, so the focus
+ * never `disabled`, so the field the reader submitted from with Enter keeps the focus too. Save
+ * submits by click or Enter when it is not held. The foundation Button blocks a held press, and
+ * the form's submit guard also sends nothing if Enter in a field submits while Save is held.
+ * The form, its fields and its Save stay the same elements through the save, so the focus
  * stays where the reader pressed; a form the caller replaces goes while Save is held, so the
  * control the reader pressed from keeps the focus until the form goes. A caller that has not
  * replaced the form by the write deadline after the save landed lets them go then, with the
@@ -335,8 +337,7 @@ function DeliverySettingsFields({
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // A held Save is only `aria-disabled`, so its press still submits the form: that submit sends
-    // nothing.
+    // Enter in a field can submit while Save is held; that submit sends nothing.
     if (held) return;
     submitGuard.guard(() => {
       setPressedOver(version);
@@ -367,47 +368,55 @@ function DeliverySettingsFields({
 
   return (
     <>
-      <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
+      <form
+        className={`mt-6 grid gap-4 rounded-card border p-4 ${borderDefault}`}
+        onSubmit={submit}
+      >
         <fieldset className="grid min-w-0 gap-4 sm:grid-cols-2">
-          <label className={settingsFieldLabel} htmlFor={`${id}-deploy-repo`}>
+          <label className={fieldLabelClass} htmlFor={`${id}-deploy-repo`}>
             Deploy repository
-            <input
-              {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-deploy-repo`}
-              onChange={(event) => setDraft({ ...draft, deploy_repo: event.target.value })}
-              pattern={GITHUB_REPOSITORY_NAME_PATTERN}
-              placeholder="owner/repo"
-              required
-              title={draft.deploy_repo === "" ? undefined : draft.deploy_repo}
-              value={draft.deploy_repo}
-            />
+            <Tooltip content={draft.deploy_repo} keepTrigger>
+              <FieldControl
+                as="input"
+                held={held}
+                className="font-mono text-ellipsis"
+                id={`${id}-deploy-repo`}
+                onChange={(event) => setDraft({ ...draft, deploy_repo: event.target.value })}
+                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
+                placeholder="owner/repo"
+                required
+                value={draft.deploy_repo}
+              />
+            </Tooltip>
           </label>
-          <label className={settingsFieldLabel} htmlFor={`${id}-deploy-workflow`}>
+          <label className={fieldLabelClass} htmlFor={`${id}-deploy-workflow`}>
             Deploy workflow
-            <input
-              {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-deploy-workflow`}
-              onChange={(event) =>
-                setDraft({ ...draft, deploy_workflow_path: textOrEmpty(event.target.value) })
-              }
-              placeholder=".github/workflows/<deploy>.yml"
-              required
-              title={draft.deploy_workflow_path === "" ? undefined : draft.deploy_workflow_path}
-              value={draft.deploy_workflow_path}
-            />
+            <Tooltip content={draft.deploy_workflow_path} keepTrigger>
+              <FieldControl
+                as="input"
+                held={held}
+                className="font-mono text-ellipsis"
+                id={`${id}-deploy-workflow`}
+                onChange={(event) =>
+                  setDraft({ ...draft, deploy_workflow_path: textOrEmpty(event.target.value) })
+                }
+                placeholder=".github/workflows/<deploy>.yml"
+                required
+                value={draft.deploy_workflow_path}
+              />
+            </Tooltip>
           </label>
           <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-production-jobs`}>
+            <label className={fieldLabelClass} htmlFor={`${id}-production-jobs`}>
               Production jobs
               {/* One setting per line rather than prose, so this box takes neither the
                   reference picker nor the renderer: `delivery-production-jobs` in
                   `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
-              <textarea
-                {...heldField(held)}
+              <FieldControl
+                as="textarea"
+                held={held}
                 aria-describedby={`${id}-production-jobs-hint`}
-                className={settingsMonoInput}
+                className="font-mono text-ellipsis"
                 id={`${id}-production-jobs`}
                 onChange={(event) =>
                   setDraft({ ...draft, production_job_names: textOrEmpty(event.target.value) })
@@ -418,82 +427,83 @@ function DeliverySettingsFields({
                 value={draft.production_job_names}
               />
             </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-production-jobs-hint`}>
+            <p className={`type-meta ${textMutedOnCanvas}`} id={`${id}-production-jobs-hint`}>
               The jobs whose success counts as a production deploy, one per line, named as a run
               lists each: a reusable workflow&apos;s job reads &lt;caller&gt; / &lt;job&gt;. After a
               rename, keep the old name beside the new so history still counts.
             </p>
           </div>
           <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-production-apply-step`}>
+            <label className={fieldLabelClass} htmlFor={`${id}-production-apply-step`}>
               Production apply step
-              <input
-                {...heldField(held)}
-                aria-describedby={`${id}-production-apply-step-hint`}
-                className={settingsMonoInput}
-                id={`${id}-production-apply-step`}
-                onChange={(event) =>
-                  setDraft({ ...draft, production_apply_step_name: event.target.value })
-                }
-                placeholder="The step whose success means the job applied (optional)"
-                title={
-                  draft.production_apply_step_name === ""
-                    ? undefined
-                    : draft.production_apply_step_name
-                }
-                value={draft.production_apply_step_name}
-              />
+              <Tooltip content={draft.production_apply_step_name} keepTrigger>
+                <FieldControl
+                  as="input"
+                  held={held}
+                  aria-describedby={`${id}-production-apply-step-hint`}
+                  className="font-mono text-ellipsis"
+                  id={`${id}-production-apply-step`}
+                  onChange={(event) =>
+                    setDraft({ ...draft, production_apply_step_name: event.target.value })
+                  }
+                  placeholder="The step whose success means the job applied (optional)"
+                  value={draft.production_apply_step_name}
+                />
+              </Tooltip>
             </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-production-apply-step-hint`}>
+            <p className={`type-meta ${textMutedOnCanvas}`} id={`${id}-production-apply-step-hint`}>
               Named as GitHub lists the job&apos;s step. Set, a production job that succeeds without
               this step succeeding is not a deploy.
             </p>
           </div>
           {PIPELINE_JOB_FIELDS.map(({ key, label, placeholder }) => (
-            <label className={settingsFieldLabel} htmlFor={`${id}-${key}`} key={key}>
+            <label className={fieldLabelClass} htmlFor={`${id}-${key}`} key={key}>
               {label}
-              <input
-                {...heldField(held)}
-                aria-describedby={`${id}-pipeline-jobs-hint`}
-                className={settingsMonoInput}
-                id={`${id}-${key}`}
-                onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-                placeholder={placeholder}
-                title={draft[key] === "" ? undefined : draft[key]}
-                value={draft[key]}
-              />
+              <Tooltip content={draft[key]} keepTrigger>
+                <FieldControl
+                  as="input"
+                  held={held}
+                  aria-describedby={`${id}-pipeline-jobs-hint`}
+                  className="font-mono text-ellipsis"
+                  id={`${id}-${key}`}
+                  onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+                  placeholder={placeholder}
+                  value={draft[key]}
+                />
+              </Tooltip>
             </label>
           ))}
-          <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
+          <p className={`type-meta ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
             Leave empty if the pipeline has no such step; the Pipeline page omits that card. With no
             roll-up job the failing-jobs table leaves nothing out.
           </p>
-          <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
+          <label className={fieldLabelClass} htmlFor={`${id}-pr-checks-workflow`}>
             PR checks workflow
-            <input
-              {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-pr-checks-workflow`}
-              onChange={(event) =>
-                setDraft({ ...draft, pr_checks_workflow_path: textOrEmpty(event.target.value) })
-              }
-              placeholder=".github/workflows/<checks>.yml"
-              required
-              title={
-                draft.pr_checks_workflow_path === "" ? undefined : draft.pr_checks_workflow_path
-              }
-              value={draft.pr_checks_workflow_path}
-            />
+            <Tooltip content={draft.pr_checks_workflow_path} keepTrigger>
+              <FieldControl
+                as="input"
+                held={held}
+                className="font-mono text-ellipsis"
+                id={`${id}-pr-checks-workflow`}
+                onChange={(event) =>
+                  setDraft({ ...draft, pr_checks_workflow_path: textOrEmpty(event.target.value) })
+                }
+                placeholder=".github/workflows/<checks>.yml"
+                required
+                value={draft.pr_checks_workflow_path}
+              />
+            </Tooltip>
           </label>
           <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-population-authors`}>
+            <label className={fieldLabelClass} htmlFor={`${id}-population-authors`}>
               Population authors
               {/* One setting per line rather than prose: `delivery-population-authors` in
                   `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
-              <textarea
-                {...heldField(held)}
+              <FieldControl
+                as="textarea"
+                held={held}
                 aria-describedby={`${id}-population-authors-hint`}
-                className={settingsMonoInput}
+                className="font-mono text-ellipsis"
                 id={`${id}-population-authors`}
                 onChange={(event) =>
                   setDraft({ ...draft, population_authors: listOrEmpty(event.target.value) })
@@ -504,19 +514,20 @@ function DeliverySettingsFields({
                 value={draft.population_authors}
               />
             </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-population-authors-hint`}>
+            <p className={`type-meta ${textMutedOnCanvas}`} id={`${id}-population-authors-hint`}>
               Whose merged pull requests count, as GitHub spells each login: an App's ends in [bot].
             </p>
           </div>
           <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-excluded-repos`}>
+            <label className={fieldLabelClass} htmlFor={`${id}-excluded-repos`}>
               Excluded repositories
               {/* One setting per line rather than prose: `delivery-excluded-repos` in
                   `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
-              <textarea
-                {...heldField(held)}
+              <FieldControl
+                as="textarea"
+                held={held}
                 aria-describedby={`${id}-excluded-repos-hint`}
-                className={settingsMonoInput}
+                className="font-mono text-ellipsis"
                 id={`${id}-excluded-repos`}
                 onChange={(event) => setDraft({ ...draft, excluded_repos: event.target.value })}
                 placeholder="One owner/repo per line"
@@ -524,19 +535,15 @@ function DeliverySettingsFields({
                 value={draft.excluded_repos}
               />
             </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-excluded-repos-hint`}>
+            <p className={`type-meta ${textMutedOnCanvas}`} id={`${id}-excluded-repos-hint`}>
               Repositories whose merged pull requests never count, as GitHub spells each owner/repo,
               capitals included.
             </p>
           </div>
         </fieldset>
-        <button
-          aria-disabled={held || undefined}
-          className={`justify-self-start ${settingsSubmitButton}`}
-          type="submit"
-        >
+        <Button held={held} className="justify-self-start" variant="primary" type="submit">
           Save delivery settings
-        </button>
+        </Button>
       </form>
       {refused ? (
         <div className="mt-4">

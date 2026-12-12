@@ -4,7 +4,7 @@ import { appKeymap } from "@legion/design/shell/keymap";
 import { endWindowScroll } from "@legion/design/testing/scroll-box";
 import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import { surfaceBg, surfaceMutedBg } from "@legion/design/theme/shell-classes";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { DeliveryPR } from "../../api/types";
 import type { SeriesToken } from "./lib/colorScale";
@@ -299,7 +299,8 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
   }
 });
 
-test("the list shows merge-to-production lead times in minutes and hours", () => {
+test("the list shows merge-to-production lead times in minutes and hours", async () => {
+  const user = userEvent.setup();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
     renderList(
@@ -310,8 +311,21 @@ test("the list shows merge-to-production lead times in minutes and hours", () =>
         deployed_status: "deployed",
       }))
     );
-    const times = screen.getAllByTitle("Merge to production");
-    expect(times.map((time) => time.textContent)).toEqual(["5.0m", "2.0h"]);
+    const column = document.querySelector<HTMLTableCellElement>('th[data-column="leadTime"]');
+    if (column === null) throw new Error("the list has no Lead time column");
+    const times = [...document.querySelectorAll<HTMLTableRowElement>("[data-pr-row]")].map(
+      (row) => row.cells.item(column.cellIndex)
+    );
+    expect(times.map((time) => time?.textContent)).toEqual(["5.0m", "2.0h"]);
+    for (const [index, duration] of ["5.0m", "2.0h"].entries()) {
+      const time = times[index];
+      if (time == null) throw new Error(`row ${index + 1} has no Lead time cell`);
+      const shown = within(time).getByText(duration, { exact: true });
+      await user.hover(shown);
+      expect((await screen.findByRole("tooltip")).textContent).toBe("Merge to production");
+      await user.unhover(shown);
+      await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    }
   } finally {
     cleanup();
     restore();

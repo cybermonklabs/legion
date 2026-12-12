@@ -22,7 +22,7 @@ export function TargetBadge({
         : [missedLabel, "changes_requested" as const];
   return (
     <span
-      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${approvalPill[state]}`}
+      className={`shrink-0 rounded-full border px-2 py-1 type-meta font-medium whitespace-nowrap ${approvalPill[state]}`}
       data-target-met={met === null ? "none" : String(met)}
     >
       {label}

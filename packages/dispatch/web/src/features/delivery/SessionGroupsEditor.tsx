@@ -1,18 +1,16 @@
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogPopup,
+  FieldControl,
+  FoundationChip,
+  Row,
+  Tooltip,
+} from "@legion/design";
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { pressOfWrite } from "@legion/design/components/focus-place";
-import { heldPress } from "@legion/design/components/held-press";
-import { useDialog } from "@legion/design/shell/useDialog";
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  dismissButtonText,
-  inputClasses,
-  secondaryButtonCompact,
-  secondaryButtonCompactDanger,
-  surfaceBg,
-  textMutedOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { borderDefault, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { api, type WriteBounds, type WriteMethod } from "../../api/client";
@@ -104,8 +102,7 @@ function arrivedSince(over: DeliverySessionGroup, group: DeliverySessionGroup): 
   return group.updated_at !== over.updated_at || group.name !== over.name;
 }
 
-const sectionLabel = `text-xs tracking-wide uppercase ${textMutedOnSurface}`;
-const fieldClass = `h-8 min-w-0 flex-1 rounded border px-2 text-sm ${inputClasses(true)} ${textPrimaryOnSurface}`;
+const sectionLabel = `type-meta tracking-wide uppercase ${textMutedOnSurface}`;
 
 /** What a group's card says before why the live update carrying its write is not drawn, once the
  *  hold for it ran out (`useHoldUntilDrawn`): the editor reads its groups from that update. */
@@ -121,8 +118,8 @@ const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
  *  never comes lets them go at the write deadline, and the card says why until it comes. The card
  *  and its buttons stay the same elements through that update. Rename with no new name and Add
  *  selected with no session to add are held as well. Every hold is by `aria-disabled`, not
- *  `disabled` (`heldPress`): a held button keeps its Tab stop and the focus the reader's press
- *  left on it, and a press on it does nothing.
+ *  `disabled` (the foundation Button): a held button keeps its Tab stop and the focus the
+ *  reader's press left on it, and a press on it does nothing.
  *
  *  Its groups, in this order, each on a line of its own: Name (the name's field and Rename),
  *  Sessions (its members as chips, each with its ✕: the first ten, then "+N" for the rest) and
@@ -202,64 +199,70 @@ function GroupCard({
   const addable = selected.filter((session) => !(group.sessions ?? []).includes(session));
   const nothingToRename = name.trim() === "" || name.trim() === current.name;
   return (
-    <fieldset aria-label={group.name} className={`grid gap-2 rounded border p-3 ${borderDefault}`}>
-      <div className="flex items-center gap-2">
-        <label className="sr-only" htmlFor={`${id}-name`}>
-          Name
-        </label>
-        <input
-          className={fieldClass}
-          id={`${id}-name`}
-          onChange={(event) => setRename({ draft: event.target.value, sent: null })}
-          value={name}
-        />
-        <button
-          className={secondaryButtonCompact}
-          {...heldPress(held || nothingToRename, () => {
-            // This Rename, by identity: its own landing, and no rename that arrives meanwhile,
-            // clears the draft, and only while the draft is still as this Rename sent it.
-            const press = {};
-            setRename({ draft: name, sent: { press } });
-            send(
-              {
-                group,
-                method: "PATCH",
-                run: (bounds) =>
-                  api.updateDeliverySessionGroup(group.id, { name: name.trim() }, bounds),
-                what: `the rename of the group ${group.name}`,
-              },
-              {
-                onError: () =>
-                  setRename((now) => (now.sent?.press === press ? { ...now, sent: null } : now)),
-                onSuccess: (answer) => {
-                  if (answer === null) {
-                    // Dispatch took the Rename and had no answer to give for it. The group stands
-                    // as the reads this landing starts answer it - the editor's own `onSuccess`
-                    // asks the delivery reads again, the write store reads every query again for
-                    // a landing with no answer, and Dispatch sends its delta - so the draft stays
-                    // as typed until a version other than the one in effect now arrives, and
-                    // never takes that one back. A rename from another tab that arrived while
-                    // this one was out is that version, and no answer to this Rename.
-                    const over = currentRef.current;
-                    setRename((now) =>
-                      now.sent?.press === press ? { ...now, sent: { over, press } } : now
-                    );
-                    return;
-                  }
-                  // A rename's answer is the group as renamed (`updateDeliverySessionGroup`),
-                  // written into the page's groups reads as Dispatch's delta for it will be.
-                  const renamed = answer as DeliverySessionGroup;
-                  writeGroup(queryClient, renamed);
-                  land(press, renamed);
+    <fieldset
+      aria-label={group.name}
+      className={`grid gap-2 rounded-card border p-3 ${borderDefault}`}
+    >
+      <Row>
+        <div className="flex items-center gap-2">
+          <label className="sr-only" htmlFor={`${id}-name`}>
+            Name
+          </label>
+          <FieldControl
+            as="input"
+            className="min-w-0 flex-1"
+            id={`${id}-name`}
+            onChange={(event) => setRename({ draft: event.target.value, sent: null })}
+            value={name}
+          />
+          <Button
+            held={held || nothingToRename}
+            onPress={() => {
+              // This Rename, by identity: its own landing, and no rename that arrives meanwhile,
+              // clears the draft, and only while the draft is still as this Rename sent it.
+              const press = {};
+              setRename({ draft: name, sent: { press } });
+              send(
+                {
+                  group,
+                  method: "PATCH",
+                  run: (bounds) =>
+                    api.updateDeliverySessionGroup(group.id, { name: name.trim() }, bounds),
+                  what: `the rename of the group ${group.name}`,
                 },
-              }
-            );
-          })}
-          type="button"
-        >
-          Rename
-        </button>
-      </div>
+                {
+                  onError: () =>
+                    setRename((now) => (now.sent?.press === press ? { ...now, sent: null } : now)),
+                  onSuccess: (answer) => {
+                    if (answer === null) {
+                      // Dispatch took the Rename and had no answer to give for it. The group stands
+                      // as the reads this landing starts answer it - the editor's own `onSuccess`
+                      // asks the delivery reads again, the write store reads every query again for
+                      // a landing with no answer, and Dispatch sends its delta - so the draft stays
+                      // as typed until a version other than the one in effect now arrives, and
+                      // never takes that one back. A rename from another tab that arrived while
+                      // this one was out is that version, and no answer to this Rename.
+                      const over = currentRef.current;
+                      setRename((now) =>
+                        now.sent?.press === press ? { ...now, sent: { over, press } } : now
+                      );
+                      return;
+                    }
+                    // A rename's answer is the group as renamed (`updateDeliverySessionGroup`),
+                    // written into the page's groups reads as Dispatch's delta for it will be.
+                    const renamed = answer as DeliverySessionGroup;
+                    writeGroup(queryClient, renamed);
+                    land(press, renamed);
+                  },
+                }
+              );
+            }}
+            type="button"
+          >
+            Rename
+          </Button>
+        </div>
+      </Row>
       <CappedGroup
         className="flex flex-wrap gap-1 [&>li]:min-w-0 [&>li]:max-w-full"
         label="sessions"
@@ -267,59 +270,55 @@ function GroupCard({
         name="group-sessions"
       >
         {(group.sessions ?? []).map((session) => (
-          <span
-            className={`flex min-w-0 max-w-full items-center gap-1 rounded border px-2 py-0.5 text-xs ${borderStrong}`}
+          <FoundationChip
+            className="min-w-0 max-w-full"
+            held={held}
             key={session}
+            onRemove={() =>
+              send({
+                group,
+                method: "PATCH",
+                run: (bounds) =>
+                  api.updateDeliverySessionGroup(group.id, { remove: [session] }, bounds),
+                what: `the removal of ${text.sessionText(session, storedTitle(session))} from ${group.name}`,
+              })
+            }
+            removeLabel={`Remove ${text.sessionText(session, storedTitle(session))}`}
           >
             <AgentName sessionId={session} storedTitle={storedTitle(session)} />
-            <button
-              aria-label={`Remove ${text.sessionText(session, storedTitle(session))}`}
-              className={dismissButtonText}
-              {...heldPress(held, () =>
-                send({
-                  group,
-                  method: "PATCH",
-                  run: (bounds) =>
-                    api.updateDeliverySessionGroup(group.id, { remove: [session] }, bounds),
-                  what: `the removal of ${text.sessionText(session, storedTitle(session))} from ${group.name}`,
-                })
-              )}
-              type="button"
-            >
-              ✕
-            </button>
-          </span>
+          </FoundationChip>
         ))}
       </CappedGroup>
       <div className="flex gap-2">
-        <button
-          className={secondaryButtonCompact}
-          {...heldPress(held || addable.length === 0, () =>
+        <Button
+          held={held || addable.length === 0}
+          onPress={() =>
             send({
               group,
               method: "PATCH",
               run: (bounds) => api.updateDeliverySessionGroup(group.id, { add: addable }, bounds),
               what: `the sessions added to ${group.name}`,
             })
-          )}
+          }
           type="button"
         >
           Add selected
-        </button>
-        <button
-          className={secondaryButtonCompactDanger}
-          {...heldPress(held, () =>
+        </Button>
+        <Button
+          variant="danger"
+          held={held}
+          onPress={() =>
             send({
               group,
               method: "DELETE",
               run: (bounds) => api.deleteDeliverySessionGroup(group.id, bounds),
               what: `the deletion of the group ${group.name}`,
             })
-          )}
+          }
           type="button"
         >
           Delete group
-        </button>
+        </Button>
       </div>
       {undrawn === undefined ? null : (
         <QueryError message={`${SESSION_GROUPS_NOT_LOADED} ${undrawn}.`} />
@@ -341,7 +340,7 @@ function GroupCard({
  *  `counted` does not hold, each session is listed with its group alone. A save reaches the
  *  page's live views as Dispatch's own delta, so it refreshes only the `["delivery"]` reads that
  *  are not live (an open run's drill-down), and a refusal shows as the server wrote it, after the
- *  change it refused. A dialog (`useDialog`), at the right edge as the drill-down is, open while
+ *  change it refused. A foundation Dialog, at the right edge as the drill-down is, open while
  *  it is mounted.
  *
  *  Its groups, in this order, each on a line of its own: Heading (the title, Close at the right),
@@ -371,7 +370,6 @@ export function SessionGroupsEditor({
   const id = useId();
   const queryClient = useQueryClient();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open: true });
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState("");
   // The editor shows a refusal itself, as the server wrote it.
@@ -431,139 +429,152 @@ export function SessionGroupsEditor({
   const madeUnanswered = save.unanswered?.variables.made;
 
   return (
-    <aside
-      aria-labelledby={`${id}-heading`}
-      aria-modal="true"
-      className={`fixed top-0 right-0 z-30 flex h-full w-[28rem] max-w-full flex-col gap-4 overflow-y-auto border-l p-4 shadow-xl ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`}
-      ref={dialog.containerRef}
-      role="dialog"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="text-lg font-semibold" id={`${id}-heading`}>
-          Session groups
-        </h2>
-        <button
-          aria-label="Close session groups"
-          className={dismissButtonText}
-          onClick={onClose}
-          ref={closeButtonRef}
-          type="button"
-        >
-          ✕
-        </button>
-      </div>
-      <p className={`text-sm ${textMutedOnSurface}`}>
-        A group is one Parent agent: every pull request its sessions wrote first counts under the
-        group's name. A session can be in one group.
-      </p>
-
-      <section className="grid gap-2">
-        <h3 className={sectionLabel} id={`${id}-sessions`}>
-          Sessions in this window
-        </h3>
-        <ul aria-labelledby={`${id}-sessions`} className="grid gap-1">
-          {sessions.map((session) => {
-            const count = counts[session] ?? 0;
-            const inGroup = groupOf.get(session);
-            // No count while the answer on screen is not the one for the address's window
-            // (`counted`): the session's group alone.
-            const detail = [counted ? prCount(count) : undefined, inGroup]
-              .filter((part) => part !== undefined)
-              .join(" · ");
-            return (
-              <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                <AgentControl
-                  className="flex min-w-0 flex-1 basis-40 items-center"
-                  subject={{ sessionId: session, storedTitle: storedTitle(session) }}
-                >
-                  <label
-                    className="flex min-w-0 flex-1 items-center gap-2"
-                    title={`${text.sessionShown(session, storedTitle(session))} (${session})`}
-                  >
-                    <input
-                      checked={selected.includes(session)}
-                      onChange={() => toggle(session)}
-                      type="checkbox"
-                    />
-                    <span className="min-w-0 truncate">
-                      <AgentControlName />
-                    </span>
-                  </label>
-                </AgentControl>
-                {detail === "" ? null : (
-                  <span
-                    className={`min-w-0 max-w-full text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}
-                  >
-                    {detail}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        <div className="flex items-center gap-2">
-          <label className="sr-only" htmlFor={`${id}-new-name`}>
-            New group name
-          </label>
-          <input
-            className={fieldClass}
-            id={`${id}-new-name`}
-            onChange={(event) => {
-              save.forgetUnanswered();
-              setName(event.target.value);
-            }}
-            placeholder="Group name"
-            value={name}
-          />
-          {/* Held, as a card's Rename and Add selected are, while its write is out and while it
-              has nothing to create: no name, or no session selected. A create that lands empties
-              the name, and the button the reader pressed keeps the focus through both
-              (`heldPress`). */}
-          <button
-            className={secondaryButtonCompact}
-            {...heldPress(name.trim() === "" || selected.length === 0 || save.isPending, create)}
+      <DialogPopup
+        aria-labelledby={`${id}-heading`}
+        className="w-md max-w-full gap-4! overflow-y-auto rounded-none! border-0! border-l! border-border-strong"
+        initialFocus={closeButtonRef}
+        placement="right"
+        render={<aside />}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="type-title font-semibold" id={`${id}-heading`}>
+            Session groups
+          </h2>
+          <Button
+            aria-label="Close session groups"
+            iconOnly
+            variant="ghost"
+            onClick={onClose}
+            ref={closeButtonRef}
             type="button"
           >
-            Create group
-          </button>
+            ✕
+          </Button>
         </div>
-        {madeUnanswered === undefined ? null : <LandedWithoutAnswer what={madeUnanswered} />}
-      </section>
+        <p className={`type-body ${textMutedOnSurface}`}>
+          A group is one Parent agent: every pull request its sessions wrote first counts under the
+          group's name. A session can be in one group.
+        </p>
 
-      {/* A change the reader stopped may have been saved, and every button here is a press of
-          its own, under a key of its own: none makes the stopped change again. */}
-      {refused === undefined ? null : (
-        <QueryError
-          message={
-            save.error instanceof SendStoppedError
-              ? stoppedWriteNote(refused.what, "saved", {
-                  anew: "Making it again sends it as a new write.",
-                })
-              : refusedNote(`save ${refused.what}`, save.error)
-          }
-        />
-      )}
-
-      {groups.length === 0 ? null : (
         <section className="grid gap-2">
-          <h3 className={sectionLabel} id={`${id}-groups`}>
-            Groups
+          <h3 className={sectionLabel} id={`${id}-sessions`}>
+            Sessions in this window
           </h3>
-          <ul aria-labelledby={`${id}-groups`} className="grid gap-2">
-            {groups.map((group) => (
-              <li key={group.id}>
-                <GroupCard
-                  group={group}
-                  pending={save.isPending}
-                  selected={selected}
-                  storedTitle={storedTitle}
-                  write={(change, press) => save.mutate(change, press)}
-                />
-              </li>
-            ))}
+          <ul aria-labelledby={`${id}-sessions`} className="grid gap-1">
+            {sessions.map((session) => {
+              const count = counts[session] ?? 0;
+              const inGroup = groupOf.get(session);
+              // No count while the answer on screen is not the one for the address's window
+              // (`counted`): the session's group alone.
+              const detail = [counted ? prCount(count) : undefined, inGroup]
+                .filter((part) => part !== undefined)
+                .join(" · ");
+              return (
+                <li className="flex flex-wrap items-center gap-x-2 gap-y-1 type-body" key={session}>
+                  <AgentControl
+                    className="flex min-w-0 flex-1 basis-40 items-center"
+                    subject={{ sessionId: session, storedTitle: storedTitle(session) }}
+                  >
+                    <span className="min-w-0 flex-1 [&>span]:flex [&>span]:min-w-0 [&_label]:min-w-0">
+                      <Checkbox
+                        checked={selected.includes(session)}
+                        label={
+                          // The name shortens to an ellipsis in a narrow editor, so its tooltip
+                          // is its whole shown name and the full session id.
+                          <Tooltip
+                            content={`${text.sessionShown(session, storedTitle(session))} (${session})`}
+                          >
+                            <span className="block min-w-0 truncate">
+                              <AgentControlName />
+                            </span>
+                          </Tooltip>
+                        }
+                        onCheckedChange={() => toggle(session)}
+                      />
+                    </span>
+                  </AgentControl>
+                  {detail === "" ? null : (
+                    <span
+                      className={`min-w-0 max-w-full type-meta [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+                    >
+                      {detail}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
+          <div className="flex items-center gap-2">
+            <label className="sr-only" htmlFor={`${id}-new-name`}>
+              New group name
+            </label>
+            <FieldControl
+              as="input"
+              className="min-w-0 flex-1"
+              id={`${id}-new-name`}
+              onChange={(event) => {
+                save.forgetUnanswered();
+                setName(event.target.value);
+              }}
+              placeholder="Group name"
+              value={name}
+            />
+            {/* Held, as a card's Rename and Add selected are, while its write is out and while it
+                has nothing to create: no name, or no session selected. A create that lands empties
+                the name, and the button the reader pressed keeps the focus through both
+                (the foundation Button). */}
+            <Button
+              held={name.trim() === "" || selected.length === 0 || save.isPending}
+              onPress={create}
+              type="button"
+            >
+              Create group
+            </Button>
+          </div>
+          {madeUnanswered === undefined ? null : <LandedWithoutAnswer what={madeUnanswered} />}
         </section>
-      )}
-    </aside>
+
+        {/* A change the reader stopped may have been saved, and every button here is a press of
+            its own, under a key of its own: none makes the stopped change again. */}
+        {refused === undefined ? null : (
+          <QueryError
+            message={
+              save.error instanceof SendStoppedError
+                ? stoppedWriteNote(refused.what, "saved", {
+                    anew: "Making it again sends it as a new write.",
+                  })
+                : refusedNote(`save ${refused.what}`, save.error)
+            }
+          />
+        )}
+
+        {groups.length === 0 ? null : (
+          <section className="grid gap-2">
+            <h3 className={sectionLabel} id={`${id}-groups`}>
+              Groups
+            </h3>
+            <ul aria-labelledby={`${id}-groups`} className="grid gap-2">
+              {groups.map((group) => (
+                <li key={group.id}>
+                  <GroupCard
+                    group={group}
+                    pending={save.isPending}
+                    selected={selected}
+                    storedTitle={storedTitle}
+                    write={(change, press) => save.mutate(change, press)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </DialogPopup>
+    </Dialog>
   );
 }

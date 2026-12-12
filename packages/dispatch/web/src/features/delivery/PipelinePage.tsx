@@ -20,6 +20,7 @@
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
 import { ageText } from "@legion/contracts/elapsed-text";
+import { Tooltip } from "@legion/design";
 import {
   TableBody,
   TableCell,
@@ -60,7 +61,7 @@ import { Sparkbars } from "./Sparkbars";
 import { SpreadBars } from "./SpreadBars";
 import { TargetBadge } from "./TargetBadge";
 
-const CARD = `flex min-w-0 flex-col gap-1.5 rounded border px-3 py-2 ${surfaceBg} ${borderDefault}`;
+const CARD = `flex min-w-0 flex-col gap-2 rounded-card border px-3 py-2 ${surfaceBg} ${borderDefault}`;
 
 /** `/pipeline`: how long PR checks, the staging end-to-end gate and the two deploys take, and how
  *  often each ends in success, over the last seven UTC days. */
@@ -81,16 +82,16 @@ export function PipelinePage(): ReactNode {
   return (
     <section className="flex flex-col gap-3">
       <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h1 className={`text-xl font-bold ${textPrimaryOnCanvas}`}>Pipeline</h1>
+        <h1 className={`type-title font-bold ${textPrimaryOnCanvas}`}>Pipeline</h1>
         {query.data === undefined ? null : (
-          <div className={`text-xs ${textMutedOnCanvas}`}>
+          <div className={`type-meta ${textMutedOnCanvas}`}>
             Generated {new Date(answeredAtRef.current).toLocaleString()}
           </div>
         )}
       </header>
       {query.isPending ? <p className={textMutedOnCanvas}>Loading pipeline…</p> : null}
       {isDeliveryNotConfigured(query.error) ? (
-        <p className={`text-sm ${textSecondaryOnCanvas}`}>
+        <p className={`type-body ${textSecondaryOnCanvas}`}>
           The Pipeline page reads the delivery timeline's deploy repository and workflows.{" "}
           <Link className={`underline ${linkText}`} to="/delivery">
             Set up the delivery timeline
@@ -130,7 +131,7 @@ export function PipelineView({
   return (
     <>
       <SourceFreshness freshness={pipeline.freshness} readAtMs={readAtMs} />
-      <p className={`text-xs ${textMutedOnCanvas}`}>
+      <p className={`type-meta ${textMutedOnCanvas}`}>
         Last 7 days, {formatDue(first)} to {formatDue(last)} (UTC), by the day each run started;
         today is partial and drawn faded. Not filtered by the timeline&apos;s window or facets.
         Times are wall clock. Success is success over success plus failure; cancelled runs and jobs
@@ -190,12 +191,12 @@ export function PipelineView({
       </div>
 
       <section aria-label="PR CI slowest jobs" className="mt-1" data-section="slowest-jobs">
-        <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>PR CI: slowest jobs</h2>
-        <p className={`text-xs ${textMutedOnCanvas}`}>
+        <h2 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>PR CI: slowest jobs</h2>
+        <p className={`type-meta ${textMutedOnCanvas}`}>
           Ranked by their 7-day median; a job needs 50 timed results in the 7 days to be ranked.
         </p>
         {(checks.slowest_jobs ?? []).length === 0 ? (
-          <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
+          <p className={`mt-1 type-meta ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
         ) : (
           <TableShell className="mt-1 max-w-6xl" label="PR CI: slowest jobs" size="compact">
             <TableHead>
@@ -242,15 +243,17 @@ export function PipelineView({
       </section>
 
       <section aria-label="PR CI failing jobs" className="mt-1" data-section="failing-jobs">
-        <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
+        <h2 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
           PR CI: jobs that failed in the last 24 hours
         </h2>
-        <p className={`text-xs ${textMutedOnCanvas}`}>
+        <p className={`type-meta ${textMutedOnCanvas}`}>
           Every failed job but the roll-up job the settings name, most failures first; a failure is
           often the pull request&apos;s own change.
         </p>
         {(checks.failing_jobs ?? []).length === 0 ? (
-          <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job failed in the last 24 hours.</p>
+          <p className={`mt-1 type-meta ${textMutedOnCanvas}`}>
+            No job failed in the last 24 hours.
+          </p>
         ) : (
           <TableShell
             className="mt-1 max-w-4xl"
@@ -314,14 +317,14 @@ function Figure(props: {
 }): ReactNode {
   return (
     <div className="min-w-0">
-      <div className={`text-[11px] ${textMutedOnSurface}`}>{props.label}</div>
+      <div className={`type-meta ${textMutedOnSurface}`}>{props.label}</div>
       <div className="flex items-baseline gap-1">
-        <span className={`text-lg font-semibold ${textPrimaryOnSurface}`}>
+        <span className={`type-title font-semibold ${textPrimaryOnSurface}`}>
           {formatMinutes(props.median)}
         </span>
-        <span className={`text-[11px] ${textMutedOnSurface}`}>median</span>
+        <span className={`type-meta ${textMutedOnSurface}`}>median</span>
       </div>
-      <div className={`text-xs ${textSecondaryOnSurface}`}>
+      <div className={`type-meta ${textSecondaryOnSurface}`}>
         p90 {formatMinutes(props.p90)} · {props.n}{" "}
         {props.n === 1 ? props.noun.replace(/s$/, "") : props.noun}
       </div>
@@ -332,10 +335,10 @@ function Figure(props: {
 function CardTitle({ title, detail }: { title: string; detail: string }): ReactNode {
   return (
     <div className="min-w-0">
-      <div className={`text-sm font-semibold ${textPrimaryOnSurface}`}>{title}</div>
-      <div className={`truncate text-[11px] ${textMutedOnSurface}`} title={detail}>
-        {detail}
-      </div>
+      <div className={`type-body font-semibold ${textPrimaryOnSurface}`}>{title}</div>
+      <Tooltip content={detail}>
+        <div className={`truncate type-meta ${textMutedOnSurface}`}>{detail}</div>
+      </Tooltip>
     </div>
   );
 }
@@ -368,7 +371,7 @@ function TimingCard(props: {
         />
       </div>
       <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="runs" />
-      <div className={`text-xs ${textSecondaryOnSurface}`} data-health>
+      <div className={`type-meta ${textSecondaryOnSurface}`} data-health>
         Success today <span className="font-semibold">{formatRate(today.success_rate)}</span>
         <span className={textMutedOnSurface}>
           {" "}
@@ -389,7 +392,7 @@ function TimingCard(props: {
           value: d.success_rate,
         }))}
       />
-      <div className={`text-[11px] ${textMutedOnSurface}`}>
+      <div className={`type-meta ${textMutedOnSurface}`}>
         {timing.total.cancelled} cancelled in 7 days, not counted
       </div>
     </div>
@@ -438,7 +441,7 @@ function LeadTimeCard(props: {
         />
       </div>
       <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="PRs" target={target} />
-      <div className={`text-xs ${textSecondaryOnSurface}`}>
+      <div className={`type-meta ${textSecondaryOnSurface}`}>
         {judged === "longest" ? "Longest" : "Median"} today{" "}
         <span className="font-semibold">
           {formatMinutes(judged === "longest" ? today.max_minutes : today.median_minutes)}
@@ -448,7 +451,7 @@ function LeadTimeCard(props: {
           {formatMinutes(judgedValue)}
         </span>
       </div>
-      <div className={`text-[11px] ${textMutedOnSurface}`}>
+      <div className={`type-meta ${textMutedOnSurface}`}>
         {judged === "longest"
           ? `target under ${target}m for every change (the dashed line)`
           : `target median under ${target}m (the dashed line)`}

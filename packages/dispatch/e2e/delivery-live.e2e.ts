@@ -395,9 +395,18 @@ test("after every socket is dropped, the page resumes and equals the GET answer 
         "&to=" +
         encodeURIComponent(new Date().toISOString())
     );
-    const rendered = await page
-      .locator("tbody tr a[title]")
-      .evaluateAll((links) => links.map((link) => link.getAttribute("title")));
+    const rendered: string[] = [];
+    for (const link of await page.locator('tbody tr a[href*="/pull/"]').all()) {
+      await link.hover();
+      await expect(link).toHaveAttribute("aria-describedby", /\S/);
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toHaveAttribute(
+        "id",
+        (await link.getAttribute("aria-describedby")) ?? ""
+      );
+      await expect(tooltip).toBeVisible();
+      rendered.push(await tooltip.innerText());
+    }
     expect([...rendered].sort()).toEqual(deliveryPRIDs(body).sort());
   } finally {
     await context.close();

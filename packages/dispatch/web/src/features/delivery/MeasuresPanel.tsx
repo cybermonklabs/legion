@@ -8,6 +8,7 @@
 // width, since Dispatch's sidebar leaves it narrower than the prototype's page and a phone
 // narrower still, where the prototype is desktop-only.
 
+import { Tooltip } from "@legion/design";
 import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import {
   TableBody,
@@ -79,33 +80,35 @@ function KpiCard(props: {
 }): ReactNode {
   return (
     <div
-      className={`flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${surfaceBg} ${borderDefault}`}
+      className={`flex min-w-0 flex-col gap-1 rounded-card border px-2 py-2 ${surfaceBg} ${borderDefault}`}
       data-kpi={props.title}
     >
       <div className="flex items-start justify-between gap-2">
         {/* Two lines at most: a narrow card (Dispatch's sidebar leaves the grid narrower than the
             prototype's page) shows its whole title rather than cutting it to a word. */}
-        <span className={`line-clamp-2 min-w-0 text-xs ${textMutedOnSurface}`}>{props.title}</span>
+        <span className={`line-clamp-2 min-w-0 type-meta ${textMutedOnSurface}`}>
+          {props.title}
+        </span>
         {props.met === undefined ? null : (
           <TargetBadge met={props.met} metLabel={"\u2713 met"} missedLabel={"\u2717 missed"} />
         )}
       </div>
       {props.children}
-      <div className={`text-[11px] ${textMutedOnSurface}`}>target {props.target}</div>
+      <div className={`type-meta ${textMutedOnSurface}`}>target {props.target}</div>
     </div>
   );
 }
 
 function BigNumber({ className, children }: { className: string; children: string }): ReactNode {
-  return <span className={`text-lg font-semibold ${className}`}>{children}</span>;
+  return <span className={`type-title font-semibold ${className}`}>{children}</span>;
 }
 
 function DefinitionCard(props: { title: string; value: string; children: ReactNode }): ReactNode {
   return (
-    <div className={`rounded p-3 ${surfaceMutedBg}`}>
-      <div className={`text-xs uppercase ${textMutedOnSurfaceMuted}`}>{props.title}</div>
-      <div className={`text-xl font-semibold ${textPrimaryOnSurfaceMuted}`}>{props.value}</div>
-      <div className={`text-xs ${textMutedOnSurfaceMuted}`}>{props.children}</div>
+    <div className={`rounded-card p-3 ${surfaceMutedBg}`}>
+      <div className={`type-meta uppercase ${textMutedOnSurfaceMuted}`}>{props.title}</div>
+      <div className={`type-title font-semibold ${textPrimaryOnSurfaceMuted}`}>{props.value}</div>
+      <div className={`type-meta ${textMutedOnSurfaceMuted}`}>{props.children}</div>
     </div>
   );
 }
@@ -142,14 +145,14 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
   ];
 
   return (
-    <section className={`@container rounded border ${borderDefault}`}>
+    <section className={`@container rounded-card border ${borderDefault}`}>
       {/* Columns follow the panel's own width, not the viewport's, since the page's sidebar takes a
           share of the viewport that varies with the breakpoint. A card needs 212px for its badge
-          and a title of at most two lines ("Deploy runs reaching production" at text-xs), so six
+          and a title of at most two lines ("Deploy runs reaching production" at type-meta), so six
           columns need 83.5rem, three 42.25rem and two 28.5rem, padding and gaps included. */}
       <fieldset
         aria-label="KPI targets"
-        className="grid min-w-0 grid-cols-1 gap-2 px-3 pt-2 text-sm @min-[28.5rem]:grid-cols-2 @min-[42.25rem]:grid-cols-3 @min-[83.5rem]:grid-cols-6"
+        className="grid min-w-0 grid-cols-1 gap-2 px-3 pt-2 type-body @min-[28.5rem]:grid-cols-2 @min-[42.25rem]:grid-cols-3 @min-[83.5rem]:grid-cols-6"
       >
         <KpiCard
           met={status?.deploys_per_day}
@@ -161,7 +164,7 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
               {show((d) => `${d.measures.deploy_frequency.per_day.toFixed(1)}/day`)}
             </BigNumber>
             {measures === undefined ? null : (
-              <span className={`text-xs ${textMutedOnSurface}`}>
+              <span className={`type-meta ${textMutedOnSurface}`}>
                 {measures.deploy_frequency.successful_deploys} deploys
               </span>
             )}
@@ -193,15 +196,15 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
             <BigNumber className={toneOf((d) => d.status.change_failure_rate)}>
               {show((d) => pct(d.measures.change_failure_rate.per_deploy.rate, 2))}
             </BigNumber>
-            <span className={`text-xs ${textMutedOnSurface}`}>confirmed</span>
+            <span className={`type-meta ${textMutedOnSurface}`}>confirmed</span>
           </div>
           {data === undefined ? null : data.flags_source === "none" ? (
-            <div className={`text-xs ${textMutedOnCanvas}`}>
+            <div className={`type-meta ${textMutedOnCanvas}`}>
               Flags arrive with flag confirmation
             </div>
           ) : (
             <>
-              <div className={`text-xs ${textMutedOnSurface}`}>
+              <div className={`type-meta ${textMutedOnSurface}`}>
                 up to{" "}
                 <span
                   className={`font-semibold ${tone(data.status.change_failure_rate_upper_bound)}`}
@@ -210,7 +213,7 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
                 </span>{" "}
                 if every pending flag is confirmed
               </div>
-              <div className={`text-[11px] ${textMutedOnSurface}`}>
+              <div className={`type-meta ${textMutedOnSurface}`}>
                 {failureRateBreakdown(
                   data.measures.change_failure_rate.per_deploy.confirmed,
                   data.measures.change_failure_rate.per_deploy.confirmed_or_pending
@@ -236,16 +239,16 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
                   formatMinutes(d.measures.lead_time.merge_to_production.median_minutes)
                 )}
               </BigNumber>
-              <span className={`text-xs ${textMutedOnSurface}`}>median</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>median</span>
             </span>
             <span className="flex items-baseline gap-1">
               <BigNumber className={toneOf((d) => d.status.merge_to_production)}>
                 {show((d) => formatMinutes(d.measures.lead_time.merge_to_production.max_minutes))}
               </BigNumber>
-              <span className={`text-xs ${textMutedOnSurface}`}>max</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>max</span>
             </span>
           </div>
-          <div className={`text-[11px] ${textMutedOnSurface}`}>
+          <div className={`type-meta ${textMutedOnSurface}`}>
             PRs merged in the window and deployed
           </div>
         </KpiCard>
@@ -262,16 +265,16 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
               <BigNumber className={toneOf((d) => d.status.opened_to_merge)}>
                 {show((d) => formatMinutes(d.measures.lead_time.opened_to_merge.median_minutes))}
               </BigNumber>
-              <span className={`text-xs ${textMutedOnSurface}`}>median</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>median</span>
             </span>
             <span className="flex items-baseline gap-1">
               <BigNumber className={textPrimaryOnSurface}>
                 {show((d) => formatMinutes(d.measures.lead_time.opened_to_merge.p90_minutes))}
               </BigNumber>
-              <span className={`text-xs ${textMutedOnSurface}`}>p90</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>p90</span>
             </span>
           </div>
-          <div className={`text-[11px] ${textMutedOnSurface}`}>every PR merged in the window</div>
+          <div className={`type-meta ${textMutedOnSurface}`}>every PR merged in the window</div>
         </KpiCard>
 
         <KpiCard
@@ -290,7 +293,7 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
               )}
             </BigNumber>
             {measures === undefined ? null : (
-              <span className={`text-xs ${textMutedOnSurface}`}>
+              <span className={`type-meta ${textMutedOnSurface}`}>
                 {measures.deploy_run_success.reached_production} of{" "}
                 {measures.deploy_run_success.concluded} concluded
               </span>
@@ -309,7 +312,7 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
                 }))}
                 target={targets.deploy_run_success_rate}
               />
-              <div className={`text-[11px] ${textMutedOnSurface}`}>
+              <div className={`type-meta ${textMutedOnSurface}`}>
                 {measures.deploy_run_success.cancelled} cancelled runs not counted
               </div>
             </>
@@ -326,7 +329,7 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
               {show((d) => `${(d.unowned_p0 ?? []).length}`)}
             </BigNumber>
             {data === undefined ? null : (
-              <span className={`text-xs ${textMutedOnSurface}`}>
+              <span className={`type-meta ${textMutedOnSurface}`}>
                 no claim or route, as of{" "}
                 {new Date(data.computed_at).toLocaleTimeString([], {
                   hour: "2-digit",
@@ -336,27 +339,28 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
             )}
           </div>
           {data === undefined ? null : (
-            <div className="flex flex-wrap gap-x-2 text-xs">
+            <div className="flex flex-wrap gap-x-2 type-meta">
               {(data.unowned_p0 ?? []).slice(0, UNOWNED_P0_SHOWN).map((issue) => (
-                <Link
-                  className={`hover:underline ${linkText}`}
-                  key={issue.key}
-                  title={issue.title}
-                  to={buildIssuePath({ key: issue.key, kind: "issue" })}
-                >
-                  {issue.key}
-                </Link>
+                <Tooltip content={issue.title} key={issue.key}>
+                  <Link
+                    className={`hover:underline ${linkText}`}
+                    to={buildIssuePath({ key: issue.key, kind: "issue" })}
+                  >
+                    {issue.key}
+                  </Link>
+                </Tooltip>
               ))}
               {(data.unowned_p0 ?? []).length > UNOWNED_P0_SHOWN ? (
-                <span
-                  className={textMutedOnSurface}
-                  title={(data.unowned_p0 ?? [])
+                <Tooltip
+                  content={(data.unowned_p0 ?? [])
                     .slice(UNOWNED_P0_SHOWN)
                     .map((issue) => issue.key)
                     .join(", ")}
                 >
-                  +{(data.unowned_p0 ?? []).length - UNOWNED_P0_SHOWN} more
-                </span>
+                  <span className={textMutedOnSurface}>
+                    +{(data.unowned_p0 ?? []).length - UNOWNED_P0_SHOWN} more
+                  </span>
+                </Tooltip>
               ) : null}
             </div>
           )}
@@ -366,12 +370,14 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
       {/* The prototype's strip scrolls sideways and its fold link follows the stats. In the
           narrower panel Dispatch's sidebar leaves, a scrolling strip hides stats behind the link,
           so the stats wrap, each whole, and the link takes its own line where they fill the row. */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2 type-body">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-1" data-testid="measures-strip">
           {strip.map((stat) => (
             <div className="flex items-baseline gap-2 whitespace-nowrap" key={stat.label}>
-              <span className={`text-lg font-semibold ${textPrimaryOnSurface}`}>{stat.value}</span>
-              <span className={`text-xs ${textMutedOnCanvas}`}>{stat.label}</span>
+              <span className={`type-title font-semibold ${textPrimaryOnSurface}`}>
+                {stat.value}
+              </span>
+              <span className={`type-meta ${textMutedOnCanvas}`}>{stat.label}</span>
             </div>
           ))}
         </div>
@@ -404,7 +410,7 @@ function Definitions({ data }: { data: DeliveryMeasuresResponse }): ReactNode {
   return (
     <>
       <div
-        className={`grid grid-cols-2 gap-4 border-t px-3 pt-3 pb-3 text-sm md:grid-cols-3 ${borderDefault}`}
+        className={`grid grid-cols-2 gap-4 border-t px-3 pt-3 pb-3 type-body md:grid-cols-3 ${borderDefault}`}
       >
         <DefinitionCard title="Deploy frequency" value={`${frequency.per_day.toFixed(2)}/day`}>
           {frequency.successful_deploys} successful ({frequency.deploys_with_prs} shipped a PR,{" "}
@@ -455,8 +461,8 @@ function Definitions({ data }: { data: DeliveryMeasuresResponse }): ReactNode {
         </DefinitionCard>
       </div>
 
-      <div className="px-3 pb-3 text-sm">
-        <div className={`mb-1 text-xs uppercase ${textMutedOnCanvas}`}>
+      <div className="px-3 pb-3 type-body">
+        <div className={`mb-1 type-meta uppercase ${textMutedOnCanvas}`}>
           Per day (UTC), newest first
         </div>
         <TableShell

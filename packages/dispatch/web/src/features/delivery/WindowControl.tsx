@@ -1,10 +1,10 @@
+import { Button, FieldControl } from "@legion/design";
 import type { ControlSize } from "@legion/design/components/control-names";
 import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderStrong,
   dangerText,
-  secondaryButtonCompact,
   surfaceMutedBg,
   textPrimaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
@@ -21,8 +21,7 @@ import {
 
 /** The look the Window list's trigger and the custom range's fields share. The trigger takes its
  *  room from the page's size (`MultiSelect`'s `size`); each field writes its own. */
-const fieldLook = `rounded border text-sm ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`;
-const fieldClass = `${fieldLook} px-2 py-1`;
+const fieldLook = `rounded-control border type-body ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`;
 
 /** The option of the Window list that opens the custom range's fields. */
 const CUSTOM = "custom";
@@ -94,7 +93,7 @@ export function WindowControl({
   };
 
   return (
-    <div className={`flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
+    <div className={`flex flex-wrap items-center gap-2 type-body ${textMutedOnCanvas}`}>
       {/* The list is named for the field itself, so its words here are for the eye alone. */}
       <span aria-hidden="true">Window</span>
       <MultiSelect
@@ -126,29 +125,29 @@ export function WindowControl({
           <label className="flex items-center gap-1" htmlFor={`${id}-from`}>
             From
           </label>
-          <input
-            className={fieldClass}
+          <FieldControl
+            as="date"
+            className="w-auto!"
             id={`${id}-from`}
             onChange={(event) => setDates({ ...dates, from: event.target.value })}
-            type="date"
             value={dates.from}
           />
           <label className="flex items-center gap-1" htmlFor={`${id}-to`}>
             To
           </label>
-          <input
-            className={fieldClass}
+          <FieldControl
+            as="date"
+            className="w-auto!"
             id={`${id}-to`}
             onChange={(event) => setDates({ ...dates, to: event.target.value })}
-            type="date"
             value={dates.to}
           />
-          <span className="text-xs">(UTC)</span>
-          <button className={secondaryButtonCompact} onClick={apply} type="button">
+          <span className="type-meta">(UTC)</span>
+          <Button onClick={apply} type="button">
             Apply
-          </button>
+          </Button>
           {refused === null ? null : (
-            <p className={`basis-full text-xs ${dangerText}`} role="alert">
+            <p className={`basis-full type-meta ${dangerText}`} role="alert">
               {refused}
             </p>
           )}

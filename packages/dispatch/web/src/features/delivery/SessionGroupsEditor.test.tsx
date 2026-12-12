@@ -160,17 +160,25 @@ test("an editor whose counts are not counted lists each session and its group wi
 
 // Each session is an agent: the checkbox's label keeps its name, and its live link sits beside
 // the label, outside it.
-test("each session's checkbox is named by its agent, with its live link beside the label", () => {
+test("each session's checkbox is named by its agent, with its live link beside the label", async () => {
+  const user = userEvent.setup();
   renderEditor([]);
   try {
     const checkbox = screen.getByRole("checkbox", { name: "Planner one" });
-    const label = checkbox.closest("label");
-    // The name shortens to an ellipsis in a narrow editor, so the title is its whole shown name,
+    // The checkbox's label is the one its `aria-labelledby` names, whose `for` names the
+    // checkbox's own form input beside it.
+    const label = document.getElementById(checkbox.getAttribute("aria-labelledby") ?? "");
+    if (!(label instanceof HTMLLabelElement)) throw new Error("no label names the checkbox");
+    const control = document.getElementById(label.htmlFor);
+    expect(control?.getAttribute("type")).toBe("checkbox");
+    expect(control?.parentElement).toBe(checkbox.parentElement);
+    // The name shortens to an ellipsis in a narrow editor, so its tooltip is its whole shown name,
     // and the full session id, which tells apart two sessions whose short ids are the same.
-    expect(label?.getAttribute("title")).toBe("Planner one (s1)");
+    await user.hover(within(label).getByText("Planner one", { exact: true }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Planner one (s1)");
     const live = screen.getByRole("link", { name: "Open live conversation with Planner one" });
     expect(live).toHaveAttribute("href", "/agents/s1/live");
-    expect(label?.contains(live)).toBe(false);
+    expect(label.contains(live)).toBe(false);
     expect(live.closest("[data-agent-name]")?.getAttribute("data-agent-name")).toBe("s1");
   } finally {
     cleanup();
@@ -1167,9 +1175,7 @@ test("a group made with its answer lost clears the form and says so, and a secon
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect((screen.getByLabelText("New group name") as HTMLInputElement).value).toBe("");
-    expect(
-      (screen.getByRole("checkbox", { name: "Planner one" }) as HTMLInputElement).checked
-    ).toBe(false);
+    expect(screen.getByRole("checkbox", { name: "Planner one" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Create group" }).getAttribute("aria-disabled")).toBe(
       "true"
     );
