@@ -53,13 +53,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - name: Set up Bazel
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - id: setup-go
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ci-filters
@@ -67,6 +63,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+          host-go: 'true'
       # The job's three checks, each a target: every workflow file GitHub can read and its size
       # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
       # row names, passed to its target below, with .github/actionlint.yaml, whose shellcheck reads

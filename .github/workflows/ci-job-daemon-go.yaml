@@ -51,10 +51,11 @@ name: CI job daemon-go
 #   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in daemon-go-race-rest, which runs
 #     internal/launcher's TestPGDisk tests, each of which serves a cluster of its own from that
 #     server with the worker image's legion-testpg;
-#   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
-#     job keeps a setup-go of its own — the host go its harness targets run — but no restore:
-#     the entry holds what compiling packages/daemon leaves behind, and those targets compile
-#     scratch modules and the envoy listener instead.
+#   * setup-bazel's host go (the Go SDK Bazel fetches for go.work's version) and the go-daemon
+#     cache restore in both, this module's build cache. The `test` job's setup-bazel gives it a
+#     host go too — the host go its harness targets run — but no restore: the entry holds what
+#     compiling packages/daemon leaves behind, and those targets compile scratch modules and the
+#     envoy listener instead.
 # No Bun and no install: the tests of this module that needed the workspace built, or the
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
@@ -168,13 +169,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: daemon-go
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -236,16 +241,6 @@ jobs:
 
       - name: Ensure patch and jq are installed
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
-
-      - &setup_bazel
-        name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: daemon-go
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
@@ -327,13 +322,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # The startup options of every Bazel command of the race jobs, the race step's and the
+      # merge-order step's included, which setup-bazel writes into ~/.bazelrc, so they all take the
+      # server its host go starts.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - &setup_bazel_race
+        id: setup-go
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: daemon-go
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
+          startup-flags: --host_jvm_args=-Xmx1g
 
       # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
       # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
@@ -405,8 +409,6 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-
-      - *setup_bazel
 
       # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
@@ -484,13 +486,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *setup_bazel_race
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -574,7 +570,6 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      - *setup_bazel
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test

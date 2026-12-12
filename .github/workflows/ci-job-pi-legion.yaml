@@ -66,7 +66,7 @@ jobs:
     # The budget, added up part by part from slow runs of this job rather than
     # copied from another job, includes the typecheck and pack that pi-legion-build
     # runs: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
-    # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
+    # (2), install-jj (3), install-omp (6), the host go and the go-daemon cache restore (26), the
     # workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
@@ -159,13 +159,18 @@ jobs:
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run`, and
       # daemon-pane_test.go with `go test -c`, inside packages/daemon.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: pi-legion
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          # The suite's `go run` is the host go outside the sandbox: it reads the caches the next step restores.
+          export-go-env: 'true'
+          host-go: 'true'
       # go-daemon, shared with typecheck, daemon-go, plugin-pack and step-models-chain.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -185,15 +190,6 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: pi-legion
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
-          export-go-env: 'true'
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`

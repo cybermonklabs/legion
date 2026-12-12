@@ -6,7 +6,7 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## One build for the paired Dispatch checks
 
-Before either check runs, setup-go installs the release that `packages/envoy/go.mod` names with its cache disabled.
+Before either check runs, setup-bazel's `host-go` makes the Go SDK Bazel uses the job's host go: the release go.work names, which is the one `packages/envoy/go.mod` names (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk).
 The job then restores `go-envoy` into `~/go/pkg/mod` and `~/.cache/go-build`, before any build can write those paths.
 `.github/scripts/build-envoy-command.sh` builds `./cmd/architecture-check ./cmd/spec-check` in one ordinary `go build -buildvcs=false -o <directory>/` invocation, using those restored stores.
 Go reuses valid cached inputs and compiles shared dependencies once on a miss.
@@ -19,7 +19,8 @@ Go checks its own input hashes on every build; a cache miss still runs the same 
 No workflow step reuses a check's verdict.
 
 The workflow passes each composite action its own executable through `binary`.
-The early setup-go registers the `go` problem matcher, which each action removes before it prints its check's lines; the later setup-go registers it again for the job's other steps.
+setup-bazel's host-go step registers setup-go's own `go` problem matcher (`.github/actions/setup-bazel/go-matcher.json`), which each action removes before it prints its check's lines.
+The step after bun install registers it again for the job's other steps, so a Go error line in their output keeps its annotation.
 
 The standalone actions that other repositories call without `binary` keep their own stores and cache families; ci-caches.yaml fills neither.
 

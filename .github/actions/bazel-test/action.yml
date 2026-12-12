@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   unit:
-    description: The configured unit name (after `<caller>/` in .github/ci/configurations.json).
+    description: The configured unit name, which follows the caller and a slash in the from value of a pattern set in .github/ci/configurations.json.
     required: true
   leg:
     description: Which leg of the unit this runner takes, from 1.
@@ -206,7 +206,7 @@ runs:
             [ -n "$module" ] || continue
             path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
             if ! command -v go > /dev/null; then
-              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
+              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Give the job's setup-bazel step host-go: 'true' (or run actions/setup-go) before bazel-test." >&2
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"

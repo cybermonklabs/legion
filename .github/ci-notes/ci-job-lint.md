@@ -15,9 +15,12 @@ the base-commit fetch and setup-bazel: the install gives them node_modules; the 
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
-since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
+lacks; and setup-bazel puts bazel on the PATH, and with it go: its host go, the Go SDK Bazel
+fetches for go.work's version (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk).
+The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
+no pooled command fetches with a depth. Five are queued after the `go-notices` restore,
+since every command that runs `go` takes the cache it leaves, and none of the first group runs
+go, so no go command writes the module cache while the restore extracts into it. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
@@ -26,7 +29,7 @@ The steps that ask Bazel about the tree are two of those commands, and each runs
 after another.
 The image trigger check and `bazel/test-inventory.sh` run no go command, so their command is queued
 in the first group: the graph's first load, most of the image trigger check's time, runs while
-setup-go and the `go-notices` restore run.
+the `go-notices` restore runs.
 The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are the second
 command, queued after the restore: the Go name lists case runs go through
 `.github/scripts/go_build_tags.py`, which can fetch a toolchain into the module cache the restore

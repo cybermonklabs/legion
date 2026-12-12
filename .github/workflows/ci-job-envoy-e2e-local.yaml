@@ -122,13 +122,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: envoy-refill
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
       # go-envoy: the listener and natsd e2e-refill.sh builds, as envoy-e2e-local's e2e-local.sh
       # does.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -138,19 +142,12 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-refill
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
-      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
-      # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
-      # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
+      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-bazel's host
+      # go adds. Each scenario's listener and NATS logs, polls and judge commands, less the
+      # binaries the script built, are the target's undeclared outputs, which this step uploads
+      # beside its BEP file.
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:

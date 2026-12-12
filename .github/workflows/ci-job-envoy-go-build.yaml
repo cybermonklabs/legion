@@ -27,12 +27,13 @@ name: CI job envoy-go-build
 # summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
 # tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
-# build run beside each other. What stays synchronous: the checkout, early Go setup and go-envoy
-# restore, the paired architecture-check and spec-check build, their composite actions and count
-# steps (before the later Go setup, failing early on a refused tree), setup-bun, bun install,
-# the later setup-go and the remaining cache restores (every pooled command inherits their PATH,
-# installed tools and caches); the operating-limits link gate, "Check that envoy-dispatch links every
-# package that declares an operating limit", after the pack and the format check are queued;
+# build run beside each other. What stays synchronous: the checkout, the Bazel setup (whose Go
+# SDK is the job's host go) and go-envoy restore, the paired architecture-check and spec-check
+# build, their composite actions and count steps (failing early on a refused tree), setup-bun,
+# bun install, the go matcher's registration and the remaining cache restores (every pooled
+# command inherits their PATH, installed tools and caches); the operating-limits link gate,
+# "Check that envoy-dispatch links every package that declares an operating limit", after the
+# pack and the format check are queued;
 # the migration-base step before the differential and migration lint are queued (it is the
 # job's one command that fetches with a depth, through .github/scripts/edited-migrations-base.sh
 # and .github/scripts/fetch-depth-if-shallow.sh, and writes GITHUB_OUTPUT, which a pooled
@@ -118,15 +119,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Bazel, and its Go SDK as the host go of the paired build below and of every later step.
       # why: .github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        name: Install Go for the paired Dispatch checks
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+          job: envoy-go-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -179,13 +184,11 @@ jobs:
           echo "The spec-check action read $COUNT statements."
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # Restore darwin vet build cache before any Bazel step runs.
+      # Each check action above removes the `go` problem matcher that setup-bazel's host-go step
+      # registered, so register it again: a Go error line of a later step gets its annotation.
+      - name: Register the go problem matcher again for the job's later steps
+        run: echo "::add-matcher::$GITHUB_WORKSPACE/.github/actions/setup-bazel/go-matcher.json"
+      # Restore darwin vet build cache before the darwin vet step, which writes it as its GOCACHE.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -227,7 +230,7 @@ jobs:
           export -f pooled_pack_envoy_binaries
           ../../.github/scripts/harness-pool.sh start pack-envoy-binaries bash -e -c pooled_pack_envoy_binaries
         working-directory: packages/envoy
-      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
+      # The gofmt of Bazel's Go SDK, on PATH: go.work's version, which is go.mod's.
       - name: Check Go formatting
         run: |
           pooled_gofmt() {
@@ -288,14 +291,6 @@ jobs:
           }
           export -f pooled_squawk_migrations
           .github/scripts/harness-pool.sh start --minutes 3 squawk-migrations bash -e -c pooled_squawk_migrations
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go-build
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.

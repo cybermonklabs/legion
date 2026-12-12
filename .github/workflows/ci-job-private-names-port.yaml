@@ -25,7 +25,8 @@ name: CI job private-names-port
 # Everything the harness needs, and nothing else:
 #   * the checkout, which is the whole of its corpus: the harness, the frozen script it compares
 #     against, the rule file it names to the binary, and the daemon sources the build reads;
-#   * setup-go on packages/daemon/go.mod, the module the build runs in. The harness refuses
+#   * setup-bazel's host go, the Go SDK Bazel fetches for go.work's version, which
+#     packages/daemon/go.mod, the module the build runs in, names too. The harness refuses
 #     without a `go` on PATH and fails the run when the binary does not build
 #     (`.github/scripts/check-private-names-port.test.sh#go is required` and `.github/scripts/check-private-names-port.test.sh#the legion binary did not build`).
 # No Bun, no Oh My Pi, no uv, no tmux, no database and no container image: the harness starts a
@@ -82,16 +83,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Go the build runs under, from the module it builds in. No cache: the header says why,
-      # and setup-go caches nothing in any job of ci.yaml.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - name: Set up Bazel
+      # The Go the build runs under: the Go SDK Bazel fetches for go.work's version, which the
+      # module it builds in names too. No cache: the header says why, and setup-bazel's host go
+      # restores no Go cache.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - id: setup-go
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: private-names-port
@@ -99,6 +96,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+          host-go: 'true'
       # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
       # embeds files, and go refuses to embed a link.
       - name: Test the private-name rules' port against the frozen script

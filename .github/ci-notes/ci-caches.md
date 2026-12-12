@@ -883,6 +883,57 @@ The configured planner in `changes` restores the shared Bazel repository cache, 
 `bazel-shards plan` runs bazel-diff between base and head on pull requests and stores no diff
 result between runs. Merge groups, schedules and ordinary dispatches request the full eligible population.
 
+## A Bazel job's host go is Bazel's Go SDK
+
+A job that runs `.github/actions/setup-bazel` and runs a host `go` gives setup-bazel
+`host-go: 'true'` and runs no actions/setup-go. Each such job runs the host go: bazel-test's step
+"Keep each Go test target's test2json events" runs `go tool test2json` on the log of every Go
+test it executed, setup-bazel's `export-go-env` runs `go env`, Go tests that run `go` find it on
+the PATH `.bazelrc` passes them (`test --test_env=PATH`), the ceiling step's
+`pg-connection-ceiling.sh` runs `go run`, and some jobs run go or gofmt in steps of their own.
+
+The host go is the Go SDK Bazel already uses. rules_go's go_sdk extension takes its version from
+go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256
+MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel
+restores first. The extension also writes the repository go_host_compatible_sdk_label, whose
+defs.bzl names the first SDK that runs on the host, the one rules_go's go_bin_for_host target
+(`bazel run @rules_go//go`) resolves as well. `.github/actions/setup-bazel/host-go.sh` finds that
+repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with
+`bazel fetch --repo` and reads the output base with `bazel info`: none of the three loads or
+analyses a target, so the step leaves the job's later Bazel commands no analysis to discard. The
+server it starts serves every later Bazel command of the job, bazel-test's `bazel run` of
+bazel-shards, its build of bazel-cache, its `bazel info` and the test command bazel-shards runs
+included, because each of them reads the same ~/.bazelrc and none passes startup options of its
+own: setup-bazel writes the job's `startup-flags` there as a startup line, and no configuration of
+`.github/ci/configurations.json` that such a job executes carries `startup_flags`. Where one
+configuration of a job needs a startup option, every command of the job takes it (the race jobs'
+`--host_jvm_args=-Xmx1g`, their merge-order test's included). Then the step does what setup-go does:
+GOTOOLCHAIN=local for the job, the SDK's bin and the GOPATH bin first on PATH, and the version as
+the output go-version, the string setup-go's output of that name gives. A repository map that
+names no repository it should, a defs.bzl that names no SDK, an SDK with no executable go, or a go
+of another version than go.work's fails the step by name (`host-go.test.sh` holds each case).
+
+Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole
+toolchain in every job, 8 s at the median and 35 s in lint on arm64: in the 24 hours from
+2026-12-10T16:30Z, 6,376 runner-minutes across 43,889 jobs. A job whose tests build Go under
+Bazel unpacks the same SDK for its first build anyway, so there the host go costs the server's
+start, which the job's later commands take, the two fetches and no second download.
+
+What it changes for the Go families: nothing in their keys. Such a job gives its setup-bazel step
+the id setup-go, so each key line that names `steps.setup-go.outputs.go-version` reads the same in
+the job as in the fill that still runs setup-go, and the version is the same string, so the job
+restores the entry its fill saved. Go keys a compile on the compiler's own build
+ID and hides GOROOT for a package of the standard library (cmd/go/internal/work/exec.go,
+buildActionID), and the two Go installs are one archive, so a restored object is a hit; a link's
+key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked
+again, from the restored objects, in the job.
+
+A job that runs no setup-bazel keeps setup-go: envoy-go's and envoy-go-race-docs' legs, the
+formal-models jobs, envoy-e2e-local, envoy-go-build's readme-guard job, the binaries and ask-card
+jobs of dispatch-browser.yaml, and the jobs of ci-caches.yaml, cache-sweep.yaml, cache-upload.yaml,
+ci-proof-reader.yaml, ci-results.yaml, codeql.yaml, dispatch-browser-nightly.yaml,
+dispatch-grant-backfill.yaml, e2e.yaml and the release workflows.
+
 ## The Bazel caches
 
 Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores both from the Actions cache.
