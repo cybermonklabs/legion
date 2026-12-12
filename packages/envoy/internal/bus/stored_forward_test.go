@@ -33,13 +33,17 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 		PayloadSummary: "a stored forward to a session's agent subject",
 		TraceID:        "trace_stored_only",
 	}
-	// The window outlasts the test run, so a wait that misses the acknowledgement fails
+	// The window outlasts the test run, so a start or wait that misses its answer fails
 	// at testwait.Returns rather than ending on the forward's window.
 	const window = 24 * time.Hour
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
 	var acks []bus.StoredAck
 	for range 2 {
-		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
+		var forward *bus.PendingForward
+		var err error
+		testwait.Returns(t, "the stored forward's start to return after its flush", func() {
+			forward, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
+		})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo: %v", err)
 		}
@@ -64,7 +68,10 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), window, bus.Keep{})
+	var forward *bus.PendingForward
+	testwait.Returns(t, "the uncaptured forward's start to return after its flush", func() {
+		forward, err = client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), window, bus.Keep{})
+	})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
@@ -199,7 +206,10 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		defer client.Close()
 
 		// Control: the same subject and envelope are stored while the server runs.
-		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour, bus.Keep{})
+		var forward *bus.PendingForward
+		testwait.Returns(t, "the control forward's start to return after its flush against a healthy server", func() {
+			forward, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour, bus.Keep{})
+		})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 		}

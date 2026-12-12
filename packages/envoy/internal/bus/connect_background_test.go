@@ -155,8 +155,9 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 		Topic:     "notifications.github.acme.widgets.push.branch.main",
 		DedupeKey: "before-the-first-connection", IssuedAt: contracts.NowMillis(),
 	}
+	publishing := testwait.Context(t)
 	testwait.Returns(t, "the publisher's stored publish to return, on clocks the row never moves", func() {
-		err = publisher.PublishWithin(testwait.Context(t), stored)
+		err = publisher.PublishWithin(publishing, stored)
 	})
 	if err != nil {
 		t.Fatalf("publish %s: %v", stored.DedupeKey, err)
@@ -261,10 +262,11 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
 	// The stream is reconciled by the first connection's hook, which may still be running.
+	publishing := testwait.Context(t)
 	waitFor(t, "a publish after the first connection", func() bool {
 		var err error
 		testwait.Returns(t, "a publish after the first connection to return, on clocks the row does not move", func() {
-			err = client.PublishWithin(testwait.Context(t), envelope)
+			err = client.PublishWithin(publishing, envelope)
 		})
 		return err == nil
 	})

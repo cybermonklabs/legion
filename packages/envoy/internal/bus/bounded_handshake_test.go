@@ -414,7 +414,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 //
 // The bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
 // the client's clock (WithClock), here a fake whose moment stands still (clocktest.New,
-// movedAtTheGiveUp), which holds off every client timer until the row moves it. No bound ends the
+// movedAtTheGiveUp), which holds off timers on that clock until the row moves it. No bound ends the
 // open however long the server takes, and the row waits for it to return through the
 // shared wait (testwait.Returns), which names an open that does not.
 // The open's requests wait to the test's give-up (heldHandshakeClient, answered), since each must
@@ -510,9 +510,10 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 // Wait is still waiting, and then moves the fake to it. Each answers within the attempt held when
 // they ended (HandshakeHold.AnswersWithinAttempt): the probe with ctx's error, the consumer request
 // with `bus: NATS is reconnecting`, which carries ctx's error, and the forward with
-// ErrForwardNotStored. The fake holds every client timer and moves only to the window's end, so no
-// other timer it holds for the client fires: the life check's period (lifeCheckEvery, 10 s) stays
-// pending, and the requests, sent on a live connection, arm no recheck of it.
+// ErrForwardNotStored. After cancellation, the row waits for the consumer request's ConnLockWait
+// grace to arm before moving the fake. That move fires the grace and the window's end, but no
+// other timer on that clock: the life check's period (lifeCheckEvery, 10 s) stays pending, and the
+// requests, sent on a live connection, arm no recheck of it.
 //
 // The controls: no request answers before its end, so each was waiting for its reply when the hold
 // began; each answers only after its end: the probe's and the consumer request's answers carry
@@ -626,7 +627,9 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	// The probe's and the consumer request's end; the forward's is its window's, which Wait has
 	// armed on the fake: Wait gives no answer while the fake stands just before it, and ends once
 	// the fake reaches it.
+	graceEnd := fake.Now().Add(ConnLockWait)
 	cancel()
+	fake.AwaitArmedAt(t, "the consumer request's read grace after its context ends during the held handshake", graceEnd)
 	standJustBefore(t, fake, windowEnds, "the forward's window, which its Wait waits until")
 	requireNothingYet(t, forwarded, "PendingForward.Wait's answer")
 	fake.Set(windowEnds)
@@ -825,8 +828,9 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // stands at the control's end, where nothing moves it but the row. The read arms its 300 ms there
 // as it begins; the row waits for that arm (the wait reads the request's answer too, so a request
 // that answered first fails the row at once and prints it), stands the fake just before its end,
-// where the request has not answered yet, and only then moves the fake to it. So the request
-// answers at its timeout and no sooner, and no clock the row reads decides when. It answers
+// where the request has not answered yet, and only then moves the fake to it. The row then waits
+// for ConnLockWait to arm on a second fake (WithClock) and moves that read-grace clock to its end.
+// The request answers no sooner than its timeout, with no elapsed wall-clock verdict. It answers
 // `bus: NATS is reconnecting`, ErrUnavailable with its timeout's error, within the attempt held
 // when it read (HandshakeHold.AnswersWithinAttempt). The window's requestDeadlineSet seam reports
 // the request's deadline when the request sets it, before the read, so a request that answered
@@ -1045,8 +1049,8 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // whose Now stands still and that nothing moves before the test's give-up (clocktest.New,
 // movedAtTheGiveUp). The send sets the window's end, and Wait arms it on the fake only once the row
 // has staged the responder's answer and the held lock. The fake's Now has not moved since the send,
-// so the whole minute is still ahead then, however long the staging took. The fake holds every
-// client timer, so the window never ends the send or Wait: only the responder's answer and the
+// so the whole minute is still ahead then, however long the staging took. The fake holds timers
+// on that clock, so the window never ends the send or Wait: only the responder's answer and the
 // lock's release do, however long they take. The row waits for the send to return through the
 // shared wait (testwait.Returns), which names a send that does not.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {

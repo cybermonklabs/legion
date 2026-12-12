@@ -362,7 +362,8 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
 	)
-	conn, js := setUpJetStream(t, testnats.URL(t))
+	uri := testnats.URL(t)
+	conn, js := setUpJetStream(t, uri)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -371,6 +372,21 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 	if _, err := kv.Put(key, []byte("row")); err != nil {
 		t.Fatalf("write the key the row reads: %v", err)
 	}
+
+	raw := testnats.Connect(t, uri)
+	t.Cleanup(raw.Close)
+	if clientOwning(raw) != nil {
+		t.Fatal("the read's raw connection is owned by a client")
+	}
+	rawJS, err := raw.JetStream(nats.MaxWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open JetStream on the unowned connection: %v", err)
+	}
+	kv, err = OpenKeyValue(t.Context(), raw, rawJS, bucket)
+	if err != nil {
+		t.Fatalf("open the seeded bucket on the unowned connection: %v", err)
+	}
+	ctx := t.Context()
 
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
@@ -420,7 +436,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 	})
 
 	answers := hold.AnswersWithinAttempt(t, laneConn, "a read through BoundedOn beside another client's held handshake", func() error {
-		entry, answered, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		entry, answered, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 		if err == nil && (!answered || string(entry.Value()) != "row") {
 			return errors.New("the read answered no row")
 		}
@@ -908,7 +924,7 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	t.Cleanup(cancel)
 	var hookConn atomic.Pointer[nats.Conn]
 	var cut sync.Once
-	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour),
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait), WithStreamSubjectsRefresh(time.Hour),
 		withBeforeRequestSend(func() {
 			conn := hookConn.Load()
 			if conn == nil {

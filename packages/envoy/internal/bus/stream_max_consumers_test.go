@@ -35,11 +35,9 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 
 // consumerCapFixture is the package's in-process nats-server as a case below reaches it: the
 // client URL a start takes, and a JetStream context the writes an operator makes by hand go
-// through. A test gets one JetStream account however often it asks for a URL (testnats.URL), so
-// both reach the same stream, and each subtest is a test of its own and gets an account with no
-// stream in it yet. Each request waits for as long as was left when the context was made
-// (testnats.MaxWait). The server can take longer than nats.go's 5 s default: the first case's
-// deploy failed after 5.02 s in a -race run at a load of 1,100 to 2,100.
+// through. Both use the same URL, so they reach the same stream. Each subtest gets an account
+// with no stream in it yet. Each request waits for as long as was left when the context was made
+// (testnats.MaxWait), so a loaded runner cannot make nats.go's five-second default end it first.
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)

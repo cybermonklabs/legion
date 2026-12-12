@@ -335,12 +335,13 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lost := &lostUpdateJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
+	ctx := t.Context()
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, lost, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+		return EnsureKeyValue(ctx, conn, lost, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	testwait.Receive(t, "the first read after the raise, which the server never answers", lost.held)
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost read's limit")
-	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
+	retryReadsOnceServing(t, fake, start.Add(clientOwning(conn).ownStartGuard()), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the raise to land once the lost read's limit passed"); err != nil {
 		t.Fatalf("a raise whose answer and next read were lost = %v, want it to land", err)
 	}

@@ -55,7 +55,7 @@ import (
 // has staged the held handshake and the end of the life. The fake's Now has not moved since the
 // send, so the whole minute is still ahead then, however long the staging took. So the window never
 // ends the send or Wait: only the stream's acknowledgement does, however long the stream takes.
-// The same fake holds off every client timer, the client's life check (lifeCheckEvery) among them,
+// The same fake holds off timers on that clock, the client's life check (lifeCheckEvery) among them,
 // so nothing but nats.go's report ends the life the row waits on. The row waits for the send to
 // return through the shared wait (testwait.Returns), which names a send that does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {

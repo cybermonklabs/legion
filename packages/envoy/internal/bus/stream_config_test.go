@@ -362,7 +362,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	}
 	t.Cleanup(func() { _ = restartedSub.Unsubscribe() })
 
-	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
+	// The row's proof of the purge is the empty stream read above, before the durable comes
 	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
 	// message was delivered once and never acknowledged, so the server would send it again only once
 	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after

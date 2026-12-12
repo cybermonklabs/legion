@@ -398,8 +398,8 @@ func heardReconnects(client *Client) <-chan struct{} {
 // waits for neither the client's lock nor its callbacks, so the row waits for that end
 // (waitForLifeEnded) once nats.go has reconnected and before the old window's first check, while
 // the client still has heard of nothing. The client's own clock (WithClock) is a fake that nothing
-// moves before the test's give-up (movedAtTheGiveUp), which holds off the life check's period
-// (lifeCheckEvery) and every other client timer, so nothing but nats.go's report ends the old life.
+// moves before the test's give-up (movedAtTheGiveUp), which holds off timers on that clock,
+// the life check's period (lifeCheckEvery) among them, so only nats.go's report ends the old life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone

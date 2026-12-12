@@ -508,7 +508,9 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
+	ctx := t.Context()
 	for i := range errs {
+		options := answered(t, WithReplicas(3))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -516,13 +518,13 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 			// below, waits resentWriteWait, so a raise the cluster leaves unanswered ends that send
 			// and not the start: updateStream reads the stream and sends the raise again while the
 			// stream lacks the copies.
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
+			client, err := ConnectOwningStream(cluster.URLs(), options...)
 			if err != nil {
 				errs[i] = err
 				return
 			}
 			defer client.Close()
-			_, errs[i] = EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+			_, errs[i] = EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 		}()
 	}
 	testwait.Returns(t, "both starts to return", wg.Wait)

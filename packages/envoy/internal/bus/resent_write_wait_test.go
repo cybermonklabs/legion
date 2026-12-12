@@ -117,8 +117,21 @@ func TestWithoutRealClockBoundTakesTheRealBoundOffOnlyOffTheRealClock(t *testing
 		return err, err != nil
 	})
 
-	onReal := deadline("the send on the real clock with the key", send(WithoutRealClockBound(WithResentWriteWait(t.Context(), wait))))
-	if onReal.After(bounded.Add(RequestTimeout)) {
-		t.Fatalf("the send on the real clock with the key reports %v; want the real clock's deadline of its %s wait, as without the key (%v)", onReal, wait, bounded)
+	realParent := WithoutRealClockBound(WithResentWriteWait(t.Context(), wait))
+	before := time.Now()
+	realSend := send(realParent)
+	after := time.Now()
+	onReal := deadline("the send on the real clock with the key", realSend)
+	earliest, latest := before.Add(wait), after.Add(wait)
+	if parentEnd, ok := realParent.Deadline(); ok {
+		if parentEnd.Before(earliest) {
+			earliest = parentEnd
+		}
+		if parentEnd.Before(latest) {
+			latest = parentEnd
+		}
+	}
+	if onReal.Before(earliest) || onReal.After(latest) {
+		t.Fatalf("the send on the real clock with the key reports %v; want its %s wait's deadline between %v and %v, with an earlier parent deadline taking precedence", onReal, wait, earliest, latest)
 	}
 }

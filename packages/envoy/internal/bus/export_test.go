@@ -90,14 +90,15 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 // ShortReconnectWait is shortReconnectWait, for a test outside the package.
 const ShortReconnectWait = shortReconnectWait
 
-// Answered is answered, for a test outside the package: the row's options with a request wait
-// (WithRequestWait) and a start's hang guard (WithStartHangGuard), each of the time left to the
-// test's give-up, and an acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves
-// before that give-up (MovedAtTheGiveUp), put first, for a client whose JetStream requests, start
-// and stored writes the row needs answered, since the bus's ten seconds, its 36 s guard and a
-// stored write's 5 s bound on the wall clock (publishBound) are margins a loaded runner can pass,
-// and none of them under -timeout 0. An option the row names after it, a WithRequestWait, a
-// WithStartHangGuard or a WithPublishAcknowledgementClock of its own among them, wins.
+// Answered is answered, for a test outside the package. It puts six options before the row's:
+// WithStartHangGuard, WithRequestWait, WithBucketReadTimeout and WithCoreSendAnswerWait each use
+// the time left to the test's give-up. WithPublishAcknowledgementClock and WithPullClock each
+// get a fake of their own that nothing moves before that give-up (MovedAtTheGiveUp).
+// These cover a client whose starts, JetStream requests, bucket reads, core subscription
+// confirmations, stored acknowledgements and session consumer pulls the row needs answered:
+// their default wall-clock bounds are margins a loaded runner can pass.
+// Under -timeout 0 it adds none of these options. An option the row supplies wins over the
+// corresponding option put first here.
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }

@@ -492,8 +492,9 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 
 	relay.Arm(1)
+	ctx := WithoutRealClockBound(t.Context())
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+		return EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost raise's wait")
@@ -501,7 +502,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	untilOrEnded(t, "the second raise to be sent and its wait released", raised.ended, func() bool {
 		return relay.Sent() >= 2 && !slices.ContainsFunc(fake.Armed(), replyBy.Equal)
 	})
-	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
+	retryReadsOnceServing(t, fake, start.Add(client.ownStartGuard()), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the start to go on once the lost raise's wait passed"); err != nil {
 		t.Fatalf("a start whose first raise drew no answer = %v, want it to go on", err)
 	}

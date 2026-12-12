@@ -27,12 +27,12 @@ const deniedRequests = 8
 // unable to confirm the publish (confirmPublished), and every request but the one the connection
 // kept the violation of ended as a send nobody acknowledged, carrying another subject's violation
 // - which its caller reports as a bus that did not answer rather than a grant that refused it.
-// The request reads the violation the connection recorded under its own subject instead
-// (deniedPublish), on the goroutine that waits for its answer: when the flush comes back unable
-// to confirm the publish, and once more before the timeout is answered, since the connection
-// records the violation on nats.go's error callback, which often runs after the flush returns.
-// So a denial found at the first read answers at once, and one found at the second answers when
-// the request's timeout runs out, each naming the subject it sent.
+// The request instead reads the violation recorded under its own subject (deniedPublish) on
+// the goroutine that waits for its answer. It reads after an unconfirmed flush and whenever
+// refusalSignal reports a newly recorded violation, including one recorded after the flush.
+// grantedClient holds the acknowledgement clock, so the three-second request timeout cannot
+// answer this row: the recorded refusal does. The serial row retains its elapsed-time oracle,
+// requiring each subject's denial within the configured timeout plus two seconds.
 func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
 	// Not parallel: each denied Request must be answered within its timeout plus 2 s, a wall-clock
 	// bound that parallel load could push past.

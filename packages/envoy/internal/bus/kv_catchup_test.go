@@ -291,7 +291,8 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		t.Parallel()
 		const bucket = catchupBucket + "_dropped"
 		relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
-		fake := clocktest.New(time.Unix(0, 0))
+		start := time.Unix(0, 0)
+		fake := clocktest.New(start)
 		client := relayedClient(t, relay, WithClock(fake))
 		relay.Arm(1)
 
@@ -300,12 +301,13 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 			Storage:  nats.FileStorage,
 			Replicas: 3,
 		}
+		ctx := WithoutRealClockBound(t.Context())
 		ensured := runCall(func() (KeyValue, error) {
-			return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
+			return EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
 		})
 		awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 		moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
-		guard := time.Unix(0, 0).Add(startHangGuard)
+		guard := start.Add(client.ownStartGuard())
 		retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
 		kv, err := ensured.await(t, "the start to return after the dropped create")
@@ -337,10 +339,11 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 			Storage:  nats.FileStorage,
 			Replicas: 3,
 		}
+		start := held.Now()
 		ensured := runCall(func() (KeyValue, error) {
 			return EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
 		})
-		retryReadsOnceServing(t, held, held.Now().Add(startHangGuard), ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
+		retryReadsOnceServing(t, held, start.Add(client.ownStartGuard()), ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
 		kv, err := ensured.await(t, "the start to return after the dropped create")
 		if err != nil {
@@ -389,7 +392,8 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, "KV_"+bucket)
 
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
-	fake := clocktest.New(time.Unix(0, 0))
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
 	client := relayedClient(t, relay, WithClock(fake))
 	relay.Arm(1)
 
@@ -398,12 +402,13 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		Storage:  nats.FileStorage,
 		Replicas: 3,
 	}
+	ctx := WithoutRealClockBound(t.Context())
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(WithoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
+		return EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")
-	guard := time.Unix(0, 0).Add(startHangGuard)
+	guard := start.Add(client.ownStartGuard())
 	retryReadsOnceServing(t, fake, guard, raised.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
 	kv, err := raised.await(t, "the start to return after the dropped raise")
