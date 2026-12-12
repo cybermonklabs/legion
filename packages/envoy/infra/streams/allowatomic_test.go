@@ -9,9 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/store"
 	"github.com/sjawhar/envoy/infra/streams"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -75,9 +73,10 @@ func requireAtomic(t *testing.T, conn *nats.Conn, name, after string) streamset.
 // through every write the operator's commands send them, each step on both: streams update makes
 // each with it; raises each after an admin halved its byte limit, keeping the flag; and stamps
 // each after an admin set a stale topology stamp, keeping the flag. streams lower lowers each byte
-// limit; the census updates each back without the republish an admin planted, keeping the flag;
-// and a new epoch stamps a new stream id on the stream. After each step every store still holds
-// allow_atomic and the change the step made. The rows are test profiles (atomicRows).
+// limit; and the census updates each back without the republish an admin planted, keeping the
+// flag. After each step every store still holds allow_atomic and the change the step made. The
+// rows are test profiles (atomicRows). A new epoch's keeping of allow_atomic is the store
+// package's (store.TestANewEpochKeepsAllowAtomic).
 func TestStreamsKeepADeclaredAllowAtomicThroughEveryWrite(t *testing.T) {
 	t.Parallel()
 	rows := atomicRows(t)
@@ -157,12 +156,4 @@ func TestStreamsKeepADeclaredAllowAtomicThroughEveryWrite(t *testing.T) {
 		after := requireAtomic(t, c.admin, row.Name, "its census")
 		require.Nil(t, after.Config.RePublish, "the census left %s's republish", row.Name)
 	}
-
-	stream := rows[0].Name
-	before := requireAtomic(t, c.admin, stream, "its census")
-	epoch, err := store.NewEpoch(ctx, c.admin, stream)
-	require.NoError(t, err)
-	require.Equal(t, before.Config.Metadata[bus.StreamIDMetadataKey], epoch.PreviousStreamID)
-	after := requireAtomic(t, c.admin, stream, "its new epoch")
-	require.Equal(t, epoch.StreamID, after.Config.Metadata[bus.StreamIDMetadataKey], "%s's stream id after its new epoch", stream)
 }

@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/operatorname"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -895,6 +896,33 @@ func TestNewEpochStampsANewStreamID(t *testing.T) {
 		_, err := updates.NextMsg(10 * time.Second)
 		require.NoError(t, err, "an update of a new epoch")
 	}
+}
+
+// A new epoch on a stream made with allow_atomic keeps allow_atomic, names the stream id the stream
+// carried as its previous one, and stamps its new id in the stream's metadata. The stream is a test
+// profile, not a row of the table.
+func TestANewEpochKeepsAllowAtomic(t *testing.T) {
+	t.Parallel()
+	conn, _ := loneHub(t)
+	ctx := testwait.Context(t)
+	const stream = "ATOMIC_PROFILE"
+	config := natsgo.StreamConfig{
+		Name: stream, Subjects: []string{"atomic.profile.>"}, Storage: natsgo.FileStorage,
+		Retention: natsgo.LimitsPolicy, Discard: natsgo.DiscardNew, MaxBytes: 1 << 20, Replicas: 1,
+		Metadata: map[string]string{bus.StreamIDMetadataKey: nuid.Next()},
+	}
+	var before streamset.Info
+	require.NoError(t, streamset.StreamAPI(ctx, conn, "CREATE", stream,
+		topology.WireConfig{StreamConfig: config, AllowAtomicPublish: true}, &before))
+	require.True(t, before.AllowAtomicPublish, "the create left %s without allow_atomic", stream)
+
+	epoch, err := NewEpoch(ctx, conn, stream)
+	require.NoError(t, err)
+	require.Equal(t, before.Config.Metadata[bus.StreamIDMetadataKey], epoch.PreviousStreamID)
+	var after streamset.Info
+	require.NoError(t, streamset.StreamAPI(ctx, conn, "INFO", stream, nil, &after))
+	require.True(t, after.AllowAtomicPublish, "%s lost allow_atomic after its new epoch", stream)
+	require.Equal(t, epoch.StreamID, after.Config.Metadata[bus.StreamIDMetadataKey], "%s's stream id after its new epoch", stream)
 }
 
 // closedNames are the client names of user's connections that the server's census of its closed

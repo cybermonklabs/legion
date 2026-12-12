@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
