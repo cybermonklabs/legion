@@ -1008,7 +1008,11 @@ function PaletteDialog({
             <SearchOperators inUse={operators} />
           </div>
           {rows.length === 0 ? null : (
+            // Its options are out of the tab order (the arrows in the search box move through
+            // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
+            // named for when the focus lands on it.
             <div
+              aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
               id="search-results"
               ref={listRef}
@@ -1127,11 +1131,11 @@ function PaletteDialog({
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
-          ) : search.data?.total !== undefined && search.data.total > results.length ? (
-            // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete.
+          ) : search.data?.total !== undefined &&
+            (search.data.total > results.length || search.data.total_capped === true) ? (
             <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total} matches
+              Showing the best {results.length} of {search.data.total}
+              {search.data.total_capped === true ? "+" : ""} matches
             </p>
           ) : projects.isError && needle !== "" ? (
             // Projects are rows of this list too, so a query that found none has to say

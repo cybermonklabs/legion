@@ -128,6 +128,7 @@ type FrameBox = {
   /** The caller's own marks on the box, which its tests and its hand-offs find it by. */
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly style?: CSSProperties;
+  readonly tabIndex?: number;
 } & (
   | { readonly element: "div"; readonly ref: Ref<HTMLDivElement> }
   | { readonly element: "section"; readonly ref: Ref<HTMLElement> }
@@ -236,6 +237,7 @@ export function ListFrame(props: ListFrameProps): ReactNode {
     "data-list-part": "list-frame",
     "data-testid": box["data-testid"],
     style: box.style,
+    tabIndex: box.tabIndex,
   };
   return box.element === "section" ? (
     <section {...attributes} ref={box.ref}>
