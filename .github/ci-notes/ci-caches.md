@@ -554,45 +554,28 @@ Its 30-minute timeout is unchanged.
 
 ## Why the go-envoy-test fill builds the parser's closure under -trimpath
 
-The pi-legion suite's skill scenarios answer Dispatch's blocks through Dispatch's own parser, which
-they build with `go build -overlay … -trimpath` in packages/envoy
-(packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts, `buildDispatchBlocks`): at module
-load of a dozen test files (`repositoryParser`, dispatch-fixtures.ts) and again at each served
-commit the cases name. One build per commit and source digest is kept under a lock
-(`keptDispatchBlocks`), so one bun worker builds it while every other worker whose file loads it
-polls that lock every 250 ms. `-trimpath` changes every action ID, the standard library's
-included, so neither go-daemon nor go-envoy-test, both filled without it, holds one object of that
-build, and each run compiled it from nothing: in the scheduled run of 2026-12-12 on main 72f8c297
-(run 48952209070), approval-paths.test.ts spent 300.5 s and split-world.test.ts 299.2 s outside
-their rows, one compiling and one blocked on the lock.
+The pi-legion suite's skill scenarios answer Dispatch's blocks through Dispatch's own parser, which they build with `go build -overlay … -trimpath` in packages/envoy (packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts, `buildDispatchBlocks`): at module load of a dozen test files (`repositoryParser`, dispatch-fixtures.ts) and again at each served commit the cases name.
+One build per commit and source digest is kept under a lock (`keptDispatchBlocks`), so one bun worker builds it while every other worker whose file loads it polls that lock every 250 ms.
+`-trimpath` changes every action ID, the standard library's included, so neither go-daemon nor go-envoy-test, both filled without it, holds one object of that build, and each run compiled it from nothing: in the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070), approval-paths.test.ts spent 300.5 s and split-world.test.ts 299.2 s outside their rows, one compiling and one blocked on the lock.
 
-The flag stays, because it is what lets those builds share a cache at all
-(dispatch-blocks.ts says so beside the flag): Go keys a package outside the module cache on its
-directory when `-trimpath` is off, and the suite's packages/envoy is never the directory a fill
-builds in. The Bazel lane runs the suite in a copy at `$TEST_TMPDIR/ws` (bazel/bun/runner.sh), and
-each served commit is a checkout of its own, so without the flag the 127 envoy packages of the
-parser's closure would compile in each of them. Nothing the suite runs reads the paths the flag
-strips.
+The flag stays, because it is what lets those builds share a cache at all (dispatch-blocks.ts says so beside the flag): Go keys a package outside the module cache on its directory when `-trimpath` is off, and the suite's packages/envoy is never the directory a fill builds in.
+The Bazel lane runs the suite in a copy at `$TEST_TMPDIR/ws` (bazel/bun/runner.sh), and each served commit is a checkout of its own, so without the flag the 127 envoy packages of the parser's closure would compile in each of them.
+Nothing the suite runs reads the paths the flag strips.
 
-So the x86_64 leg builds, under `-trimpath`, the five packages the parser's program imports from
-the envoy module (internal/dispatch/api, docs, model, pmdoc and routes) and with them their whole
-closure: 968 packages on main 747715948, 241 of the standard library, 600 of other modules and 127
-of the envoy module (`go list -deps` of the five). The parser's overlay adds files to api, docs,
-pmdoc and routes, so those four and the 21 packages of the closure above them compile again in the
-suite; the other 943 come from the entry. The pi-legion job, on ubuntu-24.04, is the build's one
-reader once it restores go-envoy-test after go-daemon (cybermonklabs/legion#9243), so the arm64
-leg builds none of it. The step builds without `-overlay`: the overlay's files are the suite's (the
-glue forms its selector chooses), and they reach only the packages that compile again anyway.
+So the x86_64 leg builds, under `-trimpath`, the five packages the parser's program imports from the envoy module (internal/dispatch/api, docs, model, pmdoc and routes) and with them their whole closure: 968 packages on main 747715948, 241 of the standard library, 600 of other modules and 127 of the envoy module (`go list -deps` of the five).
+The parser's overlay adds files to api, docs, pmdoc and routes, so those four and the 21 packages of the closure above them compile again in the suite; the other 943 come from the entry.
+The pi-legion job, on ubuntu-24.04, is the build's one reader once it restores go-envoy-test after go-daemon (cybermonklabs/legion#9243), so the arm64 leg builds none of it.
+The step builds without `-overlay`: the overlay's files are the suite's (the glue forms its selector chooses), and they reach only the packages that compile again anyway.
 
-Measured on 2026-12-12 in two fresh 4-CPU gVisor pods at 300905c245f4, each on an empty
-`GOCACHE`, timing the suite's own `repositoryParser()` into an empty
-kept-build directory. Without the step, the parser's build took 174.1 s and wrote 2,342 build
-outputs (1,253 MB of build cache), at a mean of 4.03 cores. With the step first, the step took
-152.1 s and wrote 2,327 outputs (1,251 MB), and the parser's build after it took 37.7 s and wrote
-48. So the step's cost is that build on a cold leg and the entry's growth, up to the 1,251 MB its
-outputs take uncompressed, since no object of a `-trimpath` build is one the entry already holds;
-each reader of the x86_64 entry downloads it. Not measured: the compressed growth of the saved
-entry, the step's time on a warm leg, and the restore's added time in each reader.
+Measured on 2026-12-12 in build pods of 4 CPUs, each on an empty `GOCACHE`, with the suite's own `repositoryParser()` run from a copy of the tree at another path, as the Bazel lane runs it.
+From an empty cache the parser's build took 86.8 s, and after this step it took 17.7 to 28.4 s.
+The same step without `-trimpath` saved nothing: the parser's build after it took 92.7 s.
+The x86_64 entry grows by 118.7 MB compressed (+15.8%), and extracting it takes 1.6 to 1.9 s longer.
+Not measured: the step's time on a warm leg, and the download's added time in each reader.
+
+Beside `-trimpath`, the hit needs both jobs to use the same `GOMODCACHE`.
+The cgo package `github.com/pganalyze/pg_query_go/v6/parser` names `-I<GOMODCACHE>/…/parser/include` in its `CFLAGS`, so its key, and with it the key of each package that imports it, carries that path even under `-trimpath`.
+The fill builds with `~/go/pkg/mod`, and `.bazelrc`'s ci configuration passes the suite the `GOMODCACHE` that `go env` gives on the same runner, which is that path.
 
 ## Why the go-envoy-test fill builds agent-secrets
 
