@@ -478,6 +478,8 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			frame(topic(contracts.LegacyAgentSubject("ses_w")), role(privRole)), privKey, framePasses()},
 		{"control: a copy on the previous holder's subject in the new form under the token's project",
 			frame(topic(contracts.AgentSubject("PRIV", "ses_w")), role(privRole)), privKey, framePasses()},
+		{"control: a copy on the previous holder's subject in the new form under no project",
+			frame(topic(contracts.AgentSubject(contracts.NoProject, "ses_w")), role(privRole)), privKey, framePasses()},
 		{"control: the token's project's lane forward",
 			frame(topic(privLane), agent), privKey, framePasses()},
 		{"control: the token's project's lane forward carrying its own role mark",

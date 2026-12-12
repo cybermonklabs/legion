@@ -1084,7 +1084,7 @@ rather than leaving its role as it is, a frame with a top-level `__proto__` key,
 frame whose payload is no event of a project the token lists, unless it is a person's message to
 the session in its own conversation on its own agent subject (`dispatchDirectMessage`). It then
 judges a role message by its role only when its topic is a role lane or an agent subject in the old
-form or in the new form under one of the token's projects (`roleFrameVerdict`,
+form or in the new form under no project or one of the token's projects (`roleFrameVerdict`,
 `roleMarkOnAgentSubject`); a role-marked frame with any other topic, or none, it judges by its
 topic, as a frame with no role mark.
 
