@@ -333,6 +333,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "find-related": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,

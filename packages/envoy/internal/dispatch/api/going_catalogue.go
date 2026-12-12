@@ -48,6 +48,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
@@ -56,6 +57,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -720,7 +722,9 @@ type GoingDoer interface {
 // (goingToolRules), and a call no row of the action takes, each answer an error of their own with
 // no request made. What the chosen row's route takes is that row's translation's to say
 // (goingToolRoute.Translate), and every read the translation makes to say it - a document's id
-// from its slug, a session's id from its title - goes through the same Doer as the write.
+// from its slug, a session's id from its title - goes through the same Doer as the write. A call
+// that names an argument only the dispatch command performs (goingCLIOnly) is answered 400
+// GOING_INPUT, also with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	// BaseURL is the Dispatch server the action is performed against, without a trailing slash;
@@ -808,13 +812,31 @@ type goingPrepared struct {
 // an action's rows (WhenArgument) is sent to none of them, since the row it picked, its method and
 // its fixed body, already says what the argument said, and every other argument its path does not
 // take is sent beside the row's fixed body part.
+//
+// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
+// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
+	if reason := goingCLIOnly(action, arguments); reason != "" {
+		response := httptest.NewRecorder()
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0, reason)
+		return response.Result(), nil
+	}
 	prepared, err := c.prepare(ctx, action, arguments)
 	if err != nil {
 		return nil, err
 	}
 	response, _, err := c.send(ctx, prepared, nil)
 	return response, err
+}
+
+// goingCLIOnly is why a call names an argument only the dispatch command performs, empty where it
+// names none: remove_external_link of dispatch_issue_update, whose command reads, filters and
+// fences the remaining links itself. Sent to the route it would be an ignored field.
+func goingCLIOnly(action string, arguments map[string]any) string {
+	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+		return "remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link."
+	}
+	return ""
 }
 
 // prepare holds a call to the catalogue and the action's schema, reads a write's `ref` as the
@@ -827,6 +849,9 @@ func (c GoingCaller) prepare(ctx context.Context, action string, arguments map[s
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return goingPrepared{}, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
+	}
+	if reason := goingCLIOnly(action, arguments); reason != "" {
+		return goingPrepared{}, GoingArgumentError{Action: action, Reason: reason}
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return goingPrepared{}, GoingArgumentError{Action: action, Reason: reason}
