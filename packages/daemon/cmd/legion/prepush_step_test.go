@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -457,4 +458,43 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 			t.Errorf("the command ended with %d after a SIGTERM during its step, want the step's %d", got, 128+int(syscall.SIGTERM))
 		}
 	})
+}
+
+// A signal that ends the command's context after its check before the push step and before the
+// step's start keeps exec from starting the step: exec.Cmd.Start answers the context's error. The
+// command reports that as the signal, 128 plus it, as the check before the step does, and prints
+// no "could not start" line, since the step was stopped by the signal and not unable to run. The
+// context here has ended with the SIGHUP hangupCancels names before run is called.
+func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errHangup)
+	var stderr strings.Builder
+	step := &prepushStep{lines: []byte("refs/heads/main " + noSHA + " refs/heads/main " + noSHA + "\n"), remote: "origin", url: hostURL}
+	if got, want := step.run(ctx, &stderr), 128+int(syscall.SIGHUP); got != want || stderr.String() != "" {
+		t.Errorf("the push step's run under a context a SIGHUP ended = %d, printing %q; want %d and nothing printed", got, stderr.String(), want)
+	}
+}
+
+// The command kills a push step a signal reached once prepushStepStopBound has passed since the
+// signal: the step's own bound, bound= in prepush-check, by which every process of the step has
+// ended, its cleanup after a signal included. The two numbers are written in two files, so this
+// reads the script's line and holds the constant to it.
+func TestThePushStepsStopBoundIsTheStepsOwnBound(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join("..", "..", "docker", "githooks", "prepush-check"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := regexp.MustCompile(`(?m)^bound=([0-9]+) `).FindAllSubmatch(script, -1)
+	if len(lines) != 1 {
+		t.Fatalf("prepush-check sets bound= on %d lines, want one", len(lines))
+	}
+	seconds, err := strconv.Atoi(string(lines[0][1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Duration(seconds) * time.Second; prepushStepStopBound != want {
+		t.Errorf("prepushStepStopBound = %s, want prepush-check's own bound, %s", prepushStepStopBound, want)
+	}
 }

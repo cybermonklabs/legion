@@ -225,7 +225,7 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 		}
 		if now != update.LocalSHA {
 			return &Refusal{What: what, By: byMovedRef, Lines: []string{
-				fmt.Sprintf("%s was %s and now names %s; nothing was sent; push again", update.LocalRef, update.LocalSHA, now),
+				fmt.Sprintf("%s was %s and now names %s; nothing was sent; push again", shownText(update.LocalRef), update.LocalSHA, now),
 			}}
 		}
 	}

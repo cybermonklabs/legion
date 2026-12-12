@@ -206,20 +206,29 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 }
 
 // prepushStepStopBound is how long a push step a signal reached may take to end before it is
-// killed: the step's own bound (bound in packages/daemon/docker/githooks/prepush-check), by
-// which every process of the step has ended, its cleanup after a signal included, so the kill
-// reaches only a step that broke that bound.
+// killed: the step's own bound (bound= in packages/daemon/docker/githooks/prepush-check, which
+// TestThePushStepsStopBoundIsTheStepsOwnBound holds this to), by which every process of the step
+// has ended, its cleanup after a signal included, so the kill reaches only a step that broke that
+// bound.
 const prepushStepStopBound = 240 * time.Second
 
 // run runs the push step as a child in the hook's own process group, on the hook's own standard
 // output and error descriptors, and answers its status: a nonzero one is the hook's, and the
-// source reread follows a step that exits 0. A signal that reaches the hook reaches the step, as
-// it did when the hook exec'd it: the end of ctx sends the step the signal that ended it
-// (prepushStepCancel), and a step that has not ended prepushStepStopBound later is killed. A step
-// that cannot start prints the incomplete-check line and answers 0, which allows the final reread.
+// source reread follows a step that exits 0. The end of ctx sends the step the signal that ended
+// it (prepushStepCancel), and a step that has not ended prepushStepStopBound later is killed. So a
+// signal sent to the hook's process alone reaches the step once, as it did when the hook exec'd
+// the step. A terminal's signal goes to its whole foreground group, the step among it, so the step
+// gets that one twice, from the terminal and from the hook; the shipped step's stop ignores the
+// repeat, since its first act sets INT, TERM and HUP to be ignored. A step that cannot start
+// prints the incomplete-check line and answers 0, which allows the final reread; one that a signal
+// kept from starting, since exec starts nothing under an ended ctx, answers 128 plus that signal,
+// as the check before the step does.
 func (s *prepushStep) run(ctx context.Context, stderr io.Writer) int {
 	cmd, err := s.start(ctx)
 	if err != nil {
+		if signal, ok := signalled(ctx); ok {
+			return signal
+		}
 		fmt.Fprintf(stderr, "prepush: the push step could not start (%v), not checked\n", err)
 		return leakguard.StatusClean
 	}
