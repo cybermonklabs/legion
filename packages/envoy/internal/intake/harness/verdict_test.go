@@ -80,7 +80,8 @@ func (v *Verdict) Assert(t testing.TB, id string, pass bool, observed any) {
 }
 
 // RecordBinaries hashes every executable that this stack actually started,
-// including each of the six tools built by the development broker script.
+// including each of the six tools built by the development broker script, and
+// records the provisional CI sink as provisioned and its largest use at the end.
 func (s *Stack) RecordBinaries(t testing.TB, v *Verdict) {
 	t.Helper()
 	for name, path := range s.Binaries {
@@ -96,6 +97,7 @@ func (s *Stack) RecordBinaries(t testing.TB, v *Verdict) {
 		}
 		v.BinarySHA256[name] = hex.EncodeToString(hash.Sum(nil))
 	}
+	s.recordCIEvents(t, v)
 }
 
 // Write atomically replaces path with a private JSON verdict. An empty set of

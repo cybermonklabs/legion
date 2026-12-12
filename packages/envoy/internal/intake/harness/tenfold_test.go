@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 )
-
-// tenfoldCIEventsBytesEnv is the run's explicit, test-only byte limit of ENVOY_CI_EVENTS. The
-// launcher provisions that stream from the tests' declaration (proctest.CIEvents); where this
-// input is set, the stage changes that stream's byte limit alone, through the provisioning
-// connection and before any load, and records both configurations. Unset, the stream stays as
-// provisioned. No intake store's limit is changed either way.
-const tenfoldCIEventsBytesEnv = "INTAKE_TENFOLD_CI_EVENTS_MAX_BYTES"
 
 // tenfoldLimit is the most of a store's limit the check allows its use to reach.
 const tenfoldLimit = 0.70
@@ -87,10 +79,6 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizing, sized := tenfoldSizeCIEvents(t, js)
-	evidence.set("ci_events_sizing", sizing)
-	verdict.Assert(t, "tenfold-ci-events-configuration", sized, sizing)
-
 	storesSampler := tenfoldStartStoreSampler(t, js, storeLog)
 	durables := tenfoldStartDurableSampler(t, js, durableLog)
 	scrapes := tenfoldStartMetricsSampler(t, metricsLog)
@@ -435,42 +423,6 @@ func tenfoldWriteJSON(t testing.TB, path string, value any) {
 	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
 		t.Errorf("write %s: %v", path, err)
 	}
-}
-
-// tenfoldSizeCIEvents records ENVOY_CI_EVENTS as provisioned and, where the run sets
-// tenfoldCIEventsBytesEnv, changes its byte limit alone and records the stream after. It answers
-// false where the change touched any other setting.
-func tenfoldSizeCIEvents(t testing.TB, js nats.JetStreamContext) (map[string]any, bool) {
-	t.Helper()
-	info, err := js.StreamInfo(bus.CIEventsStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.CIEventsStream, err)
-	}
-	record := map[string]any{"input": tenfoldCIEventsBytesEnv, "provisioned": info.Config, "provisioned_by": "the launcher's provision -ci-events (proctest.CIEvents)"}
-	value := os.Getenv(tenfoldCIEventsBytesEnv)
-	if value == "" {
-		record["changed"] = false
-		return record, true
-	}
-	limit, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || limit <= 0 {
-		t.Fatalf("%s=%q is no positive byte count", tenfoldCIEventsBytesEnv, value)
-	}
-	wanted := info.Config
-	wanted.MaxBytes = limit
-	if _, err := js.UpdateStream(&wanted); err != nil {
-		t.Fatalf("give %s the byte limit %d: %v", bus.CIEventsStream, limit, err)
-	}
-	after, err := js.StreamInfo(bus.CIEventsStream)
-	if err != nil {
-		t.Fatalf("read %s after its byte limit: %v", bus.CIEventsStream, err)
-	}
-	// The server keeps metadata of its own in the configuration; every setting but it and the
-	// byte limit must be as provisioned.
-	compare, provisioned := after.Config, info.Config
-	compare.MaxBytes, compare.Metadata, provisioned.Metadata = info.Config.MaxBytes, nil, nil
-	record["changed"], record["max_bytes"], record["after"] = true, limit, after.Config
-	return record, after.Config.MaxBytes == limit && reflect.DeepEqual(compare, provisioned)
 }
 
 // tenfoldGeneration is one processor generation's end: its counters read whole once nothing was

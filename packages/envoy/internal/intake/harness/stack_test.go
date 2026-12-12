@@ -55,6 +55,11 @@ type Options struct {
 	// PROVENANCE.json's repository selects the seeded Dispatch repository and
 	// the broker installation's owner; retain or update it with custom routes.
 	ConfigureFixtures func(t testing.TB, dir string)
+	// CIEventsMaxBytes is the byte limit ENVOY_CI_EVENTS is provisioned with, in place of
+	// proctest.CIEvents' small default, before any program starts. Zero takes it from
+	// INTAKE_CI_EVENTS_MAX_BYTES, the run descriptor's input, and keeps the declaration's limit
+	// where that is unset. Every other setting of the stream stays the declaration's.
+	CIEventsMaxBytes int64
 }
 
 // Stack exposes the run's files without exposing credential contents.
@@ -86,6 +91,7 @@ type Stack struct {
 	adminURL          string
 	brokerDatabase    string
 	fixtureRepository string
+	ciEventsMaxBytes  int64
 }
 
 // Main runs a package's TestMain through cmdtest in a private scratch directory,
@@ -169,7 +175,7 @@ func Start(t testing.TB, o Options) *Stack {
 			t.Fatal(err)
 		}
 	}
-	s := &Stack{Dir: dir, module: module, adminURL: admin, SeedFiles: map[string]string{}, Binaries: map[string]string{}, MachineID: "intake-harness-" + randomHex(t, 8)}
+	s := &Stack{Dir: dir, module: module, adminURL: admin, SeedFiles: map[string]string{}, Binaries: map[string]string{}, MachineID: "intake-harness-" + randomHex(t, 8), ciEventsMaxBytes: ciEventsMaxBytes(t, o.CIEventsMaxBytes)}
 	s.dispatchEnv = cloneMap(o.DispatchEnv)
 	for name, value := range s.dispatchEnv {
 		if strings.Contains(name, "TOKEN") || strings.Contains(name, "SECRET") || strings.Contains(name, "KEY") || strings.Contains(name, "DATABASE_URL") {
@@ -350,7 +356,10 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 			}
 		}
 		monitor := net.JoinHostPort(host, strconv.Itoa(ports[i*3+2]))
-		config := map[string]any{"server_name": fmt.Sprintf("%s-%d", s.MachineID, i), "host": host, "port": ports[i*3], "http": monitor, "jetstream": map[string]any{"store_dir": filepath.Join(s.Dir, fmt.Sprintf("nats-%d", i)), "max_memory_store": 64 << 20, "max_file_store": int64(120) << 30}, "cluster": map[string]any{"name": s.MachineID, "host": host, "port": ports[i*3+1], "routes": routes}, "authorization": map[string]any{"users": users}}
+		// no_advertise keeps each server's client URLs out of INFO, so a client reaches only the
+		// URLs it was given: a test that puts a proxy in front of a program keeps every connect
+		// and reconnect of that program on the proxy.
+		config := map[string]any{"server_name": fmt.Sprintf("%s-%d", s.MachineID, i), "host": host, "port": ports[i*3], "http": monitor, "jetstream": map[string]any{"store_dir": filepath.Join(s.Dir, fmt.Sprintf("nats-%d", i)), "max_memory_store": 64 << 20, "max_file_store": int64(120) << 30}, "cluster": map[string]any{"name": s.MachineID, "host": host, "port": ports[i*3+1], "routes": routes, "no_advertise": true}, "authorization": map[string]any{"users": users}}
 		path := filepath.Join(s.Dir, fmt.Sprintf("nats-%d.json", i))
 		writeJSON(t, path, config)
 		p := s.program(fmt.Sprintf("nats-%d", i), s.Binaries["nats-server"], nil)
@@ -382,7 +391,11 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 	}
 	// The required provisioning command is the sole creator of intake's
 	// topology. There is no retry that omits CI events and no fallback creator.
-	s.run(t, "provision", "go", "run", "-p=1", "./internal/intake/stores/testdata/provision", "-url", s.urls, "-creds", s.SeedFiles["provision"], "-copies", "3", "-ci-events")
+	provision := []string{"run", "-p=1", "./internal/intake/stores/testdata/provision", "-url", s.urls, "-creds", s.SeedFiles["provision"], "-copies", "3", "-ci-events"}
+	if s.ciEventsMaxBytes > 0 {
+		provision = append(provision, "-ci-events-max-bytes", strconv.FormatInt(s.ciEventsMaxBytes, 10))
+	}
+	s.run(t, "provision", "go", provision...)
 	for _, store := range stores.Declared(3) {
 		name := store.Name
 		if store.KeyValue != nil {
@@ -402,8 +415,12 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 			}
 		}
 	}
-	if info, err := js.StreamInfo(bus.CIEventsStream); err != nil || info.Config.Replicas != 3 {
-		t.Fatalf("provisioned CI stream lacks three copies: %v", err)
+	ciInfo, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatalf("read the provisioned CI stream: %v", err)
+	}
+	if want := s.ciEventsDeclaration(); !ciStreamMatches(ciInfo.Config, want) {
+		t.Fatalf("provisioned CI stream differs from its declaration: copies %d max_bytes %d, want copies %d max_bytes %d and every other setting the declaration's", ciInfo.Config.Replicas, ciInfo.Config.MaxBytes, want.Replicas, want.MaxBytes)
 	}
 	owner, err := bus.ConnectOwningStream(strings.Split(s.urls, ","), bus.WithReplicas(3), bus.WithRemoteNATSAuthorization(true), bus.WithEnvironment(func(name string) (string, bool) {
 		if name == "NATS_NKEY_SEED_FILE" {

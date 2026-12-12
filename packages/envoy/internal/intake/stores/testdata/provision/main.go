@@ -16,7 +16,10 @@
 // declaration of it (proctest.CIEvents), with the same -copies, for the proof and the harness,
 // whose processor publishes the CI lane: the hub's topology provisioning makes that stream in
 // production, no intake program makes or checks it, and this command holds no declaration of its
-// own. Without the flag it makes the declared stores alone.
+// own. Without the flag it makes the declared stores alone. -ci-events-max-bytes gives that stream
+// a byte limit of the run's own in place of the declaration's: a native proof whose prescribed
+// publications exceed the declaration's small limit sets it from its run descriptor, before any
+// program starts. It changes the byte limit alone; every other setting is the declaration's.
 //
 // Before creating a resource, the command reads its declared settings. An existing resource
 // with matching settings is kept without another create request; a difference is refused,
@@ -58,6 +61,7 @@ func run(args []string, out, usage io.Writer) error {
 	creds := flags.String("creds", "", "the file of the provisioning user's credential: a NATS credentials file (a user JWT and its seed) or an nkey seed file; none connects with no credential")
 	copies := flags.Int("copies", stores.Copies, "the copies of each store and durable: one on a single server, three on the proof's and the harness's clusters")
 	ciEvents := flags.Bool("ci-events", false, "also make ENVOY_CI_EVENTS, the CI lane's stream, as the tests declare it, with -copies copies")
+	ciEventsMaxBytes := flags.Int64("ci-events-max-bytes", 0, "with -ci-events, the CI lane stream's byte limit in place of the declaration's; 0 keeps the declaration's")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -69,6 +73,9 @@ func run(args []string, out, usage io.Writer) error {
 	}
 	if *copies < 1 {
 		return fmt.Errorf("-copies %d: a store holds at least one copy", *copies)
+	}
+	if *ciEventsMaxBytes < 0 || (*ciEventsMaxBytes > 0 && !*ciEvents) {
+		return fmt.Errorf("-ci-events-max-bytes %d: a positive byte limit of the CI lane's stream, given with -ci-events", *ciEventsMaxBytes)
 	}
 	options := []nats.Option{nats.Name("intake-provision")}
 	if *creds != "" {
@@ -90,6 +97,9 @@ func run(args []string, out, usage io.Writer) error {
 	declared := stores.Declared(*copies)
 	if *ciEvents {
 		stream := proctest.CIEvents(*copies)
+		if *ciEventsMaxBytes > 0 {
+			stream.MaxBytes = *ciEventsMaxBytes
+		}
 		declared = append(declared, stores.Store{Name: stream.Name, Stream: &stream})
 	}
 	for _, store := range declared {
