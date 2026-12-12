@@ -178,7 +178,7 @@ changes = (
     "      other: ${{ steps.filter.outputs.other }}\n"
     "    steps:\n"
     "      - id: filter\n"
-    "        run: bazel/bazel-select.sh\n"
+    "        run: bazel run //tools/bazelci/cmd/bazel-shards -- plan\n"
 )
 tail = tail.replace("  docker:\n    runs-on: ubuntu-24.04\n", header)
 open(path, "w").write(head + marker + changes + extra + "\n" + tail)
