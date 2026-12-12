@@ -667,6 +667,33 @@ class RetainedStepGates(unittest.TestCase):
                                        "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
         self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
 
+    def test_workflow_regression_proof_skips_a_failed_changes(self):
+        # The legs run whole after a failed `changes`, but the native proof's plan step reads no
+        # configured plan then, so its consumer is skipped and supplies no proof.
+        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
+        plans = [step for step in document["jobs"]["daemon-go-legs"]["steps"]
+                 if step.get("id") == "workflow-regression-plan"]
+        self.assertEqual(len(plans), 1)
+
+        def plan_runs(doc, result):
+            step = [s for s in doc["jobs"]["daemon-go-legs"]["steps"] if s.get("id") == "workflow-regression-plan"][0]
+            ctx = called_context("merge_group", {"ci-ok-changes": changes_input(result, {"daemon-go": {"legs": [1]}})})
+            return runs(step, Evaluator(ctx), "workflow-regression plan")
+
+        self.assertEqual({result: plan_runs(document, result) for result in ("success", "failure", "cancelled")},
+                         {"success": True, "failure": False, "cancelled": False})
+        consumer = document["jobs"]["unit-workflow-regression"]
+        for state, expected in (("planned", True), ("absent", False), ("", False)):
+            ctx = called_context("merge_group", {"ci-ok-changes": changes_input("success")})
+            ctx["needs"] = {"daemon-go-legs": {"result": "success", "outputs": {"workflow_regression": state}}}
+            self.assertEqual(runs(consumer, Evaluator(ctx), "unit-workflow-regression"), expected, state)
+        broken = broken_workflow("ci-job-daemon-go.yaml",
+                                 "        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression",
+                                 "        if: ${{ !cancelled() }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression")
+        self.assertTrue(plan_runs(broken, "failure"))
+
     def test_fail_open_text_checks_sub_job(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
         job = document["jobs"]["text-checks"]

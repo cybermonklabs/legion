@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A new check failure before the open change passes its last step joins that change in the same read, so an earlier resolved reason cannot end it.
+time: 2026-12-08T06:54:52Z
+custom:
+  Issue: pr7965
