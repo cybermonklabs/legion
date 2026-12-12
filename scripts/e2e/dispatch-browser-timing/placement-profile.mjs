@@ -1,30 +1,20 @@
 // For each CPU profile of one remote character, the main-thread time of the margin's placement
 // work: every sample whose stack holds a frame that maps, through the dashboard's source maps, into
-// a placement region, counted once. A commit holds one of two readers of the placements, and each
-// reader's regions are repository paths, each a whole file or the bodies of named functions:
-//   block-places, the margin measuring the blocks itself (`watchBlockPlaces`):
-//     packages/dispatch/web/src/features/doc/block-places.ts      the whole file
-//     packages/dispatch/web/src/features/margin/card-stack.ts     the whole file (the card stacks)
-//     packages/dispatch/web/src/features/doc/marks.ts             markPlacements, blockOffsets,
-//                                                                 blockPlacements
-//     packages/dispatch/web/src/features/doc/ProofDocument.tsx    publish, publishPlacements
-//   editor-placements, the editor reading them (`createPlacementReader`):
-//     packages/proof-editor/src/editor-placements.ts              the whole file
-//     packages/dispatch/web/src/features/margin/card-stack.ts     the whole file (the card stacks)
-//     packages/proof-editor/src/lib.ts                            readPlacements, readPlacementsAfresh
-//     packages/dispatch/web/src/features/doc/LiveDocumentBody.tsx publishPlacements
-//     packages/dispatch/web/src/features/margin/margin-context.tsx publishBlockPlacements,
-//                                                                 publishMarkPlacements,
-//                                                                 placementsRead, samePlacements
-// A reader counts when every file and every function of it is in the commit; the regions are those
-// of each reader that counts. The dashboard's maps carry no source text, so the bodies are read from
-// <sources>, the build Job's copy of `packages/dispatch/web/src` and `packages/proof-editor/src`
-// from the commit the dashboard was built from, at their repository paths. A frame's position is
-// where its function starts, so a region holds a function's own frames and those of each closure
-// written inside it. The answer also names the outermost placement function of each such sample
-// with the source line it maps to, and apart from that the card-stack time: every sample with a
-// card-stack.ts frame, by its innermost card-stack function, and whether it ran under another
-// region (the report's pass) or on its own (the commit's pass, the stack's ResizeObserver).
+// a placement region, counted once. A commit holds one or both of two readers of the placements:
+// `block-places`, the margin measuring the blocks itself (`watchBlockPlaces`), and
+// `editor-placements`, the editor handle's `readPlacements` in `packages/proof-editor/src/lib.ts`
+// running `createPlacementReader`'s read, which `LiveDocumentBody`'s `publishPlacements` calls.
+// READERS below lists each reader's regions as repository paths, each a whole file or the bodies of
+// named functions. A reader counts when every file and every function of it is in the commit; the
+// regions are those of each reader that counts. The dashboard's maps carry no source text, so the
+// bodies are read from <sources>, the build Job's copy of `packages/dispatch/web/src` and
+// `packages/proof-editor/src` from the commit the dashboard was built from, at their repository
+// paths. A frame's position is where its function starts, so a region holds a function's own frames
+// and those of each closure written inside it. The answer also names the outermost placement
+// function of each such sample with the source line it maps to, and apart from that the card-stack
+// time: every sample with a card-stack.ts frame, by its innermost card-stack function, and whether
+// it ran under another region (the report's pass) or on its own (the commit's pass, the stack's
+// ResizeObserver).
 // It prints one JSON object, with `readers` (the readers that count), the regions they give,
 // `missingRegions` (when no reader counts, each file and function of each reader that is not in the
 // commit), `mappedFrames` (the distinct script frames a map placed in a source) and
@@ -142,7 +132,7 @@ function functionRegions(content, names) {
       new RegExp(`^\\s*(export\\s+)?(async\\s+)?function\\s+${name}\\s*[(<]`),
       new RegExp(`^\\s*(export\\s+)?(const|let)\\s+${name}\\s*=\\s*useCallback\\(`),
       new RegExp(`^\\s*(export\\s+)?(const|let)\\s+${name}\\s*=\\s*(async\\s*)?(\\(|function\\b)`),
-      new RegExp(`^\\s*(async\\s+)?${name}\\s*\\([^;]*\\)\\s*(:\\s*[^;={]+)?\\{\\s*$`),
+      new RegExp(`^\\s*(async\\s+)?${name}\\s*\\([^;]*\\)\\s*(:\\s*[^\\s;={][^;={]*)?\\{\\s*$`),
     ];
     lines.forEach((text, index) => {
       const match = declarations.map((pattern) => pattern.exec(text)).find(Boolean);

@@ -118,7 +118,9 @@ for (const mode of ["caret", "select-all"]) {
       a.missingRegions.length > 0 && `misses the regions ${a.missingRegions.join(", ")}`,
       a.mappedFrames === 0 && "had no frame that a source map placed",
       a.unmappedScripts.length > 0 && `had scripts no map placed: ${a.unmappedScripts.join(", ")}`,
-      Object.keys(a.functions).length === 0 && "had no sample in a placement region",
+      // Both readers list card-stack.ts whole, so its samples alone show no reader was found.
+      !Object.keys(a.functions).some((key) => !key.startsWith("card-stack.ts:")) &&
+        "had no sample in a placement region outside card-stack.ts",
     ].filter(Boolean);
     for (const why of unattributed) missing.push(`the fixed build's ${mode} profile row ${why}`);
     blockPlaces.profile[mode] = {

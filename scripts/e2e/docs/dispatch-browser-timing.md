@@ -23,12 +23,12 @@ Both timings use the 1804-block document of `packages/dispatch/e2e/big-document.
 
 `analyze.mjs` gives each verdict, and prints the base build's audit and timed readings beside the fixed build's.
 
-A commit holds one of two readers of the placements, and `placement-profile.mjs` lists the files and functions of each.
-In one, the margin measures the blocks itself (`watchBlockPlaces` in `block-places.ts`, with `blockOffsets`, `markPlacements` and `blockPlacements` in `marks.ts` and `ProofDocument.tsx`'s `publish`).
-In the other, the editor reads them (`createPlacementReader` in `packages/proof-editor/src/editor-placements.ts`, called from `LiveDocumentBody.tsx`'s `publishPlacements` and published through `margin-context.tsx`).
+A commit holds one or both of two readers of the placements, and `READERS` in `placement-profile.mjs` lists the files and functions of each.
+In `block-places`, the margin measures the blocks itself with `watchBlockPlaces`.
+In `editor-placements`, `LiveDocumentBody.tsx`'s `publishPlacements` calls the editor handle's `readPlacements` in `packages/proof-editor/src/lib.ts`, which runs `createPlacementReader`'s read.
 A reader counts when every file and function of it is in the fixed commit, and the profile is mapped through each reader that counts.
 
-A profiled verdict reads `no reading` when the profile was not fully attributed, and a `MISSING` line names each cause: a profile count other than 20, no reader whose files and functions are all there (each missing one is named), no frame that a source map placed, a script with no map, or no sample in a placement region.
+A profiled verdict reads `no reading` when the profile was not fully attributed, and a `MISSING` line names each cause: a profile count other than 20, no reader whose files and functions are all there (each missing one is named), no frame that a source map placed, a script with no map, or no sample in a placement region outside `card-stack.ts`, which both readers list.
 A build or a source that changed shape then gives no pass on part of the measurement or on none.
 
 The timed dashboard is built for this measurement alone.
