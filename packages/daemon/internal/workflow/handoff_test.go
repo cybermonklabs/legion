@@ -587,11 +587,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			} else {
 				seedAt(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)), tc.at)
 			}
-			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne}
-			if tc.merged {
-				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
-			}
-			seedPR(t, pool, pr)
 			if tc.held {
 				seedAt(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"), phase.Implementing)
 				seedKeyed(t, pool, key, 1,
@@ -606,16 +601,23 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), wakeTokenOf(t, key, tc.role),
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
-			row := record.PhaseRow{Issue: key, Role: tc.role}
+			run := claimRunOf(t, pool, key, 1, wakeTokenOf(t, key, tc.role))
+			// A PR write names only the open runs on its branch, so use the stored run's branch.
+			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
+			if tc.merged {
+				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
+			}
+			seedPR(t, pool, pr)
+			row := record.PhaseRow{Issue: key, Role: tc.role, Claim: run.Claim,
+				StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}
 			if tc.child {
-				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+				row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
 			}
 			seedPhase(t, pool, row)
-			run := claimRunOf(t, pool, key, 1, wakeTokenOf(t, key, tc.role))
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
-				Commit: headOne, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
+				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
 			})
 			if got.Refusal != nil {
 				t.Fatalf("completion refused: %+v", got.Refusal)
