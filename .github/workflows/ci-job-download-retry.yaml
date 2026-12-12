@@ -612,6 +612,8 @@ jobs:
       # otherwise come from. Those hosts answer
       # 504 for the whole of this step, and the install does not notice. The caches are emptied
       # first, because an install that reads a warm one proves nothing about what it would fetch.
+      # The step after it seeds a new cache with only the two community skill packages, which
+      # come from GitHub; proof-sdk is not among them.
       - name: Empty Bun's install cache and every node_modules
         run: |
           rm -rf ~/.bun/install/cache

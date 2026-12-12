@@ -64,7 +64,7 @@ jobs:
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # Measured parts and test:score guard: .github/ci-budgets.md#the-pi-legion-jobs-ceiling.
-    # Not in that sum, and not yet timed in this job: the Postgres service, which the set-up starts
+    # Not in that note's 616 s, and not yet timed in this job: the Postgres service, which the set-up starts
     # beside the NATS one and waits healthy for, and its read-back and connection check, the two
     # steps after the Go module download; and the four open-records cases of
     # extensions/controller-start-omp.test.ts that the service lets run, each on a real Dispatch

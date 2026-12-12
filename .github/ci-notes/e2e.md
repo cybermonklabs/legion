@@ -50,6 +50,4 @@ shared-clone-kind.sh, 90 minutes for shared-review-kind.sh, 120 minutes for the 
 the 14 main runs read for the Round 94 measurement sample, and shared-review-kind.sh,
 role-profile-kind.sh and automatic-upgrade-kind.sh came later, so they are reported as
 unmeasured; their `run_timeout_minutes` stand one minute below `timeout_minutes` (74, 89, 119,
-339 and 299 minutes) as `.github/scripts/select-e2e-proofs.sh` requires. typed-block-parity.sh,
-which retries nothing of its own, also came after that sample, so its `run_timeout_minutes` is
-19, one minute below its 20.
+339 and 299 minutes) as `.github/scripts/select-e2e-proofs.sh` requires.
