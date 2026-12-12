@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
 // These four fixtures are unmodified native GitHub-hosted runner captures.
@@ -27,7 +29,7 @@ func dockerCapture(t *testing.T, command, arch string) []byte {
 
 func identityOf(t *testing.T, value any) string {
 	t.Helper()
-	identity, err := encodeIdentity(value)
+	identity, err := inputidentity.Identity(value)
 	if err != nil {
 		t.Fatal(err)
 	}

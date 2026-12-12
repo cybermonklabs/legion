@@ -255,7 +255,7 @@ func TestDockerMeasurementsShareOneInfoReadAndSelectedBuilder(t *testing.T) {
 			}
 			record := value.(map[string]any)
 			file := record["program"].(map[string]any)["file"].(map[string]any)
-			if file["sha256"] != fmt.Sprintf("%x", sha256.Sum256(data)) || file["mode"] != uint32(0o755) {
+			if file["sha256"] != fmt.Sprintf("%x", sha256.Sum256(data)) || file["mode"] != int(0o755) {
 				t.Fatalf("%s did not bind the selected plugin: %#v", name, file)
 			}
 		}
@@ -394,7 +394,7 @@ func TestLocaleNativeArchitecturesBindArchiveAndPrintedOrder(t *testing.T) {
 				t.Fatalf("native locales = %#v; want %#v", before["locales"], want)
 			}
 			archive := before["archive"].(map[string]any)
-			if archive["sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic locale archive bytes"))) || archive["mode"] != uint32(0o644) {
+			if archive["sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic locale archive bytes"))) || archive["mode"] != int(0o644) {
 				t.Fatalf("wrong locale archive record: %#v", archive)
 			}
 			appendFileByte(t, paths["LOCALE"])

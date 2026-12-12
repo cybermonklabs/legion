@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
 func TestUserRecordNormalizesGroupOrderWithoutChangingInput(t *testing.T) {
 	groups := []int{20, 3, 100}
 	record := userRecord(1001, 1002, 2001, 2002, groups)
-	encoded, err := canonicalJSON(nil, record)
+	encoded, err := inputidentity.Canonical(record)
 	const want = `{"egid":2002,"euid":1002,"gid":2001,"groups":[3,20,100],"uid":1001}`
 	if err != nil || string(encoded) != want {
 		t.Fatalf("USER record = %s, %v; want %s", encoded, err, want)

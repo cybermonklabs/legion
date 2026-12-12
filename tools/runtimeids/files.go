@@ -59,7 +59,7 @@ func (m *measurement) fileRecord(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"sha256": digest, "mode": uint32(info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky))}, nil
+	return map[string]any{"sha256": digest, "mode": int(info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky))}, nil
 }
 
 func (m *measurement) program(ctx context.Context, path string) (any, error) {
@@ -272,7 +272,7 @@ func (m *measurement) tree(root string) (any, error) {
 			}
 			record["kind"] = "file"
 		case info.IsDir():
-			record = map[string]any{"kind": "directory", "mode": uint32(info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky))}
+			record = map[string]any{"kind": "directory", "mode": int(info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky))}
 		case info.Mode()&os.ModeSymlink != 0:
 			target, err := os.Readlink(path)
 			if err != nil {

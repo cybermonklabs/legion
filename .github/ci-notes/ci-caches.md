@@ -958,7 +958,7 @@ Thus changing a service image, even at the same connection address, changes the 
 Editing a workflow changes the runtime identity only for jobs that call the action from that file; changes to the central image/tool pins change it for every caller.
 The identity includes no run id or service container id that changes on every run.
 `tools/runtimeids` measures only the requested names (`DOCKER_SERVER`, `BUILDX`, `BUILDKIT`, `COMPOSE`, `SKOPEO`, `LOCALE`, `PULUMI`, `PULUMI_DOCKER_PLUGIN`, `CLAUDE_CODE`, `CODEX`, `ZSH`, `TMUX`, `COREUTILS`, `USER`) and emits sorted `LEGION_ID_<NAME>=v1:sha256:<hex>` assignments after every measurement succeeds.
-Each value hashes compact, key-sorted, ASCII-escaped JSON; optional missing tools encode the JSON string `"absent"`, while a failed Docker daemon read or unreadable installation fails the batch.
+Each value uses the shared `tools/bazelci/inputidentity` encoder for compact, key-sorted, ASCII-escaped JSON; optional missing tools encode the JSON string `"absent"`, while a failed Docker daemon read or unreadable installation fails the batch.
 Program identities bind selected executable bytes and loader-resolved libraries, installed trees use relative names rather than temporary installation prefixes, and `USER` binds actual real/effective IDs and numerically sorted supplementary groups rather than environment variables.
 These are runtime input values, not replacements for the shared execution log's `Log.InputKey` or `KeyParts`; this command alone changes no target's tags or cache eligibility.
 Linked NATS server code and its version are already Go dependencies in the test action key.

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
 const usage = "usage: runtimeids NAME... (DOCKER_SERVER BUILDX BUILDKIT COMPOSE SKOPEO LOCALE PULUMI PULUMI_DOCKER_PLUGIN CLAUDE_CODE CODEX ZSH TMUX COREUTILS USER)"
@@ -56,7 +58,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "runtimeids: %s: %v\n", name, err)
 			return 1
 		}
-		identity, err := encodeIdentity(value)
+		identity, err := inputidentity.Identity(value)
 		if err != nil {
 			fmt.Fprintf(stderr, "runtimeids: %s: %v\n", name, err)
 			return 1
