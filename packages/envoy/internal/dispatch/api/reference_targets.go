@@ -547,8 +547,10 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 // stops there. Every column is the parser's, recorded at a content start whose run ends where the
 // written run ends (containerFacts.runColumns); ok is false where the parser recorded none for a
 // run written as spaces, and the caller then answers the block uncut. Where a line of a code
-// block's code starts inside such a run, only the columns before the code are written as spaces,
-// and the code as the parser reads it, a tab in it kept (containerFacts.writeCodeLead).
+// block's code, or a code span's characters after a line ending, start inside such a run, only the
+// columns before the code are written as spaces, and the code as the parser reads it, a tab in it
+// kept (containerFacts.writeCodeLead): a code span holds the spaces and tabs a line of it starts
+// with as a code block's line does.
 //
 // The parser measures every tab from the column it stands at, after a list marker and after `>`
 // too. Kept as a tab, a tab past columns would reach another stop once the line starts columns

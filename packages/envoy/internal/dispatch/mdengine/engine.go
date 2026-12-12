@@ -214,11 +214,13 @@ type SyntaxNode struct {
 }
 
 // SyntaxFacts are the facts of the syntax a parse records on a node from the tokens it read
-// (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets: Resource on a link or a
-// picture written with an address, Fence and FenceLines on a fenced code block, CodeSpan on a code
-// span, Marker on a list item, Directive on a container directive, Label on a footnote definition
-// and a footnote reference (its `[^label]`), CellDelimiters on a table row, ContentStarts on a
-// block quote, a list and a footnote definition, and QuotePrefixes on the root.
+// (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets and each column a count
+// of columns: Resource on a link or a picture written with an address, Fence and FenceLines on a
+// fenced code block, CodeSpan on a code span, Marker on a list item, Directive on a container
+// directive, Label on a footnote definition and a footnote reference (its `[^label]`),
+// CellDelimiters on a table row, ContentStarts on a block quote, a list and a footnote definition,
+// ContentColumns beside them and beside a container directive's own starts, ValueStarts and
+// ValueLeads on a code block and a code span, and QuotePrefixes on the root.
 type SyntaxFacts struct {
 	Resource   *ResourceFacts   `json:"resource,omitempty"`
 	Fence      *FenceFacts      `json:"fence,omitempty"`
@@ -244,15 +246,18 @@ type SyntaxFacts struct {
 	// directive. It is a column count, not an offset.
 	ContentColumns []int              `json:"contentColumns,omitempty"`
 	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
-	// ValueStarts is where each line of a code block's code that starts with spaces or tabs starts
-	// past the code's own indentation, in line order, and ValueLeads how each starts, one for one.
+	// ValueStarts is where each run of a code block's or a code span's characters that the parser
+	// reads as one token (a line of a code block's code past its indentation, a code span's
+	// characters up to a line ending or backticks) and that starts with spaces or tabs starts, in
+	// order, and ValueLeads how each starts, one for one.
 	ValueStarts []int            `json:"valueStarts,omitempty"`
 	ValueLeads  []ValueLeadFacts `json:"valueLeads,omitempty"`
 }
 
-// ValueLeadFacts say how a line of a code block's code starts: Lead, the columns of spaces and
-// tabs it starts with as the parser counts them, and Rest, how many of those are the virtual
-// spaces left of a tab the code's indentation took only part of, which the code holds as spaces.
+// ValueLeadFacts say how a run of a code block's or a code span's characters starts: Lead, the
+// columns of spaces and tabs it starts with as the parser counts them, and Rest, how many of those
+// are the virtual spaces left of a tab the containers or the code's indentation took only part
+// of, which the code holds as spaces.
 // Both are column counts, not offsets.
 type ValueLeadFacts struct {
 	Lead int `json:"lead"`

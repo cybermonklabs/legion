@@ -26,7 +26,7 @@ import (
 // defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or, for a
 // text no node of the document's parse holds, the ones it writes as a call (footnotesCalledIn).
 type blockTreeSource struct {
-	labels []string
+	labels []pmdoc.FootnoteLabel
 }
 
 // registerBlockTree registers with trees, as field, the display tree of markdown, the content of
@@ -394,9 +394,11 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // the parser read the markdown at all; Called, by the id of each typed block of the parse, the
 // labels the first node holding that id calls (pmdoc.CalledFootnoteLabels), a block that calls
 // none held with no labels; Defined, the labels the document defines
-// (pmdoc.FootnoteDefinitionLabels); and Nested, the byte range in the markdown of each block of the
-// parse that holds more than one line and whose lead, the bytes before it on the line it starts
-// on, is not empty, which is a block that stands in a container. footnotesCalledIn reads the
+// (pmdoc.FootnoteDefinitionLabels), each label of both with the spelling the markdown writes it
+// in, from the parse's own syntax facts (pmdoc.ParseRenderingWithFootnoteSpellings); and Nested,
+// the byte range in the markdown of each block of the parse that holds more than one line and
+// whose lead, the bytes before it on the line it starts on, is not empty, which is a block that
+// stands in a container. footnotesCalledIn reads the
 // first three. Nested is read for the prefix of the containers of an ambiguous block, whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes, and of an unplaced block, whose placement in
@@ -414,10 +416,10 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // none, and such an ambiguous or unplaced block keeps the prefix its placement gave it
 // (documentBlockPrefix, readGraphPrefixes).
 type footnoteParse struct {
-	Read    bool                `json:"read"`
-	Called  map[string][]string `json:"called,omitempty"`
-	Defined []string            `json:"defined,omitempty"`
-	Nested  [][2]int            `json:"nested,omitempty"`
+	Read    bool                             `json:"read"`
+	Called  map[string][]pmdoc.FootnoteLabel `json:"called,omitempty"`
+	Defined []pmdoc.FootnoteLabel            `json:"defined,omitempty"`
+	Nested  [][2]int                         `json:"nested,omitempty"`
 }
 
 // footnoteParseOf is the footnoteParse of markdown, a markdown of the document artifactID, with
@@ -425,8 +427,9 @@ type footnoteParse struct {
 // has an ambiguous or an unplaced block of that document (calledFootnotes), and with none
 // otherwise. It is the entry footnoteParses keeps of markdown with ranges (footnoteParseKey),
 // which answers either read; else, for a read without ranges, the entry kept of it without them;
-// else the one read from its parse as a rendering, Called and Defined from the parse and, where
-// ranged, Nested from the rendering of the parse with its blocks' ranges (nestedBlocks), which is
+// else the one read from its parse as a rendering, Called and Defined with their spellings from
+// that parse and, where ranged, Nested from the rendering of the parse with its blocks' ranges
+// (nestedBlocks), which is
 // then kept. So a markdown is parsed at most once while an entry of it stays kept, but for a read
 // with ranges that finds it kept only without them, as where a read of the latest version with no
 // ambiguous or unplaced block came first and a pin names that version's number, or a read of an
@@ -451,18 +454,18 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 		return parse
 	}
 	var parse footnoteParse
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, spellings, err := pmdoc.ParseRenderingWithFootnoteSpellings(markdown)
 	if err != nil {
 		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 	} else {
-		parse = footnoteParse{Read: true, Called: map[string][]string{}, Defined: pmdoc.FootnoteDefinitionLabels(tree)}
+		parse = footnoteParse{Read: true, Called: map[string][]pmdoc.FootnoteLabel{}, Defined: pmdoc.FootnoteDefinitionLabels(tree, spellings)}
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if !pmdoc.IsTypedBlock(node.Type) {
 				return true
 			}
 			id := node.ID()
 			if _, found := parse.Called[id]; id != "" && !found {
-				parse.Called[id] = pmdoc.CalledFootnoteLabels(node)
+				parse.Called[id] = pmdoc.CalledFootnoteLabels(node, spellings)
 			}
 			return true
 		})
@@ -470,8 +473,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			parse.Nested = nestedBlocks(markdown, tree)
 		}
 	}
-	// Marshal cannot fail on a bool, a map of string slices, a string slice and a slice of int
-	// pairs.
+	// Marshal cannot fail on a bool, a map of label slices, a label slice and a slice of int pairs.
 	encoded, _ := json.Marshal(parse)
 	footnoteParses.PutSize(footnoteParseKey{sum: sum, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
 	return parse

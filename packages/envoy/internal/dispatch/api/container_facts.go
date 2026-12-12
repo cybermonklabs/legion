@@ -22,10 +22,10 @@ type containerFacts struct {
 	codeLeads  []codeLeadFact
 }
 
-// codeLeadFact is a line of a code block's code that starts with spaces or tabs: start, where its
-// code starts past the code's own indentation, lead, the columns of spaces and tabs the code
-// starts with as the parser counts them, and rest, how many of those are the virtual spaces left
-// of a tab the indentation took only part of (the code node's valueStarts and valueLeads).
+// codeLeadFact is a run of a code block's or a code span's characters that starts with spaces or
+// tabs: start, where it starts, lead, the columns of spaces and tabs it starts with as the parser
+// counts them, and rest, how many of those are the virtual spaces left of a tab the containers or
+// the code's indentation took only part of (the node's valueStarts and valueLeads).
 type codeLeadFact struct{ start, lead, rest int }
 
 // footnoteLabelFact is a footnote definition's label from start, `[^` on, and first where the
@@ -103,7 +103,7 @@ func containerFactsOf(tree *pmdoc.SyntaxNode) containerFacts {
 			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.ContentStarts, columns: node.Data.ContentColumns})
 		case node.Type == "containerDirective" && node.Data.Directive != nil:
 			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.Directive.ContentStarts, columns: node.Data.ContentColumns})
-		case node.Type == "code" && len(node.Data.ValueStarts) == len(node.Data.ValueLeads):
+		case (node.Type == "code" || node.Type == "inlineCode") && len(node.Data.ValueStarts) == len(node.Data.ValueLeads):
 			for index, start := range node.Data.ValueStarts {
 				lead := node.Data.ValueLeads[index]
 				facts.codeLeads = append(facts.codeLeads, codeLeadFact{start: start, lead: lead.Lead, rest: lead.Rest})
@@ -157,11 +157,12 @@ func (facts containerFacts) runColumns(text string, starts, columns []int) map[i
 }
 
 // writeCodeLead writes the run of spaces and tabs in text from from to end, which reaches the
-// column reached from the column before, and the rest of its line up to lineEnd, where the line's
-// code starts in the run (codeLeadFact), and reports whether it did. The columns up to where the
-// code starts are the code block's indentation and the containers' and are written as spaces;
-// from there the code is written as the parser reads it: the rest of a tab the indentation took
-// only part of as spaces, then the line's bytes as they stand, so a tab of the code stays a tab.
+// column reached from the column before, and the rest of its line up to lineEnd, where a run of a
+// code block's code or of a code span's characters starts in the run (codeLeadFact), and reports
+// whether it did. The columns up to where the code starts are the containers' and the code
+// block's indentation and are written as spaces; from there the code is written as the parser
+// reads it: the rest of a tab the containers or the indentation took only part of as spaces, then
+// the line's bytes as they stand, so a tab of the code stays a tab.
 func (facts containerFacts) writeCodeLead(written *strings.Builder, text string, from, end, reached, before, lineEnd int) bool {
 	index, _ := slices.BinarySearchFunc(facts.codeLeads, from, func(lead codeLeadFact, offset int) int { return lead.start - offset })
 	if index == len(facts.codeLeads) || facts.codeLeads[index].start > end {

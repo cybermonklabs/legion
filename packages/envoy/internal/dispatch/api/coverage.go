@@ -271,16 +271,21 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 // of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
 // block, by id, which the content visit is handed when trees is true is cut from
 // (typedBlockTree); a block it holds no text for answers its own content. With trees the one parse
-// also gives the syntax tree, and what a block's containers take off its later lines is what the
+// also gives the syntax tree, from which each footnote label's spelling is read
+// (pmdoc.FootnoteSpellingsOf), and what a block's containers take off its later lines is what the
 // container facts of markdown read at the place of the block's opening fence
 // (containerFacts.cuts); an error is then the Markdown engine's failure to cut a block's content
-// (blockTextContent).
+// (blockTextContent), or a syntax tree that places no spelling of a footnote the tree holds.
 func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
 	var tree *pmdoc.Node
 	var syntax *pmdoc.SyntaxNode
+	var spellings map[*pmdoc.Node]string
 	var err error
 	if trees {
 		tree, syntax, err = pmdoc.ParseRenderingWithSyntax(markdown)
+		if err == nil {
+			spellings, err = pmdoc.FootnoteSpellingsOf(tree, syntax, markdown)
+		}
 	} else {
 		tree, err = pmdoc.ParseRendering(markdown)
 	}
@@ -318,7 +323,7 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 		seen[id] = struct{}{}
 		var blockTree typedBlockTree
 		if trees {
-			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node, spellings)}
 			var content string
 			if whole, held := texts[id]; held {
 				var cuts []int

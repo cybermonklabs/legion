@@ -36,13 +36,13 @@ func (label FootnoteLabel) written() string {
 // ParseRenderingWithFootnoteSpellings is ParseRendering of markdown, with the spelling of each
 // footnote reference and footnote definition of the tree it answers, from the same read: the
 // parser's syntax tree places each one's `[^label]`, and the tree holds them in the syntax tree's
-// order (footnoteSpellingsOf).
+// order (FootnoteSpellingsOf).
 func ParseRenderingWithFootnoteSpellings(markdown string) (*Node, map[*Node]string, error) {
 	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
 	if err != nil {
 		return nil, nil, err
 	}
-	spellings, err := footnoteSpellingsOf(reading.doc, reading.syntax, markdown)
+	spellings, err := FootnoteSpellingsOf(reading.doc, reading.syntax, markdown)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -50,12 +50,14 @@ func ParseRenderingWithFootnoteSpellings(markdown string) (*Node, map[*Node]stri
 	return reading.doc, spellings, nil
 }
 
-// footnoteSpellingsOf is the spelling of each footnote reference and definition of doc, read from
-// syntax, the syntax tree of the reading of markdown that built doc: the n-th reference of doc in
-// document order is the n-th footnoteReference of syntax, and the n-th definition the n-th
-// footnoteDefinition, each placed at its `[^label]`. A missing or mismatched fact is an error:
-// guessing the spelling would change which definition resolves the call.
-func footnoteSpellingsOf(doc *Node, syntax *SyntaxNode, markdown string) (map[*Node]string, error) {
+// FootnoteSpellingsOf is the spelling of each footnote reference and definition of doc, by its
+// node, as CalledFootnoteLabels and FootnoteDefinitionLabels take it: the label as markdown writes
+// it between `[^` and `]`. syntax is the syntax tree of the same reading of markdown that built
+// doc, as ParseRenderingWithSyntax answers both: the n-th reference of doc in document order is
+// the n-th footnoteReference of syntax, and the n-th definition the n-th footnoteDefinition, each
+// placed at its `[^label]`. A missing or mismatched fact is an error: guessing the spelling would
+// change which definition resolves the call.
+func FootnoteSpellingsOf(doc *Node, syntax *SyntaxNode, markdown string) (map[*Node]string, error) {
 	var references, definitions []*SyntaxNode
 	WalkSyntax(syntax, func(node *SyntaxNode) bool {
 		switch node.Type {
