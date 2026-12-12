@@ -46,6 +46,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_ENVOY_TOKEN_FILE":     givesNone("a removed setting, refused when set"),
 	"BROKER_AIRLOCK_RULES_FILE":   givesNone("a removed setting, refused when set"),
 	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
+	"BROKER_LEASE_TEST_SECONDS":   givesNone("a removed setting, refused when set"),
 
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
@@ -87,6 +88,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_HOLD_REQUIRES_DEADLINE":        givesNone("an on/off switch: it decides which of Dispatch's answers the hold gate serves, and names no account"),
 	"BROKER_AZURE_TOKEN_FILE":              givesNone("a file path"),
 	"BROKER_AZURE_LOGIN_SECRET":            givesNone("a secret's name"),
+	"BROKER_AZURE_ISSUER":                  givesNone("an issuer's URL"),
 	"BROKER_K8S_OIDC_ISSUER":               givesNone("an issuer"),
 	"BROKER_K8S_OIDC_AUDIENCE":             givesNone("audiences"),
 	"BROKER_GOOGLE_OIDC_ISSUER":            givesNone("an issuer"),
@@ -105,13 +107,18 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_TEST_GITHUB_API_HOST": givesNone("a test-only host"),
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
 	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
-	"BROKER_LEASE_TEST_SECONDS":           givesNone("a test-only lifetime"),
+	"BROKER_TEST_SECOND":                  givesNone("a test-only duration"),
 
-	"BROKER_SECRETS_KMS_KEY_ARN":    givesNone("a KMS key"),
-	"BROKER_SECRETS_KMS_KEY_NAME":   givesNone("a KMS key"),
-	"BROKER_MEMORY_SECRETS_FILE":    givesNone("a file path"),
-	"BROKER_AIRLOCK_CLUSTER_RANGES": givesNone("address ranges"),
-	"BROKER_PROXY_PRIVATE_UPSTREAM": givesNone("a host and a URL"),
+	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
+
+	"BROKER_SECRETS_KMS_KEY_ARN":        givesNone("a KMS key"),
+	"BROKER_SECRETS_KMS_KEY_NAME":       givesNone("a KMS key"),
+	"BROKER_MEMORY_SECRETS_FILE":        givesNone("a file path"),
+	"BROKER_ONEPASSWORD_VAULT":          givesNone("a 1Password vault id"),
+	"BROKER_ONEPASSWORD_TOKEN_FILE":     givesNone("a file path"),
+	"BROKER_ONEPASSWORD_DAILY_REQUESTS": givesNone("a count of requests"),
+	"BROKER_AIRLOCK_CLUSTER_RANGES":     givesNone("address ranges"),
+	"BROKER_PROXY_PRIVATE_UPSTREAM":     givesNone("a host and a URL"),
 
 	"BROKER_SERVICES": givesARole(
 		"a BROKER_SERVICES entry names its login service",
@@ -122,6 +129,10 @@ var settingRoles = map[string]settingRole{
 	"BROKER_SESSION_ACCOUNT_PAIRS": givesARole(
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",
+	),
+	"BROKER_SESSION_HANDOVERS": givesARole(
+		"a BROKER_SESSION_HANDOVERS entry hands a session name to it",
+		"a BROKER_SESSION_HANDOVERS entry takes a session name from it",
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
@@ -137,6 +148,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_EXCHANGE_GITHUB_ISSUER":    givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":  givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":     givesNone("an audience"),
+	"BROKER_EXCHANGE_K8S_ISSUER":       givesNone("issuer names"),
 	"BROKER_EXCHANGE_ACCOUNTS":         givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
 	"BROKER_EXCHANGE_READ_ACCOUNTS":    givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
 	"BROKER_EXCHANGE_JOB_ACCOUNTS":     givesARole("a BROKER_EXCHANGE_JOB_ACCOUNTS entry names it"),
@@ -150,10 +162,13 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_SEED_FILE":        givesNone("a file path"),
 	"BROKER_NATS_ISSUER_SEED_FILE": givesNone("a file path"),
 	"BROKER_NATS_XKEY_SEED_FILE":   givesNone("a file path"),
-	"BROKER_NATS_SERVICES":         givesARole("a BROKER_NATS_SERVICES entry names it"),
-	"BROKER_NATS_K8S_AUDIENCE":     givesNone("an audience"),
-	"BROKER_NATS_GOOGLE_AUDIENCE":  givesNone("an audience"),
-	"BROKER_NATS_URLS":             givesNone("the NATS hub's URLs"),
+	"BROKER_NATS_SERVICES": givesARole(
+		"a BROKER_NATS_SERVICES entry names it",
+		"a BROKER_NATS_SERVICES entry that names its issuers names it",
+	),
+	"BROKER_NATS_K8S_AUDIENCE":    givesNone("an audience"),
+	"BROKER_NATS_GOOGLE_AUDIENCE": givesNone("an audience"),
+	"BROKER_NATS_URLS":            givesNone("the NATS hub's URLs"),
 	// loadNATSHold's: the operator BROKER_NATS_HOLD_READ needs is a BROKER_NATS_SERVICES entry, which
 	// that setting's row marks.
 	"BROKER_NATS_HOLD_READ":         givesNone("a switch"),

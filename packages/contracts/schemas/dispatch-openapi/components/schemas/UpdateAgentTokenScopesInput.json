@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "scopes": {
+      "items": {
+        "enum": [
+          "person",
+          "approve",
+          "p0"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    }
+  },
+  "required": [
+    "scopes"
+  ],
+  "type": "object"
+}

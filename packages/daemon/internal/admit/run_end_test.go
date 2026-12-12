@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,8 +32,12 @@ import (
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
+	bySource := map[string]map[string]bool{}
 	collect := func(file, receiver, function string) {
 		t.Helper()
+		if bySource[file] == nil {
+			bySource[file] = map[string]bool{}
+		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
@@ -59,6 +64,7 @@ func appliedFactKinds(t *testing.T) []string {
 				for _, typ := range types {
 					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
 						kinds[sel.Sel.Name] = true
+						bySource[file][sel.Sel.Name] = true
 					}
 				}
 				return true
@@ -69,12 +75,56 @@ func appliedFactKinds(t *testing.T) []string {
 		}
 	}
 	collect("../workflow/engine.go", "Engine", "apply")
-	collect("admit.go", "Admission", "applyFact")
+	collect("admit.go", "operation", "applyFact")
 	var list []string
 	for kind := range kinds {
 		list = append(list, kind)
 	}
 	sort.Strings(list)
+	// Each scan must find exactly its own baseline, including kinds the other scan also finds.
+	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
+	baselines := map[string]string{
+		"../workflow/engine.go": `
+			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			CheckWakeDue ChildArchitectSilent ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused
+			CloseChecksRead CloseRoot
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
+			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
+			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
+			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
+			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
+			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
+			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
+		"admit.go": `
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			LingerDeadline OwedPass P0BoundChanged SignalDeadline`,
+	}
+	for file, baseline := range baselines {
+		actual := bySource[file]
+		if len(actual) == 0 {
+			t.Fatalf("%s fact-kind scan found no kinds", file)
+		}
+		known := strings.Fields(baseline)
+		for _, kind := range known {
+			if !actual[kind] {
+				t.Fatalf("%s fact-kind scan lost %s: take it off that scan's baseline only if the handler no longer handles it", file, kind)
+			}
+		}
+		for kind := range actual {
+			if !slices.Contains(known, kind) {
+				t.Fatalf("%s fact-kind scan found %s, which its baseline lacks: add it", file, kind)
+			}
+		}
+	}
+	for file := range bySource {
+		if _, ok := baselines[file]; !ok {
+			t.Fatalf("%s fact-kind scan has no baseline: add one", file)
+		}
+	}
 	if len(list) < 40 {
 		t.Fatalf("read %d fact kinds (%v), want the engine's and admission's whole lists", len(list), list)
 	}
@@ -234,6 +284,7 @@ func runningFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handl
 // the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
 // one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
+	t.Parallel()
 	type cost struct{ statements, rows int64 }
 	measure := func(t *testing.T, others int) cost {
 		t.Helper()
@@ -306,6 +357,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 // which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
 // fact the table has no row for fails by name.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name   string
 		source string
@@ -373,7 +425,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				}
 			}}},
 		"ConflictConfirmDone": {{name: "a second read that answers no state releases the first and keeps the step", arrange: conflictReadOfAwaiting,
-			source: "outbox", fact: intake.ConflictConfirmDone{Issue: awaiting, Number: 5, Head: "head-5", FirstReadAt: awaitingFirstRead}, keeps: awaiting,
+			source: "outbox", fact: intake.ConflictConfirmDone{Issue: awaiting, Repo: "acme/widgets", Number: 5, Head: "head-5", FirstReadAt: awaitingFirstRead}, keeps: awaiting,
 			then: func(t *testing.T, pr record.PullRequest) {
 				if pr.ConflictRead != nil || pr.MergeForward != nil {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
@@ -415,7 +467,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
 				}
 				if tc.leaves != "" {
@@ -453,7 +505,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
 		pool, admission, engine := runningFinishingTree(t)
-		if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
@@ -474,17 +526,18 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.PullRequestMissing{}, intake.ClaimReady{}, intake.ClaimFailed{},
+		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.ChildArchitectSilent{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
-		intake.LingerDeadline{},
+		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
+		intake.ForwardMergeComputed{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

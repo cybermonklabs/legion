@@ -1,12 +1,14 @@
 kind: Added
 body: |-
   Dispatch settles a delivery the listener kept for a role's first holder when no session takes
-  it. Its publish for such a role names the comment or message it delivers (`dispatch_post`)
+  it. Dispatch's publish for a role names the comment or message it delivers (`dispatch_post`)
   and is made on Dispatch's own identity alone (`ENVOY_ACCOUNT_TOKEN_FILE` or
   `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`): a Dispatch with neither refuses it, and the attempt fails
   naming those settings, and an identity the listener refuses on two tries fails it naming the
-  role, never retried on the shared token. The Dispatch Envoy client keeps that rule in the one
-  place every call is made (`Client.do`), so no caller can send such a call on the shared token.
+  role, never retried on the shared token. The Dispatch Envoy client makes a send and a publish
+  for a role through one post (`Client.post`): `Send` and `PublishToRole` each refuse before it
+  when this Dispatch presents no identity, and with an identity neither is retried on the shared
+  token.
   The attempt records `queued` while the listener keeps the copy. When the listener's expiry
   notice of that copy arrives - its hour ended with no session taking it, or the role's live
   holder does not take its delivery mode - the outbox settles every attempt of that post to that
@@ -41,9 +43,9 @@ body: |-
 
   Migration `20261127073000_kept_delivery_expiries` creates that table. It names no existing
   table and the release before it neither reads nor writes it, so a rolling update runs that
-  release over the new schema unchanged and its census answers `0`. Nothing needs draining
-  before a rollback past it. With a listener of an earlier release, which ignores the post, the
-  publish is answered `404` and the attempt fails with the listener's text, as before.
+  release over the new schema unchanged. Nothing needs draining before a rollback past it. With
+  a listener of an earlier release, which ignores the post, the publish is answered `404` and the
+  attempt fails with the listener's text, as before.
 time: 2026-11-27T05:43:46.000000000Z
 custom:
     Issue: pr2230

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // schemaPage is the schema a page presents on its document socket: version is C, the
@@ -52,7 +53,7 @@ type schemaFleet struct {
 	minVersion, maxCreatable int
 }
 
-func readSchemaFleet(ctx context.Context, db processes.Querier) (schemaFleet, error) {
+func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error) {
 	fleet := schemaFleet{minVersion: pmdoc.SchemaVersion(), maxCreatable: pmdoc.SchemaCreatable()}
 	live, err := processes.Live(ctx, db)
 	if err != nil {

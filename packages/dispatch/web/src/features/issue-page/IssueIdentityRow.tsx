@@ -90,12 +90,13 @@ export function IssueIdentityRow({
         <button
           aria-expanded={details.open}
           className={pageHeaderControl}
+          data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
           onClick={() => {
             const opening = !details.open;
             if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening);
+            details.setOpen(opening, "reader");
           }}
           onMouseDown={(event) => event.preventDefault()}
           type="button"

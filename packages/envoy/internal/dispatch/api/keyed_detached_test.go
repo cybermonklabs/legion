@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,12 +31,13 @@ import (
 // allowance, the near-copy gate's bound).
 var fakeClockEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// detachedRunning is how much background work srv's shutdown wait counts now
-// (backgroundWork.running): the state that wait returns on, read under its own lock.
-func detachedRunning(srv *server) int {
-	srv.detached.mu.Lock()
-	defer srv.detached.mu.Unlock()
-	return srv.detached.running
+// detachedWorkRuns reports whether srv's shutdown wait (server.detached) counts any work now:
+// WaitContext on a context that has already ended answers that context's error while work runs,
+// and nil at once when none does.
+func detachedWorkRuns(srv *server) bool {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return srv.detached.WaitContext(ended) != nil
 }
 
 // keyedPostContext posts body to the rig's route on server as alice under key, under ctx: the
@@ -114,7 +117,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 		}
 		rig.handler.ServeHTTP(w, r)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	defer releaseOnce() // Do not leave the first handler held when server.Close runs on failure.
 
 	ctx := testwait.Context(t)
@@ -258,7 +261,7 @@ func requestKeyLeasedAt(t *testing.T, ctx context.Context, rig *keyedRig, key st
 }
 
 // The handler's context is the server's, not the client's: the client's cancellation mid-run does
-// not reach it. The fake clock ends the handler's context at keyedHandlerLimit.
+// not reach it. The fake clock ends the handler's context at contracts.IdempotencyRunLimit.
 func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	t.Parallel()
 	running := make(chan context.Context, 1)
@@ -282,7 +285,7 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 		rig.handler.ServeHTTP(response, request)
 	}()
 	run := testwait.Receive(t, "the keyed handler's run context", running)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's own run bound", bound)
 	cancel()
 	fake.Set(bound.Add(-time.Nanosecond))
@@ -302,7 +305,8 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 }
 
 // A keyed handler still running is part of the server's background work: shutdown's wait does not
-// return before it does. Read the count that controls the wait while the handler is held.
+// return before it does. While the handler is held, the work is counted and a wait on it is parked;
+// once the handler alone is let go, the wait returns, so nothing else was counted.
 func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -315,46 +319,43 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "draining") }()
 	testwait.Receive(t, "the keyed handler to start", running)
-	if active := detachedRunning(rig.server); active != 1 {
-		t.Fatalf("background work while the keyed handler is held = %d, want 1", active)
+	if !detachedWorkRuns(rig.server) {
+		t.Fatal("the server's background work counts nothing while the keyed handler is held; want the handler counted")
 	}
-	waited := make(chan struct{})
-	go func() {
-		rig.server.detached.wait()
-		close(waited)
-	}()
+	waited := waitParkedIn(t, "the wait on the server's background work", rig.server.detached.Wait,
+		"duty.(*Work).Wait", "the keyed handler was still held")
 	releaseOnce()
 	awaitResponse(t, answered)
 	testwait.Receive(t, "the background wait to return once the handler answered", waited)
 }
 
-// backgroundWork's wait returns only once nothing runs, however work starts and ends around it:
-// work that starts while it waits, which a sync.WaitGroup forbids, is waited for too. The
-// synctest bubble lets the waiter run before the test starts more work, and moves its clock on by
-// keyedHandlerLimit before it reads for an early return, so a wait that gave up at a bound of its
-// own shorter than that would have returned by then. Only synctest.Wait and a select follow, so no
-// shared wait meets the moved clock.
+// The server's background work (duty.Work) waits until nothing runs, however work starts and ends
+// around the wait: work that starts while it waits, which a sync.WaitGroup forbids, is waited for
+// too. The synctest bubble lets the waiter run before the test starts more work, and moves its
+// clock on by contracts.IdempotencyRunLimit before it reads for an early return, so a wait that
+// gave up at a bound of its own shorter than that would have returned by then. Only synctest.Wait
+// and a select follow, so no shared wait meets the moved clock.
 func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		var work backgroundWork
-		work.wait()
-		work.start()
+		var work duty.Work
+		work.Wait()
+		work.Begin(1)
 		waited := make(chan struct{})
 		go func() {
-			work.wait()
+			work.Wait()
 			close(waited)
 		}()
 		synctest.Wait()
-		work.start()
-		work.done()
-		testwait.Idle(t, keyedHandlerLimit, "backgroundWork arms no timer, and among the work it waits for is a keyed handler's run past its client, which keyedHandlerLimit ends: a wait that gave up at a bound of its own shorter than that would return under a run still inside its limit")
+		work.Begin(1)
+		work.Done()
+		testwait.Idle(t, contracts.IdempotencyRunLimit, "duty.Work arms no timer, and among the work it waits for is a keyed handler's run past its client, which IdempotencyRunLimit ends: a wait that gave up at a bound of its own shorter than that would return under a run still inside its limit")
 		select {
 		case <-waited:
 			t.Fatal("the wait returned with work still running")
 		default:
 		}
-		work.done()
+		work.Done()
 		synctest.Wait()
 		select {
 		case <-waited:
@@ -533,7 +534,7 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hold.Rollback(ctx) })
+	testcleanup.Add(t, func() { _ = hold.Rollback(ctx) })
 	if _, err := hold.Exec(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path)
 		values ('alice', 'cut-claim', 'held', 'POST', '/test/a/writes')
@@ -623,7 +624,7 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "overrun") }()
 	run := testwait.Receive(t, "the first handler's run context", runContext)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's run bound", bound)
 	for tick := fakeClockEpoch.Add(keyedLeaseRenewal); !tick.After(bound); tick = tick.Add(keyedLeaseRenewal) {
 		if tick.Equal(bound) {
@@ -672,7 +673,7 @@ func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.St
 }
 
 // A keyed close whose settlement, before its transaction, waits on a lock ends at the keyed run's
-// bound (keyedHandlerLimit), as every keyed handler does, and releases its key, so the repeat runs it
+// bound (IdempotencyRunLimit), as every keyed handler does, and releases its key, so the repeat runs it
 // once the lock is free. The close settles the issue's documents before its transaction and
 // sweeps them after it (the next test), on a context that must outlive the client; a keyed
 // request's context already does, and context.WithoutCancel on it dropped the bound with the
@@ -708,7 +709,7 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
 	}()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a close its run's bound did not end never answers.
@@ -774,7 +775,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	// Registered after the server's cleanups, so it runs before them: a failure below lets the held
 	// sweep go on.
 	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	t.Cleanup(releaseHold)
+	testcleanup.Add(t, releaseHold)
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -794,7 +795,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	}
 	releaseHold()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a sweep its run's bound did not end never lets the close answer.

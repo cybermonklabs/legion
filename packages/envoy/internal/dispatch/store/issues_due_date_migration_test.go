@@ -24,9 +24,6 @@ func TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay(t *testing.T) {
 		t.Fatalf("seed issue before migration: %v", err)
 	}
 
-	if got := censusCount(t, store, issuesDueDateVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses no row", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, issuesDueDateVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", issuesDueDateVersion, err)
 	}

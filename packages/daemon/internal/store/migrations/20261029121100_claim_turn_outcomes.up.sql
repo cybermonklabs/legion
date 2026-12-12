@@ -21,4 +21,6 @@
 -- the same decision as the state it may fail the claim into: a separate table would need the two
 -- writes to commit together to say the same thing. Every existing row takes the empty array, which
 -- is "no turn reported", and the first report of each claim fills it.
+--
+-- It carries no way back.
 alter table claims add column turn_outcomes jsonb not null default '[]'::jsonb;

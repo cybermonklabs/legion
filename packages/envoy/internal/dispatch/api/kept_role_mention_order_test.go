@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A mention Dispatch keeps for a role's first holder is published on the role's topic, and the
-// listener hands the role's kept lane to that holder in the order the lane holds its copies, so the
-// publish keeps the order the outbox keeps for the role's route: it waits behind an earlier event
-// of the comment's owner that still owes the role's topic - the key the outbox records a role route
-// it has not reached under (owedKeys), and keys a copy kept for the role's next holder on
-// (fallbackCopyKey) - and is made once that event is published.
+// A mention published for a role no live session holds is published on the role's topic, and
+// where the listener keeps it (its 202) it hands the role's kept lane to the first session that
+// holds the role live in the order the lane holds its copies, so the publish keeps the order the
+// outbox keeps for the role's route: it waits behind an earlier event of the comment's owner that
+// still owes the role's topic - the key the outbox records a role route it has not reached under
+// (owedKeys), and keys a copy kept for the role's next holder on (fallbackCopyKey) - and is made
+// once that event is published.
 //
 // No outbox runs, so every earlier event of the issue is unrecorded when the mention is written,
 // which holds every copy, and the first try parks. The test then publishes every earlier event but
@@ -42,7 +43,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
 			})
 			served.mentions.wait()
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
 				served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 			timers := make(chan func(), 4)
 			sender.mu.Lock()

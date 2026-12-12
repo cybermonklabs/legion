@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -25,19 +26,19 @@ func TestResponseShapes(t *testing.T) {
 	// on each result where that result's commit stands, whether the check's words moved and the
 	// retraction standing against it, so the row below marshals the whole of that surface.
 	moved := false
-	readResult := model.CheckResult{
+	readResult := displaymodel.CheckResult{
 		ID: "res-1", IssueKey: "TEST-1", CheckBlockID: "b-1", Verdict: "pass",
 		CommitStands:    &model.ResultCommitStands{Answer: model.CommitAtBasis},
 		CheckWordsMoved: &moved,
 		Retracted:       &model.CheckResultRetracted{Reason: "The run was wrong.", CreatedAt: at},
 	}
-	checks := []model.CheckBlock{{
+	checks := []displaymodel.CheckBlock{{
 		BlockID: "b-1", Ref: "check-1", IssueKey: "TEST-1", Text: "go build",
-		Results:      []model.CheckResult{readResult},
+		Results:      []displaymodel.CheckResult{readResult},
 		ComparedWith: []model.CheckBasis{{Kind: model.CheckBasisBranch, Branch: "main"}},
-		PassStands:   model.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"implementer"}},
+		PassStands:   displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"implementer"}},
 	}}
-	result := model.CheckResult{ID: "res-1", IssueKey: "TEST-1", CheckBlockID: "b-1", Verdict: "pass"}
+	result := displaymodel.CheckResult{ID: "res-1", IssueKey: "TEST-1", CheckBlockID: "b-1", Verdict: "pass"}
 	ask := model.Ask{ID: "ask-1", Question: "Approve?"}
 	comment := model.Comment{ID: "com-1", Body: "a comment"}
 	replies := []model.Comment{{ID: "com-2", Body: "a reply"}}
@@ -53,7 +54,7 @@ func TestResponseShapes(t *testing.T) {
 	shapedAskRow := shapedAsk{Ask: ask}
 	shapedReplies := []shapedComment{{Comment: replies[0]}}
 	shapedEdits := []askEditRead{{AskEdit: edits[0], Previous: askEditPreviousRead{AskEditPrevious: edits[0].Previous}}}
-	shapedAnswers := []model.AskAnswerWithTree{{AskAnswer: answers[0]}}
+	shapedAnswers := []displaymodel.AskAnswerWithTree{{AskAnswer: answers[0]}}
 	shapedThread := askThread{
 		Replies: shapedReplies, Edits: shapedEdits, Answers: shapedAnswers, Followers: followers, askReach: reach,
 	}
@@ -190,6 +191,19 @@ func TestResponseShapes(t *testing.T) {
 				Markdown string `json:"markdown"`
 				model.Version
 			}{Markdown: "# Spec", Version: version},
+		},
+		{
+			name:  "ApprovalGateLine (primary document alone)",
+			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &approval},
+			before: struct {
+				ArtifactID string                 `json:"artifact_id"`
+				Approval   model.ArtifactApproval `json:"approval"`
+			}{ArtifactID: artifact.ID, Approval: approval},
+		},
+		{
+			name:   "ApprovalGateLine (missing Verification document)",
+			named:  model.ApprovalGateLine{Step: model.GatedStepCriteria},
+			before: json.RawMessage(`{"step":"criteria","artifact_id":null,"approval":null}`),
 		},
 		{
 			name: "approvalRequestResponse",

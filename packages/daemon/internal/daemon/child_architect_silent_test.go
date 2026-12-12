@@ -137,7 +137,7 @@ func (r *childSilentRig) restart() {
 	r.t.Helper()
 	r.sup.stop()
 	r.supervise()
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -150,7 +150,7 @@ func (r *childSilentRig) restart() {
 // sweep is one silence sweep over the claims the store holds now, as the orphan sweep's tick makes it.
 func (r *childSilentRig) sweep() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -206,7 +206,7 @@ func (r *childSilentRig) owesAMessage(issue string) {
 func (r *childSilentRig) owesAnOpenWake(issue string) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, claim.RoleArchitect)
-	if taken, err := r.st.TakePodWake(r.ctx, "legion", issue, token, pods.WakeRoleMessage, r.clock.Now(), 0); err != nil || !taken {
+	if taken, err := r.st.TakePodWake(r.ctx, "legion", issue, token, claim.RoleArchitect, pods.WakeRoleMessage, r.clock.Now(), 0); err != nil || !taken {
 		r.t.Fatalf("take a role message wake of %s = %t, %v; want it taken", token, taken, err)
 	}
 }

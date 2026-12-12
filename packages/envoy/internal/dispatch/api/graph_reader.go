@@ -1,10 +1,29 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
+
+// requireSearchViewer rejects the zero or inconsistent viewer before a search reads the database.
+// Resolve sets Open to the inverse of Restricted, even for a reader who sees no projects, and the
+// server's own viewer has the same invariant. The zero value has neither flag and is not a viewer
+// resolved from a caller; accepting it silently turns every project result into an empty answer.
+func requireSearchViewer(viewer model.Viewer) error {
+	if viewer.Open == viewer.Restricted {
+		return errSearchWithoutViewer
+	}
+	return nil
+}
 
 // actingReader is the credential a read of the graph answers for: the person at the browser,
 // the session a broker-issued token proved, or the person a personal token belongs to, as the
@@ -23,6 +42,75 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 		return model.Actor{}, false
 	}
 	return actor.Recorded(), true
+}
+
+// actingViewer is actingReader beside what the request's caller may read now: access.Resolve
+// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
+// what a read compares an item's author with (refs' visibility registry), and the viewer is the
+// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
+// its author keeps to themselves and no item of a project the caller may not read. The viewer is
+// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
+// credential that does not resolve is refused as actingReader refuses it, and a viewer that
+// cannot be read is a failed read.
+func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, model.Viewer{}, false
+	}
+	viewer, err := s.viewerOf(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, model.Viewer{}, false
+	}
+	return actor.Recorded(), viewer, true
+}
+
+// readsProjectOf answers whether the object r's path names belongs to a project the caller of r
+// reads now, and where it does not, writes the refusal and answers false. A credential that does
+// not resolve and a viewer that cannot be read are refused as actingViewer refuses them, and a
+// failed read of the object's project (resolve) is a 500. An object that resolves to no project,
+// one that does not exist among them, or to a project the caller does not read writes missing, so
+// an object of a project the caller does not read answers exactly as one that does not exist. A
+// viewer that sees every project reads it, and so does one whose projects (access.Resolve's Sees)
+// name it, as the read of a search record's hit decides it (search_records_read.go). Both versions
+// of an issue's subscribers ask it of the issue (projectOfIssue), and both versions of a comment
+// thread's followers ask it of the comment (projectOfComment).
+func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing error) bool {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return false
+	}
+	project, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
+		return false
+	}
+	if project == "" || !viewer.All && !slices.Contains(viewer.Sees, project) {
+		s.writeHandlerError(w, r, missing)
+		return false
+	}
+	return true
+}
+
+// callerViewer is the projects the caller of a request a gate already admitted may read now
+// (viewerOf), for a helper that writes no refusal of its own. It resolves that caller again on a
+// context its access-log line is masked from (accesslog.Detached), as a socket's heartbeat does
+// (whileCallerResolves): the line names the caller the request was admitted as, and a bearer's
+// second resolution would otherwise replace the session its write named with the token alone.
+func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	return s.viewerOf(r, caller)
+}
+
+// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
+// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
+// other callers of Resolve read present projects even under a cut.
+func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
+	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

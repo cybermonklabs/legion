@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "dismissed": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "newest_reply": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "unread_replies": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    }
+  },
+  "type": "object"
+}

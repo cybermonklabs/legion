@@ -173,14 +173,13 @@ func (p *legionIssuePage) mark(t *testing.T) int {
 	return p.rig.mark()
 }
 
-// settleLegionHub settles rig so that every recompute owed so far has run. On a clock standing
-// still a dirty view's recompute waits for the test's move and settle owes nothing for it
-// (viewOwes), so the hub is settled past its quiet window (settlePastQuiet); on the wall clock of
-// the timing lane those recomputes run by themselves, and settle waits for them.
+// settleLegionHub runs every recompute owed so far. On a clock standing still it follows dirty
+// Legion views through their scheduled due moments, including late marks and failed-read retries
+// (passLegionDue). On the timing lane's wall clock those recomputes run by themselves.
 func settleLegionHub(t *testing.T, rig *hubRig) {
 	t.Helper()
 	if rig.clock.standsStill() {
-		rig.settlePastQuiet(t)
+		passLegionDue(t, rig)
 		return
 	}
 	rig.settle(t)
@@ -639,11 +638,11 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	rig.waitFor(t, start, "L-13, hub A's listener's reconnection", listenerConnected)
 	// The delta is read against the moment the test saw the reconnection, the first at which the
 	// hub can hear the phase. The reconnection marks every Legion view before its note
-	// (dirtyLegionViews), so in the lane every run makes a move of the clock by viewQuiet makes
-	// that recompute due, as passLegionQuietWindow does for a routed notification.
+	// (dirtyLegionViews); the still-clock lane follows those marks and any failed-read retry
+	// through their due moments, as passLegionQuietWindow does for a routed notification.
 	heard := time.Now()
 	if lane != benchtime.OnTheClock {
-		rig.clock.Advance(viewQuiet)
+		passLegionDue(t, rig)
 	}
 	pages[0].step(t, heard, body, "state")
 }
@@ -687,7 +686,11 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key, benchtime.EveryRun)
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
+	// Before the store, the listener holds its LISTEN, so the store's notification is heard, and
+	// the hub has run the recompute that connection and the event feed owe (settleLegionHub), so
+	// no recompute of those marks reads the store before its notification is routed.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
 
 	phased := read.At.Add(time.Minute)
 	seedLegionObservation(t, rig.database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
@@ -699,15 +702,50 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	}}, "state")
 }
 
-// passLegionQuietWindow spares a row the hub's quiet window (viewQuiet). Once the hub has routed
-// the store's notification, on channel with payload, since from (its "notified" note), the marks
-// that notification makes are made (onNotify), and an advance of the hub's clock by viewQuiet makes
-// their recompute due at once: it fires the timer the hub armed for it, or the arm that follows
-// finds its moment reached (fakeHubClock). A notification heard late, or one more after it, costs
-// the row only the quiet window it would have waited anyway. These rows prove nothing by the quiet
-// window, which TestABurstCoalescesIntoOneRecompute holds. hub names the hub in a failure.
+// passLegionQuietWindow waits for the hub to route the store's notification, on channel with
+// payload, since from (its "notified" note), so every mark that notification makes is made
+// (onNotify). It then runs the dirty Legion views through their scheduled due moments
+// (passLegionDue), including a late event-feed apply, listener reconnection or failed-read retry.
+// These rows prove nothing by the quiet window, which TestABurstCoalescesIntoOneRecompute holds.
+// hub names the hub in a failure.
 func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, channel, payload string) {
 	t.Helper()
 	rig.waitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))
-	rig.clock.Advance(viewQuiet)
+	passLegionDue(t, rig)
+}
+
+// passLegionDue runs dirty Legion views to completion on rig's still clock. Each reading settles
+// work already due, then moves the clock to the earliest dirty view's due moment, never backward.
+// A late mark or failed read can schedule another recompute, so the next reading settles and
+// reads those views again. Clean views move nothing: their expiry and freshness are not drained.
+// The shared wait supplies the give-up and reports the dirty view keys and due moments.
+func passLegionDue(t *testing.T, rig *hubRig) {
+	t.Helper()
+	testwait.Until(t, "the dirty Legion views to finish their scheduled recomputes (view keys and due moments)", func() ([]string, bool) {
+		rig.settle(t)
+		now := rig.clock.Now()
+		rig.hub.mu.Lock()
+		var at time.Time
+		var dirty []string
+		for key, view := range rig.hub.generation.views {
+			if !view.dirty || view.spec.classes().reads != viewReadsLegion {
+				continue
+			}
+			due, _, scheduled := view.dueAt()
+			if !scheduled {
+				dirty = append(dirty, key+"(computing)")
+				continue
+			}
+			dirty = append(dirty, fmt.Sprintf("%s(due %s)", key, due.Format(time.RFC3339Nano)))
+			if at.IsZero() || due.Before(at) {
+				at = due
+			}
+		}
+		rig.hub.mu.Unlock()
+		slices.Sort(dirty)
+		if !at.IsZero() {
+			rig.clock.Advance(max(0, at.Sub(now)))
+		}
+		return dirty, len(dirty) == 0
+	})
 }

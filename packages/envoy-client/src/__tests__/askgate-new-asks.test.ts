@@ -179,6 +179,17 @@ describe("an ask block's text is its body, read past its containers", () => {
     ]);
   });
 
+  // The server reads spaces and tabs after an opening line's `}` as nothing (pmdoc's
+  // ParseTypedDirectiveOpen), as the browser's directive tokenizer does, so it opens the ask.
+  test.each([
+    ["two spaces", "  "],
+    ["a tab", "\t"],
+  ])("a block opens on a line that %s end after its attributes", (_, blanks) => {
+    expect(askBlocks(`:::ask{#window}${blanks}\nWhich?\n:::`)).toEqual([
+      { kind: "block", id: "window", text: "Which?", opening: "Which?" },
+    ]);
+  });
+
   // A pattern with two runs of spaces and tabs side by side tries each split of a long run between
   // them, so a line of many tabs and then a character that ends the match took seconds. The
   // second and third lines go on with the paragraph (a table's delimiter row is looked for in
@@ -541,10 +552,11 @@ describe("newAsks", () => {
   });
 
   // The server cuts a leading `[x] ` or `[ ] ` over a task item's text as well, so the box opens
-  // the same ask the markdown under it opens. Measured on 2026-11-11, a `with` of "[x] :::ask{#q
-  // urgency=\"med\"}\nQ?\n:::" over an unticked task item is refused (a task item whose first
-  // paragraph is empty cannot hold another block after it), so this reading opens nothing there
-  // and the gate over-reports it, which is the side it fails to.
+  // the same ask the markdown under it opens. A `with` of
+  // "[x] :::ask{#q urgency=\"med\"}\nQ?\n:::" over an unticked task item is refused (the markdown
+  // the document would be stored as reads back otherwise: a task item reads back as a plain list
+  // item), so this reading opens nothing there and the gate over-reports it, which is the side it
+  // fails to.
   test("a replace's with opening with a task checkbox opens the ask block under it, with its question", () => {
     expect(
       newAsks("dispatch_doc_edit", {

@@ -82,14 +82,18 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			clock := &sweepClock{}
 			spec := consumerSpec(&lockedBuffer{})
 			spec.Now = clock.now
+			// The fake Dispatch the facts are read back from: the captured events, and each failing
+			// message's event of its own.
+			feed := capturedFeed(t)
+			spec.ReadDispatchEvent = feed.read
 			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			stop := runConsumers(t, consumers, failsCapture3)
 			captured := capturedIssueUpdatedEnvelope(t)
-			left := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", envelopeWithID(t, captured, "dispatch-swept-1"))
-			touched := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", envelopeWithID(t, captured, "dispatch-swept-2"))
+			left := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4401))
+			touched := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4402))
 			applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 			dispatch := dispatchConsumerName(spec.Project)
 			waitOpenFailures(t, pool, dispatch, left.Sequence, touched.Sequence)

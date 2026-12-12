@@ -276,7 +276,7 @@ export const endedByDeleteText = "Ended by the post's delete";
 export const queuedWait = `Its agent is not running. The listener delivers the message if the agent starts within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours.`;
 
 /** What a queued attempt reads as on the Agents page's card (`TargetedMessageCard`), the
- *  Conversation tab's delivery line (`ConversationTab`) and the search bar's send
+ *  Conversation tab's delivery line (`ConversationCards`) and the search bar's send
  *  (`SendToAgentOffer`): the listener stored the message for a session it knows whose agent is
  *  not running, and delivers it when that agent starts. `session` is the recipient as the surface
  *  draws it, so a card names it through `AgentName` and a plain line names it as text. */
@@ -309,7 +309,7 @@ export function deferredForRole(
 }
 
 /** What a queued attempt deferred for a role reads as on the targeted-message card
- *  (`TargetedMessageCard`), the Conversation tab's mention line (`ConversationTab`) and the issue
+ *  (`TargetedMessageCard`), the Conversation tab's mention line (`ConversationCards`) and the issue
  *  page's delivery facts (`FocusedNodeFacts`): no live session holds the role, and the listener
  *  defers the message for the role's next holder for the hour. `role` is the role's address as
  *  the surface draws it. */

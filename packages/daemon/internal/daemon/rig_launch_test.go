@@ -121,7 +121,7 @@ func TestRigLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "shared", "controller-root.md"))
+		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "roles", "controller.md"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,8 +145,9 @@ func TestRigLaunch(t *testing.T) {
 			}
 		}
 		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tick on RIG", Key: record.OutboxKey(controllerNotice.Row)}
-		if !slices.Equal(got.Published, []rigLaunchPublish{want}) {
-			t.Errorf("the answer's publishes = %+v, want %+v", got.Published, want)
+		if len(got.Published) != 1 || got.Published[0].Topic != want.Topic || got.Published[0].Message != want.Message ||
+			got.Published[0].Key != want.Key || got.Published[0].Issue != controllerNotice.Issue {
+			t.Errorf("the answer's publishes = %+v, want %+v of issue %s", got.Published, want, controllerNotice.Issue)
 		}
 		publishes := listener.publishes()
 		if len(publishes) != 1 || publishes[0].Topic != want.Topic || !publishes[0].Keep ||
@@ -154,9 +155,19 @@ func TestRigLaunch(t *testing.T) {
 			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
 			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
 		}
-		var tick record.Notice
-		if err := json.Unmarshal([]byte(publishes[0].Payload), &tick); err != nil || tick.Kind != record.TickNotice {
-			t.Errorf("the listener's payload = %q, want the tick notice: %v", publishes[0].Payload, err)
+		// As outbox.controllerNotice publishes it: no source session, which a controller reads as
+		// another agent's message and drops (pi-envoy's controllerInbound), and the notice marked
+		// with the daemon's origin, its class and its key, which the controller reads back by.
+		if publishes[0].SourceSession != "" {
+			t.Errorf("the listener's publish names source session %q, want none, as the daemon's does", publishes[0].SourceSession)
+		}
+		var tick markedNotice
+		if err := json.Unmarshal([]byte(publishes[0].Payload), &tick); err != nil || tick.Kind != record.TickNotice ||
+			tick.Origin != noticeOrigin || tick.Class != record.ClassWake || tick.Key != want.Key {
+			t.Errorf("the listener's payload = %q, want the tick notice marked as the outbox marks it: %v", publishes[0].Payload, err)
+		}
+		if string(got.Published[0].Notice) != publishes[0].Payload {
+			t.Errorf("the answer's notice = %s, want the payload the listener received, %s", got.Published[0].Notice, publishes[0].Payload)
 		}
 	})
 
@@ -203,26 +214,69 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
-	// The plan guidance reaches a launch at a label whose daemon has it, and this label's has none:
-	// a request that names it is refused, naming the field, and the same request without it is read.
-	t.Run("a launch request with planGuidanceFile is refused, naming it", func(t *testing.T) {
+	// An owner's launch whose request names planGuidanceFile carries the deployment's plan guidance
+	// as this label's daemon gives it, so that the owner walk's guided forms (A, C and D) launch
+	// with it: the request is read, and its prompt file holds the copy's header, naming the
+	// request's project, and the planted guidance once each. The same request without the field is
+	// read too, and its prompt file holds neither, though the guided launch left the copy in the
+	// state directory they share.
+	t.Run("an owner's launch with planGuidanceFile holds the guidance", func(t *testing.T) {
+		t.Parallel()
+		guidance := filepath.Join(t.TempDir(), "guidance.md")
+		if err := os.WriteFile(guidance, []byte(rigPlantedGuidance+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		unguided := rigOwnLaunch(t, newLaunchListener(t).URL)
+		guided := unguided
+		guided.PlanGuidanceFile = rigGuidanceFile(guidance)
+		header := "# Plan guidance of this deployment ("
+		for _, launch := range []struct {
+			name string
+			req  rigLaunchRequest
+			want int
+		}{{"with planGuidanceFile", guided, 1}, {"without it", unguided, 0}} {
+			encoded, err := json.Marshal(launch.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := decodeRigLaunchRequest(encoded)
+			if err != nil {
+				t.Fatalf("the request %s is refused: %v", launch.name, err)
+			}
+			prompt, err := os.ReadFile(rigLaunch(t, req).SystemPromptFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, phrase := range []string{header, header + req.Project + ")", rigPlantedGuidance} {
+				if held := strings.Count(string(prompt), phrase); held != launch.want {
+					t.Errorf("the prompt file of the request %s holds %q %d times, want %d", launch.name, phrase, held, launch.want)
+				}
+			}
+		}
+	})
+
+	// A planGuidanceFile that is no absolute path, an empty one and null among them, is refused,
+	// naming the field, as the rig's contract (absolutePath.optional()) refuses it.
+	t.Run("a planGuidanceFile that is no absolute path is refused, naming it", func(t *testing.T) {
 		t.Parallel()
 		encoded, err := json.Marshal(rigOwnLaunch(t, "http://127.0.0.1:1"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := decodeRigLaunchRequest(encoded); err != nil {
-			t.Fatalf("the request without planGuidanceFile is refused: %v", err)
-		}
-		guided := append(bytes.TrimSuffix(encoded, []byte("}")), []byte(`,"planGuidanceFile":"/rig/guidance.md"}`)...)
-		if _, err := decodeRigLaunchRequest(guided); err == nil || !strings.Contains(err.Error(), "planGuidanceFile") {
-			t.Errorf("the request with planGuidanceFile is answered %v, want a refusal naming planGuidanceFile", err)
+		for _, value := range []string{`"rig/guidance.md"`, `""`, `null`} {
+			request := fmt.Appendf(nil, `%s,"planGuidanceFile":%s}`, bytes.TrimSuffix(encoded, []byte("}")), value)
+			if _, err := decodeRigLaunchRequest(request); err == nil || !strings.Contains(err.Error(), "planGuidanceFile") {
+				t.Errorf("the request whose planGuidanceFile is %s is answered %v, want a refusal naming planGuidanceFile", value, err)
+			}
 		}
 	})
 }
 
 // rigPlantedInstructions is the planted line of the own case's deployment instructions.
 const rigPlantedInstructions = "rig-planted-instructions-5d1e: a line of this deployment's own instructions."
+
+// rigPlantedGuidance is the planted line of the guided case's plan guidance.
+const rigPlantedGuidance = "rig-planted-guidance-8c2b: a line of this deployment's own plan guidance."
 
 // rigOwnLaunch is the own case's launch request: the root architect of RIG-1, whose listener is
 // envoyURL, with one catch-up notice, every file under a directory of the test's own.
@@ -263,8 +317,7 @@ func rigTick(t *testing.T) rigLaunchNotice {
 }
 
 // rigLaunchRequest is texts/launch-request.json (LaunchRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts), less planGuidanceFile,
-// which this label has no plan guidance to take.
+// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
 type rigLaunchRequest struct {
 	Project          string            `json:"project"`
 	StateDir         string            `json:"stateDir"`
@@ -282,6 +335,22 @@ type rigLaunchRequest struct {
 	DefaultBranch    string            `json:"defaultBranch"`
 	InstructionsFile string            `json:"instructionsFile"`
 	Notices          []rigLaunchNotice `json:"notices"`
+	PlanGuidanceFile rigGuidanceFile   `json:"planGuidanceFile,omitempty"`
+}
+
+// rigGuidanceFile is a launch request's planGuidanceFile as the rig's contract holds it
+// (absolutePath.optional()): "" when the request names none, else an absolute path. Its decode
+// refuses any other value naming the field, an empty string and null among them, so no request
+// decodeRigLaunchRequest answers holds one.
+type rigGuidanceFile string
+
+func (f *rigGuidanceFile) UnmarshalJSON(data []byte) error {
+	var path *string
+	if err := json.Unmarshal(data, &path); err != nil || path == nil || !filepath.IsAbs(*path) {
+		return fmt.Errorf("planGuidanceFile is %s, want an absolute path", data)
+	}
+	*f = rigGuidanceFile(*path)
+	return nil
 }
 
 type rigLaunchClaim struct {
@@ -339,14 +408,21 @@ type rigLaunchAnswer struct {
 	Published        []rigLaunchPublish `json:"published"`
 }
 
+// rigLaunchPublish is one notice the launch published. A controller's notice also carries the
+// issue its row was of and the notice as the publish carried it (markedNotice), which is what
+// the daemon keeps for the controller's read-back of its key (store.RetainControllerNotice) and
+// what the rig's daemon stand-in answers that read with (daemon-standin.ts, `--notices`).
 type rigLaunchPublish struct {
-	Topic   string `json:"topic"`
-	Message string `json:"message"`
-	Key     string `json:"key"`
+	Topic   string          `json:"topic"`
+	Message string          `json:"message"`
+	Key     string          `json:"key"`
+	Issue   string          `json:"issue,omitempty"`
+	Notice  json.RawMessage `json:"notice,omitempty"`
 }
 
 // decodeRigLaunchRequest reads a launch request, refusing a field this test does not handle by its
-// name, and a path the test binary would read from its own package directory.
+// name, and a path the test binary would read from its own package directory: each path field's,
+// and planGuidanceFile's when the request names one (rigGuidanceFile).
 func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -399,14 +475,22 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     a deployment that leaves `gates.design` unset, the run's Envoy bearer as the launch secret,
 //     and the repository's owner as the one owner the role's App reaches; it has no owner reader,
 //     so the claim is addressed to its tree's architect;
+//   - when the request names planGuidanceFile, the deployment's plan guidance as boot gives it:
+//     the file read (config.Config.ReadPlanGuidance), its copy written under the state directory
+//     headed with the request's project (config.WritePlanGuidance), and that copy as the specs'
+//     plan guidance, which SpawnSpec gives an owner's launch alone (OwnsPlan);
 //   - the system prompt composed and written as the tmux runtime writes it (runtime.ComposePrompt,
 //     runtime.WriteSystemPrompt);
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
 //     file, and the pane's variables (tmux.PaneVariables), with the rig's boot token file and the
 //     PATH workerbin.Path makes;
 //   - each notice published to the claim's role topic as its outbox executor publishes it, using
-//     the row's role-specific payload and key. The rig asks the listener to keep the notice
-//     because the launch comes after the publish.
+//     the row's role-specific payload and key: an architect's notice as the notice executor
+//     publishes it, under the rig's own source session (rigLaunchSession), and a controller's as
+//     outbox.controllerNotice publishes it, marked (markedNotice) and naming no source session,
+//     since a controller takes no other agent's message and reads a daemon's notice back by its
+//     key (pi-envoy's controllerInbound). The rig asks the listener to keep the notice because
+//     the launch comes after the publish.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -442,10 +526,22 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	guidance := ""
+	if req.PlanGuidanceFile != "" {
+		contents, err := config.Config{PlanGuidancePath: string(req.PlanGuidanceFile)}.ReadPlanGuidance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WritePlanGuidance(contents, req.StateDir, req.Project); err != nil {
+			t.Fatal(err)
+		}
+		guidance = config.PlanGuidanceCopy(req.StateDir)
+	}
 	owner := strings.ToLower(repo.Owner())
 	s := specs{
 		stateDir: req.StateDir, project: project, prompts: composer, instructions: req.InstructionsFile,
-		designSteps: config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
+		planGuidance: guidance,
+		designSteps:  config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
@@ -508,41 +604,64 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		if err != nil {
 			t.Fatalf("notice row %d: %v", queued.Row, err)
 		}
-		var published record.Notice
-		var key string
+		var (
+			kind          record.NoticeKind
+			published     any
+			key           string
+			sourceSession = rigLaunchSession
+			retained      json.RawMessage
+		)
 		switch notice := decoded.(type) {
 		case record.Notice:
-			published, key = notice.Published(queued.Row)
+			sent, sentKey := notice.Published(queued.Row)
+			kind, published, key = sent.Kind, sent, sentKey
 		case record.ControllerNotice:
-			published, key = record.Notice(notice), record.OutboxKey(queued.Row)
+			class, _ := record.ControllerNoticeClass(notice.Kind)
+			if class == record.ClassAlert {
+				t.Fatalf("notice row %d is a %s, an alert, which the daemon sends to its alert route and never to the controller", queued.Row, notice.Kind)
+			}
+			key = record.OutboxKey(queued.Row)
+			marked := markedNotice{Notice: record.Notice(notice), Origin: noticeOrigin, Class: class, Key: key}
+			encoded, err := json.Marshal(marked)
+			if err != nil {
+				t.Fatalf("encode notice row %d: %v", queued.Row, err)
+			}
+			kind, published, sourceSession, retained = notice.Kind, marked, "", encoded
 		default:
 			t.Fatalf("notice row %d holds an unexpected payload type %T", queued.Row, decoded)
 		}
-		if string(published.Kind) != queued.Kind {
+		if string(kind) != queued.Kind {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
-		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(published.Kind, queued.Issue)
-		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
+		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(kind, queued.Issue)
+		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key, sourceSession); err != nil {
 			t.Fatalf("publish notice row %d: %v", queued.Row, err)
 		}
-		answer.Published = append(answer.Published, rigLaunchPublish{Topic: topic, Message: message, Key: key})
+		publish := rigLaunchPublish{Topic: topic, Message: message, Key: key}
+		if retained != nil {
+			publish.Issue, publish.Notice = queued.Issue, retained
+		}
+		answer.Published = append(answer.Published, publish)
 	}
 	return answer
 }
 
-// rigLaunchSession is the session the rig's launch publishes its notices as. The listener keeps a
-// copy for a role nobody holds yet only for a publish that names its source session, since the
-// dead letter of a copy that expires goes to that session alone (#5412,
+// rigLaunchSession is the session the rig's launch publishes an architect's notices as. The
+// listener keeps a copy for a role nobody holds yet only for a publish that names its source
+// session, since the dead letter of a copy that expires goes to that session alone (#5412,
 // packages/envoy/listenerwire PublishRequest). The daemon's own kept role messages name none and
 // wait for a holder instead (publishKeptToRole), which a rig whose notice must already be waiting
-// when the owner's session starts cannot do: the owner is launched after this publish.
+// when the owner's session starts cannot do: the owner is launched after this publish. A
+// controller's notice names none, as the daemon's does, because a controller drops a message
+// that names a source session as another agent's: the rig's listener keeps it all the same
+// (rig.sh's start_listener, ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
 const rigLaunchSession = "rig-launch"
 
 // rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
-// notify.HTTPPublisher does, and with the rig's own source session (rigLaunchSession). 200 and 202
-// are both taken: the first is a live holder's, the second the listener's keep for the holder to
-// come.
-func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key string) error {
+// notify.HTTPPublisher does, under sourceSession (rigLaunchSession, or none for a controller's
+// notice). 200 and 202 are both taken: the first is a live holder's, the second the listener's
+// keep for the holder to come.
+func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key, sourceSession string) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode the notice payload for %s: %w", topic, err)
@@ -550,7 +669,7 @@ func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message st
 	text := string(encoded)
 	keep := true
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: rigLaunchSession, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: sourceSession, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -566,7 +685,12 @@ func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message st
 	if envoyToken != "" {
 		request.Header.Set("Authorization", "Bearer "+envoyToken)
 	}
-	answer, err := (&http.Client{Timeout: time.Minute}).Do(request)
+	// A transport of its own: httptest.Server.Close closes http.DefaultTransport's idle
+	// connections, and the listeners of TestRigLaunch's parallel subtests close beside this
+	// publish (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	answer, err := (&http.Client{Timeout: time.Minute, Transport: transport}).Do(request)
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", topic, err)
 	}
@@ -586,15 +710,17 @@ type launchListener struct {
 }
 
 // launchListenerPublish is one publish a launchListener was given: its topic, whether it asked to
-// be kept, whether its body carried "handoff": false (OptedOut), and its Authorization header.
+// be kept, whether its body carried "handoff": false (OptedOut), its Authorization header and the
+// source session it named.
 type launchListenerPublish struct {
-	Topic    string
-	Keep     bool
-	OptedOut bool
-	Bearer   string
-	Message  string
-	Key      string
-	Payload  string
+	Topic         string
+	Keep          bool
+	OptedOut      bool
+	Bearer        string
+	Message       string
+	Key           string
+	Payload       string
+	SourceSession string
 }
 
 func newLaunchListener(t *testing.T) *launchListener {
@@ -613,7 +739,7 @@ func newLaunchListener(t *testing.T) *launchListener {
 		l.mu.Lock()
 		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
 			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization"),
-			Message: body.Message, Key: body.DedupeKey, Payload: payload})
+			Message: body.Message, Key: body.DedupeKey, Payload: payload, SourceSession: body.SourceSession})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))

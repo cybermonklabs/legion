@@ -28,7 +28,7 @@ import (
 // If-None-Match is read as RFC 9110 §13.1.2 reads it, and the version read answers a quoted tag
 // and a 304 for each form whose bytes it sends itself. The route tour's subtest conditional-reads
 // reads every route the tour walks through requireConditionalReads.
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows marked OfINFRA979 that carry an
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three rows marked OfINFRA979 that carry an
 // ETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four that carry none: the tour leaves
 // those rows out. No test of this file reads the test hooks' /api/v2/_test GET mounts, which the
 // layer serves as it serves every other /api/v2 GET.
@@ -41,14 +41,18 @@ import (
 var routeCacheControls = map[string]string{
 	// getProjectController: a project's controller binding, which no cache may keep.
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
+	// getOpenAPIV2: the build's own document, the same bytes for every caller, which a cache keeps
+	// for five minutes.
+	"GET /api/v2/openapi": "max-age=300",
 }
 
-// routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each
-// handler reads its validator from a metadata row or from its own answer and sets it
-// (answerNotModified), and the layer passes that tag through rather than hashing the body, so it
-// is the same tag for each content coding.
+// routesWithTheirOwnValidator are the six /api/v2 reads that make their own validator: each handler
+// reads its validator from a metadata row, from its own answer, or, for a comment's body, from the
+// revision and a SHA-256 of its whole answer, and sets it (answerNotModified), and the layer passes
+// that tag through rather than hashing the body, so it is the same tag for each content coding.
 var routesWithTheirOwnValidator = map[string]bool{
 	"GET /api/v2/artifacts/{id}/comments": true,
+	"GET /api/v2/comments/{id}/body":      true,
 	"GET /api/v2/issues/{key}/comments":   true,
 	"GET /api/v2/issues/{key}/events":     true,
 	"GET /api/v2/issues/{key}/references": true,
@@ -198,7 +202,7 @@ func whereTheAnswerMoved(first, again []byte) string {
 		first[from:min(at+60, len(first))], again[from:min(at+60, len(again))])
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
 // those rows out, and the other four GET rows marked OfINFRA979 name NoETag
 // (TestTheFourINFRA979ReadsOfR3CarryNoETag).
@@ -210,6 +214,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	routes := served.routes()
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
+		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
 		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {

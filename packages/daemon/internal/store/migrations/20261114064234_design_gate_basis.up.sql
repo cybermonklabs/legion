@@ -77,6 +77,9 @@
 -- PutIssue leaves view_of as the row holds it.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: its columns need no statement at a rollback, since an earlier daemon
+-- names none of them.
 alter table design_gates add column basis_issue text;
 alter table design_gates add column basis_artifact_id text;
 alter table design_gates add column basis_version integer check (basis_version > 0);

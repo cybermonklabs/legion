@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func newBroadcastListener(
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server, state
 }
 
@@ -737,7 +738,7 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The server's clock is held, so the listener client's window on each held send never ends:
 	// a send answers only once the test releases it, however long the steps before that take.
 	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
@@ -839,7 +840,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The server's clock is held, so the listener client's window on the worker's held read never
 	// ends: the read answers only once the test releases it, after the takeover.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -872,7 +873,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	// returned, the worker has done all it will, a send of an attempt it wrongly opened included.
 	idle := make(chan struct{})
 	go func() {
-		served.detached.wait()
+		served.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the broadcast's worker to finish", idle)

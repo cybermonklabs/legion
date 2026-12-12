@@ -554,7 +554,7 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 			rig.limit(1, 1)
 			delivery := *rig.deps.delivery
 			publishes := 0
-			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				publishes++
 				// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
 				return bus.StoredAck{}, fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, kept)
@@ -686,7 +686,7 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 
 // A send to a role whose live holder's agent subject the deployed stream does not capture, as
 // during a hub move's quiesce, is not the 503 that says the message was not sent. The publish
-// route forwards a role message to its holder's agent subject (bus.Client.StartRequestStoredTo),
+// route forwards a role message to its holder's agent subject (bus.Client.StartRequestStoredWithin),
 // a publish no capture check refuses before it is sent, so the stream acknowledges no forward,
 // each forward is made again until the send's window (publishDeliveryWindow) ends, and the send is
 // the 504 delivery_failed. That 504 costs its sender one, as every 504 does (roleSend.timedOut):

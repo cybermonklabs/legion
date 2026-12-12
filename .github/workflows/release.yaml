@@ -24,6 +24,17 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
+      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
+      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      - "tools/go.mod"
+      - "tools/go.sum"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/moves/cmd/**"
+      - "tools/moves/internal/**"
+      - "!tools/**/*_test.go"
+      - "!tools/**/testdata/**"
+      - "!tools/moves/internal/testrepo/**"
+      - "!tools/moves/internal/splittest/**"
       - "packages/envoy/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
@@ -32,8 +43,10 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
+      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
+      # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
       # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
       # the Go archives' target list.
       - "scripts/third-party-notices.ts"
@@ -51,7 +64,7 @@ on:
       - ".github/workflows/worker-image.yaml"
   workflow_dispatch:
 
-# why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-four-stages-a-release-waits-for
+# why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
 permissions: {}
 
 concurrency:
@@ -63,58 +76,62 @@ env:
   # why: .github/ci-notes/release.md#what-the-version-argument-lists-are-and-the-envoy-plugins-own
   PI_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/agent-secrets/ --patch-path skills/approval-review/
-    --patch-path skills/asd-ste100/ --patch-path skills/dispatch/
+    --patch-path skills/agent-secrets/
+    --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
-    --patch-path skills/outside-message/ --patch-path skills/plain-words/
+    --patch-path skills/plain-words/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path skills/using-dispatch/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/agent-secrets/ skills/approval-review/ skills/asd-ste100/ skills/dispatch/
+    skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
-    skills/outside-message/ skills/plain-words/
+    skills/plain-words/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/using-dispatch/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-legion-plugins-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/legion-architect/ --patch-path skills/legion-controller/
-    --patch-path skills/legion-oracle/ --patch-path skills/legion-retro/
-    --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
+    --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
+    --patch-path skills/legion-retro/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/ skills/legion-retro/
-    skills/legion-worker/ skills/simplify-settled-diff/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
+    skills/legion-stalled-work/
+    skills/legion-retro/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
     --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-
-    --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
+    --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
-    packages/envoy/internal/dispatch/text/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
+    packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/ packages/envoy/internal/tlsalert/
@@ -123,7 +140,11 @@ env:
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
-    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
+    packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    tools/go.mod tools/go.sum go.work go.work.sum
+    tools/moves/cmd/ tools/moves/internal/
+    :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
+    :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -340,7 +361,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -353,15 +374,7 @@ jobs:
 
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
-          jq '.omp.extensions = ["dist/envoy.js"]' \
-            packages/pi-envoy/package.json > tmp.json \
-            && mv tmp.json packages/pi-envoy/package.json
+        run: .github/scripts/release-pi-envoy-extensions.sh
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
@@ -473,11 +486,8 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -494,17 +504,7 @@ jobs:
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
-          url=$(.github/scripts/repo-paths.sh repository_url)
-          jq --arg u "$url" '.repository.url = $u' \
-            packages/pi-legion/package.json > tmp.json \
-            && mv tmp.json packages/pi-legion/package.json
+        run: .github/scripts/release-pi-legion-manifest-repository.sh
 
       - name: Pack extension
         if: steps.version.outputs.skip != 'true'
@@ -609,7 +609,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -741,7 +741,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only the npm publishes use node.
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1234,8 +1233,6 @@ jobs:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # The same scopes as worker_image, for the same reason: the grant must cover every
-    # `permissions:` block worker-image.yaml declares, the build's this call skips included.
     permissions:
       contents: read
       packages: write
@@ -1247,24 +1244,24 @@ jobs:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
       image: ${{ needs.worker_image.outputs.image }}
-      skip_attest: ${{ github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true' }}
+      # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
+      skip_attest: ${{ (github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true') || needs.worker_image.outputs.kept == 'true' }}
 
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
-    needs: [worker_image, publish]
-    # On `always()`, so a job skipped upstream does not skip this one; it tests the result of both
-    # jobs it reads.
+    needs: [worker_image, worker_image_attest, publish]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
+      (needs.worker_image_attest.result == 'success' || (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # gh release edit
-      packages: write # the legion version tag on ghcr.io
-    # No cache is restored in a job that holds a credential.
+      contents: write
+      packages: write
+      attestations: read
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
@@ -1287,6 +1284,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify the image's attestation
+        run: |
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners
+
       # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version
         run: |
@@ -1296,7 +1299,7 @@ jobs:
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
+            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"

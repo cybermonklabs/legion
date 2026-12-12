@@ -1,10 +1,10 @@
 // Package docstest holds the test side of a document peer and of a document service, for Dispatch
 // tests in more than one package: Dial, which connects a docspeer.Peer through the shared wait and
 // closes it when the test ends; the waits on a peer that fail the test by name (AwaitAwareness,
-// AwaitText, AwaitAuthentication); and Shutdown, which shuts a document service down through the
-// shared wait. The peer itself, which a program may link, is docspeer's. It is an ordinary package
-// rather than a _test.go file because api, docs and cmd/dispatch cannot import one another's test
-// helpers, and it imports none of them.
+// AwaitText, AwaitAuthentication); Shutdown, which shuts a document service down through the
+// shared wait; and the historical tree's fixtures (history.go). The peer itself, which a program
+// may link, is docspeer's. It is an ordinary package rather than a _test.go file because api, docs
+// and cmd/dispatch cannot import one another's test helpers, and it imports none of them.
 package docstest
 
 import (

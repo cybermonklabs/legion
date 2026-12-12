@@ -22,9 +22,7 @@
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
 -- database stopped, since it drops tables each WriteIssue of this release reads, before the
 -- earlier image is pinned, with <PROJECT> the key of the project whose daemon rolls back.
--- docs/kubernetes.md carries the same block under "Rolling back the release whose owner's plan
--- picks the steps": internal/textcheck's TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide
--- holds the two to one text, and internal/store's owner_steps_way_back_test.go runs this one.
+-- internal/store's owner_steps_way_back_test.go runs it.
 --
 -- The release before this one boots without the drops: its phases reads and writes name each
 -- column they touch, and it names none of the three tables. They are owed to the roll forward.

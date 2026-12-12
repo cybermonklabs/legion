@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -113,8 +114,10 @@ type Importer struct {
 	// that have since left.
 	owner   context.Context
 	abandon context.CancelFunc
-	// running counts every flight and every push worker, so Close waits for both.
-	running syncCount
+	// running counts every flight and every push worker, so Close waits for both. Close stops
+	// it, so a flight whose goroutine starts after Close took its decision does nothing rather
+	// than write into a closing pool, and a push recorded then starts no worker.
+	running duty.Work
 	// syncs is keyed on the source, project and repository both, not on the
 	// project: Sync answers that source's row, and SyncProject needs one
 	// result per repository. Two sources of one project cannot corrupt each
@@ -191,7 +194,7 @@ func (i *Importer) Close() {
 		return
 	}
 	i.abandon()
-	i.running.stop()
+	i.running.Close()
 }
 
 func (i *Importer) HasApp() bool {
@@ -373,6 +376,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			// Not Before rather than After: two readings of the clock that
 			// land on the same instant must end the loop, not spin it.
 			if served := flight.servedAt(); !served.Before(calledAt) {
+				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
 			// That flight looked the head up before this caller asked, so
@@ -641,7 +645,10 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // project writes the snapshot, replaces the source's own components and their
 // dependency edges, records when each was made and last changed, and updates
 // the source row — one transaction, so a reader never sees a half-projected
-// model. Every other source's components stay.
+// model. Every other source's components stay. The snapshot keeps each file
+// as committed; the components' rows, their digests and their display trees
+// all take the prose with its lone carriage returns read as line feeds
+// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -649,7 +656,9 @@ func (i *Importer) project(
 	treeSHA string,
 	files map[string][]byte,
 	parsed notes.Model,
+	flight *syncFlight,
 ) (model.ArchitectureSource, error) {
+	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -775,6 +784,7 @@ func (i *Importer) project(
 	}
 	if changed {
 		i.events.Publish(event)
+		flight.eventID = event.ID
 	}
 	i.storeComponentTrees(ctx, source.Project, parsed)
 	return updated, nil
@@ -803,6 +813,24 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	if err := texttrees.StoreFor(ctx, i.store, pmdoc.DisplayLatest, prose...); err != nil {
 		slog.Warn("dispatch: store architecture component display trees failed", "project", project, "error", err)
 	}
+}
+
+// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
+// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
+// once, as only prose changes, so the caller's model stays as notes.Parse read it.
+func proseLineFeeds(components []notes.Component) []notes.Component {
+	out, copied := components, false
+	for index := range components {
+		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		if prose == components[index].Prose {
+			continue
+		}
+		if !copied {
+			out, copied = slices.Clone(components), true
+		}
+		out[index].Prose = prose
+	}
+	return out
 }
 
 // recordComponentFacts records, in the import's transaction, when each component of parsed was
@@ -885,7 +913,7 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 // kilobytes per event. The event fires only when the error text first appears
 // or changes, so a source that has been broken for a day emits one event, not
 // one every five minutes.
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
@@ -934,6 +962,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	}
 	if changed {
 		i.events.Publish(event)
+		flight.eventID = event.ID
 	}
 	return updated, nil
 }

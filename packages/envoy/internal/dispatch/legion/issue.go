@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -330,7 +331,7 @@ func daemonTokenSQL(alias string) string {
 // held, with no daemon, no claim, no hold and no token. It is one statement over the issue's row,
 // its project's setting, the issue's two legion_current rows of the role and the project's
 // settings row, so all of them answer one moment with no transaction of its own.
-func ReadClaimRecord(ctx context.Context, db RowQueryer, key, role string) (ClaimRecord, error) {
+func ReadClaimRecord(ctx context.Context, db store.Queryer, key, role string) (ClaimRecord, error) {
 	var record ClaimRecord
 	var hold []byte
 	var token *string
@@ -368,7 +369,7 @@ func ReadClaimRecord(ctx context.Context, db RowQueryer, key, role string) (Clai
 // whose daemon has reported no token or another one, is no project of the token, whatever its
 // key spells. Two projects of one token are a misconfiguration: the one of the lowest key among
 // them is read, so each read answers the same.
-func ControllerProject(ctx context.Context, db RowQueryer, token string) (project string, held bool, err error) {
+func ControllerProject(ctx context.Context, db store.Queryer, token string) (project string, held bool, err error) {
 	err = db.QueryRow(ctx, `
 		select p.key from projects p
 		join legion_settings s on s.project = p.key

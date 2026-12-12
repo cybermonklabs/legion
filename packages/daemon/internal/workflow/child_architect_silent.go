@@ -230,8 +230,8 @@ func (t silenceTree) judge(ctx context.Context, tx pgx.Tx, key string, bound tim
 
 // readChildArchitectDebt returns the earliest notice, message or task the daemon owes c, the
 // architect claim token of issue, an issue of t, that has had no turn since lastTurn, and whether
-// any such debt exists: the claim's pending task, its message mark, an open message wake of its
-// role (store.OpenMessageWakeTx), each notice of the tree the owner walk over the claims the store
+// any such debt exists: the claim's pending task, its message mark, an open message wake of the
+// claim (store.OpenMessageWakeTx), each notice of the tree the owner walk over the claims the store
 // records sends to token (record.ArchitectClaims.Runs), and each start, role message, hook prompt
 // or phase-ended message queued for it (record.Store.ArchitectOwedRows).
 func (t silenceTree) readChildArchitectDebt(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token,
@@ -258,7 +258,7 @@ func (t silenceTree) readChildArchitectDebt(ctx context.Context, tx pgx.Tx, issu
 		consider("message", c.MessageMarkAt)
 	}
 
-	if at, open, err := store.OpenMessageWakeTx(ctx, tx, t.project, issue.Key, claim.RoleArchitect); err != nil {
+	if at, open, err := store.OpenMessageWakeTx(ctx, tx, t.project, issue.Key, token); err != nil {
 		return ChildArchitectDebt{}, false, err
 	} else if open && unanswered(at) {
 		consider("message", at)

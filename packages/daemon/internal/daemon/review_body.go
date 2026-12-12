@@ -63,9 +63,10 @@ func (w *workflowRuntime) reviewBody(ctx context.Context, review intake.PullRequ
 	if err := client.Get(ctx, "/pulls/"+strconv.Itoa(review.Number)+"/reviews/"+strconv.FormatInt(review.ID, 10), &answer); err != nil {
 		var refused *githubrest.Answer
 		if errors.As(err, &refused) && refused.RateLimited {
-			w.holdRateLimit(refused.RetryAfter)
-			return "", &intake.RetryLater{After: refused.RetryAfter,
-				Err: fmt.Errorf("read review %d's body on %s#%d: GitHub's rate limit, retry in %s: %w", review.ID, repository.String(), review.Number, refused.RetryAfter, err)}
+			wait := w.rateLimitWait(refused)
+			w.holdRateLimit(wait)
+			return "", &intake.RetryLater{After: wait,
+				Err: fmt.Errorf("read review %d's body on %s#%d: GitHub's rate limit, retry in %s: %w", review.ID, repository.String(), review.Number, wait, err)}
 		}
 		if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
 			return "", w.tokenRefused(repository, lease, fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err))

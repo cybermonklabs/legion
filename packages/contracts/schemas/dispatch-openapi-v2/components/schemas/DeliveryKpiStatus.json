@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "change_failure_rate": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "change_failure_rate_upper_bound": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "deploy_run_success": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "deploys_per_day": {
+      "type": "boolean"
+    },
+    "merge_to_production": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "merge_to_production_median": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "opened_to_merge": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "unowned_p0": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "deploys_per_day",
+    "change_failure_rate",
+    "change_failure_rate_upper_bound",
+    "merge_to_production_median",
+    "merge_to_production",
+    "opened_to_merge",
+    "deploy_run_success",
+    "unowned_p0"
+  ],
+  "type": "object"
+}

@@ -13,8 +13,7 @@ import { expect, test } from "./test";
 // subject is the anonymous reader: a row added here must not inherit alice (e2e/test.ts).
 test.use({ signedIn: false });
 
-// @pr: Sign-in and tokens: the first thing an anonymous person meets, and the row the whole lane rests on.
-test("an anonymous user is sent to Google sign-in @pr", async ({ browser }) => {
+test("an anonymous user is sent to Google sign-in", async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
 

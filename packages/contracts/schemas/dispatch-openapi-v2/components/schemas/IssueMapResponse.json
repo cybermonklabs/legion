@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "arrows": {
+      "items": {
+        "$ref": "#/components/schemas/IssueMapArrow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "lanes": {
+      "items": {
+        "$ref": "#/components/schemas/IssueMapLane"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "outside": {
+      "items": {
+        "$ref": "#/components/schemas/IssueMapOutside"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "too_many": {
+      "$ref": "#/components/schemas/IssueMapTooMany"
+    }
+  },
+  "required": [
+    "lanes",
+    "arrows",
+    "outside"
+  ],
+  "type": "object"
+}

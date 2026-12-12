@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "examples": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "count",
+    "examples"
+  ],
+  "type": "object"
+}

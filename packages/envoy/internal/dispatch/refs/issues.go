@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueDepthCap is the most links an issue may sit below its root: a create or reparent that
@@ -42,7 +43,7 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // that the caller's credential does not name (access.CredentialCovers), and each ancestor above
 // it, which the plan reaches only through it: it does not move those ancestors and names them
 // nowhere, and the parent status rule still judges the private one.
-func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error) {
+func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
 		return ancestors, nil
@@ -75,7 +76,7 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 //
 // It answers for who: an issue who may not see is not in the answer, and the walk does not pass
 // below it, so neither it nor the issues it holds are reached through it (VisibleKind).
-func IssueDescendants(ctx context.Context, q Queryer, who model.Actor, key string) ([]string, error) {
+func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {
 		return descendants, nil
@@ -132,7 +133,7 @@ type IssueDescendant struct {
 // CTE's size, so such a join hashes the whole table (api's issueChildrenStatement says what it
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
-func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
+func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
 	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
 }
 
@@ -159,7 +160,7 @@ func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDes
 // key's issue whatever project it is in, and a set that skipped one its writer may not see would
 // leave that issue's resolved priority, to every reader that keeps one from the issue's events, as
 // it was before the write. It names none of them to the writer.
-func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
+func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
 	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
@@ -240,7 +241,7 @@ var (
 // IssueInheritingDescendantRows, from the issue key through q, and answers its rows; the empty key
 // answers [] and reads nothing. A failure names the descendants of key, followed by what, which
 // says which of them the walk keeps ("" for every one).
-func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, what string) ([]IssueDescendant, error) {
+func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statement, what string) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
@@ -374,6 +375,43 @@ func IssueChainTerm(chain, from string) string {
 	)`
 }
 
+// IssueComponentOwnerTerms are chain, the term comp_chain, and comp_owner over it: for each
+// subject, the nearest issue of its own project on its parent chain (itself first) with an
+// issue_components row, as owner_key, and that row's mode and reason. chain is comp_chain's text:
+// api's walk of its own (issueComponentsWalk), whose step is IssueParentInProject, or
+// IssueComponentChainOn an IssueChainTerm the statement defines before it. byteOrder sorts the
+// subjects' keys in byte order rather than under the database's collation, which picks the same
+// owner of each subject and costs another sort (api's issueComponentsTermsWith says which
+// statements take which order, and why).
+//
+// This is the server's one component-owner rule: api's component terms resolve each issue's
+// attachment through it (issueComponentsTerms, and the listing's issueComponentsTermsOn), and
+// graphcensus.CensusIssueResolved holds each stored component_owner of issue_resolved to it, so
+// the census and the reads cannot come to disagree on whose attachment an issue takes.
+func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
+	start := `c.start`
+	if byteOrder {
+		start = `c.start collate "C"`
+	}
+	return chain + `, comp_owner as (
+		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
+		from comp_chain c join issue_components ic on ic.issue_key = c.key
+		order by ` + start + `, c.depth
+	)`
+}
+
+// IssueComponentChainOn is comp_chain read from chain, an IssueChainTerm the statement defines
+// before it, rather than walked: the rows of chain that api's components walk makes, those whose
+// every issue up from the subject is of the subject's project (in_project), with its columns.
+// comp_owner reads it once (IssueComponentOwnerTerms), so Postgres plans it inside comp_owner.
+func IssueComponentChainOn(chain string) string {
+	return `comp_chain as (
+		select c.start, c.project_key, c.key, c.parent_key, c.depth
+		from ` + chain + ` c
+		where c.in_project
+	)`
+}
+
 // IssueRepoJoin attaches IssueRepoTerms' answer to the issue aliased `i` in the enclosing query,
 // with the project row of every project those issues belong to, for its default repository. One
 // row per issue: a key that is no issue has no chain and no row, which the columns below read as
@@ -443,7 +481,7 @@ var issueRepositoryQuery = `
 // exactly what the issue page shows; a chain the walk could not finish is an error rather than
 // the project's default, which would be a wrong answer. The results route makes this read for
 // the issue of a check.
-func IssueRepository(ctx context.Context, q Queryer, key string) (*string, error) {
+func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	if key == "" {
 		return nil, nil
 	}

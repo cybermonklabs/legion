@@ -64,12 +64,12 @@ const ROLE_KEEP_WINDOW_MS = 3_600_000;
 /** The real listener's refusal of a publish carrying a Dispatch post the route does not take
  *  (`refuseDispatchPost` in packages/envoy/cmd/listener/api.go), answered before anything else
  *  of the publish is read; undefined for a publish that carries no post or one the route takes.
- *  It is the 400 naming `dispatch_post` for a post that is not one Dispatch makes for a role's
- *  first holder: on a topic that is not a role's, from a source other than dispatch, with a
- *  source_session named, or naming no comment or message by its canonical lower-case UUID. The
- *  real route takes the post from Dispatch's own principal alone and answers 403 naming the field
- *  to any other caller; this listener reads no caller's credential on any route, a send's
- *  included, so every caller is Dispatch here and that 403 is not modelled. */
+ *  It is the 400 naming `dispatch_post` for a post that is not one Dispatch makes for a role: on
+ *  a topic that is not a role's, from a source other than dispatch, with a source_session named,
+ *  or naming no comment or message by its canonical lower-case UUID. The real route takes the
+ *  post from Dispatch's own principal alone and answers 403 naming the field to any other caller;
+ *  this listener reads no caller's credential on any route, a send's included, so every caller is
+ *  Dispatch here and that 403 is not modelled. */
 export function dispatchPostRefusal(published: PublishedMessage): Response | undefined {
   const post = published.dispatch_post;
   if (post === undefined) return undefined;

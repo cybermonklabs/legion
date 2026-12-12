@@ -7,7 +7,7 @@ refer to that file.
 
 ## What this workflow checks, and why only it holds the list
 
-A pull request's head and its text (title, body, branch name, commits, issue comments, reviews
+A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
 and review comments) name no private deployment repository, company, internal host, tailnet
 host, term of the deployment's own list or issue key of its projects
 (.github/scripts/check-private-names.sh's six rules, and check-pr-text.sh over the text).
@@ -16,11 +16,11 @@ The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print a
 it can change reads. On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
-from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
-refuses any other job that names a secret but GITHUB_TOKEN). The jobs a pull request's own
-workflow files run that check private names (ci-job-lint.yaml's, docs-site.yaml's and
-ci-job-claude-envoy.yaml's private-names jobs, and both pr-title jobs) run the check public-only
-(PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
+from a GitHub Environment that admits main alone. The jobs a pull request's own
+workflow files run that check private names (ci-job-lint.yaml's private-names job,
+docs-site.yaml's build job, ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs)
+run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every
+event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
@@ -86,7 +86,7 @@ passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ru
 name and without it right after, lists the open pull requests into main whose ready,
 same-repository head carries no `private-names` check run and edits each body once (an HTML
 comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
+workflow and pr-title.yaml, not ci.yaml, so no suite runs
 again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push or edit
@@ -111,7 +111,7 @@ list is checked against it.
 
 ## What is checked when
 
-The head's files and the pull request's title, body, branch name, commits, issue comments,
+The head's files and the pull request's title, body, branch name, commit messages, issue comments,
 reviews and review comments are checked at each of the types above. An issue comment, review or
 review comment posted after the last of those events is not checked against the list before the
 merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group
@@ -138,5 +138,3 @@ main's runs read the Environment copies.
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
 No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
-.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step, so a change
-that would run the head's code, or read the list in another job, is refused before it can merge.

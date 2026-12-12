@@ -10,13 +10,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // checkoutDelay is how long the jj the cases below start sleeps before a checkout, and
 // checkoutBudget the runner's slow-command budget under them: the delay outlasts that budget by
-// three seconds, so neither case turns on how fast this machine is. Every other provisioning
-// command of the fixture's one-commit repository answers in milliseconds, well inside whichever
-// bound it carries.
+// three seconds, and every other provisioning command runs under what remains of the test
+// binary's deadline rather than the bound provisioning gave it (slowCheckoutRunner), so neither
+// case turns on how fast this machine is.
 const (
 	checkoutDelay  = 8 * time.Second
 	checkoutBudget = 5 * time.Second
@@ -34,7 +36,7 @@ func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {
 	t.Helper()
 	tools := testTools(t)
 	wrapper := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec '" + tools["jj"] + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec " + shellprefix.Literal(tools["jj"]) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +46,14 @@ func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {
 
 // slowCheckoutRunner is newLocalRunner whose jj sleeps delay before a checkout and whose
 // slow-command budget is budget, what the runner gives a command carrying no bound of its own.
+// The checkout alone runs under the bound provisioning gave it: every other command runs under
+// what remains of the test binary's deadline (othersBound), so a checkout given that budget still
+// outlives it, and a loaded machine slowing another command fails neither case.
 func slowCheckoutRunner(t *testing.T, delay, budget time.Duration) *recordingRunner {
 	t.Helper()
 	run := newLocalRunner(t)
 	run.timeout = budget
+	run.othersBound = testwait.Remaining(t)
 	run.tools = slowCheckoutTools(t, delay)
 	return run
 }
@@ -108,7 +114,7 @@ func TestProvisionChecksOutPastTheRunnersBudget(t *testing.T) {
 	t.Parallel()
 	run := slowCheckoutRunner(t, checkoutDelay, checkoutBudget)
 	pushRemoteBranch(t, run.remote, "main", "history.txt")
-	working, err := Provision(context.Background(), run, provisionRequest(t))
+	working, err := Provision(testwait.Context(t), run, provisionRequest(t))
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
@@ -136,9 +142,18 @@ func TestProvisionFailsWhenTheCheckoutOutlivesItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Provision(context.Background(), run, req)
+	_, err = Provision(testwait.Context(t), run, req)
 	want := "check out workspace " + working.Dir + ": command timed out: jj sparse reset"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Provision whose checkout outlived its one-second bound = %v, want an error holding %q", err, want)
+	}
+	var given []time.Duration
+	for _, call := range run.Calls() {
+		if isCheckout(call.Argv) {
+			given = append(given, call.Timeout)
+		}
+	}
+	if len(given) != 1 || given[0] != req.CheckoutBound {
+		t.Fatalf("the checkouts were given %v, want the one checkout given its CheckoutBound %s", given, req.CheckoutBound)
 	}
 }

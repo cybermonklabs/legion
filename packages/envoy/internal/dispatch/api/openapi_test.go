@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi.json committedOpenAPIOf (the path built runtime-relative ../../../../.., then read: the committed /api/v1 document TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites compares the emitter's bytes with)
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json committedOpenAPIOf, the same read of the committed /api/v2 document, which TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites compares too and TestTheV2DocumentRequiresWhatTheStructsTag, TestTheV2DocumentListsEveryCodeItCanAnswer and TestTheV2CreateOfAProjectAnswersTheItemItsListPages hold to the Go types, the code list and the project item's members
-
 import (
 	"bytes"
 	"cmp"
@@ -10,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -22,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
@@ -339,7 +336,7 @@ func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		if !bytes.Equal(committedOpenAPIOf(t, version), renderOpenAPI(t, version)) {
-			t.Fatalf("%s is stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the result",
+			t.Fatalf("%s entries are stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the entries",
 				openAPIDocumentPathOf(version))
 		}
 	})
@@ -353,16 +350,29 @@ func committedOpenAPI(t testing.TB) []byte {
 	return committedOpenAPIOf(t, apiV1)
 }
 
+// Each test reads the same snapshot. Assemble its entries once, not once per
+// assertion or parallel test, so the split does not multiply filesystem reads.
+var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
+	documents := make(map[apiVersion][]byte, len(openAPIVersions))
+	for _, version := range openAPIVersions {
+		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
+		data, err := openapifiles.Read(path)
+		if err != nil {
+			return nil, err
+		}
+		documents[version] = data
+	}
+	return documents, nil
+})
+
 // committedOpenAPIOf reads the committed document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	// From this package to the repository root, which openAPIDocumentPathOf is written from.
-	path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-	committed, err := os.ReadFile(path)
+	documents, err := committedOpenAPIEntries()
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d document: %v", version, err)
 	}
-	return committed
+	return documents[version]
 }
 
 // Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the committed
@@ -736,7 +746,11 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 			t.Errorf("%s answers an object and the document declares no schema %s for it", openAPIGoTypeName(goType), name)
 			continue
 		}
-		holdV2SchemaToFields(t, name, goType, schemaOf(name))
+		schema := schemaOf(name)
+		if emitter.writeAnswers[name] {
+			holdWriteRecipientsMember(t, name, schema)
+		}
+		holdV2SchemaToFields(t, name, goType, schema)
 		held++
 	}
 	if held < 100 {
@@ -806,6 +820,23 @@ func embedsAsk(goType reflect.Type) bool {
 		}
 	}
 	return false
+}
+
+// holdWriteRecipientsMember holds the write_recipients member that a write's answer declares in
+// place on a shared component (recipientAnswer) to its shape: optional, and the WriteRecipients
+// schema. No field of the component's Go type writes it, since the write's handler adds it to the
+// encoded answer (writeRecipientWriter), so it is taken out of schema before the walk of the type's
+// fields, which would otherwise count it a member the type does not declare.
+func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any) {
+	t.Helper()
+	properties, _ := schema["properties"].(map[string]any)
+	property, holds := properties["write_recipients"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	if !holds || property["$ref"] != openAPISchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
+		t.Errorf("%s answers a write, and its write_recipients is %v, required %t: want an optional reference to WriteRecipients",
+			name, properties["write_recipients"], slices.Contains(required, any("write_recipients")))
+	}
+	delete(properties, "write_recipients")
 }
 
 // holdV2SchemaToFields holds one answer schema of the /api/v2 document to its Go type's fields as
@@ -1211,5 +1242,52 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 	key, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{})
 	if err != nil || named || key != (rawFieldKeyOf{}) {
 		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
+	}
+}
+
+func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		emitter, _ := newOpenAPIEmitter(version, nil)
+		original, err := emitter.schema(model.Project{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		components := emitter.reflector.SpecEns().ComponentsEns()
+		want := maps.Clone(components.Schemas[name])
+		properties := maps.Clone(want["properties"].(map[string]any))
+		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		want["properties"] = properties
+		for attempt := range 3 {
+			answer, err := emitter.recipientAnswer(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(answer, original) {
+				t.Fatalf("attempt %d renamed the answer %v to %v", attempt, original, answer)
+			}
+			if !reflect.DeepEqual(components.Schemas[name], want) {
+				t.Fatalf("attempt %d changed %s beyond its optional write_recipients member: got %v, want %v",
+					attempt, name, components.Schemas[name], want)
+			}
+			// A different root reflects Project again and must keep the added property.
+			if _, err := emitter.schema([]model.Project{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(components.Schemas[name], want) {
+			t.Fatalf("reflecting another root lost %s's optional write_recipients member", name)
+		}
+	})
+}
+
+func TestTheAnswersReadKeepsTheFrozenV2SchemaNames(t *testing.T) {
+	t.Parallel()
+	_, document := readOpenAPI(t, apiV2)
+	for _, name := range []string{"MyAnswerRow", "PageOfMyAnswerRow"} {
+		if _, declared := document.Components.Schemas[name]; !declared {
+			t.Errorf("the frozen v2 schema %s is absent: existing TypeScript consumers must still import it", name)
+		}
 	}
 }

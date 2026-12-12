@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "file": {
+      "format": "base64",
+      "type": "string"
+    },
+    "new_document": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "file"
+  ],
+  "type": "object"
+}

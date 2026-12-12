@@ -621,7 +621,7 @@ const server = Bun.serve({
     // nothing here publishes to one. This listener hands no role publish to a Legion daemon, as
     // the real route does, ahead of the keep and the 404, for a role whose newest Legion agent has
     // gone while its project answers (roleSend.noHolder): its answers are the real route's for a
-    // role no Legion agent has held yet, whose first holder Dispatch keeps a message for.
+    // role publish for which no handoff succeeds.
     if (request.method === "POST" && url.pathname === "/v1/messages/publish") {
       const published = (await request.json()) as PublishedMessage;
       state.publishes.push(published);

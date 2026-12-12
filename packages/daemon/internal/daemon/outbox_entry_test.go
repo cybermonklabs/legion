@@ -127,7 +127,7 @@ func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine
 		if err != nil {
 			return err
 		}
-		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false); err != nil {
+		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -309,6 +309,9 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if held == nil || held.Entry != 2 || machine.Claim().GivenEntry != 2 {
 			t.Fatalf("the claim after the start row of entry 2 = %+v, want it holding entry 2's task and given entry 2: the case's own premise",
 				machine.Claim())
+		}
+		if !held.PhaseAssignment || held.PhaseAssignmentEntry != 2 {
+			t.Fatalf("the promoted entry left %+v, want a phase assignment of entry 2", held)
 		}
 
 		// The same row runs again, as a row whose run was cut off before it finished does, and

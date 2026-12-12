@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -157,9 +156,9 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 }
 
 // mergeHistory is the one evidence projection: each issue where selects, with args, in key order,
-// one row an issue, derived from its rows at this read. It reads the issue's snapshot, its own
-// pull_requests row, its production_checks row and every cleared_pull_requests row its issue
-// column names, each as the schema holds it (readMergeSchema), so it reads the record of the
+// one row per issue. It reads the issue's snapshot, its own pull request, the production check
+// matching its snapshot (or the newest check), and the cleared pull requests that name the issue,
+// as the schema holds them (readMergeSchema). It also reads the record of the
 // release before this one too, whose issues hold no snapshot: a column the catalog shows absent
 // holds no fact. The clocks are aggregated by issue before the join, so an issue of many clocks is
 // still one row. It writes nothing.
@@ -171,10 +170,13 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 // another issue's branch. Each is a scalar subquery that aggregates, so the judgment adds no row,
 // and a table or column the catalog shows absent is read as holding no row.
 //
-// The issue's own pull request row is its row on the issue's branch (claim.IssueBranch), as
-// PullRequestRow reads it: the one pull request of an issue of one task. The issue keeps a row for
-// each branch of its tasks (pull_requests is keyed by the issue and the branch), so the join reads
-// the issue once for each of its rows, and a read of a row on another branch adds nothing.
+// The issue's own pull request row is its own row on the issue's branch (legion/<KEY>) in its own
+// repository, joined laterally so an issue with several pull requests is always read once, and
+// chosen as the ownPullRequest rule ranks it: a row that merged as its task's own
+// (PullRequest.MergedAsOwn) first, onto any base (pickOwnRow), then not closed unmerged before
+// closed, then matching default_branch, then lowest number; among closed rows, highest number. A
+// schema with no pull_requests.merged_as_own, the release before this one's, ranks by the rest
+// alone.
 func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]MergeHistoryRow, error) {
 	schema, err := readMergeSchema(ctx, tx)
 	if err != nil {
@@ -196,7 +198,14 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			checkOwn = `coalesce(` + checkOwn + `, (select bool_and(ccl.issue = i.key) from cleared_pull_requests ccl
 				where lower(ccl.repo) = lower(pc.repo) and ccl.number = pc.pr_number))`
 		}
-		checkColumns, checkJoin = "pc.pr_number, pc.repo, pc.merge_sha, "+checkOwn, " left join production_checks pc on pc.issue = i.key"
+		order := "opened_at desc"
+		if schema.snapshot {
+			order = "(lower(merge_sha) = lower(nullif(i.merge_sha, ''))) desc nulls last, " + order
+		}
+		checkColumns = "pc.pr_number, pc.repo, pc.merge_sha, " + checkOwn
+		checkJoin = ` left join lateral (
+			select pr_number, repo, merge_sha from production_checks where issue = i.key
+			order by ` + order + ` limit 1) pc on true`
 	}
 	clockColumns, clockJoin := "null::text[], null::integer[]", ""
 	if schema.cleared {
@@ -205,11 +214,25 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	}
 	intoIssueBaseColumn := "false"
 	if schema.intoIssueBase {
-		intoIssueBaseColumn = "coalesce(pr.merged_into_issue_base, false)"
+		intoIssueBaseColumn = "pr.merged_into_issue_base"
+	}
+	ownFirst := ""
+	if schema.mergedAsOwn {
+		ownFirst = "pr.merged_as_own desc, "
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.default_branch, i.phase, i.dispatch_status, `+snapshotColumns+`,
-		pr.branch, pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+intoIssueBaseColumn+`, `+checkColumns+`, `+clockColumns+`
-		from issues i left join pull_requests pr on pr.issue = i.key`+checkJoin+clockJoin+`
+		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.into_issue_base, false), `+checkColumns+`, `+clockColumns+`
+		from issues i
+		left join lateral (
+			select pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+intoIssueBaseColumn+` as into_issue_base
+			from pull_requests pr
+			where pr.issue = i.key and pr.branch = 'legion/' || i.key
+				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+			order by `+ownFirst+`case pr.state when 'closed' then 1 else 0 end,
+				coalesce(pr.base = nullif(i.default_branch, ''), false) desc,
+				case pr.state when 'closed' then -pr.number else pr.number end
+			limit 1
+		) pr on true`+checkJoin+clockJoin+`
 		where `+where+` order by i.key`, args...)
 	if err != nil {
 		return nil, err
@@ -218,28 +241,21 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	var read []MergeHistoryRow
 	for rows.Next() {
 		var (
-			row                                                                        MergeHistoryRow
-			phaseValue, dispatchStatus                                                 string
-			number, prNumber, checkNumber                                              *int
-			head, sha, base, repo                                                      *string
-			prBranch, prRepo, prState, prBase, prHead, prMergeSHA, checkRepo, checkSHA *string
-			prIntoIssueBase                                                            bool
-			checkOwn                                                                   *bool
-			mergedAt                                                                   *time.Time
-			clockRepos                                                                 []string
-			clockNumbers                                                               []int
+			row                                                              MergeHistoryRow
+			phaseValue, dispatchStatus                                       string
+			number, prNumber, checkNumber                                    *int
+			head, sha, base, repo                                            *string
+			prRepo, prState, prBase, prHead, prMergeSHA, checkRepo, checkSHA *string
+			prIntoIssueBase                                                  bool
+			checkOwn                                                         *bool
+			mergedAt                                                         *time.Time
+			clockRepos                                                       []string
+			clockNumbers                                                     []int
 		)
 		if err := rows.Scan(&row.Key, &row.Repo, &row.DefaultBranch, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
-			&prBranch, &prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
+			&prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
 			&clockRepos, &clockNumbers); err != nil {
 			return nil, err
-		}
-		own := prNumber != nil && textOf(prBranch) == claim.IssueBranch(row.Key)
-		if last := len(read) - 1; last >= 0 && read[last].Key == row.Key {
-			if !own {
-				continue
-			}
-			read = read[:last]
 		}
 		var snapshotMerge *Merge
 		if number != nil {
@@ -247,7 +263,7 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 				MergedAt: utcOrZero(mergedAt)}
 		}
 		var pullRequest *MergeEvidencePullRequest
-		if own {
+		if prNumber != nil {
 			pullRequest = &MergeEvidencePullRequest{Repo: textOf(prRepo), Number: *prNumber, State: PullRequestState(textOf(prState)),
 				Base: textOf(prBase), Head: textOf(prHead), MergeSHA: textOf(prMergeSHA), MergedIntoIssueBase: prIntoIssueBase}
 		}
@@ -313,11 +329,11 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 }
 
 // mergeSchema is what the catalog shows of the parts of the record the projection reads that a
-// release before this one can lack: the merge snapshot's columns of issues (snapshot), the column
-// pull_requests.merged_into_issue_base (intoIssueBase), and the tables cleared_pull_requests
-// (cleared) and production_checks (checks).
+// release before this one can lack: the merge snapshot's columns of issues (snapshot), the columns
+// pull_requests.merged_into_issue_base (intoIssueBase) and pull_requests.merged_as_own
+// (mergedAsOwn), and the tables cleared_pull_requests (cleared) and production_checks (checks).
 type mergeSchema struct {
-	snapshot, intoIssueBase, cleared, checks bool
+	snapshot, intoIssueBase, mergedAsOwn, cleared, checks bool
 }
 
 // readMergeSchema reads the catalog before the projection reads the record, so a part the catalog
@@ -332,8 +348,9 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	if err := tx.QueryRow(ctx, `select to_regclass('issues') is not null, to_regclass('pull_requests') is not null,
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_into_issue_base' and attnum > 0 and not attisdropped),
+		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_as_own' and attnum > 0 and not attisdropped),
 		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null`).
-		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.cleared, &schema.checks); err != nil {
+		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.mergedAsOwn, &schema.cleared, &schema.checks); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

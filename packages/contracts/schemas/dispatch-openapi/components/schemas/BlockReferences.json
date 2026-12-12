@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "asks": {
+      "type": "integer"
+    },
+    "comments": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "comments",
+    "asks"
+  ],
+  "type": "object"
+}

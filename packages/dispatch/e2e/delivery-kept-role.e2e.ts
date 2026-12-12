@@ -15,15 +15,16 @@ import { asUser } from "./users";
 
 /**
  * A role no live session holds, whose role read says on its 404 that its project's daemon answers
- * (`answering`), has a first holder coming: no session of the role has run yet. Dispatch queues a
- * person's message to it for that holder: Dispatch publishes it on the role's topic through the
- * listener's publish route, naming the comment or message it delivers (`dispatch_post`), and the
- * listener defers it on the role's lane for an hour and reports the role's wake; Dispatch records
- * the attempt queued. The card says so, and offers no Retry. The listener defers a publish that
- * names no session only for the post it names, so one naming none is the listener's no-holder
- * 404. Dispatch queues a mention of a Legion role whose role read does not say that its project
- * answers for the role too, once the role passes Dispatch's own checks of it (`keptForRole` in the
- * Go API): no daemon answers for it, and the listener's report wakes the role.
+ * (`answering`), is published for: Dispatch publishes a person's message to it on the role's topic
+ * through the listener's publish route, naming the comment or message it delivers
+ * (`dispatch_post`). These rows take the listener's `202` kept answer, which this fake listener
+ * gives since it hands no role publish off: the listener defers the message on the role's lane for
+ * an hour and reports the role's wake, and Dispatch records the attempt queued. The card says so,
+ * and offers no Retry. The listener defers a publish that names no session only for the post it
+ * names, so one naming none is the listener's no-holder 404. Dispatch queues a mention of a Legion
+ * role whose role read does not say that its project answers for the role too, once the role
+ * passes Dispatch's own checks of it (`keptForRole` in the Go API): no daemon answers for it, and
+ * the listener's report wakes the role.
  *
  * The sentence is spelt out here rather than imported from the SPA, so a change to the SPA's
  * wording fails a row here rather than passing with it.
