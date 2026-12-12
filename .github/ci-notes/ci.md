@@ -2419,7 +2419,7 @@ envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/,
 and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
 envoy-go-build's build and checks are held on pull requests.
 The job sets up Bun and the workspace install, the setup these tests ran under in envoy-go-build's job.
-A harness that runs go or helm declares it, and the job's Bazel unit runs under `--run_under=//bazel/tools:with_tools` (its flags in .github/ci/configurations.json), which puts each declared tool first on PATH, with Go module and build caches of the test's own (bazel/tools/with-tools.sh).
+A harness that runs go or helm declares it and is a with_tools_test (bazel/tools/defs.bzl), whose with-tools.sh puts each declared tool first on PATH, with Go module and build caches of the test's own.
 Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness

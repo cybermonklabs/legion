@@ -58,11 +58,11 @@ jobs:
     # which needed it; that step is envoy-go-build's now.
     runs-on: ubuntu-24.04
     # Bun and the workspace install below are the setup these tests ran under in that job. A
-    # harness that runs go or helm declares it, and the Bazel step's
-    # --run_under=//bazel/tools:with_tools puts each declared tool first on PATH, with Go module
-    # and build caches of the test's own. These tests' steps took 15.8 min at the median and 21.4
-    # at most over 695 pull-request runs of 2026-11-22; 30 minutes for them, and the CPU record's 3
-    # (its start's 1 and its report's 2), make 33.
+    # harness that runs go or helm declares it and is a with_tools_test, whose with-tools.sh puts
+    # each declared tool first on PATH, with Go module and build caches of the test's own. These
+    # tests' steps took 15.8 min at the median and 21.4 at most over 695 pull-request runs of
+    # 2026-11-22; 30 minutes for them, and the CPU record's 3 (its start's 1 and its report's 2),
+    # make 33.
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

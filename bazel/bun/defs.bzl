@@ -16,7 +16,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:tags.bzl", "test_tags")
 
 _PINS = [
     "@bun//:bun",

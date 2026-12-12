@@ -24,8 +24,10 @@ description: >-
   It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
   and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS hold the
-  identities of no services, since no step yet reads a job's own services. Connection
-  addresses never identify a service, and these keys grant no cache eligibility.
+  identities of no services. A job's own services reach a test only through the file that
+  `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
+  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
+  yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,

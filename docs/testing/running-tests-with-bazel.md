@@ -48,16 +48,19 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## Declared tools and service inputs
 
-`//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
-Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
-The wrapper is not a global setting.
-The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-The shell `harness_test` and `step_test` macros (`bazel/sh/defs.bzl`) and `go_vet_darwin` (`bazel/go/defs.bzl`) accept `tools = [...]` too, and `go_vet_darwin` passes its `cacheable` opt-out (below) to `step_test`.
-Each adds the tools' `data` to the target's, leaving out a label the target already holds, and their variables to its `env`.
-When `data` is omitted, a part with no `tools` drops the data added for its base target's tools, and a part naming tools keeps the base data.
-Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
-Tool activation is never inherited; each part activates only the tools it names.
-A browser or shell suite can use the same interface without changing the Go macros.
+`with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes the test `name`: an `sh_test` that runs `bazel/tools/with-tools.sh`, which resolves the named tools' runfiles and then execs `test`, the wrapped test's executable, with the wrapper's `args`.
+The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env` and `env_inherit` the test runs with, and the tools' data and env (`tool_attributes(names)`).
+A label that the wrapper's `env` or `args` names in `$(rlocationpath)` or `$(location)` is also in the wrapper's own `data` (its `data` argument), since Bazel expands only a target's own prerequisites.
+`exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
+There is no `--run_under` wrapper.
+The Go `go_test` and `go_test_part` macros, the shell `harness_test` and `step_test` macros (`bazel/sh/defs.bzl`) and `go_vet_darwin` (`bazel/go/defs.bzl`) accept `tools = [...]`: a target that names tools is a `with_tools_test` of that name around the test `<name>_inner`, a go_test or an sh_test.
+`<name>_inner` keeps every other attribute, the run attributes too, and its tags are `ci-inner` and `manual` (`INNER_TAGS`), so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
+`go_vet_darwin` passes its `tools` and its `cacheable` opt-out (below) to `step_test`.
+The Go wrapper also sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
+A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of` but `daily-compare`, which is each target's own.
+When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
+Tool activation is per target; each part runs only the tools it names.
+A suite of another kind, such as a browser suite, can call `with_tools_test` itself.
 A tool the runner image does not carry is a pinned repository.
 The tool names are `bun`, `bun_checkout`, `carry_typescript`, `curl`, `go`, `go_modules`, `helm`, `jj`, `jq`, `postgresql` and `util_linux`:
 
@@ -118,14 +121,19 @@ The tool names are `bun`, `bun_checkout`, `carry_typescript`, `curl`, `go`, `go_
   Each executable of a Debian package repository is a wrapper that exports `LD_LIBRARY_PATH` as the repository's own `usr/lib/<triplet>`, and a command that `flock` or `setsid` starts inherits it.
   The util-linux package holds no library there, so that path names a directory that does not exist.
 
-The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
+The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
-The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
-`setup-bazel` writes them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`; until a step reads a job's own services, the two service keys are the identities of no services.
+`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` from the client environment as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+`setup-bazel` writes `LEGION_RUNNER_TOOLS`, and for the two service keys the identities of no services.
+The two service keys hold a job's own services only where a step runs `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` after the services start and the test step runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`; no workflow step does so yet.
+That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the command line expands `.bazelrc`'s forwarding after every plain `test` line, so a plain line would lose, and the file applies only to a command that passes `--config=ci`.
+A target whose `env_inherit` names a service key takes the client's value over the file's, so no target names one there: the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 A utility of the runner image, such as `bash`, `git`, `tar`, the coreutils, `sed`, `awk`, `openssl` or `mkfs.ext4`, is not pinned:
 `LEGION_RUNNER_TOOLS` hashes the bytes of each runner tool `setup-bazel` lists and the libraries each resolves, so a change to one of them changes every test's inputs under `--config=ci`.
 A target that runs a runner utility missing from that list adds its name there rather than pinning it.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
+
+A test tagged `daily-compare` is registered for the scheduled comparison of its cached and fresh results (`bazel run //tools/bazelci/cmd/bazel-cache -- daily`); the registered set of a part of a job is `attr(tags, '\bdaily-compare\b', <part>)`, and no workflow step runs the comparison yet.
 
 The Go macros, `go_vet_darwin`, and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.

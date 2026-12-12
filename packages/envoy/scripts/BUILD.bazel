@@ -275,14 +275,14 @@ harness_test(
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
 # which holds its test files, its library and every package both import (their visibility names
-# this package).
+# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
 go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
         "//packages/envoy/internal/holdrecord:holdrecord_test",
     ],

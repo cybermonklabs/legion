@@ -608,7 +608,7 @@ The matrix has `fail-fast: false`, so neither leg cancels the other, and the job
 One job with two legs, not two jobs, because a second copy of the job would put ci-caches.yaml above the 64,000 bytes check-workflow-files.sh holds a workflow file to.
 
 Without `-trimpath`, the go command keys a module package's build-cache entry by its directory, so a darwin vet whose module cache is elsewhere finds no entry of a fill built from `~/go/pkg/mod`.
-Such a reader is the vet under `--run_under=//bazel/tools:with_tools`, whose module cache is the test's own, under TEST_TMPDIR.
+Such a reader is a vet that with-tools.sh runs (a with_tools_test that declares `go_modules`), whose module cache is the test's own, under TEST_TMPDIR.
 With `-trimpath` on both the fill and that reader, module packages are keyed by module path and version, so the entries match whatever the module cache's path.
 Measured in a pod with go1.27.3: two builds sharing one GOCACHE but not GOMODCACHE recompiled `golang.org/x/sync/errgroup` and `main`; with `-trimpath` on both, nothing recompiled, and a `-trimpath` darwin vet was all cache hits.
 A plain build over a `-trimpath` cache recompiled 58 packages, the standard library among them, so a fill made one way serves only a reader made the same way.
@@ -621,7 +621,7 @@ Each push fills it again from its newest entry (.github/ci-notes/ci-caches.md#wh
 ## What the go-textcheck-trimpath fill builds
 
 go-textcheck-trimpath holds what text-checks' two daemon textcheck targets, `//packages/daemon/internal/textcheck:textcheck_claims_walk_test` and `:textcheck_go_list_test`, compile in Go's build cache: the export data that their packages.Load of the daemon module and their `go list -deps ./cmd/legion` compile, under `-trimpath`.
-The two targets run under `--run_under=//bazel/tools:with_tools` with the declared go and module closure, and their env sets `LEGION_GO_BUILD_CACHE=job`.
+The two targets are with_tools_tests with the declared go and module closure, and their env sets `LEGION_GO_BUILD_CACHE=job`.
 So the wrapper keeps the job's GOCACHE, which `.bazelrc` passes in (`test:ci --test_env=GOCACHE`), and adds `-trimpath -count=1` to GOFLAGS, while their module cache stays the test's own, under TEST_TMPDIR.
 Both the fill and the reader build under `-trimpath` because of that module cache: [What the go-envoy-darwin-vet-trimpath fill builds](#what-the-go-envoy-darwin-vet-trimpath-fill-builds) says how it keys a module package by its module path and version rather than its directory, what was measured, and why a fill made one way serves only a reader made the same way.
 On an empty build cache of their own, the claims walk took 476.6 s and the go list target 390.9 s in text-checks (run 48892836948), against 370.4 s and 240.8 s when they read the go-daemon entry the job restores (run 48873300857); the job passed inside its limit.
@@ -1016,13 +1016,17 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
+  With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
+  A step that starts a job's services runs it as `bazel run //tools/bazelci/cmd/runtime-inputs -- services --bazelrc "$RUNNER_TEMP/runtime.bazelrc" …`, and each test step then runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
+  The lines are `test:ci`, not `test`: `--config=ci` on the command line expands `.bazelrc`'s `test:ci --test_env=NAME`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   No CI step calls `services` yet, so each job's two service keys are the identities of no services that `runner` wrote.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
 
-- `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.
+- `.bazelrc` passes all three keys under `--config=ci`.
+  The API targets inherit `LEGION_RUNNER_TOOLS` too (`env_inherit`), and not the two service keys: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value, and `runner` writes the identities of no services into the client environment.
 
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 

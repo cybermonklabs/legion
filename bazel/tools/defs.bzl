@@ -1,11 +1,13 @@
-"""Explicit tools for a test, paired with --run_under=//bazel/tools:with_tools.
+"""Explicit tools for a test: with_tools_test(name, test, tools).
 
-A caller adds tool_attributes(names).data and .env to its target; the Go test
-macros, the shell harness_test and step_test macros and go_vet_darwin also accept
-tools = names. The wrapper is never a global flag. Tool packages and the complete
-SDK are runfiles. A runner image's own utilities are not pinned: their bytes and
-resolved libraries are keyed by LEGION_RUNNER_TOOLS, and each Debian package
-repository's host libraries by its resolved-library manifest.
+with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
+runfiles of the named tools (tool_attributes), then execs `test`, the wrapped test's executable,
+with this target's args. The Go test macros, the shell harness_test and step_test macros and
+go_vet_darwin take tools = names and make the wrapper for the caller, around the test
+`<name>_inner`, tagged INNER_TAGS. Tool packages and the complete SDK are runfiles. A runner
+image's own utilities are not pinned: their bytes and resolved libraries are keyed by
+LEGION_RUNNER_TOOLS, and each Debian package repository's host libraries by its resolved-library
+manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
@@ -17,6 +19,23 @@ keeps the job's GOCACHE and builds under -trimpath. helm and jj are rows of .git
 bazel/deb/packages.lock.json; carry_typescript is the Bun cache of tools/moves/internal/tsbridge's
 TypeScript, which BUN_INSTALL_CACHE_DIR names.
 """
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/sh:tags.bzl", "test_tags")
+
+# The tags of the test a with_tools_test runs, which each macro that takes tools declares as
+# `<name>_inner`: manual, so no wildcard runs it alone, and ci-inner, which marks a wrapper's test
+# that only the wrapper runs.
+INNER_TAGS = [
+    "ci-inner",
+    "manual",
+]
+
+# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
+# The wrapped test keeps them as well, so `bazel test` of it alone runs as the target does without
+# tools. Bazel passes a target's args to that target's executable only, so the wrapped test runs
+# with the wrapper's args, given once.
+RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
 TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
@@ -45,7 +64,7 @@ TOOLS = {
 }
 
 def tool_attributes(tools):
-    """Returns the data and env to merge into a target that runs the named tools."""
+    """Returns the data and env with which with-tools.sh runs the named tools."""
     data = []
     path = []
     files = {}
@@ -83,19 +102,30 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def without_tool_env(env):
-    """Returns a copy of env without the variables written by tool_attributes."""
-    cleaned = dict(env)
-    variables = [v for v in cleaned.get("LEGION_TOOL_FILES", "").split(" ") + cleaned.get("LEGION_TOOL_DIRS", "").split(" ") if v]
-    for variable in variables + ["LEGION_TOOL_PATH", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"]:
-        cleaned.pop(variable, None)
-    return cleaned
+def with_tools_test(name, test, tools, data = [], env = {}, tags = [], cacheable = False, **kwargs):
+    """The test name: an sh_test that runs with-tools.sh, which resolves the tools' runfiles and
+    execs test, the label of the wrapped test, with this target's args (Bazel passes a target's
+    args to its own executable only, so the wrapped test gets them once, from here).
 
-def with_tool_env(env, declared):
-    """Returns a copy of env updated with declared.env."""
-    merged = dict(env)
-    merged.update(declared.env)
-    return merged
+    The wrapped test is this target's data, so its runfiles, its data among them, are this
+    target's; its own env and args are not read. data holds the labels this target's env and args
+    name, since $(rlocationpath) and $(location) expand only a target's own prerequisites. env,
+    tags and kwargs (size, timeout, flaky, shard_count, args, env_inherit, visibility) are this
+    target's, with tags through test_tags."""
+    if not tools:
+        fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
+    declared = tool_attributes(tools)
+    test_env = dict(env)
+    test_env.update(declared.env)
+    test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    sh_test(
+        name = name,
+        srcs = [Label("//bazel/tools:with-tools.sh")],
+        data = merge_data(merge_data([test], data), declared.data),
+        env = test_env,
+        tags = test_tags(tags, cacheable = cacheable),
+        **kwargs
+    )
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
