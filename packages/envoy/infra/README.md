@@ -4065,7 +4065,10 @@ The NATS service makes its network, group, cluster, roles and namespace; the lis
 webhook, takes the NATS service's network, cluster and namespace from its outputs and makes its own
 group, roles, API token and alarm topic. Dispatch and the secrets broker, each served on the
 tailnet, take the same network, so there is one VPC; Dispatch takes its Envoy from the pair's
-outputs, and `peers` opens NATS's and the listener's groups to its task on their ports:
+outputs, and `peers` opens NATS's and the listener's groups to its task on their ports. Dispatch's
+and the broker's own groups admit nothing, since each is reached on the tailnet. The listener's
+group needs a source on a network it did not make, and no `clients` entry can name Dispatch's group,
+which is made after the listener from its outputs, so the listener keeps the VPC CIDR rule:
 
 ```python
 import pulumi
