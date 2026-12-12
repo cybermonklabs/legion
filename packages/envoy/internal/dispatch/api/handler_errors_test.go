@@ -174,13 +174,14 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
 // the server cancelled, a handler's own deadline, a bound a handler put on the whole context it
-// hands on while the call's write-request bound has not passed, on a request or inside a keyed
-// run, and a failure of the handler's own after its client closed, which is no cancel at all. A
+// hands on, on a request or inside a keyed run and also past the call's write-request bound, and
+// a failure of the handler's own after its client closed, which is no cancel at all. A
 // request its own client closed is the one that reads
 // 499 with the debug line in place of the ERROR line, and is answered 503
 // DOC_SERVICE_UNAVAILABLE, since its error is its own context's end (endedWithACancelledContext).
 // A call that a bound of the server's own ended - the shutdown, a keyed run's limit, the
-// whole-write bound - is answered that 503 too, and its request line reads 503, so its one WARN
+// whole-write bound, one of its waits included while the handler's own bound is still to come -
+// is answered that 503 too, and its request line reads 503, so its one WARN
 // line, naming the bound and nothing of the error, is what tells it from a failed room; the
 // request its client closed writes none.
 // Each request is served through the line's recorder and the compression layer, as a route's
@@ -259,6 +260,34 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 			name: "the whole-write bound passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {
 				return docs.CallerRequestSinceForTest(request, docs.WriteRequestBound)
+			},
+			bound: callWriteBound,
+		},
+		{
+			// Past the whole-write bound, as the row above, with a bound the handler put on the
+			// context it hands on passed while the call's own is live: the end is the handler's,
+			// as createDefinition's defineBound ends long after that bound.
+			name: "a bound the handler put on the request's context passed after the whole-write bound",
+			err:  fmt.Errorf("bounded work: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				past := docs.CallerRequestSinceForTest(withCallContext(request), docs.WriteRequestBound)
+				bounded, stop := context.WithTimeout(past, 0)
+				testcleanup.Add(t, stop)
+				return bounded
+			},
+			fault: true,
+		},
+		{
+			// Past the whole-write bound with the handler's own bound still to come: the wait the
+			// bound ended ran on a context made below the one the handler fails on, as an owner
+			// lock's wait does (boundOwnerLockWait), so the end is the whole-write bound's.
+			name: "the whole-write bound ended a wait while the handler's own bound is live",
+			err:  fmt.Errorf("lock the owner: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				past := docs.CallerRequestSinceForTest(withCallContext(request), docs.WriteRequestBound)
+				bounded, stop := context.WithTimeout(past, time.Hour)
+				testcleanup.Add(t, stop)
+				return bounded
 			},
 			bound: callWriteBound,
 		},

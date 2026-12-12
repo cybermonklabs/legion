@@ -548,14 +548,15 @@ const (
 // The end of any other context is a failure like any other and stays a 500: a statement whose own
 // context a pool or a tracer ended while the call's was live
 // (TestAReplyWhoseRouteReadFailsIsNotRefused), a context a handler's server cancelled under a
-// live request, or a bound a handler put on one of its waits
-// (TestAServerCancelStillAnswers500WithItsErrorLine). A bound a handler put on the whole context
-// it hands on is one of those too while the call's write-request bound has not passed: the call's
-// own context is the one the route or the keyed layer marked (withCallContext), not the one r
-// carries by the time the handler fails, so that bound ending leaves the call's own context live.
-// A deadline that ends past the write-request bound is that bound's (callWriteBound), however
-// long the handler's own bound was. A nil r - a test hook's acknowledgement, which answers for no
-// request (runTestHook) - leaves only the server's lifetime to read.
+// live request, or a bound a handler put on one of its waits while the call's write-request bound
+// has not passed (TestAServerCancelStillAnswers500WithItsErrorLine). A bound a handler put on the
+// whole context it hands on, as createDefinition's defineBound is, is one of those too, also past
+// the write-request bound: the call's own context is the one the route or the keyed layer marked
+// (withCallContext), not the one r carries by the time the handler fails, so that bound ending
+// leaves the call's own context live, and the end of the context the handler failed on beside a
+// live call's own is read as the handler's before the whole-write bound. A nil r - a test hook's
+// acknowledgement, which answers for no request (runTestHook) - leaves only the server's lifetime
+// to read.
 func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd {
 	var call context.Context
 	if r != nil {
@@ -566,8 +567,8 @@ func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd 
 
 // endOfCall is endedWithACancelledContext for the call whose context is call, the one r carries,
 // and nil for none. Whether the keyed run or the request ended is read on the call's own context
-// (callContext), and the whole-write bound on call's mark, which every context made from the
-// request carries.
+// (callContext), whether the handler's own bound ended the call on call itself, and the
+// whole-write bound on call's mark, which every context made from the request carries.
 func (s *server) endOfCall(call context.Context, err error) callEnd {
 	deadline := errors.Is(err, context.DeadlineExceeded)
 	if !deadline && !errors.Is(err, context.Canceled) {
@@ -584,10 +585,16 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 	switch {
 	case keyed && own.Err() != nil:
 		return callKeyedRunLimit
-	// A call past WriteRequestBound has every DeadlineExceeded answered 503, a bound a handler put
-	// on one of its own waits included, since the error names no deadline. That edge stays: by
-	// then the call's own bound has passed too, and the answer turns what would be a 500 into the
-	// retryable 503 the call would be owed for that bound.
+	// The context the handler failed on has ended and the call's own has not: a bound or a cancel
+	// the handler put on the context it hands on ended it (createDefinition's defineBound), and
+	// that end is the handler's, a 500, past WriteRequestBound too. The write-request bound ends
+	// the waits it bounds (the owner locks, Docs.Join) on contexts made below call, never call
+	// itself, so a wait it ends still reads callWriteBound.
+	case call.Err() != nil && own.Err() == nil:
+		return callLive
+	// A call past WriteRequestBound has every other DeadlineExceeded answered 503, a bound a
+	// handler put on one of its own waits included, since the error names no deadline and such a
+	// wait cannot be told from one the write-request bound ended.
 	case deadline && docs.WriteRequestBoundPassed(call):
 		return callWriteBound
 	case own.Err() != nil:

@@ -306,7 +306,9 @@
 // The stored-message and completed-status-step exceptions above return what was stored instead.
 //
 // An otherwise unclassified cancellation local to a handler while the call is still live
-// remains 500 with "dispatch: API handler failed". Shutdown, the keyed run's limit and the caller's
+// remains 500 with "dispatch: API handler failed". A bound a handler puts on the whole context
+// it hands on, as Define's 150 s bound is, is such a cancellation also once the caller's
+// whole-write bound has passed. Shutdown, the keyed run's limit and the caller's
 // whole-write bound instead log one WARN, "dispatch: API call ended by a bound of the server's",
 // with bound set to "the shutdown", "the keyed run's limit" or "the whole-write bound".
 // A deadline error on a request the client also ended uses "the request's end".
