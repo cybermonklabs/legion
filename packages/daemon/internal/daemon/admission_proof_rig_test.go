@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -104,12 +105,15 @@ func (s *proofSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 }
 
 // admissionProject uses the real-daemon handover setup and the step-records rig's agents. Unlike
-// its seeded walks, every issue here enters through Dispatch's own todo/release producers.
+// its seeded walks, every issue here enters through Dispatch's own todo/release producers. facts
+// is the booted daemon's own pool and the board's owedPasses its owed-pass timer, which each boot
+// hands the rig (hearPasses) and owedPassesPaid reads.
 type admissionProject struct {
 	*stepRecordsRig
 	board   *personHandoverRig
 	trace   *admissionEvidence
 	signals proofSignals
+	facts   *store.Pool
 }
 
 func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, cap int, trace *admissionEvidence, configure func(*config.Config)) *admissionProject {
@@ -143,6 +147,7 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 		trace.put("runtime-prompt", map[string]any{"claim": token, "delivery": prompt.DeliveryID, "task": prompt.Message})
 	}
 	r.tune = func(o *overrides) {
+		r.hearPasses(o)
 		o.controllerFirstWake = time.Hour
 		o.admissionSignals = r.signals.read
 		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, task record.SuperviseRequest) {
@@ -164,6 +169,17 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 func (r *admissionProject) bootProof() {
 	r.boot()
 	r.board.d, r.board.rt = r.d, r.rt
+}
+
+// hearPasses sets the boot hooks that hand the rig the daemon's owed-pass timer, kept as the
+// board's (overrides.owedPasses), and the daemon's own pool, whose fact turn each of its facts
+// takes (overrides.supervising). Each boot runs them again, so a restarted daemon's replace the
+// last.
+func (r *admissionProject) hearPasses(o *overrides) {
+	o.owedPasses = func(timer *owedPassTimer) { r.board.owedPasses = timer }
+	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.facts = sup.store.Pool()
+	}
 }
 
 func (r *admissionProject) file(title string, parent string) scratchIssue {
@@ -293,8 +309,63 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 	}
 }
 
+// owedPassesPaid waits until the daemon has paid every admission pass owed for the facts it
+// committed before the call, so a check made next reads the state that pass judged. A fact whose
+// transaction wrote a record admission reads, such as the copy of a Dispatch issue an edit
+// changes, runs no pass of its own: it owes one, which the owed-pass timer applies after its rest
+// (wakeForOwedPasses). A read made once the fact's processed mark shows would see the state from
+// before any pass judged that write.
+//
+// The read of the timer is ordered after the facts' own reports. A fact tells the timer its owe,
+// and a pass its payment, from a commit hook that runs after the COMMIT that makes the processed
+// mark visible and before the fact hands the pool's fact turn on (intake.OnCommitBeforeNextFact),
+// so counts read right after the mark can lack the owe. Each such fact took the turn before its
+// transaction and holds it through those hooks, so taking the turn here (store.Pool.FactTurn) and
+// handing it straight back waits them out.
+//
+// The owed count read then counts every pass those facts owe. A pass reports as its payment the
+// owed count it read when it began, and reports only after its own COMMIT, so a payment of at
+// least that count is a pass that began after every one of those owes and whose admissions and
+// queued starts are committed. Where that count is paid already, the wait ends at once: each fact
+// that owed a pass has had one, a fact that ran its own pass committed it with its own writes, and
+// a fact that wrote no record admission reads owes none, since it left every input of the last
+// pass as that pass read it. A commit whose outcome the store could not say runs its hooks after
+// the turn is handed on, which this does not order.
+func (r *admissionProject) owedPassesPaid() {
+	r.t.Helper()
+	passes, facts := r.board.owedPasses, r.facts
+	if passes == nil || facts == nil {
+		r.t.Fatal("the rig holds no owed-pass timer or pool of the booted daemon (hearPasses)")
+	}
+	bound := 30 * time.Second
+	turn, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	release, err := facts.FactTurn(turn)
+	if err != nil {
+		r.t.Fatalf("take the daemon's fact turn after the facts it committed: %v", err)
+	}
+	release()
+	passes.mu.Lock()
+	owed := passes.owed
+	passes.mu.Unlock()
+	var paid, owing uint64
+	deadline, _ := turn.Deadline()
+	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		paid, owing = passes.paid, passes.owed
+		return owed <= paid
+	}) {
+		r.t.Fatalf("the daemon left unpaid within %s the admission passes owed before the check: %d owed then, %d paid, %d owed now", bound, owed, paid, owing)
+	}
+}
+
+// forbidden fails where any of keys started a new run: a live permit, a row, a runtime start or a
+// queued start. It reads once every admission pass owed for the facts applied before it is paid
+// (owedPassesPaid), so a start that pass made fails it.
 func (r *admissionProject) forbidden(keys ...string) {
 	r.t.Helper()
+	r.owedPassesPaid()
 	state := r.d.state()
 	for _, key := range keys {
 		issue := recordOf(r.t, r.st.Pool(), r.records, key)

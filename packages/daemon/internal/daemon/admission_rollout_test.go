@@ -297,6 +297,7 @@ func admissionUpgrade(t *testing.T, old *personHandoverRig, broker string, trace
 		rt.ScriptProbeOf(claim.Token(token), fake.ProbeResult{Kind: runtime.Gone})
 	}
 	old.tune = func(o *overrides) {
+		p.hearPasses(o)
 		o.runtime = fakeRuntime(rt, built).runtime
 		o.clock = supervise.RealClock{}
 		o.taskConfirmedApplied = p.confirmations.add

@@ -58,6 +58,7 @@ The three steps are:
    Every wait counts zero, and acceptance, retro and merging each count once.
    Each of the five binding signals separately refuses new work with free capacity, and A's returns continue under those readings.
    Removing A's label preserves its started run; B and C have no permission, row, runtime start or queued start before admission permits them.
+   Each check that a new run has not started reads only once the daemon has paid every admission pass owed for the facts it applied before the check, so a start that pass makes fails the check.
    C starts only after both A and B end and the signals clear.
 
 2. New starts recover in Dispatch's shared effective rank rather than creation order.
@@ -136,6 +137,7 @@ So the stand-in must be built from this head; an older build registers no gate a
 The old executable writes a slot holder and a run released for a prerequisite wait.
 At a full ceiling, an ordinary P0 edit starts another run under its old bypass.
 The new project refuses the same extra start.
+That check, and each later check that the new project's P0 issue has not started, reads only once the daemon has paid every admission pass owed for the facts it applied before the check.
 The current daemon then boots on the old database and performs its own migration and first admission pass.
 Both old holders and the released waiter receive permits and actual next planner tasks; the waiter returns above the ceiling when its real prerequisite finishes.
 The test executes the exact commented project rollback from `20261208082032_run_permit.up.sql`.
