@@ -17,7 +17,7 @@
 //
 // A real image needs a container runtime, which Envoy's agents do not have, so the file sits
 // behind the natslive tag, and the envoy-go CI job runs the tests that tag adds to this package,
-// their names read off the source by .github/scripts/go-tagged-tests.sh
+// their names read off the source by the configured planner's tag filter
 // (.github/workflows/ci-job-envoy-go.yaml, "Test the container-backed NATS matrix (natslive)").
 // The runtime is reached only through testnats.StartImageConfig, as every package outside the
 // three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,

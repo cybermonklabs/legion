@@ -187,8 +187,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
       - name: Test the worker image tag read (a stand-in docker)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-keep-tag.test.sh .github/scripts/worker-image-keep-tag.test.sh
-      - name: Test the build-tag test lister
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
+      - name: Test the build tag sets and the Darwin vet command
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-build-tags.test.sh .github/scripts/go-build-tags.test.sh
       - name: Test stable proof declarations, native reports and provenance
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
       - name: Test ci-ok's verdict

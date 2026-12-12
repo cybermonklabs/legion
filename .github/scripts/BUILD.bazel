@@ -593,16 +593,15 @@ harness_test(
     ],
 )
 
-# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener.
+# Job test: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
+# //bazel/go:defs.bzl's go_vet_darwin runs for each set.
 harness_test(
-    name = "go_tagged_tests_test",
-    src = "go-tagged-tests.test.sh",
+    name = "go_build_tags_test",
+    src = "go-build-tags.test.sh",
     data = [
-        "go-tagged-tests.sh",
         "go_build_tags.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
-        "//packages/envoy/cmd/listener:test_files",
     ],
 )
 
@@ -1307,7 +1306,6 @@ exports_files(
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
-        "go-tagged-tests.sh",
         "go_build_tags.py",
         "go_legs.py",
         "harness-pool.sh",

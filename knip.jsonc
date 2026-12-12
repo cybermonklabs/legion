@@ -39,6 +39,13 @@
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
         "scripts/e2e/verification-results.ts",
+        // scripts/e2e/claude-bridge-stop.sh runs it.
+        "scripts/e2e/claude-bridge-stop.ts",
+        // scripts/e2e/claude-bridge-stop.ts runs it as the MCP server it gives Claude, and
+        // scripts/e2e/lib/live-stop-claude.ts as its tap.
+        "scripts/e2e/claude-bridge-stop-probe.ts",
+        // packages/envoy/cmd/dispatch/issue_create_receiver_e2e_test.go runs it.
+        "scripts/e2e/issue-create-receiver.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.

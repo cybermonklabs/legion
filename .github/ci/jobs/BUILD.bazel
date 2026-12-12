@@ -1483,9 +1483,9 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the tagged-test lister, the two builds' script, the service checks, the install the twobuild
-# CLI rows run bun from, and the contracts this tree's dispatch command imports there, so a change
-# to the contracts alone runs the rows that pair the previous build's server with this tree's CLI.
+# the two builds' script, the service checks, the install the twobuild CLI rows run bun from, and
+# the contracts this tree's dispatch command imports there, so a change to the contracts alone
+# runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [

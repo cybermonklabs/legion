@@ -558,12 +558,3 @@ go_test_part(
         anchored(GROUPS[0]),
     ],
 )
-
-# The listener's test files, which the build-tag test lister's harness lists the tagged tests of
-# (//.github/scripts:go_tagged_tests_test).
-# keep
-filegroup(
-    name = "test_files",
-    srcs = glob(["*_test.go"]),
-    visibility = ["//.github/scripts:__pkg__"],
-)
