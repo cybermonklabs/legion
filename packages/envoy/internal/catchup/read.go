@@ -25,9 +25,29 @@ import (
 // leader-routed message reads (bus.NextBySubject, bus.LastBySubject), never through a consumer,
 // and writes nothing: no session, registration, interest or position.
 const (
-	// readBound is the service's own bound on one read: its reads and its wait end within
-	// native.StoredReadMaxWaitMs of its start, whatever the request's wait_ms.
-	readBound = time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond
+	// waitBound is the service's own bound on a read's wait: whatever the request's wait_ms, the
+	// wait ends within native.StoredReadMaxWaitMs of the read's start.
+	waitBound = time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond
+	// readsBound bounds a read's reads of the store apart from its wait: they end within
+	// readsBound of the wait's end, so a read is answered within its wait and readsBound, and the
+	// read of the store made as the wait ends has readsBound to run, never a context the wait's
+	// end has expired. A page is up to native.StoredReadPageMaxItems leader reads, after a since
+	// start's leader read for each halving of the subject's sequences, each a round trip to the
+	// stream's leader: 30 seconds holds them on a loaded cluster.
+	readsBound = 30 * time.Second
+	// readSettle is how long a waiting read waits, after a read that followed its subscription's
+	// setup or a notification and found nothing, to read the store once more whatever its
+	// notifications say: the cluster's view lags each of those events. The flush that ends the
+	// setup (notify) proves only that the storage connection's own server holds the subscription;
+	// the cluster's other servers learn of it over their routes after that, and a message
+	// published through one of them in between is stored but never notified. And the
+	// subscription's server sends a notification as it receives the publish, while a stream of
+	// more than one copy stores the message only once its leader has a quorum of the copies, so the
+	// read a notification wakes can come before the message is stored. Each window is about one
+	// route crossing, milliseconds within a cluster; 250 milliseconds covers that on a loaded
+	// server and keeps the read early in a wait of up to 30 seconds. Each such read follows one
+	// event, so a wait polls nothing: with no event it reads the store again only as it ends.
+	readSettle = 250 * time.Millisecond
 	// passFreshness is how long before a read the pass record of a project's last successful
 	// authority read may have been stored, for a GitHub subject that project's set names to be
 	// visible to a caller whose scope sees the project.
@@ -321,18 +341,25 @@ type pageRead struct {
 	keep func(msg *jetstream.RawStreamMsg) bool
 }
 
-// readPage reads r into a page, within readBound of the call, and returns it with the count of
-// items it held back. A read that returns no item, holds none back and reports no gap waits, for
-// at most r.wait, for an item to be stored, and its page then says its bound ended. The wait is
-// event-driven: it subscribes r's one subject on the storage connection (notify), reads the store
-// again once the server holds the subscription, so a publish made while it was being set up is not
-// lost, and reads it again at each notification of a publish there; it unsubscribes as it ends. A
-// since start that found nothing waits from the cursor it found, under the identity it read.
+// readPage reads r into a page, and returns it with the count of items it held back. A read that
+// returns no item, holds none back and reports no gap waits, for at most r.wait and never past
+// waitBound, for an item to be stored, and reads the store once more as its wait ends: a page that
+// last read finds nothing for says its bound ended. The wait is event-driven: it subscribes r's one
+// subject on the storage connection (notify), reads the store again once the server holds the
+// subscription, so a publish made while it was being set up is not lost, and again at each
+// notification of a publish there it hears; each of those reads that finds nothing is followed by
+// one more readSettle later, so neither a publish made through a server that had not yet learnt of
+// the subscription nor a message stored after its notification is lost. It unsubscribes as it ends.
+// Its reads end within readsBound of the wait's end. A since start that found nothing waits from
+// the cursor it found, under the identity it read. A stop (Service.Stop), which ends ctx as it ends
+// every request's context (serve), ends the wait as its bound would: the read answers the page of
+// the read the wait follows, which holds nothing, with its bound ended, so its next_seq keeps every
+// item after it for the read the library asks for next, which another replica answers. A stop while
+// the read waits for one of its reads of the store ends the wait the same way.
 func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
-	started := time.Now()
-	ctx, cancel := context.WithDeadline(ctx, started.Add(readBound))
+	waitEnds := time.Now().Add(min(r.wait, waitBound))
+	ctx, cancel := context.WithDeadline(ctx, waitEnds.Add(readsBound))
 	defer cancel()
-	waitEnds := started.Add(min(r.wait, readBound))
 	s.mu.Lock()
 	budget := s.pageBytes
 	s.mu.Unlock()
@@ -345,11 +372,21 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 			}
 		}
 	}()
-	// reread is true for the read of the store made just after the server holds the subscription.
-	reread := false
+	// recheck is when the read next reads the store whatever its notifications say, zero while
+	// none is due; followsEvent is true when the read just made followed the subscription's setup
+	// or a notification the read heard; quiet is true once the read has waited with no recheck
+	// due; waited is the page of the read the wait follows once the read waits, which a stop
+	// answers.
+	var recheck time.Time
+	followsEvent, quiet := false, false
+	var waited *native.StoredReadPage
 	for {
+		reading := time.Now()
 		page, heldBack, err := s.readOnce(ctx, r, budget)
 		if err != nil {
+			if waited != nil && s.stopped() {
+				return *waited, 0, nil
+			}
 			return native.StoredReadPage{}, 0, err
 		}
 		progressed := len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
@@ -358,35 +395,61 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 			page.BoundEnded = !progressed
 			return page, heldBack, nil
 		}
+		page.BoundEnded = true
+		waited = &page
 		cursor := page.NextSeq
 		r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
-		if subscription == nil {
+		switch {
+		case subscription == nil:
 			s.hooks.readWaiting(ctx, r.subject)
 			if subscription, err = s.notify(ctx, r.subject, notes); err != nil {
+				if s.stopped() {
+					return page, 0, nil
+				}
 				return native.StoredReadPage{}, 0, err
 			}
-			reread = true
+			followsEvent = true
 			continue
+		case followsEvent:
+			recheck = now.Add(readSettle)
+			s.hooks.readRecheckDue(ctx, r.subject)
+		case !recheck.IsZero() && !reading.Before(recheck):
+			recheck = time.Time{}
 		}
-		if reread {
-			s.hooks.readNotifiedOnly(ctx, r.subject)
-			reread = false
+		wake := waitEnds
+		if recheck.IsZero() {
+			if !quiet {
+				quiet = true
+				s.hooks.readNotifiedOnly(ctx, r.subject)
+			}
+		} else if recheck.Before(wake) {
+			wake = recheck
 		}
-		timer := time.NewTimer(waitEnds.Sub(now))
-		select {
-		case <-notes:
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		timer.Stop()
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// The read's own bound, readBound, ended the wait: the request's context carries no
-			// deadline of its own.
-			page.BoundEnded = true
-			return page, heldBack, nil
+		followsEvent = s.await(ctx, wake, notes, r.subject)
+		if s.stopped() {
+			return page, 0, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return native.StoredReadPage{}, 0, err
+		}
+	}
+}
+
+// await waits until wake, a notification on notes that the read hears, or the end of ctx, whichever
+// comes first, and reports whether a notification ended it.
+func (s *Service) await(ctx context.Context, wake time.Time, notes <-chan struct{}, subject string) bool {
+	timer := time.NewTimer(time.Until(wake))
+	defer timer.Stop()
+	for {
+		select {
+		case <-notes:
+			if s.hooks.notificationHeard(ctx, subject) {
+				return true
+			}
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
 		}
 	}
 }

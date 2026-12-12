@@ -13,9 +13,11 @@ import (
 // whose record in force is a retirement is refused retired, naming that retirement's sequence, and
 // one that holds no record in force unknown, so the library registers the context again and
 // reports its gap. A registered context is answered the identity of ENVOY_MAILBOXES from its stream
-// metadata, its tail L and the service's time read just before that capture (captureTail), and no
-// reader is made, so a context already current costs a tail comparison alone. A read that fails is
-// answered unavailable.
+// metadata, its tail L and the service's time read just before that capture (captureTail). Before
+// the answer, the check reads by leader-routed reads the oldest data item the context owes under
+// that capture, for the oldest-owed gauge (observeOwed), and makes no reader, so a context already
+// current costs a tail comparison and those reads alone. A read that fails is answered
+// unavailable; a failed read of what the context owes is logged and changes no answer.
 func (s *Service) serveTail(ctx context.Context, req micro.Request, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -38,6 +40,7 @@ func (s *Service) serveTail(ctx context.Context, req micro.Request, request list
 		s.logger.Warn("catch-up answered a tail check unavailable", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
 	}
+	s.observeOwed(captureCtx, sid, cid, request.RequestID, state, taken)
 	return listenerwire.CatchupTailAnswer{
 		RequestID: request.RequestID,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at},

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -872,33 +873,49 @@ func TestAStoredReadCreatesNoConsumerAndWritesNoPosition(t *testing.T) {
 	}
 }
 
+// answeredWithin is the margin a test gives a waiting read's answer after what should wake it: far
+// under the wait's 30 seconds, so a read that wakes only as its wait ends misses it, and well over
+// the scheduling of a loaded runner.
+const answeredWithin = 10 * time.Second
+
+// storedSeq is the sequence ENVOY_NOTIFICATIONS stored a message a hook published at, and when the
+// hook sent it, or why its store failed.
+type storedSeq struct {
+	seq uint64
+	at  time.Time
+	err error
+}
+
+// publish stores data on subject of ENVOY_NOTIFICATIONS as the operator, under ctx, the context of
+// the replica's read whose hook calls it.
+func (rc *readCase) publish(ctx context.Context, subject string, data []byte) storedSeq {
+	at := time.Now()
+	ack, err := rc.r.js.Publish(ctx, subject, data)
+	if err != nil {
+		return storedSeq{at: at, err: err}
+	}
+	return storedSeq{seq: ack.Sequence, at: at}
+}
+
 // A waiting read reads the store again once its subscription is held: a message stored while the
 // read was setting up its wait, which no notification announces, is answered at once. A message
-// stored once the read holds its subscription and has read the store again wakes it by its
-// notification alone, long before the wait's 30 seconds end.
+// stored once the read has also read the store again after its settle delay, with every member of
+// the cluster holding the store account's interest in its subject, wakes it by its notification
+// alone: the read answers it, its bound not ended, within answeredWithin of the store, long before
+// the wait's 30 seconds end, where a read deaf to notifications answers it only as its wait ends.
 func TestTheWaitRechecksStoredStateAfterALostNotification(t *testing.T) {
-	type storedSeq struct {
-		seq uint64
-		err error
-	}
 	lost := make(chan storedSeq, 1)
-	subscribed := make(chan struct{}, 1)
+	settled := make(chan struct{}, 1)
 	var rc *readCase
 	rc = newReadCase(t, catchup.Hooks{
 		ReadWaits: func(ctx context.Context, subject string) {
-			if subject != alphaTopic {
-				return
+			if subject == alphaTopic {
+				lost <- rc.publish(ctx, alphaTopic, []byte(`{"lost":1}`))
 			}
-			ack, err := rc.r.js.Publish(ctx, alphaTopic, []byte(`{"lost":1}`))
-			if err != nil {
-				lost <- storedSeq{err: err}
-				return
-			}
-			lost <- storedSeq{seq: ack.Sequence}
 		},
-		ReadSubscribed: func(_ context.Context, subject string) {
+		ReadSettled: func(_ context.Context, subject string) {
 			if subject == betaTopic {
-				subscribed <- struct{}{}
+				settled <- struct{}{}
 			}
 		},
 	})
@@ -917,16 +934,153 @@ func TestTheWaitRechecksStoredStateAfterALostNotification(t *testing.T) {
 		t.Errorf("the read whose notification was lost read %v, want the message stored during its setup, %d", seqs, stored.seq)
 	}
 
-	asked := time.Now()
 	answers = c.storedReadLater(waiting(readAfter(betaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
-	testwait.Receive(t, "the second read to hold its subscription and read the store again", subscribed)
+	testwait.Receive(t, "the second read to read the store again after its settle delay", settled)
+	rc.r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, betaTopic)
+	notified := time.Now()
 	woken := rc.r.writer.Notification(betaTopic, []byte(`{"woken":1}`))
 	got = testwait.Receive(t, "the answer of the read woken by its notification", answers)
+	answered := time.Since(notified)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
 	page := pageOf(t, "the read woken by its notification", got.answer)
-	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{woken}) || page.BoundEnded {
-		t.Errorf("the read woken by its notification read %v with its bound ended %v, %s after it was sent, want %d before its bound", seqs, page.BoundEnded, time.Since(asked), woken)
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{woken}) || page.BoundEnded || answered > answeredWithin {
+		t.Errorf("the read woken by its notification read %v with its bound ended %v, %s after the store, want %d before its bound, within %s", seqs, page.BoundEnded, answered, woken, answeredWithin)
+	}
+}
+
+// A read whose wait reaches its 30-second bound answers a page, never a refusal: the read of the
+// store made as the wait ends runs under a deadline of its own. A read of wait_ms 30000 of a
+// subject holding nothing is answered an empty page that says its bound ended. One beside it, of a
+// subject given a message once its wait hears only notifications, with every notification of that
+// subject dropped, is answered that message by the read made as its wait ends, its bound not
+// ended. The two wait at once, so the test spends the wait's 30 seconds once.
+func TestAReadWhoseWaitEndsAtTheBoundAnswersAPage(t *testing.T) {
+	late := make(chan storedSeq, 1)
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{
+		ReadSettled: func(ctx context.Context, subject string) {
+			if subject == alphaTopic {
+				late <- rc.publish(ctx, alphaTopic, []byte(`{"late":1}`))
+			}
+		},
+		ReadHears: func(_ context.Context, subject string) bool { return subject != alphaTopic },
+	})
+	c := rc.reader(catchuptest.CopyProject)
+
+	empty := c.storedReadLater(waiting(readAfter(gammaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
+	dropped := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
+	stored := testwait.Receive(t, "the message stored once the read hears only notifications", late)
+	if stored.err != nil {
+		t.Fatalf("store a message once the read hears only notifications: %v", stored.err)
+	}
+	got := testwait.Receive(t, "the answer of the read of a subject holding nothing", empty)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if page := pageOf(t, "the read of a subject holding nothing whose wait reached its bound", got.answer); len(page.Messages) != 0 || !page.BoundEnded {
+		t.Errorf("the read of a subject holding nothing whose wait reached its bound read %v with its bound ended %v, want no message and its bound ended", seqsOf(page), page.BoundEnded)
+	}
+	got = testwait.Receive(t, "the answer of the read whose message's notification was dropped", dropped)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if page := pageOf(t, "the read whose message's notification was dropped", got.answer); !slices.Equal(seqsOf(page), []uint64{stored.seq}) || page.BoundEnded {
+		t.Errorf("the read whose message's notification was dropped read %v with its bound ended %v, want %d, read as its wait ended, its bound not ended", seqsOf(page), page.BoundEnded, stored.seq)
+	}
+}
+
+// A message published through a server that has not yet learnt of a waiting read's subscription
+// is stored but never notified: the read reads the store once more ReadSettle after its setup, and
+// answers it there. Every notification of the subject is dropped here, as that window drops it,
+// and the message is stored once the read holds its subscription and has read the store again: the
+// read answers it, its bound not ended, within ReadSettle and answeredWithin of the store, far
+// under its wait of 30 seconds.
+func TestAMessageStoredBeforeRemoteInterestIsReadAtTheSettleRecheck(t *testing.T) {
+	unheard := make(chan storedSeq, 1)
+	var first atomic.Bool
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{
+		ReadRechecking: func(ctx context.Context, subject string) {
+			if subject == betaTopic && first.CompareAndSwap(false, true) {
+				unheard <- rc.publish(ctx, betaTopic, []byte(`{"unheard":1}`))
+			}
+		},
+		ReadHears: func(_ context.Context, subject string) bool { return subject != betaTopic },
+	})
+	c := rc.reader(catchuptest.CopyProject)
+
+	answers := c.storedReadLater(waiting(readAfter(betaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
+	stored := testwait.Receive(t, "the message stored once the read holds its subscription", unheard)
+	if stored.err != nil {
+		t.Fatalf("store a message once the read holds its subscription: %v", stored.err)
+	}
+	got := testwait.Receive(t, "the answer of the read whose message was never notified", answers)
+	answered := time.Since(stored.at)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	page := pageOf(t, "the read whose message was never notified", got.answer)
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{stored.seq}) || page.BoundEnded || answered > catchup.ReadSettle+answeredWithin {
+		t.Errorf("the read whose message was never notified read %v with its bound ended %v, %s after the store, want %d, its bound not ended, within %s", seqs, page.BoundEnded, answered, stored.seq, catchup.ReadSettle+answeredWithin)
+	}
+}
+
+// A notification can come before its message is stored: the subscription's server sends it as it
+// receives the publish, and a stream of three copies stores the message once its leader has a
+// quorum of them. A read that a notification woke and that found nothing reads the store once more
+// ReadSettle later. Here a publish the stream refuses, as its expected last sequence of the subject
+// is not the subject's, wakes the read with nothing stored, and the message is stored once that
+// read has found nothing, its own notification dropped: the read answers it, its bound not ended,
+// within ReadSettle and answeredWithin of the store, far under its wait of 30 seconds.
+func TestAMessageStoredAfterItsNotificationIsReadAtTheRecheck(t *testing.T) {
+	settled := make(chan struct{}, 1)
+	late := make(chan storedSeq, 1)
+	var heard, rechecks atomic.Int32
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{
+		ReadSettled: func(_ context.Context, subject string) {
+			if subject == betaTopic {
+				settled <- struct{}{}
+			}
+		},
+		// The read hears the notification of the refused publish alone.
+		ReadHears: func(_ context.Context, subject string) bool {
+			return subject != betaTopic || heard.Add(1) == 1
+		},
+		// The first recheck is the setup's, and the second follows the read the refused publish's
+		// notification woke.
+		ReadRechecking: func(ctx context.Context, subject string) {
+			if subject == betaTopic && rechecks.Add(1) == 2 {
+				late <- rc.publish(ctx, betaTopic, []byte(`{"late":1}`))
+			}
+		},
+	})
+	c := rc.reader(catchuptest.CopyProject)
+
+	answers := c.storedReadLater(waiting(readAfter(betaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
+	testwait.Receive(t, "the read to read the store again after its settle delay", settled)
+	_, err := rc.r.js.Publish(testnats.Context(t), betaTopic, []byte(`{"refused":1}`), jetstream.WithExpectLastSequencePerSubject(1))
+	if apiErr := (*jetstream.APIError)(nil); !errors.As(err, &apiErr) || (apiErr.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence && apiErr.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
+		t.Fatalf("a publish on %s expecting the subject's last sequence 1 was answered %v, want the stream's refusal of a wrong last sequence", betaTopic, err)
+	}
+	got := testwait.Receive(t, "the answer of the read woken before its message was stored", answers)
+	answeredAt := time.Now()
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	var stored storedSeq
+	select {
+	case stored = <-late:
+	default:
+		t.Fatalf("the read woken before its message was stored was answered %s without reading the store again after its notification's read found nothing", encoded(got.answer))
+	}
+	if stored.err != nil {
+		t.Fatalf("store a message once the notified read found nothing: %v", stored.err)
+	}
+	page := pageOf(t, "the read woken before its message was stored", got.answer)
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{stored.seq}) || page.BoundEnded || answeredAt.Sub(stored.at) > catchup.ReadSettle+answeredWithin {
+		t.Errorf("the read woken before its message was stored read %v with its bound ended %v, %s after the store, want %d, its bound not ended, within %s", seqs, page.BoundEnded, answeredAt.Sub(stored.at), stored.seq, catchup.ReadSettle+answeredWithin)
 	}
 }

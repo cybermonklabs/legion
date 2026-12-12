@@ -23,9 +23,16 @@ type Hooks struct {
 	// ReadWaits is called when a stored or daemon read that found nothing is about to subscribe
 	// the subject it reads for its wait, with that subject.
 	ReadWaits func(ctx context.Context, subject string)
-	// ReadSubscribed is called when such a read holds its subscription and has read the store
-	// again, finding nothing, with the subject it reads.
-	ReadSubscribed func(ctx context.Context, subject string)
+	// ReadRechecking is called when such a read has read the store just after its subscription
+	// took or just after a notification it heard, finding nothing, with the subject it reads,
+	// before it waits ReadSettle to read again.
+	ReadRechecking func(ctx context.Context, subject string)
+	// ReadSettled is called the first time such a read has read the store again after ReadSettle,
+	// finding nothing, with the subject it reads: from here only a notification wakes it.
+	ReadSettled func(ctx context.Context, subject string)
+	// ReadHears is called when such a read takes a notification of a publish on the subject it
+	// reads, with that subject; the read drops the notification when it answers false.
+	ReadHears func(ctx context.Context, subject string) bool
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
@@ -45,9 +52,15 @@ func SetHooks(cfg *Config, h Hooks) {
 		answering:        h.Answering,
 		answered:         h.Answered,
 		readWaits:        h.ReadWaits,
-		readSubscribed:   h.ReadSubscribed,
+		readRechecking:   h.ReadRechecking,
+		readSettled:      h.ReadSettled,
+		readHears:        h.ReadHears,
 		recordWriting:    h.RecordWriting,
 		noticePublishing: h.NoticePublishing,
 		retentionTTL:     h.RetentionTTL,
 	}
 }
+
+// ReadSettle is how long a waiting read waits, after a read that followed its setup or a
+// notification and found nothing, to read the store once more (readSettle).
+const ReadSettle = readSettle
