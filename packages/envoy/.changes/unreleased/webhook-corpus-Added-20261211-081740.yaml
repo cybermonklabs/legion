@@ -28,9 +28,11 @@ body: |-
   include their upstream MIT notices.
   The fixture scrub maps identifiers inside URL paths, queries and address
   users consistently, preserves non-identifier numeric contexts and refuses
-  ambiguous numbers or collisions in consumer fields.
-  The input scan compares a URL's whole authority, as a URL parser reads it,
-  with example.invalid, and refuses a listed-suffix host after a bare @.
+  ambiguous numbers or collisions in consumer fields. It refuses a login made
+  only of digits and finds a listed-suffix host wherever it starts.
+  The input scan accepts only a path, port, query, fragment, closing
+  punctuation or a markdown link target after a URL's example.invalid, and
+  finds a listed-suffix host wherever it starts.
 time: 2026-12-11T08:17:40Z
 custom:
     Issue: webhook-corpus
