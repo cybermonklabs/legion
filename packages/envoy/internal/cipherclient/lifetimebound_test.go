@@ -1,6 +1,9 @@
 package cipherclient
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestOnlyANamedWholeBoundIsReadFromALifetimeRefusal reads the bound a GRANT_REQUIRES_LIFETIME
 // refusal names, and none from every other body: the same refusal of a broker from before
@@ -52,5 +55,33 @@ func TestOnlyTheEndlessCodeReadsAsGrantNeverEnds(t *testing.T) {
 		if got := GrantNeverEnds([]byte(body)) != nil; got != want {
 			t.Errorf("GrantNeverEnds(%s) = %t, want %t", body, got, want)
 		}
+	}
+}
+
+func TestOnlyTheNoProgressCodeReadsAsSuccessorNotLater(t *testing.T) {
+	t.Parallel()
+	end := time.Date(2030, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	for _, row := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"no progress", `{"code":"SUCCESSOR_NOT_LATER","replaced_expires_at":"2030-01-02T03:04:05.123456Z"}`, true},
+		{"another code", `{"code":"GRANT_NEVER_ENDS","replaced_expires_at":"2030-01-02T03:04:05.123456Z"}`, false},
+		{"missing end", `{"code":"SUCCESSOR_NOT_LATER"}`, false},
+		{"null end", `{"code":"SUCCESSOR_NOT_LATER","replaced_expires_at":null}`, false},
+		{"malformed end", `{"code":"SUCCESSOR_NOT_LATER","replaced_expires_at":"later"}`, false},
+		{"no JSON", `409 conflict`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := SuccessorNotLater([]byte(row.body))
+			if row.want {
+				if got == nil || !got.ReplacedExpiresAt.Equal(end) {
+					t.Fatalf("no-progress refusal = %v; want replaced expiry %s", got, end)
+				}
+			} else if got != nil {
+				t.Fatalf("invalid no-progress refusal yielded %v", got)
+			}
+		})
 	}
 }

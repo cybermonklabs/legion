@@ -1605,6 +1605,10 @@ The broker evaluates every name
   successor, and no grant can end later than it: replacing one is refused `400 GRANT_NEVER_ENDS`
   before anything is reused or written, and `cipherclient.GrantNeverEnds` reads that refusal.
   Keep using that grant. An ordinary request for its names still gets it back.
+  A finite grant whose successor would end no later is refused `409 SUCCESSOR_NOT_LATER`.
+  Its `replaced_expires_at` gives the replaced grant's end; `cipherclient.SuccessorNotLater`
+  reads that refusal. No request, grant or audit row is written. Keep the replaced grant and
+  retry before that end. Both refusals come before the request's policy decision.
   Acquiring a successor does not revoke the old grant: keep it for in-flight calls, then revoke
   it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
   Deploy and pin a broker release that supports both fields before a service uses this protocol.
@@ -1652,6 +1656,10 @@ lifetime and bounds it. The approver sees the lifetime the request asked for bef
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
 allows it.
+`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
+lease-outage rule as a release. One statement judges both, and checks each grant's expiry
+against the clock after the statement's snapshot, so an expired grant is not listed beside
+a successor committed after its end.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by

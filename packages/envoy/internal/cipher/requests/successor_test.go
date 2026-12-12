@@ -3,6 +3,7 @@ package requests
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -48,30 +49,210 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 
 func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 	t.Parallel()
-	m, enrollment, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
-	first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
-	if err != nil || first.GrantID == nil {
-		t.Fatalf("initial target grant: %v", err)
-	}
-	next, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "", *first.GrantID)
-	if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
-		t.Fatalf("same-target successor = %+v, %v", next, err)
-	}
-	if _, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme"), "", *first.GrantID); !errors.Is(err, record.ErrRequestInvalid) {
-		t.Fatalf("changed target = %v, want RequestInvalid", err)
-	}
-	// Changing the profile invalidates a candidate even though it still ends later than the
-	// predecessor. The ordinary reuse checks end it, then the new request is decided afresh.
-	rollProfiles(t, m, policytest.ProfilesFile(`{"name":"APP_KEY","github":{"accounts":["ada","acme"],"permissions":{"metadata":"read","contents":"read"}}}`))
-	fresh, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "", *first.GrantID)
-	if err != nil || fresh.GrantID == nil || *fresh.GrantID == *next.GrantID || *fresh.GrantID == *first.GrantID {
-		t.Fatalf("profile-rechecked successor = %+v, %v", fresh, err)
-	}
-	var revoked bool
-	if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_at is not null from grants where id=$1`, *next.GrantID).Scan(&revoked); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked {
-		t.Fatal("the changed-profile successor candidate was not ended")
+	const target = "https://github.com/ada"
+	profiles := policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))
+	changedProfiles := policytest.ProfilesFile(`{"name":"APP_KEY","github":{"accounts":["ada","acme"],"permissions":{"metadata":"read","contents":"read"}}}`)
+	const proxiedProfile = `{"name":"APP_KEY","github":{"accounts":["ada","acme"],"permissions":{"metadata":"read"}},"proxy":"example"}`
+	narrowKind := policytest.KindsFileOf(lostHostKind, proxiedProfile)
+	wideKind := policytest.KindsFileOf(baseKind, proxiedProfile)
+
+	t.Run("same target and changed target", func(t *testing.T) {
+		t.Parallel()
+		m, enrollment, key := targetFixture(t, policy.TierAgent, profiles)
+		first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "")
+		if err != nil || first.GrantID == nil {
+			t.Fatalf("initial target grant = %+v, %v", first, err)
+		}
+		if _, err := m.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp() + interval '10 minutes' where id=$1`, *first.GrantID); err != nil {
+			t.Fatal(err)
+		}
+		next, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
+		if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
+			t.Fatalf("same-target successor = %+v, %v", next, err)
+		}
+		again, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
+		if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {
+			t.Fatalf("same-target successor again = %+v, %v; want grant %s", again, err, *next.GrantID)
+		}
+		if _, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme"), "", *first.GrantID); !errors.Is(err, record.ErrRequestInvalid) {
+			t.Fatalf("changed target = %v, want RequestInvalid", err)
+		}
+	})
+
+	for _, row := range []struct {
+		name              string
+		tier              string
+		file              string
+		beforeCandidate   func(*testing.T, *Machine)
+		fault             func(*testing.T, *Machine, Request)
+		wantChainErr      error
+		wantState         string
+		wantDigestChanged bool
+		wantEnded         bool
+	}{
+		{
+			name: "profile digest",
+			tier: policy.TierAgent,
+			beforeCandidate: func(t *testing.T, m *Machine) {
+				rollProfiles(t, m, changedProfiles)
+			},
+			fault: func(t *testing.T, m *Machine, _ Request) {
+				rollProfiles(t, m, profiles)
+			},
+			wantState:         "granted",
+			wantDigestChanged: true,
+			wantEnded:         true,
+		},
+		{
+			name: "approval chain",
+			tier: policy.TierHuman,
+			fault: func(t *testing.T, m *Machine, candidate Request) {
+				if candidate.RecordID == nil {
+					t.Fatal("the approval-chain candidate has no approval record")
+				}
+				tag, err := m.Store.Pool.Exec(t.Context(), `update credential_request_events set login='mallory@example.com' where record_id=$1 and event='approved'`, *candidate.RecordID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("alter the candidate's approval: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+			wantChainErr: ErrGrantChainInvalid,
+			wantState:    "pending",
+		},
+		{
+			name: "policy",
+			tier: policy.TierHuman,
+			beforeCandidate: func(t *testing.T, m *Machine) {
+				retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+			},
+			fault: func(t *testing.T, m *Machine, candidate Request) {
+				if candidate.RecordID != nil {
+					t.Fatal("the automatic policy candidate unexpectedly has an approval record")
+				}
+				retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierHuman, ""))
+				var version string
+				if err := m.Store.Pool.QueryRow(t.Context(), `select rules_version from requests where id=$1`, candidate.ID).Scan(&version); err != nil {
+					t.Fatal(err)
+				}
+				if version == m.Policy.Get().Version {
+					t.Fatal("the policy candidate was not decided under another policy")
+				}
+			},
+			wantState: "pending",
+		},
+		{
+			name: "proxy kind",
+			tier: policy.TierAgent,
+			file: narrowKind,
+			beforeCandidate: func(t *testing.T, m *Machine) {
+				rollProfiles(t, m, wideKind)
+			},
+			fault: func(t *testing.T, m *Machine, _ Request) {
+				rollProfiles(t, m, narrowKind)
+			},
+			wantState: "granted",
+			wantEnded: true,
+		},
+		{
+			name: "other-target candidate",
+			tier: policy.TierAgent,
+			fault: func(t *testing.T, m *Machine, candidate Request) {
+				tag, err := m.Store.Pool.Exec(t.Context(), `update request_secrets set target_account='acme' where request_id=$1 and name='APP_KEY'`, candidate.ID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the candidate's target: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+			wantState: "granted",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enrollment, key := targetFixture(t, row.tier, row.file)
+			sign := func(location string) string {
+				t.Helper()
+				compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{
+					{Type: record.KindAgentSecret, Identifier: "APP_KEY", Actions: []string{"inject"}, Locations: []string{location}},
+				}, "read the repository", "", new(3600), time.Now())
+				if err != nil {
+					t.Fatalf("sign the target request: %v", err)
+				}
+				return compact
+			}
+			grant := func(location, replaces string) Request {
+				t.Helper()
+				request, err := m.CreateReplacing(t.Context(), enrollment, sign(location), "", replaces)
+				if err != nil {
+					t.Fatalf("create the target grant: %v", err)
+				}
+				if request.State == "pending" && request.RecordID != nil {
+					if decided, err := m.ApplyDecision(t.Context(), *request.RecordID, true, fixtureOperator); err != nil || decided.GrantID == "" {
+						t.Fatalf("approve the target grant = %+v, %v", decided, err)
+					}
+					request, err = m.Get(t.Context(), request.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if request.State != "granted" || request.GrantID == nil {
+					t.Fatalf("target request = %+v; want a grant", request)
+				}
+				return request
+			}
+
+			first := grant(target, "")
+			if _, err := m.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp() + interval '10 minutes' where id=$1`, *first.GrantID); err != nil {
+				t.Fatal(err)
+			}
+			if row.beforeCandidate != nil {
+				row.beforeCandidate(t, m)
+			}
+			candidate := grant(target, *first.GrantID)
+			if candidate.ID == first.ID || *candidate.GrantID == *first.GrantID {
+				t.Fatal("the later candidate reused the predecessor")
+			}
+			if row.fault != nil {
+				row.fault(t, m, candidate)
+			}
+			var later bool
+			if err := m.Store.Pool.QueryRow(t.Context(), `select c.revoked_at is null and p.revoked_at is null and c.expires_at > p.expires_at and p.expires_at > clock_timestamp()
+				from grants c cross join grants p where c.id=$1 and p.id=$2`, *candidate.GrantID, *first.GrantID).Scan(&later); err != nil {
+				t.Fatal(err)
+			}
+			if !later {
+				t.Fatal("the candidate is not live and later than the live predecessor")
+			}
+			digest := m.Policy.Get().Secrets["APP_KEY"].ProfileDigest
+			if got := recordedDigests(t, m, first.ID)["APP_KEY"]; got != digest {
+				t.Fatalf("the predecessor's profile changed: %q, want %q", got, digest)
+			}
+			if got := recordedDigests(t, m, candidate.ID)["APP_KEY"]; (got != digest) != row.wantDigestChanged {
+				t.Fatalf("candidate profile digest = %q, current %q; want changed=%v", got, digest, row.wantDigestChanged)
+			}
+			if err := m.VerifyChain(t.Context(), *candidate.GrantID); !errors.Is(err, row.wantChainErr) {
+				t.Fatalf("candidate approval chain = %v; want %v", err, row.wantChainErr)
+			}
+			if err := m.VerifyChain(t.Context(), *first.GrantID); err != nil {
+				t.Fatalf("the predecessor's approval chain no longer verifies: %v", err)
+			}
+
+			fresh, err := m.CreateReplacing(t.Context(), enrollment, sign(target), "", *first.GrantID)
+			if err != nil || fresh.ID == first.ID || fresh.ID == candidate.ID || fresh.State != row.wantState {
+				t.Fatalf("successor = %+v, %v; want a fresh %s request, not predecessor %s or candidate %s", fresh, err, row.wantState, first.ID, candidate.ID)
+			}
+			if row.wantState == "granted" {
+				if fresh.GrantID == nil || *fresh.GrantID == *first.GrantID || *fresh.GrantID == *candidate.GrantID {
+					t.Fatalf("successor = %+v; want a fresh grant", fresh)
+				}
+			} else if fresh.GrantID != nil || fresh.RecordID == nil || fresh.Coalesced {
+				t.Fatalf("successor = %+v; want a fresh pending approval with no grant", fresh)
+			}
+			var ended bool
+			var actor string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_at is not null, coalesce(revoked_by, '') from grants where id=$1`, *candidate.GrantID).Scan(&ended, &actor); err != nil {
+				t.Fatal(err)
+			}
+			if ended != row.wantEnded || row.wantEnded && actor != GrantEndedActor {
+				t.Fatalf("candidate ended=%v by %q; want ended=%v by the ordinary grant-ending logic", ended, actor, row.wantEnded)
+			}
+		})
 	}
 }

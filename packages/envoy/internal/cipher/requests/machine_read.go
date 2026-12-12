@@ -1485,15 +1485,14 @@ type Grant struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
-// liveGrantsQuery is LiveGrants' statement: enrollment $1's live grants (grantUnexpiredIndexed).
-var liveGrantsQuery = `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and ` + grantUnexpiredIndexed("g") + ` order by expires_at nulls last, created_at`
+// A transaction can predate the listing's snapshot, so indexed now() needs a row-time expiry check.
+var liveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at from grants g
+		join enrollments e on e.id=g.enrollment_id
+		where g.enrollment_id=$1 and ` + grantAndEnrollmentLive("g", "e") + ` and (g.expires_at is null or g.expires_at > clock_timestamp())
+		order by g.expires_at nulls last, g.created_at`
 
-// LiveGrants lists this enrollment's own live (not revoked, not expired) grants, soonest to
-// expire first and those that last until the session ends last.
-// The lookup is the grants row's own enrollment_id, which an adoption rewrites, so a grant that
-// followed its session to another box is listed under the enrollment the session proves now and
-// under no other.
+// LiveGrants follows the grant's own enrollment_id, which adoption rewrites, so a moved
+// session lists its grant only under the enrollment it now proves.
 func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant, error) {
 	rows, err := m.Store.Pool.Query(ctx, liveGrantsQuery, enrollmentID)
 	if err != nil {
@@ -1537,13 +1536,14 @@ func grantAndEnrollmentLive(g, e string) string {
 	return g + ".revoked_at is null and " + grantUnexpiredIndexed(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
 }
 
+var insertGrantQuery = `insert into grants (id, request_id, enrollment_id, approver, expires_at)
+	values ($1,$2,$3,$4, ` + grantExpiry("$5") + `)`
+
 // insertGrant writes a grant that lasts lifetimeSeconds from now, or, when nil, until its session
 // ends: a null expires_at, which endEnrollment's revoke alone ends.
 func insertGrant(ctx context.Context, tx pgx.Tx, requestID, enrollmentID, approver string, lifetimeSeconds *int) (string, error) {
 	id := uuid.NewString()
-	_, err := tx.Exec(ctx, `insert into grants (id, request_id, enrollment_id, approver, expires_at)
-		values ($1,$2,$3,$4, now() + make_interval(secs => $5))`,
-		id, requestID, enrollmentID, nullable(approver), lifetimeSeconds)
+	_, err := tx.Exec(ctx, insertGrantQuery, id, requestID, enrollmentID, nullable(approver), lifetimeSeconds)
 	return id, err
 }
 

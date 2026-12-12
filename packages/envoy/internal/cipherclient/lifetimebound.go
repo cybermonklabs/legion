@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // GrantRequiresLifetimeCode is the code POST /v1/requests refuses a secret request with when a
@@ -69,4 +70,30 @@ func GrantNeverEnds(body []byte) *GrantNeverEndsError {
 		return nil
 	}
 	return &GrantNeverEndsError{}
+}
+
+// SuccessorNotLaterCode refuses a successor whose end would not pass the replaced grant's end.
+const SuccessorNotLaterCode = "SUCCESSOR_NOT_LATER"
+
+// SuccessorNotLaterError leaves the replaced grant usable until ReplacedExpiresAt.
+// The caller retries before that end instead of treating the refusal as a policy denial.
+type SuccessorNotLaterError struct {
+	ReplacedExpiresAt time.Time
+}
+
+func (e *SuccessorNotLaterError) Error() string {
+	return fmt.Sprintf("a successor would not end later than the replaced grant, which ends at %s (%s)", e.ReplacedExpiresAt.Format(time.RFC3339Nano), SuccessorNotLaterCode)
+}
+
+// SuccessorNotLater reads only a no-progress refusal that names a finite replaced end.
+func SuccessorNotLater(body []byte) *SuccessorNotLaterError {
+	var refusal struct {
+		Code              string     `json:"code"`
+		ReplacedExpiresAt *time.Time `json:"replaced_expires_at"`
+	}
+	if json.Unmarshal(body, &refusal) != nil || refusal.Code != SuccessorNotLaterCode ||
+		refusal.ReplacedExpiresAt == nil || refusal.ReplacedExpiresAt.IsZero() {
+		return nil
+	}
+	return &SuccessorNotLaterError{ReplacedExpiresAt: *refusal.ReplacedExpiresAt}
 }

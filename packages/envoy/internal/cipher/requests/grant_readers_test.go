@@ -27,16 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
-// added to its order by), and GrantsForApprover's own (frozenGrantsForApproverQuery), frozen as
-// literals with their expiry tests, grantAndEnrollmentLive("g", "e"), credentialColumns and
-// holdsForItsSession written out, so a later edit of a helper cannot move the oracle. Both
-// select the issuer columns the code reads (e.issuer, and enr.issuer through credentialColumns),
-// so their rows compare with the code's.
+// The statements below are frozen as literals with their expiry tests,
+// grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
+// later edit of a helper cannot move the oracle. They select the issuer columns the code reads
+// (e.issuer, and enr.issuer through credentialColumns), so their rows compare with the code's.
 
-// mainLiveGrantsQuery is LiveGrants' statement on main.
-const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and (g.expires_at is null or g.expires_at > now()) order by expires_at nulls last, created_at`
+// mainLiveGrantsQuery is LiveGrants' statement: the grant and its enrollment both live, and the
+// grant's expiry judged again at the time it reads the row.
+const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at from grants g
+		join enrollments e on e.id=g.enrollment_id
+		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		and (g.expires_at is null or g.expires_at > clock_timestamp())
+		order by g.expires_at nulls last, g.created_at`
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
 // among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
@@ -459,6 +462,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 				t.Fatalf("%s disagrees with its reference statement on %d of %d calls:\n  %s", r.name, len(diffs), len(r.calls), strings.Join(diffs, "\n  "))
 			}
 			variant := replaceOnce(t, r.control.name, r.statement, r.control.old, r.control.replacement)
+			if r.name == "LiveGrants" {
+				variant = replaceOnce(t, r.control.name, variant, " and (g.expires_at is null or g.expires_at > clock_timestamp())", "")
+			}
 			if diffs, _, _ := grantReaderDifferences(t, ctx, pool, r.main, variant, r.sortArrays, r.calls); len(diffs) == 0 {
 				t.Errorf("control %s of %s passed the oracle comparison with 0 differences; the oracle must catch it", r.control.name, r.name)
 			}

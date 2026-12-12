@@ -30,8 +30,8 @@ func (k writerKey) String() string {
 
 // registeredWriters is, for each package whose refusals a recorder records, each function that
 // writes one of them with the code the refusal's line and its count name: in the API package
-// writeError, writePageRefusal and writeLifetimeRefusal, whose JSON bodies carry the code, and
-// writeHoldRefusal, the NATS writer hold's, whose body carries it in error; on the approval page
+// writeError, writePageRefusal, writeLifetimeRefusal and writeSuccessorRefusal, whose JSON bodies
+// carry the code, and writeHoldRefusal, the NATS writer hold's, whose body carries it in error; on the approval page
 // writeMessage, which notes the code each call passes it (answer.NoteCode); on the airlock's
 // proxy port Server.refuse, which writes the port's refusal line itself (its 407,
 // refuseCredential, is a call of refuse and writes nothing of its own). A status from 400 to 499
@@ -44,7 +44,7 @@ func (k writerKey) String() string {
 // A table is needed for the reason pageAnswerers is one: refgen parses with go/ast and runs no
 // type checker, so it names a writer by its package, its receiver and its name.
 var registeredWriters = map[string][]writerKey{
-	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}},
+	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}},
 	approvalDir: {{"", "writeMessage"}},
 	airlockDir:  {{"Server", "refuse"}},
 }

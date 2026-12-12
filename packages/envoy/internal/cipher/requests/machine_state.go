@@ -166,7 +166,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 // beside them rather than in a caller that reads them.
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
-	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrMintFailed,
+	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
@@ -1097,6 +1097,11 @@ func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enroll
 		}
 	}
 	defer tx.Rollback(ctx)
+	if replaces != "" {
+		if err := checkSuccessorProgress(ctx, tx, replaces, lifetime); err != nil {
+			return Request{}, err
+		}
+	}
 	requester, err := m.requester(ctx, tx, enr, facts)
 	if err != nil {
 		return Request{}, err

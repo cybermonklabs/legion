@@ -31,6 +31,8 @@ func writeHoldRefusal(w http.ResponseWriter, status int, code, msg string) { wri
 
 func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) { writeJSON(w, status) }
 
+func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }
+
 func writeJSON(w http.ResponseWriter, status int) { w.WriteHeader(status) }
 
 func served(w http.ResponseWriter) {

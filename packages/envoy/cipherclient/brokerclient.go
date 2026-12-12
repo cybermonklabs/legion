@@ -31,6 +31,8 @@ type (
 	LifetimeBoundError = internal.LifetimeBoundError
 	// GrantNeverEndsError is a successor request's GRANT_NEVER_ENDS refusal (GrantNeverEnds).
 	GrantNeverEndsError = internal.GrantNeverEndsError
+	// SuccessorNotLaterError is a successor's no-progress refusal.
+	SuccessorNotLaterError = internal.SuccessorNotLaterError
 )
 
 // GrantRequiresLifetimeCode is the code of the refusal LifetimeBound reads.
@@ -38,6 +40,9 @@ const GrantRequiresLifetimeCode = internal.GrantRequiresLifetimeCode
 
 // GrantNeverEndsCode is the code of the refusal GrantNeverEnds reads.
 const GrantNeverEndsCode = internal.GrantNeverEndsCode
+
+// SuccessorNotLaterCode is the code of the refusal SuccessorNotLater reads.
+const SuccessorNotLaterCode = internal.SuccessorNotLaterCode
 
 // The variables a program reads to build this machine's identity; internal/cipherclient's
 // environment.go documents each.
@@ -113,3 +118,6 @@ func LifetimeBound(body []byte) *LifetimeBoundError { return internal.LifetimeBo
 // GrantNeverEnds forwards to internal/cipherclient.GrantNeverEnds: the typed refusal of a successor
 // request whose replaced grant lasts until its session ends, nil for every other body.
 func GrantNeverEnds(body []byte) *GrantNeverEndsError { return internal.GrantNeverEnds(body) }
+
+// SuccessorNotLater reads a no-progress refusal and the replaced grant's end.
+func SuccessorNotLater(body []byte) *SuccessorNotLaterError { return internal.SuccessorNotLater(body) }

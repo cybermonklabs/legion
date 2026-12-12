@@ -10,7 +10,12 @@ body: |-
   Concurrent replacements share one successor; a retry may return a later live
   successor rather than the first. Unknown, foreign, revoked and expired grants
   receive the same refusal. Replacing a grant that lasts until its session ends is
-  refused `GRANT_NEVER_ENDS` before anything is written, and `cipherclient.GrantNeverEnds`
-  reads it as a typed error. No predecessor link or new request/audit column is
-  stored, and acquiring the successor does not revoke its predecessor. Deploy and
-  pin a broker release containing this protocol before a service relies on it.
+  refused `400 GRANT_NEVER_ENDS` before anything is written, and `cipherclient.GrantNeverEnds`
+  reads it as a typed error. A finite successor that would not end later is refused
+  `409 SUCCESSOR_NOT_LATER`, with the replaced grant's end in `replaced_expires_at`;
+  `cipherclient.SuccessorNotLater` reads it as a typed error. Neither refusal writes
+  a request, grant or audit row. No predecessor link or new request/audit column is
+  stored, and acquiring the successor does not revoke its predecessor.
+  Self listings now judge both grant and enrollment liveness in one statement and
+  check grant expiry after its snapshot. Deploy and pin a broker release containing
+  this protocol before a service relies on it.

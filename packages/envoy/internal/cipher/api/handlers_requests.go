@@ -131,9 +131,10 @@ type createRequestBody struct {
 	// no UUID is refused 400 GRANT_ID_INPUT, and one that is no live grant of the session's own
 	// (an id no grant has, another session's grant, a revoked or an expired one) 404 NOT_FOUND,
 	// each alike. One of the session's own that lasts until its session ends is refused
-	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A broker from before this field
-	// refuses a body that holds it 400 INVALID_REQUEST, naming the unknown field, and requests
-	// nothing.
+	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A successor whose end would
+	// not be later is refused 409 SUCCESSOR_NOT_LATER, naming the replaced grant's end in
+	// replaced_expires_at, with no request, grant or audit row written.
+	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
 	Replaces *string `json:"replaces"`
 }
 
@@ -157,6 +158,19 @@ type lifetimeRefusal struct {
 // lifetime the request may sign, which its body carries as max_lifetime_seconds (lifetimeRefusal).
 func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) {
 	writeJSON(w, status, lifetimeRefusal{Code: code, Error: msg, MaxLifetimeSeconds: maxSeconds})
+}
+
+type successorRefusal struct {
+	// The refusal's code, SUCCESSOR_NOT_LATER.
+	Code string `json:"code"`
+	// Why no successor was written, including the replaced grant's end.
+	Error string `json:"error"`
+	// The replaced grant remains usable until this end. Retry before it.
+	ReplacedExpiresAt time.Time `json:"replaced_expires_at"`
+}
+
+func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end time.Time) {
+	writeJSON(w, status, successorRefusal{Code: code, Error: msg, ReplacedExpiresAt: end})
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -245,6 +259,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		return
 	}
 	var bounded *requests.LifetimeBoundError
+	var noProgress *requests.SuccessorNotLaterError
 	switch {
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
@@ -270,6 +285,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		// The session's own grant lasts until its session ends, so it needs no successor and no
 		// grant can end later; nothing was reused or written.
 		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
+		return
+	case errors.As(err, &noProgress):
+		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.Is(err, requests.ErrRequestPending):
 		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())

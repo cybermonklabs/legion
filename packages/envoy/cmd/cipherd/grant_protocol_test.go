@@ -49,6 +49,7 @@ func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 	secrets := `{"secrets":[`
 	for i, entry := range []struct{ name, cap string }{
 		{"HOUR_KEY", "1h"}, {"SHORT_KEY", "10m"}, {"SECOND_KEY", "1s"},
+		{"TIGHT_KEY", "2m"},
 		{"CONCURRENT_KEY", "1h"}, {"REVOKED_KEY", "1h"}, {"EXPIRED_KEY", "1h"}, {"POLICY_KEY", "1h"},
 	} {
 		if i != 0 {
@@ -138,6 +139,7 @@ func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 		{"smallest max-grant", []string{"HOUR_KEY", "SHORT_KEY"}, &long, 600, "HOUR_KEY allows at most 1h; ask with agent-secrets --ttl 1h"},
 		{"judge", []string{"JUDGED_KEY"}, &long, 300, "JUDGED_KEY's judge grants at most 5m; ask with agent-secrets --ttl 5m"},
 		{"judge and max-grant", []string{"JUDGED_CAP_KEY"}, &long, 120, "JUDGED_CAP_KEY's judge grants at most 5m; ask with agent-secrets --ttl 5m"},
+		{"judge beside max-grant", []string{"JUDGED_KEY", "TIGHT_KEY"}, &long, 120, "JUDGED_KEY's judge grants at most 5m; ask with agent-secrets --ttl 5m"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			status, body := rig.pods.Send(rig.pod, podclient.Request{Names: row.names, LifetimeSeconds: row.lifetime})
@@ -384,6 +386,112 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	}
 }
 
+func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		changedDigest bool
+		wantRows      int
+	}{
+		{"reuses a new candidate", false, 2},
+		{"checks a new candidate", true, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newGrantProtocolRig(t, false)
+			ctx := testwait.Context(t)
+			database, err := url.Parse(rig.db.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			application := "successor-one-connection-" + uuid.NewString()
+			query := database.Query()
+			query.Set("pool_max_conns", "1")
+			query.Set("application_name", application)
+			database.RawQuery = query.Encode()
+			broker := startBroker(t, brokerOptions{Env: append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String())})
+			rig.pods.Base = "http://" + broker.Addr
+			rig.pods.Context = ctx
+			launcher := rig.pods.LogIn(grantService, grantLoginAccount)
+			rig.pod = rig.pods.Enroll(launcher, "one-connection-grant-pod", grantAccount)
+			first := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
+			candidate := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, first.GrantID)
+			_, firstEnd, _ := protocolGrantTimes(t, rig.db, first.GrantID)
+			_, candidateEnd, revoked := protocolGrantTimes(t, rig.db, candidate.GrantID)
+			if candidate.GrantID == first.GrantID || !candidateEnd.After(firstEnd) || revoked {
+				t.Fatal("the candidate is not a live successor of the predecessor")
+			}
+			if status, body := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+candidate.GrantID+"/values", nil); status != http.StatusOK {
+				t.Fatalf("the candidate's release = %d (body length %d); want a usable fixture grant", status, len(body))
+			}
+			// Equal ends keep this candidate out of the first lookup; restoring its end while
+			// the request waits makes only the lookup under the names lock discover it.
+			if _, err := rig.db.Exec(ctx, `update grants set expires_at=$2 where id=$1`, candidate.GrantID, firstEnd); err != nil {
+				t.Fatal(err)
+			}
+			tx := protocolHoldNames(t, ctx, rig)
+			request := podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: first.GrantID}
+			answers := protocolStartRequest(t, ctx, rig, request)
+			var backend int
+			testwait.Until(t, "the one-connection broker request to queue behind the names lock", func() (string, bool) {
+				err := tx.QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database()
+					and application_name=$1 and $2::int=any(pg_blocking_pids(pid))`, application, int(rig.db.PgConn().PID())).Scan(&backend)
+				if err == nil {
+					return fmt.Sprintf("broker backend %d queued behind the names lock", backend), true
+				}
+				if err != pgx.ErrNoRows {
+					t.Fatal(err)
+				}
+				select {
+				case answer := <-answers:
+					t.Fatalf("successor answered before queuing behind the names lock: %d %s (%v)", answer.status, answer.body, answer.err)
+				default:
+				}
+				return "the broker request has not queued", false
+			})
+			if _, err := tx.Exec(ctx, `update grants set expires_at=$2 where id=$1`, candidate.GrantID, candidateEnd); err != nil {
+				t.Fatal(err)
+			}
+			if row.changedDigest {
+				if _, err := tx.Exec(ctx, `update request_secrets set airlock_digest='stale-profile' where request_id=$1`, candidate.RequestID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			answer := protocolRead(t, ctx, answers)
+			var reply protocolGrant
+			if err := json.Unmarshal(answer.body, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if answer.status != http.StatusOK || reply.State != "granted" || reply.GrantID == "" || reply.GrantID == first.GrantID || reply.LifetimeSeconds == nil || *reply.LifetimeSeconds != 3600 {
+				t.Fatalf("one-connection successor = %d %s; want a new 3600-second grant", answer.status, answer.body)
+			}
+			_, end, ended := protocolGrantTimes(t, rig.db, reply.GrantID)
+			_, _, candidateEnded := protocolGrantTimes(t, rig.db, candidate.GrantID)
+			_, _, firstEnded := protocolGrantTimes(t, rig.db, first.GrantID)
+			if ended || firstEnded || !end.After(firstEnd) || candidateEnded != row.changedDigest || (reply.GrantID == candidate.GrantID) == row.changedDigest {
+				t.Fatalf("successor %s ended=%t, predecessor ended=%t, candidate %s ended=%t; want an advancing grant after the candidate's full checks", reply.GrantID, ended, firstEnded, candidate.GrantID, candidateEnded)
+			}
+			retry := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, first.GrantID)
+			ordinary := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
+			if retry.GrantID != reply.GrantID || ordinary.GrantID != reply.GrantID {
+				t.Fatal("the successor retry and ordinary request did not reuse the single valid successor")
+			}
+			var requests, grants, later int
+			if err := rig.db.QueryRow(ctx, `select
+				(select count(*) from requests where enrollment_id=$1),
+				count(*), count(*) filter (where revoked_at is null and expires_at>$2)
+				from grants where enrollment_id=$1`, rig.pod.EnrollmentID, firstEnd).Scan(&requests, &grants, &later); err != nil {
+				t.Fatal(err)
+			}
+			if requests != row.wantRows || grants != row.wantRows || later != 1 {
+				t.Fatalf("one-connection successor left requests=%d, grants=%d, later live grants=%d; want %d, %d, 1", requests, grants, later, row.wantRows, row.wantRows)
+			}
+		})
+	}
+}
+
 func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{
@@ -456,11 +564,6 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	}
 }
 
-// A grant that lasts until its session ends needs no successor, and none can end later than it.
-// The broker refuses replacing one before reusing or writing anything, with a code of its own the
-// public client reads as a typed error, not the unknown-grant answer. Repeating the request changes
-// nothing, and an ordinary request for the same name still reuses the endless grant. A broker that
-// wrote a successor for it fails this row.
 func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newGrantProtocolRig(t, false)
@@ -480,15 +583,15 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if err := rig.db.QueryRow(t.Context(), `select expires_at is null from grants where id=$1`, endless.GrantID).Scan(&noEnd); err != nil || !noEnd {
 		t.Fatalf("the session-long grant's expires_at is not NULL (%v)", err)
 	}
-	count := func() int {
+	counts := func() [3]int {
 		t.Helper()
-		var n int
-		if err := rig.db.QueryRow(t.Context(), `select count(*) from grants where enrollment_id=$1`, rig.pod.EnrollmentID).Scan(&n); err != nil {
+		var n [3]int
+		if err := rig.db.QueryRow(t.Context(), `select (select count(*) from requests), (select count(*) from grants), (select count(*) from audit)`).Scan(&n[0], &n[1], &n[2]); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	before := count()
+	before := counts()
 	for attempt := 1; attempt <= 2; attempt++ {
 		status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SESSION_KEY"}, Replaces: endless.GrantID})
 		var refusal struct {
@@ -500,8 +603,8 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 		if status != http.StatusBadRequest || refusal.Code != cipherclient.GrantNeverEndsCode || cipherclient.GrantNeverEnds(body) == nil {
 			t.Fatalf("replacement %d of an endless grant = %d %s; want 400 GRANT_NEVER_ENDS", attempt, status, body)
 		}
-		if got := count(); got != before {
-			t.Fatalf("replacement %d of an endless grant changed the grant count from %d to %d", attempt, before, got)
+		if got := counts(); got != before {
+			t.Fatalf("replacement %d of an endless grant changed [requests grants audit] from %v to %v", attempt, before, got)
 		}
 	}
 	ordinary := protocolGrant{}
@@ -509,7 +612,7 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if err := json.Unmarshal(body, &ordinary); err != nil {
 		t.Fatal(err)
 	}
-	if status != http.StatusOK || ordinary.GrantID != endless.GrantID || count() != before {
+	if after := counts(); status != http.StatusOK || ordinary.GrantID != endless.GrantID || after[0] != before[0] || after[1] != before[1] {
 		t.Fatalf("ordinary request after the refusals = %d %s; want the endless grant %s reused", status, body, endless.GrantID)
 	}
 }
