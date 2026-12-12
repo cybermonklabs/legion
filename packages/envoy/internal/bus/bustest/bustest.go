@@ -2,7 +2,9 @@
 // both begin from, the check each makes of what a start left of it, the drift table each start
 // corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
 // its restore (narrow.go), the client a test opens its bus handles on with the options that hold
-// its bounds to the test's give-up (client.go), and the close of a client through the shared wait.
+// its bounds to the test's give-up (client.go), the naming of a bucket's jetstream answer as its
+// legacy handle names it, for a test's jetstream twin of a legacy wrapper (legacy.go), and the
+// close of a client through the shared wait.
 // The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
 // narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, answered and movedAtTheGiveUp in

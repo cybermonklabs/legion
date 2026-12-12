@@ -50,6 +50,7 @@ import {
   withWriteRecipients,
   writeResultDetails,
 } from "./results";
+import { orDash } from "./steps";
 
 /**
  * The comment a `comment` argument names: its full id, and the project document it is on where
@@ -253,11 +254,12 @@ export async function rejectSuggestionCommand(
 }
 
 /**
- * The full id of the comment `reference` names for a follow or a leave of its thread. A reference
- * resolves as every comment argument does (`resolveCommentArgument`); a bare whole uuid is that
- * comment; a bare 8+ hex prefix is read from Dispatch, whose prefix layer resolves it as the
- * follower routes do, so the write names the comment's full id and the result can print it.
- * `argumentProblems` refused a value that is none of these.
+ * The full id of the comment `reference` names for a follow or a leave of its thread, or for the
+ * read of the thread's followers (`followersCommand`). A reference resolves as every comment
+ * argument does (`resolveCommentArgument`); a bare whole uuid is that comment; a bare 8+ hex
+ * prefix is read from Dispatch, whose prefix layer resolves it as the follower routes do, so the
+ * request names the comment's full id and the result can print it. `argumentProblems` refused a
+ * value that is none of these.
  */
 async function threadCommentId(
   tool: string,
@@ -324,6 +326,48 @@ export function followCommand(context: CommandContext): Promise<DispatchToolResu
 /** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
 export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, false);
+}
+
+/**
+ * `dispatch followers`: with `comment`, the sessions Dispatch lists as reached by a person's later
+ * reply in the thread that comment is in, each with how (explicit, writer, document or spec); with
+ * `issue`, the sessions whose Envoy subscriptions deliver the issue's events, each with the state
+ * the listener holds for it. Each prints a summary line, then one line per session, the title last
+ * since it can hold spaces and a field with no value as `-`. Any comment of the thread names it,
+ * resolved to its whole id first (`threadCommentId`), so the line names the id the read used. The
+ * read's refusal of a comment it does not hold, `404 COMMENT_NOT_FOUND`, names that id itself, so
+ * it passes as it came. The contract refused a call that names both or neither,
+ * `resolveOwnerArguments` left a call by comment without an issue, and `argumentProblems` refused
+ * a comment value that is no comment id or comment reference.
+ */
+export async function followersCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, input, issue } = context;
+  const reference = optionalString(args, "comment");
+  if (reference === undefined) {
+    const key = await client.resolveIssue(issue());
+    const subscribers = await client.listIssueSubscribers(key);
+    return {
+      text: [
+        `${key}: ${subscribers.length} subscribers`,
+        ...subscribers.map(
+          (subscriber) =>
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+        ),
+      ].join("\n"),
+      details: { issue: key, subscribers },
+    };
+  }
+  const id = await threadCommentId(input.tool, reference, client);
+  const { followers } = await client.listCommentThreadFollowers(id);
+  return {
+    text: [
+      `Thread of comment ${id}: ${followers.length} followers`,
+      ...followers.map(
+        (follower) => `${follower.session_id} ${follower.how} ${orDash(follower.title)}`
+      ),
+    ].join("\n"),
+    details: { comment: id, followers },
+  };
 }
 
 /** `dispatch edit-comment`: the author replaces the body of their own comment. */
