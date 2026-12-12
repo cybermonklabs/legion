@@ -766,8 +766,14 @@ func (l launch) claudeArgv() []string {
 	slot := l.slot()
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
-		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
+	return claudelaunch.Argv(paths, claudelaunch.Args{
+		Role:       l.spec.Role,
+		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session:    l.claude.session,
+		Resume:     l.claude.resume,
+		PromptFile: systemPromptPath(l.spec.Generation),
+		Model:      l.spec.Model,
+	})
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }
@@ -960,7 +966,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	_, disk := l.kind.disk(r, l)
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
-	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(l), []corev1.Volume{config}, roleVolumes,
+	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(r, l), []corev1.Volume{config}, roleVolumes,
 		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
@@ -1361,14 +1367,15 @@ const (
 // workspace-init's PATH names no directory on the issue's disk, so the git and jj it resolves are
 // never ones an agent put there. Nothing here sizes a wait on another pod: each issue pod
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
+// The git origin comes last, and only where the deployment configures one (gitOriginEnvironment).
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
-	return append([]corev1.EnvVar{
+	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
 		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
 		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
-	}, xdgEnvironment()...)
+	}, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
 // ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose
