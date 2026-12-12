@@ -41,14 +41,9 @@
 #
 # Its last line, the receipt, says that <dir> holds the build: that it built it, or that <dir>
 # already held it. --receipt <file> writes that line, with its newline, to exactly <file> before
-# printing it, and fails if it cannot write it. It creates no parent directory. The two Bazel
-# build producers opt in with a file among their test's undeclared outputs. When an invocation
-# passes both --nozip_undeclared_test_outputs and --execution_log_compact_file, as
-# tools/bazelci/cmd/bazel-shards does for each test group it runs, Bazel's compact execution log
-# records that file with its digest, but not the test's log. A plain `bazel test` of the same
-# targets writes the file too, but records no digest. Without --receipt it
-# writes no receipt file, even with TEST_UNDECLARED_OUTPUTS_DIR set, so parallel browser callers
-# do not share a receipt. --resolve builds nothing and rejects --receipt.
+# printing it, and fails if it cannot write it. It creates no parent directory. Without --receipt
+# it writes no receipt file, since callers that build in parallel must not share one. --resolve
+# rejects --receipt.
 #
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That

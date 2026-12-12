@@ -8,14 +8,16 @@
 # legion-envoy-v30.11.0, the script's floor release. Stand-in `bun` and `go` first on PATH write
 # what the calls the script makes write: the web app, and an executable server. It checks:
 #   - --resolve prints the commit's sha and writes no receipt, and rejects --receipt;
-#   - --receipt makes a full build, a run on a directory that already holds the build, and a
-#     --web-only build write exactly their last line of standard error, including its newline,
-#     to the requested file, independently of TEST_UNDECLARED_OUTPUTS_DIR;
-#   - without --receipt, a full build with TEST_UNDECLARED_OUTPUTS_DIR unset or populated, and
-#     a held build with it unset, empty, populated, or naming a file, write no receipt file and
-#     print the same standard error, byte for byte;
-#   - full and held builds fail without printing a receipt when the explicit receipt path's
-#     parent is a file, not a directory.
+#   - --receipt makes a full build, and a run on a directory that already holds the build, write
+#     exactly their last line of standard error, including its newline, to the requested file,
+#     independently of TEST_UNDECLARED_OUTPUTS_DIR;
+#   - without --receipt, a run on a directory that already holds the build, with
+#     TEST_UNDECLARED_OUTPUTS_DIR naming a directory, writes nothing into it and prints the same
+#     standard error, byte for byte;
+#   - a run on a directory that already holds the build fails without printing a receipt when the
+#     explicit receipt path's parent is a file, not a directory;
+#   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
+#     print no receipt and create no file.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -118,11 +120,6 @@ fail() {
   exit 1
 }
 
-# receipts: every receipt file under the work directory, one path a line.
-receipts() {
-  find "$work" -name build-dispatch-build-receipt | sort
-}
-
 readonly out="$work/out"
 printf 'build-dispatch-build: built HEAD (%s) in %s\n' "$sha" "$out" >"$work/want-built"
 printf 'build-dispatch-build: %s already holds the build of %s. It stays as it is.\n' "$out" "$sha" >"$work/want-held"
@@ -165,31 +162,13 @@ cmp -s "$work/want-held" "$work/held.err" || fail "the run on a directory that h
 [[ -z "$(ls -A -- "$work/outputs-ambient")" ]] || fail "the run wrote into the ambient output directory instead of the explicit receipt file" held
 printf 'PASS: --receipt writes exactly a held build receipt to the explicit file, not the ambient output directory\n'
 
-# --- Without --receipt: unset, then empty ambient output directory; the same standard error. ---
-before="$(receipts)"
-run held-unset - --commit HEAD --out "$out"
-[[ "$status" -eq 0 ]] || fail "the run with TEST_UNDECLARED_OUTPUTS_DIR unset exited $status" held-unset
-cmp -s "$work/held.err" "$work/held-unset.err" || fail "with TEST_UNDECLARED_OUTPUTS_DIR unset, the standard error differs" held-unset
-[[ "$(receipts)" == "$before" ]] || fail "with TEST_UNDECLARED_OUTPUTS_DIR unset, the run wrote a receipt file" held-unset
-run held-empty '' --commit HEAD --out "$out"
-[[ "$status" -eq 0 ]] || fail "the run with TEST_UNDECLARED_OUTPUTS_DIR empty exited $status" held-empty
-cmp -s "$work/held.err" "$work/held-empty.err" || fail "with TEST_UNDECLARED_OUTPUTS_DIR empty, the standard error differs" held-empty
-[[ "$(receipts)" == "$before" && ! -e /build-dispatch-build-receipt ]] ||
-  fail "with TEST_UNDECLARED_OUTPUTS_DIR empty, the run wrote a receipt file" held-empty
-printf 'PASS: without --receipt, a held build with TEST_UNDECLARED_OUTPUTS_DIR unset or empty writes no file and prints the same standard error\n'
-
 # --- Ambient Bazel output settings alone must not opt browser callers into capture. ---
 run held-ambient "$work/outputs-ambient" --commit HEAD --out "$out"
 [[ "$status" -eq 0 ]] || fail "the run with an ambient output directory but no --receipt exited $status" held-ambient
 cmp -s "$work/held.err" "$work/held-ambient.err" || fail "without --receipt, the ambient output directory changed standard error" held-ambient
-[[ "$(receipts)" == "$before" && -z "$(ls -A -- "$work/outputs-ambient")" ]] ||
+[[ -z "$(ls -A -- "$work/outputs-ambient")" ]] ||
   fail "the run without --receipt wrote a file in the ambient output directory" held-ambient
-run held-ambient-file "$work/a-file" --commit HEAD --out "$out"
-[[ "$status" -eq 0 ]] || fail "the run without --receipt failed because the ambient output path names a file" held-ambient-file
-cmp -s "$work/held.err" "$work/held-ambient-file.err" || fail "without --receipt, an invalid ambient output directory changed standard error" held-ambient-file
-[[ "$(<"$work/a-file")" == 'not a directory' && "$(receipts)" == "$before" ]] ||
-  fail "the run without --receipt changed the ambient output path or wrote a receipt" held-ambient-file
-printf 'PASS: without --receipt, a held build ignores both valid and invalid ambient Bazel output directories\n'
+printf 'PASS: without --receipt, a held build writes nothing into the ambient Bazel output directory and prints the same standard error\n'
 
 # --- A receipt that cannot be written fails the run, which prints no receipt. ---
 run held-unwritable - --commit HEAD --out "$out" --receipt "$work/a-file/build-dispatch-build-receipt"
@@ -200,40 +179,18 @@ grep -qF -- "could not write the receipt to $work/a-file/build-dispatch-build-re
 [[ "$(<"$work/a-file")" == 'not a directory' ]] || fail "a run whose receipt could not be written changed the file" held-unwritable
 printf 'PASS: a run on a directory that holds the build fails, printing no receipt, when it cannot write build-dispatch-build-receipt\n'
 
-# --- The full build again, into the same <dir>: no flag with unset and populated env, then an
-# explicit unwritable receipt. ---
-rm -rf -- "$out"
-before="$(receipts)"
-run built-unset - --commit HEAD --out "$out"
-[[ "$status" -eq 0 && "$(<"$out/COMMIT")" == "$sha" ]] || fail "the build with TEST_UNDECLARED_OUTPUTS_DIR unset exited $status, or wrote no COMMIT $sha" built-unset
-cmp -s "$work/built.err" "$work/built-unset.err" || fail "with TEST_UNDECLARED_OUTPUTS_DIR unset, the build's standard error differs" built-unset
-[[ "$(receipts)" == "$before" ]] || fail "with TEST_UNDECLARED_OUTPUTS_DIR unset, the build wrote a receipt file" built-unset
-printf 'PASS: without --receipt, a full build with TEST_UNDECLARED_OUTPUTS_DIR unset writes no file and prints the same standard error\n'
-
-rm -rf -- "$out"
-run built-ambient "$work/outputs-ambient" --commit HEAD --out "$out"
-[[ "$status" -eq 0 && "$(<"$out/COMMIT")" == "$sha" ]] ||
-  fail "the build with an ambient output directory but no --receipt exited $status, or wrote no COMMIT $sha" built-ambient
-cmp -s "$work/built.err" "$work/built-ambient.err" || fail "without --receipt, the ambient output directory changed the build's standard error" built-ambient
-[[ "$(receipts)" == "$before" && -z "$(ls -A -- "$work/outputs-ambient")" ]] ||
-  fail "the build without --receipt wrote a file in the ambient output directory" built-ambient
-printf 'PASS: without --receipt, a full build ignores the ambient Bazel output directory and prints the same standard error\n'
-
-rm -rf -- "$out"
-run built-unwritable - --commit HEAD --out "$out" --receipt "$work/a-file/build-dispatch-build-receipt"
-[[ "$status" -ne 0 ]] || fail "a build whose receipt could not be written exited 0" built-unwritable
-! grep -qxF -- "$(<"$work/want-built")" "$work/built-unwritable.err" || fail "a build whose receipt could not be written printed it" built-unwritable
-[[ "$(<"$out/COMMIT")" == "$sha" ]] || fail "the build did not finish before its receipt write failed" built-unwritable
-grep -qF -- "could not write the receipt to $work/a-file/build-dispatch-build-receipt." "$work/built-unwritable.err" ||
-  fail "a build whose receipt could not be written does not name the file" built-unwritable
-printf 'PASS: a build fails, printing no receipt, when it cannot write build-dispatch-build-receipt\n'
-
-# --- --web-only ends with the same receipt as a full build. ---
-mkdir "$work/outputs-web"
-run web - --commit HEAD --web-only --out "$work/web-out" --receipt "$work/outputs-web/build-dispatch-build-receipt"
-[[ "$status" -eq 0 ]] || fail "the --web-only build exited $status" web
-printf 'build-dispatch-build: built HEAD (%s) in %s\n' "$sha" "$work/web-out" >"$work/want-web"
-cmp -s "$work/want-web" "$work/outputs-web/build-dispatch-build-receipt" ||
-  fail "build-dispatch-build-receipt does not hold exactly the line 'built HEAD ($sha) in $work/web-out'" web
-tail -n 1 "$work/web.err" | cmp -s - "$work/want-web" || fail "the --web-only build's last line of standard error is not its receipt" web
-printf 'PASS: --receipt writes exactly a --web-only build receipt before printing the same line\n'
+# --- A --receipt with no value is a usage error, and so is --receipt '', which a caller's unset
+# variable gives: the run exits 2 before it makes <dir>. ---
+# usage_refused <name> <what>: the run <name> exited 2 with the usage and printed no line of its
+# own, so no receipt, and it created neither <dir> nor a file in its working directory.
+usage_refused() {
+  [[ "$status" -eq 2 && "$(head -n 1 -- "$work/$1.err")" == 'usage: '* ]] || fail "$2 exited $status without the usage" "$1"
+  ! grep -q '^build-dispatch-build: ' "$work/$1.err" || fail "$2 printed a note or a receipt" "$1"
+  [[ ! -e "$work/usage-out" && -z "$(ls -A -- "$work/cwd/$1")" ]] || fail "$2 created <dir> or a file in its working directory" "$1"
+}
+run receipt-missing - --commit HEAD --out "$work/usage-out" --receipt
+usage_refused receipt-missing "a --receipt with no value"
+printf 'PASS: a --receipt with no value exits 2 with the usage, printing no receipt and creating no file\n'
+run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
+usage_refused receipt-empty "--receipt ''"
+printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"

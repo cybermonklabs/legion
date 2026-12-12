@@ -763,12 +763,12 @@ exports_files(
 # server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
 # target, holds instead. The job's unit runs these before the two-build tests that read the
 # directories.
-# Each explicitly captures its receipt among Bazel's undeclared outputs; other callers of the
-# script write no receipt file. The compact execution log records the receipt's digest only for
+# Each passes --receipt $TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt, a file among its
+# test's undeclared outputs. The compact execution log records that file with its digest only for
 # an invocation with both --nozip_undeclared_test_outputs and --execution_log_compact_file, as
 # tools/bazelci/cmd/bazel-shards runs each test group. A plain bazel test, as the job's step
 # "Build the earlier releases for reached two-build tests" and dispatch-two-builds-same's "Build
-# this tree as the previous build" run, writes the receipt too, but records no digest.
+# this tree as the previous build" run, writes the file too, but no execution log records it.
 [
     step_test(
         name = name,
