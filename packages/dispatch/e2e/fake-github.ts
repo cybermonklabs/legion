@@ -39,9 +39,9 @@ import { harnessPorts } from "./harness-ports";
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
 // runs, and the GraphQL read of a GitHub snippet. Tests seed per-repository state through
-// /__fixture/repos and read how many times the server asked for each commit's check runs, and
-// for each snippet's file, through /__fixture/requests; the server reaches this via
-// DISPATCH_GITHUB_API_BASE.
+// /__fixture/repos and read /__fixture/requests for the check_runs counts by repository and
+// commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname.
+// Reseeding clears these counters; the server reaches this via DISPATCH_GITHUB_API_BASE.
 //
 // It is also the GitHub a person links an account at (e2e/fake-github-oauth.ts): the web flow
 // at /login/oauth/*, which Dispatch reaches through DISPATCH_GITHUB_WEB_ORIGIN, GET /user, token
@@ -49,6 +49,7 @@ import { harnessPorts } from "./harness-ports";
 // count by kind (file, visibility, proof) and by the token that made it, kept apart from the
 // OAuth and installation-token bootstrap traffic, which `GET /__fixture/requests` counts on its
 // own.
+
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
 /** GitHub cuts a blob's GraphQL `text` at this many bytes and sets `isTruncated` for any larger
@@ -78,6 +79,10 @@ interface FakePull {
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
+  readonly author?: string;
+  readonly created_at?: string;
+  readonly labels?: readonly string[];
+  readonly messages?: readonly string[];
 }
 
 /** One check run of a commit, in the check suite `check_suite_id` names. GitHub always answers
@@ -114,6 +119,30 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
   const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
   const page = Number(url.searchParams.get("page") ?? 1);
   return items.slice((page - 1) * perPage, page * perPage);
+}
+
+/** The single-PR and commit-pulls reads return the same complete GitHub object. */
+function pullResponse(fullName: string, number: number, pull: FakePull) {
+  return {
+    base: { ref: pull.base_ref ?? "main", repo: { archived: false } },
+    body: pull.body ?? "",
+    created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
+    head: {
+      ref: pull.head_ref ?? `branch-${number}`,
+      repo: { full_name: pull.head_repo ?? fullName },
+      sha: pull.head_sha,
+    },
+    html_url: `https://github.com/${fullName}/pull/${number}`,
+    labels: (pull.labels ?? []).map((name) => ({ name })),
+    merged: pull.merged ?? false,
+    merge_commit_sha: pull.merge_commit_sha ?? null,
+    merged_at: pull.merged_at ?? null,
+    number,
+    state: pull.state,
+    title: pull.title,
+    updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
+    user: { login: pull.author ?? "octocat" },
+  };
 }
 
 interface FakeRepo {
@@ -229,9 +258,11 @@ function eventsOf(repo: FakeRepo): readonly string[] {
 let repos = new Map<string, FakeRepo>();
 
 // "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
-// that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
-// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos empties it.
+// that commit since the last seed, faulted ones included. GET /__fixture/requests returns
+// `{check_runs: {"owner/repo": {"<sha>": <count>}}, paths: {"<pathname>": <count>}}`.
+// Only non-fixture GETs are pathname-counted; every PUT /__fixture/repos clears both counters.
 let checkRunReads = new Map<string, Map<string, number>>();
+let pathReads: Record<string, number> = {};
 
 function countCheckRunRead(repo: string, sha: string): void {
   const commits = checkRunReads.get(repo) ?? new Map<string, number>();
@@ -562,6 +593,7 @@ const server = Bun.serve({
       snippetReads = new Map();
       previewReads = [];
       bootstrap = { installation_lookup: 0, installations_list: 0, token_mint: 0 };
+      pathReads = {};
       return Response.json({ ok: true });
     }
 
@@ -607,6 +639,7 @@ const server = Bun.serve({
           ])
         ),
         snippets: readsOf(snippetReads),
+        paths: pathReads,
       });
     }
 
@@ -647,6 +680,10 @@ const server = Bun.serve({
       return releaseHold(released[1] ?? "")
         ? new Response(null, { status: 204 })
         : Response.json({ error: "no such hold" }, { status: 404 });
+    }
+
+    if (request.method === "GET") {
+      pathReads[url.pathname] = (pathReads[url.pathname] ?? 0) + 1;
     }
 
     // The web flow, at the deployment-controlled DISPATCH_GITHUB_WEB_ORIGIN this listener serves.
@@ -773,22 +810,29 @@ const server = Bun.serve({
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json({
-        base: { ref: seeded.base_ref ?? "main" },
-        body: seeded.body ?? "",
-        head: {
-          ref: seeded.head_ref ?? `branch-${pull[3]}`,
-          repo: { full_name: seeded.head_repo ?? `${pull[1]}/${pull[2]}` },
-          sha: seeded.head_sha,
-        },
-        merged: seeded.merged ?? false,
-        merge_commit_sha: seeded.merge_commit_sha ?? null,
-        merged_at: seeded.merged_at ?? null,
-        number: Number(pull[3]),
-        state: seeded.state,
-        title: seeded.title,
-        updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
-      });
+      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
+    }
+
+    const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
+    if (request.method === "GET" && pullCommits !== null) {
+      const seeded = repos.get(`${pullCommits[1]}/${pullCommits[2]}`)?.pulls?.[
+        pullCommits[3] ?? ""
+      ];
+      if (seeded === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      return Response.json(
+        pageOf(
+          (seeded.messages ?? []).map((message, index) => ({
+            commit: {
+              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
+              message,
+            },
+            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+          })),
+          url
+        )
+      );
     }
 
     // GitHub's issues read answers for a pull request too, as the issue every pull request is,
@@ -868,25 +912,7 @@ const server = Bun.serve({
         numbers.flatMap((number) => {
           const seeded = repo.pulls?.[String(number)];
           if (seeded === undefined) return [];
-          return [
-            {
-              base: { ref: seeded.base_ref ?? "main" },
-              body: seeded.body ?? "",
-              head: {
-                ref: seeded.head_ref ?? `branch-${number}`,
-                repo: { full_name: seeded.head_repo ?? `${commitPulls[1]}/${commitPulls[2]}` },
-                sha: seeded.head_sha,
-              },
-              html_url: `https://github.com/${commitPulls[1]}/${commitPulls[2]}/pull/${number}`,
-              merged: seeded.merged ?? false,
-              merge_commit_sha: seeded.merge_commit_sha ?? null,
-              merged_at: seeded.merged_at ?? null,
-              number,
-              state: seeded.state,
-              title: seeded.title,
-              updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
-            },
-          ];
+          return [pullResponse(`${commitPulls[1]}/${commitPulls[2]}`, number, seeded)];
         })
       );
     }

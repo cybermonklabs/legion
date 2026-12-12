@@ -144,7 +144,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// The former setting supplies the same verdict App ID as the current setting.
 		_, url := testnats.Start(t)
 		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
+		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
@@ -171,7 +171,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// Its reader: the pass main starts, which leaves that App's suites out of the record.
 		_, url := testnats.Start(t)
 		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
+		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
