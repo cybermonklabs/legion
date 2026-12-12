@@ -1527,7 +1527,11 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // for that release. withoutTheAddedFields removes each of the four from this build's answer only
 // where the older build's answer does not hold it, and one it removes that is missing or holds
 // another value than this build's rule gives fails the run; one the older build's answer holds
-// stays, and is compared. Every other difference fails, printing both answers.
+// stays, and is compared. The issue read and the issue list answer `needs` beside `blocked_by`, which
+// a build of the release before the dependency-spelling bridge answers without:
+// withoutTheAddedNeeds removes it from this build's answer only where the older build's answer
+// holds none on the same issue, and one it removes that is missing or differs from the issue's
+// `blocked_by` fails the run. Every other difference fails, printing both answers.
 //
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
@@ -1550,17 +1554,19 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	// own comment read is the one here. lists names the fields of an object answer that hold
 	// what the read lists; a read that names none lists its own items, or is one object.
 	// issueReferences marks the one read whose answer holds graph nodes and closure members, the
-	// answer withoutTheAddedFields reads.
+	// answer withoutTheAddedFields reads; issueAnswers marks the two whose answers are issues, the
+	// answers withoutTheAddedNeeds reads.
 	reads := []struct {
 		path            string
 		lists           []string
 		issueReferences bool
+		issueAnswers    bool
 	}{
-		{path: "/api/v1/issues/" + seeded.issue},
+		{path: "/api/v1/issues/" + seeded.issue, issueAnswers: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
 		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}, issueReferences: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
-		{path: "/api/v1/issues?project=" + seeded.project},
+		{path: "/api/v1/issues?project=" + seeded.project, issueAnswers: true},
 		{path: "/api/v1/artifacts/" + seeded.artifact},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/text", lists: []string{"markdown"}},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/blocks"},
@@ -1583,6 +1589,9 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 		if read.issueReferences {
 			withoutTheAddedFields(t, read.path, was, is)
 		}
+		if read.issueAnswers {
+			withoutTheAddedNeeds(t, read.path, was, is)
+		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
 			t.Errorf("GET %s answers differently on the two builds:\nthe older build %s\nthis build     %s",
@@ -1594,6 +1603,65 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	t.Logf("the old read beside the new: %d of %d read(s) compared an answer that holds something, %d of the %d answering differently",
 		compared, len(reads), differing, len(reads))
 	requireADenominator(t, "the old read beside the new read", compared)
+}
+
+// withoutTheAddedNeeds removes from answer, this build's decoded answer to path, an issue read
+// (model.Issue) or an issue list (model.IssueSummary items), the `needs` member each issue answers
+// beside `blocked_by` since the dependency-spelling bridge, where was, the older build's answer to
+// the same read, holds no `needs` on the issue of the same key. Each `needs` it removes must be
+// present and equal that issue's `blocked_by` in this build's answer, since both are read from the
+// same issue_links rows (model.NormalizeIssueDependencies); one absent or holding another value
+// fails the run, naming the issue and both values. A `needs` the older build answers stays in
+// answer and is compared field for field. It logs how many it removed and how many it left.
+func withoutTheAddedNeeds(t *testing.T, path string, was, answer any) {
+	t.Helper()
+	read := "GET " + path + ": this build's answer"
+	// issues answers the issue objects of an answer: the one object, or each item of a list.
+	issues := func(whose string, value any) []map[string]any {
+		switch held := value.(type) {
+		case map[string]any:
+			return []map[string]any{held}
+		case []any:
+			objects := make([]map[string]any, 0, len(held))
+			for index, item := range held {
+				issue, isObject := item.(map[string]any)
+				if !isObject {
+					t.Errorf("GET %s: %s item %d is %s, not an issue", path, whose, index, mustEncode(t, item))
+					continue
+				}
+				objects = append(objects, issue)
+			}
+			return objects
+		}
+		t.Errorf("GET %s: %s is %s, neither an issue nor a list of them", path, whose, mustEncode(t, value))
+		return nil
+	}
+	older := map[string]map[string]any{}
+	for _, issue := range issues("the older build's answer", was) {
+		key, _ := issue["key"].(string)
+		older[key] = issue
+	}
+	removed, left := 0, 0
+	for _, issue := range issues("this build's answer", answer) {
+		key, _ := issue["key"].(string)
+		if _, served := older[key]["needs"]; served {
+			left++
+			continue
+		}
+		needs, held := issue["needs"]
+		if !held {
+			t.Errorf("%s: issue %s holds no \"needs\"", read, key)
+			continue
+		}
+		if !reflect.DeepEqual(needs, issue["blocked_by"]) {
+			t.Errorf("%s: issue %s answers needs %s beside blocked_by %s, want the two equal",
+				read, key, mustEncode(t, needs), mustEncode(t, issue["blocked_by"]))
+		}
+		delete(issue, "needs")
+		removed++
+	}
+	t.Logf("GET %s: removed %d \"needs\" member(s) of this build's issues, each equal to its blocked_by, where the older build's answer holds none, and left %d where it holds one",
+		path, removed, left)
 }
 
 // answerElements counts what one read's answer holds: the items of a list answer, and an object
