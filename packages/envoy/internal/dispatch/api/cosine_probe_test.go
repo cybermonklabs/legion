@@ -92,9 +92,12 @@ func cosineProbeWindowVector(random *rand.Rand, center []float64, similarity flo
 }
 
 // cosineProbeLoadWindows writes one row of embeddings for each window of corpus (windowKinds), as
-// loadCutReadsWindows does, with a vector of one of centers at random, at a cosine of 0.3 to 0.95
-// with it: windows cluster as production's do, and a query at a center finds the windows of its
-// cluster above searchMeaningFloor.
+// loadCutReadsWindows does, with a vector of one of centers at random, at a cosine of 0.3 to 0.45
+// with it: windows cluster, and a query at a center finds the windows of its cluster above
+// searchMeaningFloor. The spread is narrow because pgvector's HNSW graph of a wider one leaves
+// windows no walk reaches: over 1,520 such vectors with cosines of 0.3 to 0.95, an iterative walk
+// (relaxed_order, ef_search 400) reached 465 of 616 windows of one kind, the same windows for every
+// query; at 0.3 to 0.45 it reached all of them.
 func cosineProbeLoadWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, centers [][]float64) {
 	t.Helper()
 	kinds := corpus.windowKinds()
@@ -113,7 +116,7 @@ func cosineProbeLoadWindows(t *testing.T, database *store.Store, corpus *asOfSyn
 		window := of.window(index%of.owners, index/of.owners+1, random)
 		index++
 		center := centers[random.IntN(len(centers))]
-		cosineProbeWindowVector(random, center, 0.3+0.65*random.Float64(), vector)
+		cosineProbeWindowVector(random, center, 0.3+0.15*random.Float64(), vector)
 		return corpus.windowRow(random, of.kind, window, identity, vector), nil
 	})
 	if _, err := database.Pool.CopyFrom(t.Context(), pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
@@ -359,8 +362,12 @@ func cosineProbeUseIndexes(t *testing.T, database *store.Store, want []string, c
 // which cut ("present" for a statement of the present) and which page, with its text and arguments.
 type cosineProbeCase struct {
 	statement, shape, query, cut, page string
-	sql                                string
-	arguments                          []any
+	// cutLiteral is the cut as the statement's text writes it, empty for the present, and scoped
+	// whether the statement's walks read the windows of $2 alone.
+	cutLiteral string
+	scoped     bool
+	sql        string
+	arguments  []any
 }
 
 func (c cosineProbeCase) key() string {
@@ -401,7 +408,8 @@ func cosineProbePresentCases(t *testing.T, c cosineProbeCorpus) []cosineProbeCas
 					f.scope(&parameters)
 				}
 				arguments := presentSearchArguments(t, ctx, c.database, parameters, searchMeaningQueryArguments(parameters, query.vector, c.identity))
-				cases = append(cases, cosineProbeCase{"present search", f.name, query.name, "present", fmt.Sprintf("limit %d", limit), f.sql, arguments})
+				cases = append(cases, cosineProbeCase{statement: "present search", shape: f.name, query: query.name, cut: "present",
+					page: fmt.Sprintf("limit %d", limit), sql: f.sql, arguments: arguments})
 			}
 		}
 		related := []struct {
@@ -423,11 +431,12 @@ func cosineProbePresentCases(t *testing.T, c cosineProbeCorpus) []cosineProbeCas
 					arguments = append(arguments, []string{c.excluded})
 				}
 				arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
-				cases = append(cases, cosineProbeCase{"related check", r.name, query.name, "present", fmt.Sprintf("limit %d", limit), r.sql, arguments})
+				cases = append(cases, cosineProbeCase{statement: "related check", shape: r.name, query: query.name, cut: "present",
+					page: fmt.Sprintf("limit %d", limit), sql: r.sql, arguments: arguments})
 			}
 		}
-		cases = append(cases, cosineProbeCase{"relatedOtherProjectsSQL", "plain", query.name, "present", "limit 100", relatedOtherProjectsSQL,
-			relatedOtherProjectsArguments(query.vector, project, c.identity, everyProjectViewer)})
+		cases = append(cases, cosineProbeCase{statement: "relatedOtherProjectsSQL", shape: "plain", query: query.name, cut: "present",
+			page: "limit 100", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(query.vector, project, c.identity, everyProjectViewer)})
 	}
 	return cases
 }
@@ -464,8 +473,9 @@ func cosineProbeCutCases(t *testing.T, c cosineProbeCorpus) []cosineProbeCase {
 					if !shape.ranksFirst {
 						parameters.status = c.status
 					}
-					cases = append(cases, cosineProbeCase{"search at a cut", shape.name, query.name, cut.String(), fmt.Sprintf("limit %d", limit),
-						bound, searchMeaningQueryArguments(parameters, query.vector, c.identity)})
+					cases = append(cases, cosineProbeCase{statement: "search at a cut", shape: shape.name, query: query.name, cut: cut.String(),
+						page: fmt.Sprintf("limit %d", limit), cutLiteral: cut.Literal(), scoped: shape.scoped,
+						sql: bound, arguments: searchMeaningQueryArguments(parameters, query.vector, c.identity)})
 				}
 			}
 		}
@@ -556,11 +566,25 @@ func cosineProbeIndexKind(index string) string {
 // sorted and with repeats counted: the kind its filter or its index's predicate names, "?" where
 // neither does.
 func cosineProbeScans(raw []byte) (string, error) {
+	text, _, err := cosineProbeScanRows(raw)
+	return text, err
+}
+
+// cosineProbeScan is one scan of embeddings in a plan: the kind it reads, by which index, and the
+// rows it answered over all its loops.
+type cosineProbeScan struct {
+	kind, index string
+	rows        float64
+}
+
+// cosineProbeScanRows is cosineProbeScans with each scan of embeddings as a cosineProbeScan.
+func cosineProbeScanRows(raw []byte) (string, []cosineProbeScan, error) {
+	var found []cosineProbeScan
 	var plans []struct {
 		Plan cosineProbeNode `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		return "", fmt.Errorf("decode the plan: %v", err)
+		return "", nil, fmt.Errorf("decode the plan: %v", err)
 	}
 	counted := map[string]int{}
 	var walk func(node cosineProbeNode)
@@ -568,8 +592,8 @@ func cosineProbeScans(raw []byte) (string, error) {
 		if node.Relation == "embeddings" {
 			kind := cosineProbeIndexKind(node.IndexName)
 			for _, text := range []string{node.IndexCond, node.Filter, node.RecheckCond} {
-				if found := cosineProbeKindLiteral.FindStringSubmatch(text); kind == "" && found != nil {
-					kind = found[1]
+				if match := cosineProbeKindLiteral.FindStringSubmatch(text); kind == "" && match != nil {
+					kind = match[1]
 				}
 			}
 			kind = cosineProbeOr(kind, "?")
@@ -586,6 +610,7 @@ func cosineProbeScans(raw []byte) (string, error) {
 				how += fmt.Sprintf(" (%.0f rows x %.0f)", node.ActualRows, node.ActualLoops)
 			}
 			counted[kind+": "+how]++
+			found = append(found, cosineProbeScan{kind: kind, index: node.IndexName, rows: node.ActualRows * node.ActualLoops})
 		}
 		for _, child := range node.Plans {
 			walk(child)
@@ -600,7 +625,7 @@ func cosineProbeScans(raw []byte) (string, error) {
 		scans = append(scans, scan)
 	}
 	sort.Strings(scans)
-	return strings.Join(scans, "; "), nil
+	return strings.Join(scans, "; "), found, nil
 }
 
 func cosineProbeOr(value, otherwise string) string {
@@ -693,6 +718,13 @@ type cosineProbeRecord struct {
 	Kinds                                 string
 	Equal                                 bool
 	FirstDifference, Error, Scans, Millis string
+	// EqualSameMode is whether the answer equals S0's under the same mode, and SameModeDifference
+	// its first differing row where it does not.
+	EqualSameMode      bool
+	SameModeDifference string
+	// Reach is, for each walk of a statement at a cut, the rows its scan of embeddings answered
+	// against the windows its cheap filters keep.
+	Reach string
 }
 
 // cosineProbeWalkRecord is one walk compared with the exact order of the same windows.
@@ -744,7 +776,7 @@ func cosineProbeWalk(ctx context.Context, database *store.Store, sql string, arg
 	if only == "" {
 		settings = append(settings, "set local enable_indexscan = off", "set local enable_bitmapscan = off")
 	} else {
-		settings = append(settings, "set local enable_seqscan = off")
+		settings = append(settings, "set local enable_seqscan = off", "set local enable_sort = off", "set local enable_bitmapscan = off")
 		for _, index := range hnsw {
 			if index != only {
 				settings = append(settings, "drop index public."+index)
@@ -791,6 +823,9 @@ func cosineProbeWalk(ctx context.Context, database *store.Store, sql string, arg
 			return nil, nil, "", err
 		}
 		ids, distances = append(ids, id), append(distances, distance)
+	}
+	if only != "" && !slices.Contains(indexes, only) {
+		return nil, nil, "", fmt.Errorf("the walk's plan read embeddings by %v, not %s", indexes, only)
 	}
 	return ids, distances, strings.Join(indexes, ","), rows.Err()
 }
@@ -975,6 +1010,30 @@ func TestCosineProbePathsAnswerMainsRows(t *testing.T) {
 	for _, cut := range c.cuts {
 		cutLiterals = append(cutLiterals, struct{ name, literal string }{cut.String(), cut.Literal()})
 	}
+	// qualifying is how many windows of kind a walk's cheap filters keep at the cut cutLiteral (every
+	// window where it is empty), of the project with the most issues where scoped.
+	qualifyingCounts := map[string]int{}
+	qualifying := func(kind, cutLiteral string, scoped bool) int {
+		key := fmt.Sprint(kind, "|", cutLiteral, "|", scoped)
+		if count, held := qualifyingCounts[key]; held {
+			return count
+		}
+		sql := "select count(*) from public.embeddings x where x.kind = $1 and x.embedding is not null and x.model = $2"
+		arguments := []any{kind, c.identity}
+		if cutLiteral != "" {
+			sql += " and x.embedded_at <= " + cutLiteral
+		}
+		if scoped {
+			sql += " and x.project_key = $3"
+			arguments = append(arguments, c.projects[0])
+		}
+		var count int
+		if err := c.database.Pool.QueryRow(ctx, sql, arguments...).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		qualifyingCounts[key] = count
+		return count
+	}
 
 	for _, set := range sets {
 		setStarted := time.Now()
@@ -1054,21 +1113,37 @@ func TestCosineProbePathsAnswerMainsRows(t *testing.T) {
 						record.Error = err.Error()
 					} else {
 						record.Rows, record.Kinds = len(rows), cosineProbeKinds(probe.statement, rows)
-						if set.name == "S0" && mode.name == "natural" {
-							reference[probe.key()] = rows
+						if set.name == "S0" {
+							reference[mode.name+" | "+probe.key()] = rows
 						}
-						want, held := reference[probe.key()]
-						if !held {
+						want, held := reference["natural | "+probe.key()]
+						same, sameHeld := reference[mode.name+" | "+probe.key()]
+						if !held || !sameHeld {
 							t.Fatalf("no S0 answer for %s", probe.key())
 						}
 						record.Equal, record.FirstDifference = cosineProbeDiff(want, rows)
+						record.EqualSameMode, record.SameModeDifference = cosineProbeDiff(same, rows)
 					}
 					if probe.page == "limit 1000" || probe.statement == "relatedOtherProjectsSQL" {
 						raw, err := cosineProbeExplain(ctx, c.database, probe.sql, probe.arguments, mode.settings, true)
 						if err != nil {
 							record.Scans = "explain failed: " + err.Error()
-						} else if record.Scans, err = cosineProbeScans(raw); err != nil {
-							record.Scans = err.Error()
+						} else {
+							var scans []cosineProbeScan
+							if record.Scans, scans, err = cosineProbeScanRows(raw); err != nil {
+								record.Scans = err.Error()
+							}
+							if probe.statement == "search at a cut" {
+								var reach []string
+								for _, scan := range scans {
+									if scan.kind == "?" {
+										continue
+									}
+									reach = append(reach, fmt.Sprintf("%s %.0f/%d", scan.kind, scan.rows, qualifying(scan.kind, probe.cutLiteral, probe.scoped)))
+								}
+								sort.Strings(reach)
+								record.Reach = strings.Join(reach, ", ")
+							}
 						}
 						if err := encoder.Encode(map[string]any{"set": set.name, "pool": poolName, "mode": mode.name, "case": probe.key(), "plan": json.RawMessage(raw)}); err != nil {
 							t.Fatal(err)
@@ -1111,11 +1186,14 @@ func TestCosineProbePathsAnswerMainsRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	equal, total, failed := 0, 0, 0
+	equal, sameMode, total, failed := 0, 0, 0, 0
 	for _, record := range records {
 		total++
 		if record.Equal {
 			equal++
+		}
+		if record.EqualSameMode {
+			sameMode++
 		}
 		if record.Error != "" {
 			failed++
@@ -1127,8 +1205,8 @@ func TestCosineProbePathsAnswerMainsRows(t *testing.T) {
 			reached++
 		}
 	}
-	fmt.Fprintf(&report, "\n%d of %d runs equal S0's natural answer, %d failed; %d of %d walks reached every window of the exact order\nran in %v\n",
-		equal, total, failed, reached, len(walks), time.Since(started).Round(time.Millisecond))
+	fmt.Fprintf(&report, "\n%d of %d runs equal S0's natural answer, %d equal S0's answer under the same mode, %d failed; %d of %d walks reached every window of the exact order\nran in %v\n",
+		equal, total, sameMode, failed, reached, len(walks), time.Since(started).Round(time.Millisecond))
 	if err := os.WriteFile(filepath.Join(out, "report.txt"), []byte(report.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}

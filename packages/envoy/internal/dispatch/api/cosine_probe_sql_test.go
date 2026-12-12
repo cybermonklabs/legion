@@ -262,37 +262,47 @@ func cosineProbeTexts(t *testing.T, ctx context.Context, database *store.Store, 
 			sources: cosineProbeOtherProjectsSources, settings: meaningSettings},
 	)
 	versions := store.TextVersions{Cut: cut.Time()}
-	for _, at := range []struct {
-		name, picked string
-		scoped       bool
-		ranksFirst   bool
+	// Every kind, and the search that leaves documents and comments out: the kinds issue, ask and
+	// message alone (searchKinds holds the kinds a search leaves out).
+	for _, set := range []struct {
+		kinds        searchKinds
+		suffix, name string
 	}{
-		{"search-at-a-cut-meaning-ranksFirst", "meaningStatementAtACut: no project named, or one before the fill is done; the search narrows by no status, author or time (ranksFirstAtACut)", false, true},
-		{"search-at-a-cut-meaning-readWhole", "meaningStatementAtACut: no project named, or one before the fill is done; the search narrows by a status, author or time", false, false},
-		{"search-at-a-cut-meaningScoped-ranksFirst", "meaningStatementAtACut: one project named, fill done; no status, author or time filter", true, true},
-		{"search-at-a-cut-meaningScoped-readWhole", "meaningStatementAtACut: one project named, fill done; a status, author or time filter", true, false},
+		{0, "", ""},
+		{searchKinds(1<<1 | 1<<2), "-kinds-issue-ask-message", "searchKinds(1<<1 | 1<<2) = searchNoKind &^ (1<<0 | 1<<3 | 1<<4), the search names the kinds issue, ask and message (document and comment left out)"},
 	} {
-		sql := searchAsOfMeaningQuery(versions, at.ranksFirst, 0)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, who: who, viewer: viewer}
-		if at.scoped {
-			sql = searchAsOfMeaningScopedQuery(versions, at.ranksFirst, 0)
-			parameters.project = project
+		for _, at := range []struct {
+			name, picked string
+			scoped       bool
+			ranksFirst   bool
+		}{
+			{"search-at-a-cut-meaning-ranksFirst", "meaningStatementAtACut: no project named, or one before the fill is done; the search narrows by no status, author or time (ranksFirstAtACut)", false, true},
+			{"search-at-a-cut-meaning-readWhole", "meaningStatementAtACut: no project named, or one before the fill is done; the search narrows by a status, author or time", false, false},
+			{"search-at-a-cut-meaningScoped-ranksFirst", "meaningStatementAtACut: one project named, fill done; no status, author or time filter", true, true},
+			{"search-at-a-cut-meaningScoped-readWhole", "meaningStatementAtACut: one project named, fill done; a status, author or time filter", true, false},
+		} {
+			sql := searchAsOfMeaningQuery(versions, at.ranksFirst, set.kinds)
+			parameters := searchParameters{text: text, limit: searchDefaultLimit, who: who, viewer: viewer, kinds: set.kinds}
+			if at.scoped {
+				sql = searchAsOfMeaningScopedQuery(versions, at.ranksFirst, set.kinds)
+				parameters.project = project
+			}
+			if !at.ranksFirst {
+				parameters.status = "todo"
+			}
+			bound, err := asof.Bind(sql, cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := []string{store.StatementTimeoutSetting(searchStatementBound - searchKeywordBudgetAtACut)}
+			texts = append(texts, cosineProbeText{
+				file: at.name + set.suffix, picked: at.picked, sql: bound, arguments: searchMeaningQueryArguments(parameters, vector, identity),
+				sources: cosineProbeSearchSources(false, false), settings: append(settings, searchMeaningScan...), kinds: set.name,
+				before: "each setting in an Exec of its own (beginSearchScan at a cut), in a READ COMMITTED transaction; the store binds the text to the cut (asof.Bind): " +
+					"the cut is written into the text as the literal " + cut.Literal() + " (" + fmt.Sprint(strings.Count(bound, cut.Literal())) +
+					" times) and the shadows' WITH list is put in front, so a text for another cut replaces that literal",
+			})
 		}
-		if !at.ranksFirst {
-			parameters.status = "todo"
-		}
-		bound, err := asof.Bind(sql, cut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings := []string{store.StatementTimeoutSetting(searchStatementBound - searchKeywordBudgetAtACut)}
-		texts = append(texts, cosineProbeText{
-			file: at.name, picked: at.picked, sql: bound, arguments: searchMeaningQueryArguments(parameters, vector, identity),
-			sources: cosineProbeSearchSources(false, false), settings: append(settings, searchMeaningScan...),
-			before: "each setting in an Exec of its own (beginSearchScan at a cut), in a READ COMMITTED transaction; the store binds the text to the cut (asof.Bind): " +
-				"the cut is written into the text as the literal " + cut.Literal() + " (" + fmt.Sprint(strings.Count(bound, cut.Literal())) +
-				" times) and the shadows' WITH list is put in front, so a text for another cut replaces that literal",
-		})
 	}
 	return texts
 }
