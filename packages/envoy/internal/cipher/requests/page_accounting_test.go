@@ -247,29 +247,37 @@ var accountingRelations = []string{
 	"credential_request_dismissals", "grants",
 }
 
+// Shared read fixtures also execute the selected baseline's migration-13 bridge.
+// Launcher credentials and replay keys are populated by the original enrollment
+// and signed-request path before BulkFixture. Keep accountingRelations unchanged:
+// its consumers describe the accounting corpus, not the prevention inventory.
+var readFixtureRelations = append(slices.Clone(accountingRelations),
+	"broker_schema_migrations", "launcher_credentials", "proof_jtis")
+
 // Only this fixture's disposable relations change. In particular, no server
 // setting or shared template is changed to keep the post-write collection stable.
-func accountingDisableVacuum(t testing.TB, m *Machine) {
+func accountingDisableVacuum(t testing.TB, st *store.Store) {
 	t.Helper()
-	for _, relation := range accountingRelations {
+	t.Logf("disposable fixture prevention inventory=%v; autovacuum_enabled=false suppresses automatic VACUUM and ANALYZE, not explicit ANALYZE or anti-wraparound maintenance", readFixtureRelations)
+	for _, relation := range readFixtureRelations {
 		var toast bool
-		if err := m.Store.Pool.QueryRow(t.Context(), `select reltoastrelid<>0 from pg_class where oid=$1::regclass`, relation).Scan(&toast); err != nil {
+		if err := st.Pool.QueryRow(t.Context(), `select reltoastrelid<>0 from pg_class where oid=$1::regclass`, relation).Scan(&toast); err != nil {
 			t.Fatal(err)
 		}
 		options := "autovacuum_enabled=false"
 		if toast {
 			options += ",toast.autovacuum_enabled=false"
 		}
-		if _, err := m.Store.Pool.Exec(t.Context(), "alter table "+pgx.Identifier{relation}.Sanitize()+" set ("+options+")"); err != nil {
+		if _, err := st.Pool.Exec(t.Context(), "alter table "+pgx.Identifier{relation}.Sanitize()+" set ("+options+")"); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
 // Each call retains relation options, catalog visibility counts, vacuum
-// timestamps and active vacuums. Disabling autovacuum before the source writes
-// and checking this state around every call prevents an unobserved transition;
-// a relallvisible estimate or a stage label alone would not prove that.
+// timestamps and active vacuums. Early prevention suppresses automatic maintenance;
+// boundary snapshots alone cannot exclude transitions between observations.
+// A relallvisible estimate or a stage label alone does not prove preservation.
 func accountingPhysical(t testing.TB, f *accountingFixture) json.RawMessage {
 	t.Helper()
 	if strings.HasSuffix(f.condition, "/after-vacuum") && !f.vacuumCompleted {
@@ -279,19 +287,7 @@ func accountingPhysical(t testing.TB, f *accountingFixture) json.RawMessage {
 		t.Fatal(err)
 	}
 	var raw []byte
-	if err := f.m.Store.Pool.QueryRow(t.Context(), `select jsonb_agg(jsonb_build_object(
-		'relation',c.relname,'oid',c.oid,'options',c.reloptions,'toast_options',tc.reloptions,
-		'pages',pg_relation_size(c.oid)/current_setting('block_size')::int,
-		'visibility_source','pg_class_catalog',
-		'visibility',jsonb_build_object('all_visible',c.relallvisible,'all_frozen',c.relallfrozen),
-		'last_vacuum',pg_stat_get_last_vacuum_time(c.oid),
-		'last_autovacuum',pg_stat_get_last_autovacuum_time(c.oid),
-		'toast_last_vacuum',pg_stat_get_last_vacuum_time(tc.oid),
-		'toast_last_autovacuum',pg_stat_get_last_autovacuum_time(tc.oid),
-		'active_vacuums',(select count(*) from pg_stat_progress_vacuum p where p.relid in (c.oid,c.reltoastrelid)))
-		order by c.relname)
-		from pg_class c left join pg_class tc on tc.oid=c.reltoastrelid
-		where c.oid in (select name::regclass from unnest($1::text[]) names(name))`, accountingRelations).Scan(&raw); err != nil {
+	if err := f.m.Store.Pool.QueryRow(t.Context(), accountingPhysicalSQL, accountingRelations).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var relations []struct {
@@ -317,6 +313,22 @@ func accountingPhysical(t testing.TB, f *accountingFixture) json.RawMessage {
 	}
 	return raw
 }
+
+const accountingPhysicalSQL = `select jsonb_agg(jsonb_build_object(
+	'relation',c.relname,'oid',c.oid,'options',c.reloptions,'toast_options',tc.reloptions,
+	'pages',pg_relation_size(c.oid)/current_setting('block_size')::int,
+	'visibility_source','pg_class_catalog',
+	'visibility',jsonb_build_object('all_visible',c.relallvisible,'all_frozen',c.relallfrozen),
+	'last_vacuum',pg_stat_get_last_vacuum_time(c.oid),
+	'last_autovacuum',pg_stat_get_last_autovacuum_time(c.oid),
+	'toast_last_vacuum',pg_stat_get_last_vacuum_time(tc.oid),
+	'toast_last_autovacuum',pg_stat_get_last_autovacuum_time(tc.oid),
+	'active_vacuums',(select count(*) from pg_stat_progress_vacuum p
+		where p.datid=(select oid from pg_database where datname=current_database())
+		and p.relid in (c.oid,c.reltoastrelid)))
+	order by c.relname)
+	from pg_class c left join pg_class tc on tc.oid=c.reltoastrelid
+	where c.oid in (select name::regclass from unnest($1::text[]) names(name))`
 
 func accountingCheckPhysical(t testing.TB, f *accountingFixture, label, phase string) {
 	t.Helper()
@@ -352,10 +364,11 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 	if large {
 		m, _, login = hotReadFixture(t)
 	} else {
-		m, _, _, login = newFixture(t)
+		st := storetest.Open(t)
+		accountingDisableVacuum(t, st)
+		m, _, _, login = newAppFixtureOn(t, st)
 	}
 	captureRecords(m)
-	accountingDisableVacuum(t, m)
 	f := &accountingFixture{m: m, login: login, trace: &accountingTracer{active: map[uint32]bool{}}}
 	ctx := t.Context()
 	var version int

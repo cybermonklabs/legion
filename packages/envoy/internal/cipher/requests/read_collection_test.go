@@ -1,0 +1,590 @@
+package requests
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// This is sampled evidence, not an event stream: even adjacent successful
+// samples cannot exclude work that begins and ends between them. Record every
+// interval. A stalled observation invalidates the collection, never a slot retry
+// or a larger read allowance. Full-corpus physical/history review remains required.
+const (
+	readObserverPoll = 10 * time.Millisecond
+	readObserverLost = 250 * time.Millisecond
+)
+
+// All observer SQL is fixed here and logged once per collection. These reads
+// touch only catalogs/statistics, never the measured heaps, indexes or TOAST.
+const readObserverInventorySQL = `select jsonb_build_object(
+	'database',(select oid::bigint from pg_database where datname=current_database()),
+	'relations',(select jsonb_agg(jsonb_build_object('name',n.name,'oid',c.oid::bigint,
+		'toast',c.reltoastrelid::bigint,'options',c.reloptions,'toast_options',tc.reloptions) order by n.name)
+		from unnest($1::text[]) n(name) left join pg_class c on c.oid=to_regclass(n.name)
+		left join pg_class tc on tc.oid=c.reltoastrelid),
+	'objects',coalesce((select jsonb_agg(jsonb_build_object('name',c.relname,
+		'kind','relation','definition',case when c.relkind in ('v','m') then pg_get_viewdef(c.oid) else '' end))
+		from pg_class c join pg_namespace n on n.oid=c.relnamespace
+		where n.nspname not in ('pg_catalog','information_schema','pg_toast')
+		and c.relkind in ('r','p','v','m','f')), '[]'::jsonb),
+	'functions',coalesce((select jsonb_agg(jsonb_build_object('name',p.proname,
+		'kind',l.lanname,'definition',pg_get_functiondef(p.oid)))
+		from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+		join pg_language l on l.oid=p.prolang
+		where n.nspname not in ('pg_catalog','information_schema','pg_toast') and p.prokind='f'), '[]'::jsonb))`
+
+const readObserverSampleSQL = `select jsonb_build_object(
+	'at',clock_timestamp(),
+	'read_only',current_setting('transaction_read_only')::boolean,
+	'stats_visible',pg_has_role(current_user,'pg_read_all_stats','USAGE'),
+	'track_activities',current_setting('track_activities')::boolean,
+	'track_counts',current_setting('track_counts')::boolean,
+	'actors',coalesce((select jsonb_agg(jsonb_build_object(
+		'pid',pid,'datid',datid::bigint,'backend_type',backend_type,'state',state,
+		'wait_type',wait_event_type,'wait',wait_event,'query_id',query_id,
+		'backend_start',backend_start,'xact_start',xact_start,'query_start',query_start,
+		'state_change',state_change) order by pid)
+		from pg_stat_activity where datid=(select oid from pg_database where datname=current_database())), '[]'::jsonb),
+	'vacuums',coalesce((select jsonb_agg(jsonb_build_object(
+		'pid',p.pid,'datid',p.datid::bigint,'relid',p.relid::bigint,'phase',p.phase,
+		'catalog',coalesce(n.nspname='pg_catalog' or hn.nspname='pg_catalog',false)) order by p.pid)
+		from pg_stat_progress_vacuum p left join pg_class c on c.oid=p.relid
+		left join pg_namespace n on n.oid=c.relnamespace
+		left join pg_class h on h.reltoastrelid=c.oid
+		left join pg_namespace hn on hn.oid=h.relnamespace), '[]'::jsonb))`
+
+type readRelation struct {
+	Name         string
+	OID, Toast   uint32
+	Options      []string
+	ToastOptions []string `json:"toast_options"`
+}
+
+type readObject struct{ Name, Kind, Definition string }
+
+type readInventory struct {
+	Database           uint32
+	Relations          []readRelation
+	Objects, Functions []readObject
+}
+
+type readActor struct {
+	PID          uint32
+	Datid        uint32
+	BackendType  string `json:"backend_type"`
+	State        *string
+	WaitType     *string `json:"wait_type"`
+	Wait         *string
+	QueryID      *int64     `json:"query_id"`
+	BackendStart *time.Time `json:"backend_start"`
+	XactStart    *time.Time `json:"xact_start"`
+	QueryStart   *time.Time `json:"query_start"`
+	StateChange  *time.Time `json:"state_change"`
+}
+
+type readVacuum struct {
+	PID, Datid, Relid uint32
+	Phase             string
+	Catalog           bool
+}
+
+type readObservation struct {
+	Sent, Returned  time.Time
+	At              time.Time
+	ReadOnly        *bool `json:"read_only"`
+	StatsVisible    *bool `json:"stats_visible"`
+	TrackActivities *bool `json:"track_activities"`
+	TrackCounts     *bool `json:"track_counts"`
+	Actors          []readActor
+	Vacuums         []readVacuum
+	Failure         string
+}
+
+// Began includes startup before BackendKeyData arrives. Closed is the client's
+// close, not proof the server has exited. The first subsequent absence ends the
+// server lifetime; a changed backend_start is a different actor even at one PID.
+// Samples are classified retrospectively, so an observed startup is not a hole.
+type readLifetime struct {
+	PID                                          uint32
+	Began, Connected, CloseBegan, Closed, Absent time.Time
+	BackendStart                                 *time.Time
+}
+
+type readFailure struct {
+	Reason            string
+	PID, Datid, Relid uint32
+	Sent, Returned    time.Time
+}
+
+type readCollection struct {
+	t            testing.TB
+	conn         *pgx.Conn
+	ctx          context.Context
+	cancel       context.CancelFunc
+	stop, done   chan struct{}
+	changed      chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	inventory    readInventory
+	observerPID  uint32
+	observations []readObservation
+	lifetimes    []*readLifetime
+	failures     []readFailure
+}
+
+func startReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string) *readCollection {
+	t.Helper()
+	c, err := openReadCollection(t, config, relations)
+	if err != nil {
+		t.Fatalf("open catalog-only collection observer: %s", readObservationError(err))
+	}
+	t.Cleanup(func() { c.finish(t) })
+	for _, r := range c.inventory.Relations {
+		if !slices.Contains(r.Options, "autovacuum_enabled=false") ||
+			r.Toast != 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false") {
+			t.Errorf("prerequisite gap: relation %s heap=%d toast=%d is not prevented before collection", r.Name, r.OID, r.Toast)
+		}
+		if (r.Name == "hot_enrollments" || r.Name == "hot_history") && r.Toast != 0 {
+			t.Errorf("staging schema unexpectedly owns TOAST: relation=%s toast=%d", r.Name, r.Toast)
+		}
+	}
+	return c
+}
+
+func readObserverConfig(config *pgx.ConnConfig) *pgx.ConnConfig {
+	config = config.Copy()
+	config.Tracer = nil
+	config.AfterConnect = nil
+	config.ValidateConnect = nil
+	config.RuntimeParams["default_transaction_read_only"] = "on"
+	return config
+}
+
+func openReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string) (*readCollection, error) {
+	config = readObserverConfig(config)
+	ctx, cancel := context.WithCancel(t.Context())
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	c := &readCollection{t: t, conn: conn, ctx: ctx, cancel: cancel,
+		stop: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{}), observerPID: conn.PgConn().PID()}
+	t.Logf("collection observer setup pid=%d inventory_sql=%s sample_sql=%s", c.observerPID, readObserverInventorySQL, readObserverSampleSQL)
+	var raw []byte
+	inventoryCtx, inventoryCancel := context.WithTimeout(ctx, readObserverLost)
+	err = conn.QueryRow(inventoryCtx, readObserverInventorySQL, relations).Scan(&raw)
+	inventoryCancel()
+	if err == nil {
+		err = json.Unmarshal(raw, &c.inventory)
+	}
+	if err == nil && (c.observerPID == 0 || c.inventory.Database == 0 || len(c.inventory.Relations) != len(relations)) {
+		err = errors.New("incomplete observer identity or inventory")
+	}
+	if err == nil {
+		for _, r := range c.inventory.Relations {
+			if r.OID == 0 {
+				err = fmt.Errorf("missing declared relation %s", r.Name)
+				break
+			}
+		}
+	}
+	if err != nil {
+		cancel()
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer closeCancel()
+		if closeErr := conn.Close(closeCtx); closeErr != nil {
+			t.Logf("observer setup cleanup failed: %s", readObservationError(closeErr))
+		}
+		return nil, err
+	}
+	inventory, marshalErr := json.Marshal(c.inventory.Relations)
+	if marshalErr != nil {
+		panic(marshalErr)
+	}
+	t.Logf("collection observer pid=%d datid=%d tracer=none read_only=startup poll=%s lost_interval=%s inventory=%s catalog_relations=%d catalog_functions=%d; samples cannot exclude intervening short work", c.observerPID, c.inventory.Database, readObserverPoll, readObserverLost, inventory, len(c.inventory.Objects), len(c.inventory.Functions))
+	// A completed sample precedes even the first connection attempt.
+	first := c.sample()
+	go func() {
+		defer close(c.done)
+		if !first {
+			return
+		}
+		ticker := time.NewTicker(readObserverPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.stop:
+				// Close() ends the client socket before the server necessarily exits.
+				// Continue observing that metadata-confirmed backend until absence,
+				// with every sample retained and no exemption for a different actor.
+				end := time.Now().Add(readObserverLost)
+				for {
+					if !c.sample() || !c.measuredPresent() {
+						return
+					}
+					if time.Now().After(end) {
+						c.mu.Lock()
+						c.failures = append(c.failures, readFailure{Reason: "measured_backend_did_not_exit", Sent: end})
+						c.mu.Unlock()
+						return
+					}
+					select {
+					case <-ticker.C:
+					case <-ctx.Done():
+						return
+					}
+				}
+			case <-ctx.Done():
+				c.mu.Lock()
+				c.failures = append(c.failures, readFailure{Reason: "observer_canceled_before_endpoint", Sent: time.Now()})
+				c.mu.Unlock()
+				return
+			case <-ticker.C:
+				if !c.sample() {
+					return
+				}
+			}
+		}
+	}()
+	return c, nil
+}
+
+// Never retain an error's text: a ConnectError can contain credentials, and a
+// server error can quote SQL. The type, SQLSTATE and context state suffice here.
+func readObservationError(err error) string {
+	var decode *json.UnmarshalTypeError
+	if errors.As(err, &decode) {
+		return fmt.Sprintf("json_field=%s value_type=%s target_type=%s", decode.Field, decode.Value, decode.Type)
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return "sqlstate=" + pg.Code
+	}
+	if errors.Is(err, context.Canceled) {
+		return "context_canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "context_deadline"
+	}
+	return fmt.Sprintf("type=%T", err)
+}
+
+func (c *readCollection) sample() bool {
+	s := readObservation{Sent: time.Now()}
+	ctx, cancel := context.WithTimeout(c.ctx, readObserverLost)
+	defer cancel()
+	var raw []byte
+	err := c.conn.QueryRow(ctx, readObserverSampleSQL).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &s)
+	}
+	s.Returned = time.Now()
+	if err != nil {
+		s.Failure = readObservationError(err)
+	}
+	c.mu.Lock()
+	c.observations = append(c.observations, s)
+	close(c.changed)
+	c.changed = make(chan struct{})
+	c.mu.Unlock()
+	return err == nil
+}
+
+func (c *readCollection) connect(ctx context.Context, config *pgx.ConnConfig) (*pgx.Conn, *readLifetime, error) {
+	l := &readLifetime{Began: time.Now()}
+	c.mu.Lock()
+	c.lifetimes = append(c.lifetimes, l)
+	c.mu.Unlock()
+	config = config.Copy()
+	after := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		c.mu.Lock()
+		l.PID, l.Connected = conn.PID(), time.Now()
+		c.mu.Unlock()
+		if after != nil {
+			return after(ctx, conn)
+		}
+		return nil
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err == nil {
+		// Pin backend_start while the metadata-confirmed socket is still open.
+		// This adds no measured SQL or warmup, and disambiguates PID reuse even
+		// when a very short connection would otherwise fit between samples.
+		err = c.confirm(ctx, l)
+		if err != nil {
+			c.closing(l)
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = conn.Close(closeCtx)
+			cancel()
+		}
+	}
+	if err != nil {
+		c.mu.Lock()
+		l.Closed = time.Now()
+		c.failures = append(c.failures, readFailure{Reason: "measured_connect_failed", PID: l.PID, Sent: l.Began, Returned: l.Closed})
+		c.mu.Unlock()
+	}
+	return conn, l, err
+}
+
+func (c *readCollection) confirm(ctx context.Context, l *readLifetime) error {
+	ctx, cancel := context.WithTimeout(ctx, readObserverLost)
+	defer cancel()
+	for {
+		c.mu.Lock()
+		for _, s := range c.observations {
+			if s.Sent.Before(l.Connected) {
+				continue
+			}
+			if s.Failure != "" || s.StatsVisible == nil || !*s.StatsVisible ||
+				s.TrackActivities == nil || !*s.TrackActivities {
+				c.mu.Unlock()
+				return errors.New("connection identity observation unavailable")
+			}
+			for _, a := range s.Actors {
+				if a.PID == l.PID && a.BackendStart != nil {
+					l.BackendStart = a.BackendStart
+					c.mu.Unlock()
+					return nil
+				}
+			}
+		}
+		changed := c.changed
+		c.mu.Unlock()
+		select {
+		case <-changed:
+		case <-c.done:
+			return errors.New("observer ended before connection identity confirmation")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *readCollection) closing(l *readLifetime) {
+	c.mu.Lock()
+	l.CloseBegan = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *readCollection) closed(l *readLifetime) {
+	c.mu.Lock()
+	l.Closed = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *readCollection) measuredPresent() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.observations[len(c.observations)-1]
+	for _, l := range c.lifetimes {
+		if l.Closed.IsZero() {
+			return false
+		} // judge reports an incomplete lifetime
+		if slices.ContainsFunc(s.Actors, func(a readActor) bool { return a.PID == l.PID }) {
+			return true
+		}
+	}
+	return false
+}
+
+var readIdentifiers = regexp.MustCompile(`[a-zA-Z_][a-zA-Z_0-9$]*`)
+
+// Audit catalog names in the actual SQL, recursively including user SQL functions
+// and views rather than inferring their dependencies from plan nodes. This is a
+// conservative name audit, not a general SQL parser: non-SQL function languages
+// are an unsupported prerequisite, never evidence of no internal reads.
+func (c *readCollection) dependencyGap(sql string, visited map[string]bool) string {
+	names := map[string]bool{}
+	for _, name := range readIdentifiers.FindAllString(strings.ToLower(sql), -1) {
+		names[name] = true
+		// pg_get_functiondef's dollar delimiters can adjoin body identifiers.
+		// Keep complete SQL identifiers and conservatively audit their pieces too.
+		for rest := name; ; {
+			before, after, found := strings.Cut(rest, "$")
+			names[before] = true
+			if !found {
+				break
+			}
+			rest = after
+		}
+	}
+	for _, objects := range [][]readObject{c.inventory.Objects, c.inventory.Functions} {
+		for _, object := range objects {
+			key := object.Kind + "/" + object.Name
+			if !names[object.Name] || visited[key] {
+				continue
+			}
+			visited[key] = true
+			if object.Kind == "relation" {
+				if !slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool { return r.Name == object.Name }) {
+					return object.Name
+				}
+			} else if object.Kind != "sql" {
+				return object.Kind + " function " + object.Name
+			}
+			if object.Definition != "" {
+				if gap := c.dependencyGap(object.Definition, visited); gap != "" {
+					return gap
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (c *readCollection) requireStatements(t testing.TB, groups ...[]warmedStatement) {
+	t.Helper()
+	for _, group := range groups {
+		for _, s := range group {
+			if gap := c.dependencyGap(s.sql, map[string]bool{}); gap != "" {
+				t.Fatalf("prerequisite gap: actual statement %s sha256=%x references undeclared/unsupported dependency %s", s.role, s.fingerprint, gap)
+			}
+		}
+	}
+}
+
+func (c *readCollection) finish(t testing.TB) {
+	t.Helper()
+	for _, f := range c.end() {
+		t.Errorf("invalid observation collection: reason=%s pid=%d datid=%d relid=%d sent=%s returned=%s", f.Reason, f.PID, f.Datid, f.Relid, f.Sent.Format(time.RFC3339Nano), f.Returned.Format(time.RFC3339Nano))
+	}
+}
+
+func (c *readCollection) end() []readFailure {
+	c.once.Do(func() {
+		close(c.stop)
+		<-c.done
+		c.cancel()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.conn.Close(closeCtx); err != nil {
+			c.failures = append(c.failures, readFailure{Reason: "observer_close_failed"})
+		}
+		c.judge()
+		for _, s := range c.observations {
+			raw, err := json.Marshal(s)
+			if err != nil {
+				panic(err)
+			}
+			c.t.Logf("collection observation=%s", raw)
+		}
+		for _, l := range c.lifetimes {
+			raw, err := json.Marshal(l)
+			if err != nil {
+				panic(err)
+			}
+			c.t.Logf("collection measured_lifetime=%s", raw)
+		}
+		c.t.Logf("collection endpoint=%s samples=%d failures=%d; guard verdict covers recorded samples only, not an absence proof or physical-preservation credit", time.Now().Format(time.RFC3339Nano), len(c.observations), len(c.failures))
+	})
+	return c.failures
+}
+
+func (c *readCollection) judge() {
+	for _, l := range c.lifetimes {
+		if l.PID == 0 || l.Connected.IsZero() || l.Closed.IsZero() {
+			c.failures = append(c.failures, readFailure{Reason: "incomplete_measured_lifetime", PID: l.PID, Sent: l.Began, Returned: l.Closed})
+		}
+	}
+	for i, s := range c.observations {
+		add := func(reason string, pid, datid, relid uint32) {
+			c.failures = append(c.failures, readFailure{Reason: reason, PID: pid, Datid: datid, Relid: relid, Sent: s.Sent, Returned: s.Returned})
+		}
+		if s.Returned.Sub(s.Sent) > readObserverLost || i > 0 && s.Sent.Sub(c.observations[i-1].Returned) > readObserverLost {
+			add("lost_observation_interval", c.observerPID, c.inventory.Database, 0)
+		}
+		if s.Failure != "" {
+			add("observer_sample_failed/"+s.Failure, c.observerPID, c.inventory.Database, 0)
+			continue
+		}
+		if s.ReadOnly == nil || !*s.ReadOnly {
+			add("observer_not_read_only", c.observerPID, c.inventory.Database, 0)
+		}
+		if s.StatsVisible == nil || !*s.StatsVisible {
+			add("insufficient_statistics_visibility", c.observerPID, c.inventory.Database, 0)
+		}
+		if s.TrackActivities == nil || !*s.TrackActivities || s.TrackCounts == nil || !*s.TrackCounts {
+			add("disabled_activity_or_statistics_tracking", c.observerPID, c.inventory.Database, 0)
+		}
+		for _, v := range s.Vacuums {
+			if v.Datid == 0 {
+				add("ambiguous_vacuum_database", v.PID, v.Datid, v.Relid)
+				continue
+			}
+			if v.Datid != c.inventory.Database {
+				continue
+			}
+			owned := slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool { return r.OID == v.Relid || r.Toast != 0 && r.Toast == v.Relid })
+			if owned {
+				add("owned_relation_vacuum", v.PID, v.Datid, v.Relid)
+			}
+			if v.Catalog {
+				add("system_catalog_vacuum", v.PID, v.Datid, v.Relid)
+			}
+			if !owned && !v.Catalog {
+				add("ambiguous_fixture_vacuum", v.PID, v.Datid, v.Relid)
+			}
+		}
+		observerSeen := false
+		for _, a := range s.Actors {
+			if a.PID == c.observerPID {
+				observerSeen = true
+				continue
+			}
+			measured := false
+			for _, l := range c.lifetimes {
+				if a.PID != l.PID || s.Returned.Before(l.Began) || !l.Absent.IsZero() {
+					continue
+				}
+				if a.BackendStart != nil && l.BackendStart != nil && l.BackendStart.Equal(*a.BackendStart) {
+					measured = true
+				}
+			}
+			if measured {
+				continue
+			}
+			if a.State == nil || a.BackendStart == nil {
+				add("ambiguous_backend_activity", a.PID, a.Datid, 0)
+				continue
+			}
+			switch *a.State {
+			case "active", "fastpath function call":
+				add("other_active_backend", a.PID, a.Datid, 0)
+			case "idle", "idle in transaction", "idle in transaction (aborted)":
+				// Retained in the sample, not mislabeled as active work.
+			default:
+				add("ambiguous_backend_activity", a.PID, a.Datid, 0)
+			}
+		}
+		if !observerSeen {
+			add("observer_identity_not_visible", c.observerPID, c.inventory.Database, 0)
+		}
+		for _, l := range c.lifetimes {
+			if !l.Closed.IsZero() && s.Sent.After(l.Closed) && !slices.ContainsFunc(s.Actors, func(a readActor) bool { return a.PID == l.PID }) && l.Absent.IsZero() {
+				l.Absent = s.Returned
+			}
+		}
+	}
+	if len(c.observations) == 0 {
+		c.failures = append(c.failures, readFailure{Reason: "no_observations"})
+	}
+	for _, l := range c.lifetimes {
+		if l.Absent.IsZero() {
+			c.failures = append(c.failures, readFailure{Reason: "unobserved_measured_exit", PID: l.PID, Sent: l.Closed})
+		}
+	}
+}

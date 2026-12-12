@@ -372,11 +372,28 @@ create table page_accounting_launcher_intent as select id,expires_at,clock_times
 func (s *pageAccountingSuite) physicalState(t testing.TB) json.RawMessage {
 	t.Helper()
 	var raw []byte
-	if err := s.db.QueryRow(t.Context(), `select coalesce(json_agg(json_build_object('relation',c.relname,'relfilenode',c.relfilenode,'pages',c.relpages,'estimated_all_visible',c.relallvisible,'heap_bytes',pg_relation_size(c.oid),'total_bytes',pg_total_relation_size(c.oid),'estimated_live_tuples',st.n_live_tup,'estimated_dead_tuples',st.n_dead_tup,'options',c.reloptions,'last_vacuum',st.last_vacuum,'last_autovacuum',st.last_autovacuum,'active_vacuum',exists(select 1 from pg_stat_progress_vacuum p where p.relid=c.oid))order by c.relname),'[]')from pg_class c left join pg_stat_all_tables st on st.relid=c.oid where c.oid=any(select to_regclass(x)from unnest($1::text[])x)`, pageAccountingRelations).Scan(&raw); err != nil {
+	if err := s.db.QueryRow(t.Context(), pageAccountingPhysicalSQL, pageAccountingRelations).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	return raw
 }
+
+const pageAccountingPhysicalSQL = `select coalesce(json_agg(json_build_object(
+	'relation',c.relname,'relfilenode',c.relfilenode,'pages',c.relpages,
+	'estimated_all_visible',c.relallvisible,'heap_bytes',pg_relation_size(c.oid),
+	'total_bytes',pg_total_relation_size(c.oid),'estimated_live_tuples',st.n_live_tup,
+	'estimated_dead_tuples',st.n_dead_tup,'options',c.reloptions,
+	'last_vacuum',st.last_vacuum,'last_autovacuum',st.last_autovacuum,
+	'toast_oid',c.reltoastrelid::bigint,'toast_options',tc.reloptions,
+	'toast_last_vacuum',pg_stat_get_last_vacuum_time(tc.oid),
+	'toast_last_autovacuum',pg_stat_get_last_autovacuum_time(tc.oid),
+	'active_vacuum',exists(select 1 from pg_stat_progress_vacuum p
+		where p.datid=(select oid from pg_database where datname=current_database())
+		and p.relid in (c.oid,c.reltoastrelid))) order by c.relname),'[]')
+	from pg_class c left join pg_stat_all_tables st on st.relid=c.oid
+	left join pg_class tc on tc.oid=c.reltoastrelid
+	where c.oid=any(select to_regclass(x)from unnest($1::text[])x)`
+
 func (s *pageAccountingSuite) vacuum(t *testing.T) {
 	t.Helper()
 	config, err := pgx.ParseConfig(s.dsn)

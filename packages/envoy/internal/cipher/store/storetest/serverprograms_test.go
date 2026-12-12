@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// serverSearch.programs takes the first directory whose initdb and postgres both print one major,
-// serverFloor or later: PATH's, then the one pg_config --bindir names, then each
-// <libraries>/<major>/bin, newest first. Each row lays out stand-in programs, scripts that print a
-// version for --version, under a directory of its own, and hands serverSearch a PATH and a
-// libraries directory there, so no row reads or changes the machine's PATH or /usr/lib/postgresql.
+// A nonempty explicit directory is serverSearch.programs' only candidate, before all discovery.
+// Otherwise it takes the first supported pair from PATH, pg_config --bindir, then installed majors,
+// newest first. Each row supplies stand-in programs under its own root without changing the
+// machine's PATH or installed files. The explicit rows include valid alternatives that cannot
+// replace the selected pair.
 // A row with no want finds no pair and wants no programs and a serverUnavailable, which ownServer
 // skips its test with outside CI. That error names the path of each program of named, with the
 // line the program printed where it printed one. Where the row's pg_config fails, the error also
@@ -30,6 +30,10 @@ func TestServerProgramsTakesOneDirectorysPairOfOneSupportedMajor(t *testing.T) {
 		// programs is each directory under the row's root and the programs in it, each with the
 		// line it prints for --version.
 		programs map[string]map[string]string
+		// directory is the only candidate when nonempty, relative to the row's root.
+		directory string
+		// fails is a program under the root whose --version command fails.
+		fails string
 		// path is the directories under the root the search's PATH holds, in order.
 		path []string
 		// pgConfig is the directory under the root that a pg_config on the PATH prints for
@@ -44,6 +48,120 @@ func TestServerProgramsTakesOneDirectorysPairOfOneSupportedMajor(t *testing.T) {
 		// names as tried.
 		named []string
 	}{
+		{
+			name: "the explicit pair wins over supported PATH pg_config and installed pairs",
+			programs: map[string]map[string]string{
+				"selected/bin": serverPair("18.1", "18.2"),
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/20/bin":   serverPair("20.1", "20.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			want:      "selected/bin",
+		},
+		{
+			name: "an explicit pair at the supported floor wins over a newer installed pair",
+			programs: map[string]map[string]string{
+				"selected/bin": serverPair("17.6", "17.6"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			want:      "selected/bin",
+		},
+		{
+			name: "a missing explicit directory cannot fall back to discovered pairs",
+			programs: map[string]map[string]string{
+				"usr/bin":    serverPair("17.6", "17.6"),
+				"config/bin": serverPair("19.1", "19.1"),
+				"lib/18/bin": serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit directory without initdb cannot fall back to discovered pairs",
+			programs: map[string]map[string]string{
+				"selected/bin": {"postgres": "postgres (PostgreSQL) 18.1"},
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit directory without postgres cannot fall back to discovered pairs",
+			programs: map[string]map[string]string{
+				"selected/bin": {"initdb": "initdb (PostgreSQL) 18.1"},
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit initdb whose version command fails cannot fall back",
+			programs: map[string]map[string]string{
+				"selected/bin": {"postgres": "postgres (PostgreSQL) 18.1"},
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			fails:     "selected/bin/initdb",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit postgres whose version command fails cannot fall back",
+			programs: map[string]map[string]string{
+				"selected/bin": {"initdb": "initdb (PostgreSQL) 18.1"},
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			fails:     "selected/bin/postgres",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit pair below the supported floor cannot fall back",
+			programs: map[string]map[string]string{
+				"selected/bin": serverPair("16.10", "16.10"),
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
+		{
+			name: "an explicit pair with mixed majors cannot fall back",
+			programs: map[string]map[string]string{
+				"selected/bin": serverPair("18.1", "17.6"),
+				"usr/bin":      serverPair("17.6", "17.6"),
+				"config/bin":   serverPair("19.1", "19.1"),
+				"lib/18/bin":   serverPair("18.1", "18.1"),
+			},
+			directory: "selected/bin",
+			path:      []string{"usr/bin"},
+			pgConfig:  "config/bin",
+			named:     []string{"selected/bin/initdb", "selected/bin/postgres"},
+		},
 		{
 			name:     "an older pg_config directory does not hide a newer installed pair",
 			programs: map[string]map[string]string{"lib/16/bin": serverPair("16.10", "16.10"), "lib/18/bin": serverPair("18.1", "18.1")},
@@ -126,6 +244,9 @@ func TestServerProgramsTakesOneDirectorysPairOfOneSupportedMajor(t *testing.T) {
 					writeStandIn(t, filepath.Join(root, directory), name, "--version", line, false)
 				}
 			}
+			if row.fails != "" {
+				writeStandIn(t, filepath.Dir(filepath.Join(root, row.fails)), filepath.Base(row.fails), "--version", "cannot read server version", true)
+			}
 			path := row.path
 			if row.pgConfig != "" || row.pgConfigError != "" {
 				line := filepath.Join(root, row.pgConfig)
@@ -136,6 +257,9 @@ func TestServerProgramsTakesOneDirectorysPairOfOneSupportedMajor(t *testing.T) {
 				path = slices.Concat(row.path, []string{"config"})
 			}
 			search := serverSearch{lookPath: lookPathIn(root, path), libraries: filepath.Join(root, "lib")}
+			if row.directory != "" {
+				search.directory = filepath.Join(root, row.directory)
+			}
 			initdb, postgres, err := search.programs()
 			if row.want != "" {
 				wantInitdb, wantPostgres := filepath.Join(root, row.want, "initdb"), filepath.Join(root, row.want, "postgres")

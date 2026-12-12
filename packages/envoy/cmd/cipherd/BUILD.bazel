@@ -154,6 +154,7 @@ go_test(
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
         "outage_test.go",
+        "page_accounting_physical_control_test.go",
         "page_accounting_process_fixture_test.go",
         "page_accounting_process_handoff_test.go",
         "page_accounting_process_inputs_test.go",
