@@ -26,6 +26,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",

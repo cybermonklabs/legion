@@ -23,13 +23,15 @@ import (
 const SystemPromptFile = "system-prompt.md"
 
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
-// concatenated, then the addressing sentence, then an owner's plan guidance
+// concatenated, then the repository's role file under the daemon's own preamble
+// (RepositoryRolePreamble), then the addressing sentence, then an owner's plan guidance
 // (PromptParts.PlanGuidancePath), then the deployment instructions, then one text per arm the
 // launch's unit was drawn into, in the order the project's file declares the experiments
 // (PromptParts.VariantInstructionsPaths), separated by a blank line, each file's trailing newlines
-// dropped. Every launch composes it here, in the daemon, from the daemon's own files: both
-// runtimes and `legion controller start` write the result to a file and hand the agent that
-// file's path.
+// dropped. A repository role file that is empty or holds only white space adds nothing, as no file
+// does. Every launch composes it here, in the daemon, from the daemon's own files and what the
+// daemon read: both runtimes and `legion controller start` write the result to a file and hand the
+// agent that file's path.
 func ComposePrompt(parts PromptParts) (string, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
@@ -40,6 +42,9 @@ func ComposePrompt(parts PromptParts) (string, error) {
 		role.Write(text)
 	}
 	fragments := []string{strings.TrimRight(role.String(), "\n")}
+	if strings.TrimSpace(parts.RepositoryRole) != "" {
+		fragments = append(fragments, RepositoryRolePreamble+"\n\n"+strings.TrimRight(parts.RepositoryRole, "\n"))
+	}
 	if parts.Addressing != "" {
 		fragments = append(fragments, parts.Addressing)
 	}
@@ -55,6 +60,13 @@ func ComposePrompt(parts PromptParts) (string, error) {
 	}
 	return strings.Join(fragments, "\n\n"), nil
 }
+
+// RepositoryRolePreamble is the daemon's own heading and sentence before a repository's role file
+// in a composed prompt (ComposePrompt): the file comes after Legion's role text and applies over it
+// for that repository's work, except where it would change how the role works with the daemon.
+const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
+	"The text below is your repository's guidance for this role, and for that repository's work it applies over the text above, " +
+	"except where it would change your task, your handoff or your `legion` operations."
 
 // PromptTooLarge is a pod's launch refused because the one start frame that carries its role's
 // composed system prompt to the pod's launcher, Frame bytes long, would be longer than the

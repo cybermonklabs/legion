@@ -228,6 +228,27 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 	}
 }
 
+// TestTheAzureIssuerSettingTakesAnHTTPSURL: BROKER_AZURE_ISSUER, the issuer of the cluster's
+// tokens, loads an absolute https URL as it is written, and loads empty when it is not set; a
+// value with another scheme, with no scheme or with no host refuses Load, naming the setting.
+func TestTheAzureIssuerSettingTakesAnHTTPSURL(t *testing.T) {
+	for _, issuer := range []string{"", "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AzureIssuer != issuer {
+			t.Fatalf("Load AzureIssuer = %q, %v, want %q", cfg.AzureIssuer, err, issuer)
+		}
+	}
+	for _, issuer := range []string{"http://example.test", "container.googleapis.com", "https://"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_ISSUER") {
+			t.Fatalf("Load(BROKER_AZURE_ISSUER=%q) = %v, want a refusal naming the setting", issuer, err)
+		}
+	}
+}
+
 // The deployment's binding of each google-service-account agent secret to the one Google account
 // the broker may mint a token for it, BROKER_SERVICE_ACCOUNT_SECRETS: whitespace-separated
 // <SECRET NAME>=<account email> entries, keyed by the name a session asks for, and nil when the
@@ -3935,8 +3956,8 @@ func TestLoadRefusesASignInIssuerThatIsNotHTTPS(t *testing.T) {
 // Every issuer setting the broker reads refuses a value holding a credential, naming the setting
 // alone (oidc.IssuerRefusal): a made-up user name and password, a made-up token holding a "/"
 // written as the user, its "@" past the host, and a made-up token in the query or the fragment.
-// No issuer identifier holds any of them, and each is printed in the broker's boot lines,
-// discovery errors and sign-in page.
+// No issuer identifier holds any of them, and the broker prints an issuer in its boot lines,
+// discovery errors and sign-in page, where a credential written into one would print with it.
 func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 	const user, secret = "madeUpIssuerUser0123", "madeUpIssuerSecret0123"
 	userinfo := user + ":" + secret + "@"
@@ -3944,7 +3965,7 @@ func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER":        "BROKER_K8S_OIDC_AUDIENCE",
 		"BROKER_EXCHANGE_GITHUB_ISSUER": "BROKER_EXCHANGE_GITHUB_AUDIENCE",
 	}
-	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER"} {
+	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_AZURE_ISSUER"} {
 		for shape, value := range map[string]string{
 			"userinfo":                "https://" + userinfo + "issuer.example",
 			"an @ past the host":      "https://" + user + "/" + secret + "@issuer.example",

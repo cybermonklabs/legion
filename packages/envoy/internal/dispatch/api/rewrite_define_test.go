@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -59,6 +62,47 @@ func standInModel(url string) reviewer.Model {
 		}, ID: "reviewer", Effort: "off"},
 		Timeout: 20 * time.Second,
 	}
+}
+
+// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
+// served by served: it writes served, as its JSON string, in place of named, the model each
+// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
+// the model behind it. Its requests go on a transport of its own, never http.DefaultTransport,
+// whose idle connections another test's server can close under it.
+func servedAs(t *testing.T, standIn, named, served string) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("read the stand-in's URL: %v", err)
+	}
+	from, err := json.Marshal(named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := json.Marshal(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to = append([]byte(`"model":`), from...), append([]byte(`"model":`), to...)
+	transport := &http.Transport{}
+	testcleanup.Add(t, transport.CloseIdleConnections)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+	proxy.ModifyResponse = func(response *http.Response) error {
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			return err
+		}
+		body = bytes.ReplaceAll(body, from, to)
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		response.ContentLength = -1
+		response.Header.Del("Content-Length")
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	testcleanup.Add(t, server.Close)
+	return server.URL
 }
 
 // lastTenthOfADay is the time a test that reads a day fixes the server's clock at (Deps.Clock): a
@@ -188,14 +232,18 @@ func keptRewrite(t *testing.T) string {
 
 // rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
-// share of the deployment's pacer the model group calls through (nil paces nothing) with its call
-// bound, and the stand-in's rules before its defaults.
+// model group's deployment, its model id ("" is standInModel's reviewer), the share of the
+// deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
+// stand-in's rules before its defaults, and the model the provider says served each reply (""
+// is the deployment the request names, as the stand-in answers; else servedAs).
 type rewriteRigOptions struct {
-	clock   clock.Clock
-	settle  time.Duration
-	pace    *modelpace.Caller
-	timeout time.Duration
-	rules   []modeltest.Rule
+	clock      clock.Clock
+	settle     time.Duration
+	deployment string
+	pace       *modelpace.Caller
+	timeout    time.Duration
+	rules      []modeltest.Rule
+	served     string
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -214,6 +262,12 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	stand := modeltest.New(t, rules...)
 	listenerURL, listener := newRewriteListener(t, capabilities...)
 	group := standInModel(stand.URL)
+	if options.deployment != "" {
+		group.Model.ID = options.deployment
+	}
+	if options.served != "" {
+		group.Model.Endpoint.BaseURL = servedAs(t, stand.URL, group.Model.ID, options.served)
+	}
 	group.Pace = options.pace
 	if options.timeout > 0 {
 		group.Timeout = options.timeout
@@ -492,6 +546,46 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
 		t.Fatalf("an answer to the old wording: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
 	}
+}
+
+// A press that starts a Rewrite is answered before its run sends the writer session its side
+// question and appends the rewrite's events (runAskRewrite), so its answer calls the audience
+// unknown, though every event the press appended resolves; a second press while that run goes on
+// starts nothing, appends no event and answers a known empty audience.
+func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"})
+	// Every event resolves, and to no destination, so an answer is unknown only where the events
+	// its request observed are not all its write reaches its audience through.
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return nil, nil
+	}
+	id := rig.ask(rewriteQuestion)
+	press := func() (askRewriteAnswer, *model.WriteRecipients) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
+		}
+		return decodeBody[askRewriteAnswer](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+	}
+	first, recipients := press()
+	if !first.Started {
+		t.Fatalf("the first press answered %+v, want a rewrite started", first)
+	}
+	if recipients == nil || recipients.Known {
+		t.Errorf("the press that started the rewrite answered the recipients %+v, want an unknown audience", recipients)
+	}
+	second, recipients := press()
+	if second.Started {
+		t.Fatalf("the second press answered %+v, want the first's run", second)
+	}
+	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+		t.Errorf("the press that found the run going answered the recipients %+v, want a known empty audience", recipients)
+	}
+	// The run the first press started reaches the writer session once that press was answered.
+	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
 // A writer session whose host does not advertise btw gets no side question: the rewrite reads
@@ -1266,6 +1360,38 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}
 }
 
+// A Define that sends the asking session a side question reaches that session as a frame with no
+// event, and a write's recipients are read from its events alone, so its answer calls the audience
+// unknown; a Define of words the ask's text does not hold sends none, appends no event and
+// answers a known empty audience.
+func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	define := func(words string) (definitionRead, *model.WriteRecipients) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{words}}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("alice's Define of %q: %d %s", words, response.Code, response.Body.String())
+		}
+		return decodeBody[definitionRead](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+	}
+	asked, recipients := define("store")
+	if asked.Agent.State != definitionAgentWaiting || len(rig.definitionFrames(asked.ID)) != 1 {
+		t.Fatalf("the Define of words the ask holds left the agent %+v and frames %+v, want one side question sent", asked.Agent, rig.definitionFrames(asked.ID))
+	}
+	if recipients == nil || recipients.Known {
+		t.Errorf("the Define that sent a side question answered the recipients %+v, want an unknown audience", recipients)
+	}
+	unasked, recipients := define("Rewrite issue")
+	if unasked.Agent.State != definitionAgentNone || len(rig.definitionFrames(unasked.ID)) != 0 {
+		t.Fatalf("the Define of words the ask does not hold left the agent %+v and frames %+v, want no side question", unasked.Agent, rig.definitionFrames(unasked.ID))
+	}
+	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+		t.Errorf("the Define that sent no side question answered the recipients %+v, want a known empty audience", recipients)
+	}
+}
+
 // A Define's definition and its Define use commit in one transaction: a use the database refuses
 // leaves no definition either, answered 500, and the same Define once nothing refuses writes both,
 // so the repeat a request's key answers never finds a definition without its use.
@@ -1298,6 +1424,251 @@ func TestADefinitionAndItsDefineUseCommitTogether(t *testing.T) {
 	rig.define("alice", define)
 	if definitions, uses := rows(); definitions != 1 || uses != 1 {
 		t.Fatalf("a Define left %d definitions and %d uses, want one of each", definitions, uses)
+	}
+}
+
+// defineCalls is how many Define requests the rig's stand-in model got.
+func (rig *rewriteRig) defineCalls() int {
+	calls := 0
+	for _, request := range rig.stand.Requests() {
+		if strings.Contains(request.Text, defineMarker) {
+			calls++
+		}
+	}
+	return calls
+}
+
+// A Define whose model call the provider answers with an error status, its one retry too, is
+// answered 201 with a definition whose failure names that status by its number and its words in
+// HTTP, a 429 and a 500 alike, and holds no word of what the provider wrote with it. The call
+// still ends on the provider's fault on the definition's calls, and the provider got the call and
+// its one retry.
+func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
+	t.Parallel()
+	const providerWords = "the provider's private words at https://provider.invalid/v1?key=sk-private"
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, nil, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Status: status, Text: providerWords}})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
+				map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("alice's Define: %d %s, want 201", response.Code, response.Body.String())
+			}
+			if body := response.Body.String(); strings.Contains(body, "private words") || strings.Contains(body, "provider.invalid") {
+				t.Fatalf("the Define's answer holds what the provider wrote: %s", body)
+			}
+			defined := decodeBody[definitionRead](t, response)
+			want := fmt.Sprintf("the model gave no definition: the model's provider answered %d %s", status, http.StatusText(status))
+			if defined.Failure != want || len(defined.Definitions) != 0 ||
+				len(defined.Calls) != 1 || defined.Calls[0].Fault != string(agentloop.FaultProviderError) {
+				t.Fatalf("the definition's failure %q, definitions %+v and calls %+v; want %q, none and one call ending on %s",
+					defined.Failure, defined.Definitions, defined.Calls, want, agentloop.FaultProviderError)
+			}
+			if calls := rig.defineCalls(); calls != 2 {
+				t.Errorf("the provider got %d Define requests, want 2: the call and its one retry", calls)
+			}
+		})
+	}
+}
+
+// A keyed Define whose answer is lost after its definition committed is answered, on a repeat
+// under its key, the definition it made, at /api/v1 and at /api/v2: the repeat calls the model no
+// more, writes no second definition and no second Define use, and answers the caller's own
+// definition. The test loses the answer as a process that stops after its commit does: a trigger
+// refuses the statement that keeps the answer under the key, so the key holds its recovery point
+// and no answer, and the key's lease is then dated past its end. A repeat of a Define whose answer
+// the key kept is answered that answer.
+func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, nil)
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			ctx := context.Background()
+			send := func(key string) *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
+			}
+
+			kept := send("define-kept")
+			if kept.Code != http.StatusCreated || replayed(kept) {
+				t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
+			}
+			if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
+				t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
+					again.Code, again.Body.String(), replayed(again), kept.Body.String())
+			}
+
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create function lose_define_answer() returns trigger language plpgsql as $$
+				begin raise exception 'the test loses the answer'; end $$;
+				create trigger lose_define_answer before update on request_keys
+					for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
+					execute function lose_define_answer()`); err != nil {
+				t.Fatalf("refuse to keep the answer: %v", err)
+			}
+			first := send("define-lost")
+			if first.Code != http.StatusCreated {
+				t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
+			}
+			lost := decodeBody[definitionRead](t, first)
+			if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
+				t.Fatal(err)
+			}
+			var status *int
+			var point string
+			if err := rig.database.Pool.QueryRow(ctx, `
+				select status, coalesce(recovery->>'definition_id', '') from request_keys
+				where login = 'alice' and idempotency_key = 'define-lost'`).Scan(&status, &point); err != nil || status != nil || point != lost.ID {
+				t.Fatalf("the lost answer's key holds status %v and recovery point %q (%v), want no answer and the point %s",
+					status, point, err, lost.ID)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update request_keys set leased_at = now() - make_interval(secs => $1)
+				where login = 'alice' and idempotency_key = 'define-lost'`, (rig.served.keyLease() + time.Second).Seconds()); err != nil {
+				t.Fatalf("date the lost answer's lease past its end: %v", err)
+			}
+
+			repeat := send("define-lost")
+			if repeat.Code != http.StatusCreated || !replayed(repeat) {
+				t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
+					repeat.Code, repeat.Body.String(), replayed(repeat))
+			}
+			if got := decodeBody[definitionRead](t, repeat); got.ID != lost.ID || got.Person != "alice" ||
+				got.AskID == nil || *got.AskID != askID || len(got.Definitions) != 1 {
+				t.Fatalf("the repeat answered %+v, want alice's definition %s of the ask %s", got, lost.ID, askID)
+			}
+			definitions := countRows(t, rig.database, `select count(*) from definitions`)
+			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+			if calls := rig.defineCalls(); calls != 2 || definitions != 2 || uses != 2 {
+				t.Fatalf("two keyed Defines and their repeats made %d model calls, %d definitions and %d uses, want 2 of each",
+					calls, definitions, uses)
+			}
+		})
+	}
+}
+
+// A keyed Define that fails after its model call keeps that failure as its key's answer: the
+// repeat under its key is answered the same 500, replayed byte for byte, and calls the model no
+// more, so a page that sends the Define again never asks the model twice under one key. A Define
+// under a new key is a new request: it runs, and calls the model again. A trigger refuses every
+// insert on definitions, so each Define that runs fails after its model call.
+func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		create function refuse_definition() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses the definition'; end $$;
+		create trigger refuse_definition before insert on definitions
+			for each row execute function refuse_definition()`); err != nil {
+		t.Fatalf("refuse every definition: %v", err)
+	}
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
+	}
+
+	failed := send("define-failed")
+	if failed.Code != http.StatusInternalServerError || replayed(failed) {
+		t.Fatalf("a keyed Define whose definition the database refuses: %d %s (replayed %v), want 500 run",
+			failed.Code, failed.Body.String(), replayed(failed))
+	}
+	if again := send("define-failed"); again.Code != http.StatusInternalServerError || !replayed(again) || again.Body.String() != failed.Body.String() {
+		t.Fatalf("the repeat of the failed Define: %d %s (replayed %v), want its failure %s, replayed",
+			again.Code, again.Body.String(), replayed(again), failed.Body.String())
+	}
+	if calls := rig.defineCalls(); calls != 1 {
+		t.Fatalf("the failed Define and its repeat made %d model calls, want 1", calls)
+	}
+	if fresh := send("define-fresh"); fresh.Code != http.StatusInternalServerError || replayed(fresh) {
+		t.Fatalf("a Define under a new key: %d %s (replayed %v), want 500 run", fresh.Code, fresh.Body.String(), replayed(fresh))
+	}
+	if calls := rig.defineCalls(); calls != 2 {
+		t.Fatalf("the Define under a new key left %d model calls in all, want 2: it ran and called the model", calls)
+	}
+}
+
+// A Define whose write the database holds past defineBound ends at that bound on the server's
+// clock, while the database still holds the write: the keyed request answers 500 once the clock
+// reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
+// minutes), and the definition and its Define use never commit, once the hold has ended too. The
+// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
+// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
+// waits behind the test's lock is the Define's insert, and the test lets it go only after the
+// answer.
+func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(fakeClockEpoch)
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	ctx := context.Background()
+	if _, err := rig.database.Pool.Exec(ctx, `
+		create function hold_definition() returns trigger language plpgsql as $$
+		begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
+		create trigger hold_definition before insert on definitions
+			for each row execute function hold_definition()`); err != nil {
+		t.Fatalf("hold each definition's insert: %v", err)
+	}
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
+		t.Fatalf("take the lock each definition's insert waits for: %v", err)
+	}
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	// waiter is the backend that waits behind the held lock: only the trigger takes it, so it is
+	// the Define's insert.
+	var waiter int32
+	var early *httptest.ResponseRecorder
+	testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
+		select {
+		case early = <-answered:
+			return "the Define answered", true
+		default:
+		}
+		if err := holder.QueryRow(ctx, `
+			select coalesce(min(pid), 0) from pg_locks
+			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
+			t.Fatalf("read the backends behind the held lock: %v", err)
+		}
+		return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
+	})
+	if early != nil {
+		t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
+	}
+	bound := fakeClockEpoch.Add(defineBound)
+	fake.AwaitArmedAt(t, "the Define's own bound", bound)
+	fake.Set(bound)
+	response := testwait.Receive(t, "the held Define's answer at its bound", answered)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the held insert go: %v", err)
+	}
+	testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
+		running := countRows(t, rig.database, `
+			select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
+		return running, running == 0
+	})
+	definitions := countRows(t, rig.database, `select count(*) from definitions`)
+	uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+	if definitions != 0 || uses != 0 {
+		t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
 	}
 }
 

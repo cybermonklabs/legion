@@ -528,9 +528,12 @@ func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, r
 // refusesSessionOtherThanProved holds one session a route's write goes into, addressed, to the
 // session the caller's credential proved, whatever OAuth scopes the row declares: it answers 403
 // SESSION_SCOPE and reports true when the credential proved a session other than addressed, and
-// otherwise writes nothing and reports false. A credential that proves no session (callerSession)
-// is held to none. gateV2Authorities holds each session a /api/v2 body names to it
-// (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
+// otherwise writes nothing and reports false. The refusal names the route and addressed, which the
+// request itself names, and not the session the credential proved, which only the token carries:
+// it points the caller at GET /api/v1/whoami, which names that session, as the
+// ACTOR_SESSION_MISMATCH refusals do (bearerSessionActor). A credential that proves no session
+// (callerSession) is held to none. gateV2Authorities holds each session a /api/v2 body names to
+// it (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
 // declares no OAuth scopes.
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	proved, provedOne := s.callerSession(r)
@@ -538,8 +541,8 @@ func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Re
 		return false
 	}
 	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
-		"this request's credential acts for session %s; %s %s writes into session %s",
-		proved, route.Method, route.Pattern, addressed))
+		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
+		route.Method, route.Pattern, addressed))
 	return true
 }
 

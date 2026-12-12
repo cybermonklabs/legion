@@ -87,7 +87,8 @@ func addressesSessions(body requestBody) bool {
 // the body, and outside the keyed layer, so a refused write claims no idempotency key: the person
 // who ticks the scope back is not answered the stored refusal under the same key. A missing scope
 // is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
-// session other than the one the credential proved is 403 SESSION_SCOPE naming both; and a caller
+// session other than the one the credential proved is 403 SESSION_SCOPE naming the route and the
+// addressed session, with GET /api/v1/whoami for the proved one; and a caller
 // that does not resolve at all is answered through writeAuthenticationError, as at the route's own
 // gate. A route that declares no rule and whose body names no session is returned unwrapped and
 // pays nothing. The states an approve-only token may send are held outside this gate, just before

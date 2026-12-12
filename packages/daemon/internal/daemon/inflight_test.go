@@ -199,11 +199,19 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *syncBuffer) {
 	t.Helper()
 	logs := &syncBuffer{}
+	_, cancel, done := runTo(t, cfg, o, logs)
+	return cancel, done, logs
+}
+
+// runTo is runLogging with a supplied log buffer. It returns the daemon's context too, so a
+// test of a boot refusal can distinguish that refusal from the daemon being stopped.
+func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (context.Context, context.CancelFunc, chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), o) }()
-	return cancel, done, logs
+	return ctx, cancel, done
 }
 
 // stopRun cancels a daemon's context, as SIGTERM does, and waits up to bound for run to return on
