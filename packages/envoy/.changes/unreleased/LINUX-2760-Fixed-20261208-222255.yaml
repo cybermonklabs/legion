@@ -70,10 +70,12 @@ body: |-
   Shift+Tab in a writing box also puts the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does. Their lines
   change indentation as far as the moved item's content column stands from the parent's, so the
-  blocks keep their place in the moved item. Where the moved item is empty, the blank lines
-  between it and the first later sibling it takes in, or, where none follows it, the parent's
-  later blocks, go, as a blank line would end it. An empty task keeps those blank lines, so words
-  typed after its box stay in a paragraph of their own.
+  blocks keep their place in the moved item. Without a task box, an empty item's content column
+  is one column past its marker, however many spaces or tabs follow it. Tab and Shift+Tab move a
+  line of only spaces or tabs inside a code block with that code. Where the moved item is empty,
+  the blank lines between it and the first later sibling it takes in, or, where none follows it,
+  the parent's later blocks, go, as a blank line would end it. An empty task keeps those blank
+  lines, so words typed after its box stay in a paragraph of their own.
   Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
   the item lands in the empty item, as a document does. Tab and Shift+Tab, and the newline key on
   an empty item, change only the lines of the items and blocks they move and those blank lines,
@@ -95,7 +97,11 @@ body: |-
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they
   start with; where the key moves nothing, the caret stays where it was. An end of a selection
-  there moves the same way.
+  there moves the same way. In an empty item with no task box, a caret or end of a selection in
+  the spaces after its marker goes one column past the marker, so words typed there keep the
+  items under it. A pasted or dropped tab after an empty item's marker stays, with the caret
+  after it; words typed there start where the tab ends, so an item under the empty item can
+  become its sibling, while a document keeps it under the words.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
   In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker

@@ -624,9 +624,10 @@ function itemAt(nodes: readonly Block[], at: number): Item | undefined {
 
 /** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`
  *  reads it, but at the start of the words of `item`, the item `head` marks, where its marker line
- *  holds none and its first paragraph goes on past it (`openingWords`). An empty non-task item's
- *  one place is its content column, one column past its marker, whatever spaces or tabs follow
- *  it. A bare marker keeps its end, where Tab writes the space the caret then goes past. */
+ *  holds none and its first paragraph goes on past it (`openingWords`). If blanks follow an
+ *  empty non-task item's marker, its one place is one character past the marker: its content
+ *  column after a space, or the column a tab reaches, a spelling the editor never writes. A bare
+ *  marker keeps its end, where Tab writes the space the caret then goes past. */
 export function wordsPlace(
   text: string,
   head: ListMarker,

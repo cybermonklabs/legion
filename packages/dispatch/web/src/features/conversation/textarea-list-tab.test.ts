@@ -390,9 +390,9 @@ for (const [key, before, after, typed] of [
   });
 }
 
-// An empty non-task item's one place is its content column, one past its marker (`wordsPlace`),
-// not the end of the spaces or tabs after it. A caret or either selection end anywhere in that
-// padding goes there when the item moves. The padding itself stays byte-for-byte unchanged.
+// A caret or selection end in an empty non-task item's padding goes one character past its
+// marker (`wordsPlace`), after its first space or tab rather than after all the padding.
+// The padding itself stays byte-for-byte unchanged.
 for (const [key, before, after] of [
   ["Tab", "- Alpha\n-   | ", "- Alpha\n  - |   "],
   ["Tab", "- Alpha\n-\t | ", "- Alpha\n  -\t|  "],
@@ -403,7 +403,7 @@ for (const [key, before, after] of [
   ["Shift+Tab", "- Al|pha\n  -  |  \n  - Charlie", "- Al|pha\n- |   \n  - Charlie"],
   ["Shift+Tab", "- Alpha\n  -\t | ", "- Alpha\n-\t|  "],
 ] as const) {
-  test(`${key} puts a caret or selection end in an empty item's padding at its content column: ${JSON.stringify(before)}`, () => {
+  test(`${key} puts a caret or selection end after the first character of an empty item's padding: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
