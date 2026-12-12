@@ -78,8 +78,9 @@ type SessionRun struct {
 	// on and, on Claude Code, only as the role it ran as (start), so they stay the session's own;
 	// an Oh My Pi resume as another role names the role it runs as now. Only forgetting the
 	// session clears them, and the next launch that starts a process sets them again; a finished
-	// turn keeps them. A session a release before them recorded names neither until its next
-	// launch, which is judged as before: on the profile alone.
+	// turn keeps them. A session the release before them recorded names neither until its next
+	// launch, which judges it on what that release's record shows instead: the backend its file
+	// shows (Claim.sessionBackend) and the role its claim held then (Claim.sessionRole).
 	Role    claim.Role      `json:"role,omitempty"`
 	Backend runtime.Backend `json:"backend,omitempty"`
 	// Ends is how many launches of the session ended in one of the three ways counted since it
