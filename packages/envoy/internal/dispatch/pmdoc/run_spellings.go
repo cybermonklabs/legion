@@ -84,11 +84,13 @@ import (
 //
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
-// (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
-// run holds no space it can be cut at, the first writing is kept.
+// (spellBySegment), and kept where that reads back under inlineMarkdown. If that fails too, a
+// formula document tries its first spelling with Goldmark preferred over micromark in components
+// whose dual-reader closure failed (mathAttentionFlanks). It is ranked by the same readers and kept
+// only where it reads back under inlineMarkdown; otherwise the first writing is restored.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	if r.holdsFormula {
-		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell)
+		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter)
 	}
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
@@ -125,10 +127,13 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			r.segments = segments
 			discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
 			r.segments = nil
+			if r.err != nil {
+				return false
+			}
 			// bound is how many readers, from the first, every group of the run's segments reads
 			// back under, which the whole reads back under no more of.
 			bound := readBackReaderCount
-			if segments != nil && r.err == nil {
+			if segments != nil {
 				bound = segments.read(r.b.Bytes()[from:], spelling, readsByBytes)
 			}
 			if discarded {
@@ -166,6 +171,18 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
 		return
+	}
+	if firstReads == 0 && r.holdsFormula && r.err == nil {
+		flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathGoldmarkLetter)
+		if !slices.Equal(flanks, context.mathFlanks) {
+			context.mathFlanks = flanks
+			// No later segment search uses this vector. Read this one candidate whole, without
+			// recording its references as a segment spelling of the default vector.
+			segments = nil
+			if keepsDeeper([]runSpelling{{}}) || r.err != nil {
+				return
+			}
+		}
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)

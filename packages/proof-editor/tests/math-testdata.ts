@@ -55,7 +55,12 @@ export interface MathCanonicalData {
   nul_formulas: MathWrittenTree[];
   trailing_backslashes: MathWrittenTree[];
   fused_delimiter_runs: MathWrittenTree[];
-  attention_without_lossless_reference: { name: string; tree: DocumentJSON; written: string }[];
+  attention_without_lossless_reference: {
+    name: string;
+    tree: DocumentJSON;
+    written: string;
+    browser_written?: string;
+  }[];
   named_texts: {
     paragraph: string;
     markdown: string;

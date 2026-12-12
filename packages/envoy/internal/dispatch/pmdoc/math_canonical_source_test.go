@@ -1121,7 +1121,10 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
 	file.FusedDelimiterRuns = sharedWrittenTrees(mathFusedDelimiterRunRows())
 	for _, row := range mathAttentionWithoutLosslessReferenceRows() {
-		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{row.name, row.tree.toJSON(), row.written})
+		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{Name: row.name, Tree: row.tree.toJSON(), Written: row.written})
+	}
+	for _, row := range mathAttentionReadByGoRows() {
+		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{row.name, row.tree.toJSON(), row.written, row.browserWritten})
 	}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
@@ -1640,23 +1643,40 @@ func TestMathFusedDelimiterRunsKeepBothMarksAndReadBack(t *testing.T) {
 	}
 }
 
-// mathBaseAttentionRow is a tree with a component of attention boundaries whose closure selects a
-// character that no numeric reference names (numericReferenceCharacter), and the exact text both
-// writers write of it: each part of that component by micromark's letters alone keeps micromark's
-// closure where that one names every character and the base writer's bytes otherwise, and each
-// other component keeps its own references. Goldmark reads that component's writing otherwise, so
-// the row holds no tree that Go reads back; the browser reader reads the text as the tree.
+// mathBaseAttentionRow is a tree with a component of attention boundaries whose closure by both
+// readers' letters selects a character that no numeric reference names (numericReferenceCharacter),
+// and the exact text both writers write of it, which the browser reader reads back as the tree and
+// Goldmark reads otherwise. That component keeps the whole of micromark's closure where that one
+// names every character it references, and its raw characters otherwise, and each other component
+// keeps its own references.
 type mathBaseAttentionRow struct {
 	name    string
 	tree    *Node
 	written string
 }
 
-// mathBaseAttention is a mathBaseAttentionRow as the shared file holds it.
+// mathGoAttentionRow is a tree with such a component whose micromark closure fails too, so it keeps
+// the whole of Goldmark's closure where that one names every character it references, and its raw
+// characters otherwise; Go's exact text of it (written), which Go's reader reads back as the tree
+// and the browser reader does not; and the browser editor's own text of it (browserWritten). The
+// base browser writer, mdast-util-to-markdown (encodeInfo), spells a character that micromark
+// reads as whitespace just inside an attention run with punctuation outside it as a character
+// reference, and then the letter right after that run as one too, in a tree with no formula as
+// well, so the two texts differ there.
+type mathGoAttentionRow struct {
+	name                    string
+	tree                    *Node
+	written, browserWritten string
+}
+
+// mathBaseAttention is a mathBaseAttentionRow or a mathGoAttentionRow as the shared file holds it.
+// Only a mathGoAttentionRow, whose text Go's reader reads back as the tree and the browser's does
+// not, has BrowserWritten, the browser editor's own text of it.
 type mathBaseAttention struct {
-	Name    string    `json:"name"`
-	Tree    *jsonNode `json:"tree"`
-	Written string    `json:"written"`
+	Name           string    `json:"name"`
+	Tree           *jsonNode `json:"tree"`
+	Written        string    `json:"written"`
+	BrowserWritten string    `json:"browser_written,omitempty"`
 }
 
 // mathAttentionWithoutLosslessReferenceRows holds a noncharacter and a C0 control right after an
@@ -1721,14 +1741,14 @@ func mathAttentionWithoutLosslessReferenceRows() []mathBaseAttentionRow {
 	}
 }
 
-// A component of attention boundaries whose closure selects a character that no numeric reference
-// names keeps none of that closure's references on both builds: that reference reads back as
-// U+FFFD, and the closure's other references could break a run the raw writing reads. Each of
-// its parts by micromark's letters alone keeps micromark's closure where that one names every
-// character, and the base writer's bytes otherwise, while every other component of its textblock
-// keeps its own references. Goldmark reads such a component's bytes otherwise, so Go holds only
-// its writing to them; the browser editor holds both its writers to the same bytes and its reader
-// to the tree (testdata/math-canonical-source.json).
+// A component of attention boundaries whose closure by both readers' letters selects a character
+// that no numeric reference names keeps none of that closure's references on both builds: that
+// reference reads back as U+FFFD, and the closure's other references could break a run the raw
+// writing reads. It keeps the whole of micromark's closure where that one names every character it
+// references, and its raw characters otherwise, while every other component of its textblock keeps
+// its own references. Goldmark reads such a component's bytes otherwise, so Go holds only its
+// writing to them; the browser editor holds both its writers to the same bytes and its reader to
+// the tree (testdata/math-canonical-source.json).
 func TestMathAttentionWithoutLosslessReferenceKeepsTheBaseWriting(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
@@ -1740,6 +1760,101 @@ func TestMathAttentionWithoutLosslessReferenceKeepsTheBaseWriting(t *testing.T) 
 					t.Errorf("%s: Render = %q, %v; want %q", row.name, written, err, row.written)
 				}
 			}
+		})
+	}
+}
+
+// mathAttentionReadByGoRows holds U+FEFF, a letter to Goldmark and whitespace to micromark,
+// emphasized right before a noncharacter that micromark's closure would reference too, so that
+// closure keeps none of its references, though its part before U+FEFF names its character: a
+// fused run after a letter keeps the raw writing Goldmark reads, and an emphasized astral symbol,
+// punctuation to Goldmark, keeps the reference to the letter after it that Goldmark's closure
+// needs and the raw writing lacks. The last two put such a component in a paragraph with a
+// formula's reference, in both orders, which stays.
+func mathAttentionReadByGoRows() []mathGoAttentionRow {
+	text := mathAttentionText
+	block := func(content ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: content}}}
+	}
+	afterFormula := func(content ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
+			{Type: "paragraph", Children: content},
+		}}
+	}
+	formula := func() *Node {
+		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{mathAttentionMark("strong")}}
+	}
+	return []mathGoAttentionRow{
+		{
+			"a failed micromark closure keeps no reference beside a fused run before U+FEFF",
+			afterFormula(text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0")),
+			"$x$\n\n**a***\uFEFF*\uFDD0\n",
+			"$x$\n\n**a***&#xFEFF;*&#xFDD0;\n",
+		},
+		{
+			"Goldmark's closure keeps its reference after an emphasized astral symbol before U+FEFF",
+			afterFormula(text("😀", "emphasis"), text("a"), text("\uFEFF", "emphasis"), text("\uFDD0")),
+			"$x$\n\n*😀*&#97;*\uFEFF*\uFDD0\n",
+			"$x$\n\n*😀*&#97;*&#xFEFF;*&#xFDD0;\n",
+		},
+		{
+			"a formula's reference stays before a component whose micromark closure fails",
+			block(formula(), text("e", "emphasis"), text(" and "), text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0")),
+			"**$x$***&#101;* and **a***\uFEFF*\uFDD0\n",
+			"**$x$***&#101;* and **a***&#xFEFF;*&#xFDD0;\n",
+		},
+		{
+			"a formula's reference stays after a component whose micromark closure fails",
+			block(text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0 and "), text("e", "emphasis"), formula()),
+			"**a***\uFEFF*\uFDD0 and *&#101;***$x$**\n",
+			"**a***&#xFEFF;*&#xFDD0; and *&#101;***$x$**\n",
+		},
+	}
+}
+
+// A component whose closures by both readers' letters and by micromark's alone each select a
+// character that no numeric reference names keeps none of either's references, the part of
+// micromark's before that character included, and keeps the whole of Goldmark's closure where
+// that one names every character it references, while every other component of its textblock
+// keeps its own references. On both builds Go writes each row's text, reads it back as the tree,
+// and writes the same text again. The browser editor holds both its writers to its own text of
+// each row (browser_written in testdata/math-canonical-source.json).
+func TestMathAttentionReadByGoKeepsAWholeClosure(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionReadByGoRows() {
+				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{name: row.name, tree: row.tree, reads: row.tree, written: row.written})
+			}
+		})
+	}
+}
+
+// Micromark needs no reference in this component, though Goldmark loses its last emphasis.
+// The dual-reader closure cannot reference U+0085 losslessly. A failed Go read-back therefore
+// tries Goldmark's whole closure, which references w and x without changing either raw character.
+func TestMathAttentionFailedReadBackTriesGoldmark(t *testing.T) {
+	text := mathAttentionText
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
+		{Type: "paragraph", Children: []*Node{
+			text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis"),
+		}},
+	}}
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
+				name:    "a failed Go read-back tries a lossless Goldmark closure",
+				tree:    tree,
+				reads:   tree,
+				written: "$x$\n\n*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
+			})
 		})
 	}
 }

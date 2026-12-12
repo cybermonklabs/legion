@@ -420,18 +420,40 @@ test("fused delimiter runs write Go's references and keep both marks", async () 
   }
 });
 
-// Go's shared textblocks with a component of attention boundaries whose closure selects a character
-// no numeric reference names, since that reference reads back as U+FFFD: both writers write Go's
-// bytes, in which each part of that component by micromark's letters alone keeps micromark's
-// closure or the base writer's bytes, and every other component keeps its references. The reader
-// reads them back as the tree, though Goldmark does not, and a second save writes the same bytes.
+// Go's shared textblocks with a component of attention boundaries whose closure by both readers'
+// letters selects a character no numeric reference names, since that reference reads back as
+// U+FFFD, and no browser_written: both writers write Go's bytes, in which that component keeps the
+// whole of micromark's closure or its raw characters, and every other component keeps its
+// references. The reader reads them back as the tree, though Goldmark does not, and a second save
+// writes the same bytes.
 test("attention with no lossless reference keeps the base writer's bytes", async () => {
   const reader = await creatingEngine();
   const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.attention_without_lossless_reference;
-  expect(rows?.length ?? 0).toBeGreaterThan(0);
+  const all = mathCanonicalData.attention_without_lossless_reference;
+  const rows = all.filter((row) => row.browser_written === undefined);
+  expect(rows.length).toBeGreaterThan(0);
   for (const engine of engines) {
     for (const row of rows) expectWrittenTreeReadsBack(engine, { ...row, reads: row.tree }, reader);
+  }
+});
+
+// The rest of those textblocks, each with browser_written: its component's micromark closure
+// fails too, so it keeps the whole of Goldmark's closure, and Go's reader reads Go's bytes back,
+// which Go holds with a second save. Each writer here writes this editor's own bytes of the tree,
+// browser_written: the base writer, mdast-util-to-markdown (encodeInfo), spells U+FEFF, whitespace
+// to micromark, just inside an attention run with punctuation outside it as a character
+// reference, and the letter after that run as one too, in a document with no formula as well.
+test("attention that Go reads back keeps each writer's own bytes", async () => {
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+  const all = mathCanonicalData.attention_without_lossless_reference;
+  const rows = all.filter((row) => row.browser_written !== undefined);
+  expect(rows.length).toBeGreaterThan(0);
+  for (const engine of engines) {
+    for (const row of rows) {
+      const written = engine.serializeMarkdown(documentFromJSON(engine.schema, row.tree));
+      expect([row.name, written]).toEqual([row.name, row.browser_written]);
+    }
   }
 });
 

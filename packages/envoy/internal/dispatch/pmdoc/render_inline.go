@@ -250,19 +250,26 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // text's edge stands beside one boundary, except that a one-code-point text's two ends are one
 // character, beside the boundaries on both its sides. Syntax, whitespace, punctuation and a
 // reference already written never change, and a longer text's two ends are apart, so none of them
-// joins two components. Each component's closure is staged and kept only where every reference it
-// selects names its character (numericReferenceCharacter): a reference that reads back as U+FFFD
-// loses the character, and the component's other references could break a run its raw writing
-// reads. Such a component splits into the components of micromark's letters alone, which the
-// browser reader needs, and each of those keeps micromark's closure where that closure selects no
-// such character either, and the base writer's bytes otherwise. Every other component keeps its
-// own references, whatever order the walk meets them in. The browser's flankFusedRuns makes the
-// same components and the same choices.
+// joins two components.
 //
-// Each edge changes at most once in a closure, and each boundary takes part in at most two
-// closures, one by both readers' letters and one by micromark's; backtracking one boundary per
-// change keeps the walk linear.
-func mathAttentionFlanks(nodes []*Node, escapePipes bool) []mathEdges {
+// Each component is one transaction. It keeps the references of the first of three closures over
+// all of its boundaries that selects only references naming their characters
+// (numericReferenceCharacter): by both readers' letters, then by preferred's alone, then by the
+// other's alone. The default prefers micromark, as the browser's flankFusedRuns does. Only a failed
+// Go read-back tries a Goldmark-preferred vector (inlineWithEscapes). Where all three fail it
+// keeps none, and its characters stay raw: a reference that reads back as U+FFFD loses its
+// character. A closure stages each reference it makes and clears every one of them where it fails,
+// so a component never keeps part of a closure, whose other references could break a run the raw
+// writing reads. A component by both readers' letters is a union of whole components by either
+// reader's letters, so one closure by a reader's letters over it is that reader's closure over
+// each of those parts, and it fails where any part fails. A closure references only an edge that
+// shows one of its readers a letter, and such an edge joins every boundary at which it shows one,
+// so no closure sets or clears a reference another component kept, and each component's choice is
+// the same in whatever order the walk meets them.
+//
+// Each edge changes at most once in a closure, and each component runs at most three closures;
+// backtracking one boundary per change keeps the walk linear.
+func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders) []mathEdges {
 	if len(nodes) < 2 {
 		return nil
 	}
@@ -289,17 +296,9 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) []mathEdges {
 	both := mathGoldmarkLetter | mathMicromarkLetter
 	kept := false
 	for lo := 1; lo < len(nodes); {
-		hi := closure.extent(lo, len(nodes)-1, both)
-		if closure.run(lo, hi, both) {
+		hi := closure.extent(lo)
+		if closure.run(lo, hi, both) || closure.run(lo, hi, preferred) || closure.run(lo, hi, both&^preferred) {
 			kept = kept || len(closure.staged) > 0
-		} else {
-			for part := lo; part <= hi; {
-				end := closure.extent(part, hi, mathMicromarkLetter)
-				if closure.run(part, end, mathMicromarkLetter) {
-					kept = kept || len(closure.staged) > 0
-				}
-				part = end + 1
-			}
 		}
 		lo = hi + 1
 	}
@@ -353,12 +352,12 @@ type mathStagedEdge struct {
 	side  mathEdges
 }
 
-// extent is the last boundary, at most limit, of the component by readers' letters that begins
-// at boundary lo: the next boundary joins it while the text between them is one code point that
-// both see as a letter for one of readers, the one edge a reference there changes for both.
-func (c *mathAttentionClosure) extent(lo, limit int, readers mathReaders) int {
+// extent is the last boundary of the component that begins at boundary lo: the next boundary
+// joins it while the text between them is one code point that some reader sees as a letter beside
+// both, the one edge a reference there changes for both.
+func (c *mathAttentionClosure) extent(lo int) int {
 	hi := lo
-	for hi < limit && c.boundaries[hi].right&readers != 0 && c.boundaries[hi+1].left&readers != 0 && mathOneCodePoint(c.nodes[hi].Text) {
+	for hi < len(c.boundaries)-1 && c.boundaries[hi].right != 0 && c.boundaries[hi+1].left != 0 && mathOneCodePoint(c.nodes[hi].Text) {
 		hi++
 	}
 	return hi
@@ -366,8 +365,11 @@ func (c *mathAttentionClosure) extent(lo, limit int, readers mathReaders) int {
 
 // run references the edges that the boundaries lo through hi, one component, need by readers'
 // letters alone, and reports whether every one names its character. At the first that does not,
-// it clears the references it made and stops: a reference only takes letters away, so the
-// closure selects that edge in whatever order it meets the boundaries.
+// it clears every reference it staged and stops: a reference only takes letters away, so the
+// closure selects that edge in whatever order it meets the boundaries. Each staged reference was
+// unset before the run, since pick selects only an edge that shows a letter, never a referenced
+// one, and such an edge belongs to this component alone, so clearing them leaves every reference
+// another component kept.
 func (c *mathAttentionClosure) run(lo, hi int, readers mathReaders) bool {
 	c.staged = c.staged[:0]
 	for index := lo; index <= hi; {

@@ -4,10 +4,10 @@
  * closer and opener into one run. mdast judges those delimiters separately. A fused run needs
  * matching letter classes on both sides in both Goldmark and micromark. References supply
  * punctuation to both readers and can require a reference at the other end of a one-character
- * text or outside its mark too. A component of boundaries whose closure selects a character that
- * no numeric reference names keeps, in each of its components by micromark's letters alone,
- * micromark's closure where that one names every character and none otherwise, as Go's
- * mathAttentionFlanks does; every other component keeps its own references.
+ * text or outside its mark too. Each component of boundaries keeps, whole or not at all, the first
+ * closure that names every character it references: by both readers' letters, then micromark's
+ * alone, then Goldmark's alone, as Go's mathAttentionFlanks does; where none does, its characters
+ * stay raw, and every other component keeps its own references.
  * A tree with no formula keeps the base writer's bytes.
  */
 import type { State } from "mdast-util-to-markdown";
@@ -48,8 +48,8 @@ interface Boundary {
   inside: WrittenEdge;
   outside: WrittenEdge;
   fused: boolean;
-  /** The readers whose letters grouped this boundary into its latest component. */
-  grouped?: number;
+  /** Whether this boundary's component is gathered already. */
+  grouped?: boolean;
 }
 
 function marker(node: WriteNode, state: State): string | undefined {
@@ -192,8 +192,6 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   const pending: Boundary[] = [];
   // One component's boundaries, and after them those its closure queues again.
   const component: Boundary[] = [];
-  // A component whose closure by both readers' letters failed, split by micromark's alone.
-  const whole: Boundary[] = [];
   // The edges the closure running now has referenced, staged until it ends.
   const staged: WrittenEdge[] = [];
   const references = new Map<WriteNode, number>();
@@ -211,34 +209,36 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     pending.push(pair);
   }
   /**
-   * Gathers the component by `readers`' letters that holds `seed`: boundaries joined by an edge a
-   * reference can change, a text's own code point that one of those readers sees as a letter.
-   * Syntax, whitespace, punctuation and a reference already written never change, and only a
-   * one-code-point text's edge stands beside two boundaries, one on each side, so a longer text's
-   * two ends join nothing.
+   * Gathers the component that holds `seed`: boundaries joined by an edge a reference can change,
+   * a text's own code point that some reader sees as a letter. Syntax, whitespace, punctuation and
+   * a reference already written never change, and only a one-code-point text's edge stands beside
+   * two boundaries, one on each side, so a longer text's two ends join nothing. A component by both
+   * readers' letters is a union of whole components by either reader's letters.
    */
-  function gather(seed: Boundary, readers: number): void {
-    seed.grouped = readers;
+  function gather(seed: Boundary): void {
+    seed.grouped = true;
     component.length = 0;
     component.push(seed);
     for (let at = 0; at < component.length; at++) {
-      join(component[at].inside, readers);
-      join(component[at].outside, readers);
+      join(component[at].inside);
+      join(component[at].outside);
     }
   }
-  function join(edge: WrittenEdge, readers: number): void {
-    if (edge.text === undefined || (letterReaders(edge) & readers) === 0) return;
+  function join(edge: WrittenEdge): void {
+    if (edge.text === undefined || letterReaders(edge) === 0) return;
     for (const pair of edge.boundaries ?? []) {
-      if (pair.grouped === readers) continue;
-      pair.grouped = readers;
+      if (pair.grouped) continue;
+      pair.grouped = true;
       component.push(pair);
     }
   }
   /**
    * Runs the component's reference closure by `readers`' letters alone and reports whether every
-   * reference it selects names its character. At the first that does not, it clears the
-   * references it made and stops: a reference only takes letters away, so the closure selects
-   * that edge in whatever order it meets the boundaries.
+   * reference it selects names its character. At the first that does not, it clears every
+   * reference it staged and stops: a reference only takes letters away, so the closure selects
+   * that edge in whatever order it meets the boundaries. Each staged edge was unreferenced before
+   * the closure, since it selects only an edge that shows a letter, and such an edge belongs to
+   * this component alone, so clearing them leaves every reference another component kept.
    */
   function closeComponent(readers: number): boolean {
     const size = component.length;
@@ -281,30 +281,24 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   }
   /**
    * Flanks one unit's boundaries, those pending from `from` on, a component at a time, so the
-   * order of its components decides nothing. Each component's closure is staged and kept only
-   * where every reference it selects names its character: a reference that reads back as U+FFFD
-   * loses the character, and the component's other references could break a run that its raw
-   * writing reads. Such a component splits into the components of micromark's letters alone,
-   * which this reader needs, and each of those keeps micromark's closure where that closure
-   * selects no such character either, and the base writer's bytes otherwise, as Go's
-   * mathAttentionFlanks does.
+   * order of its components decides nothing. Each component is one transaction: it keeps the first
+   * of three closures over all its boundaries that names every character it references, by both
+   * readers' letters, by micromark's alone, which this reader needs, and by Goldmark's alone,
+   * which Go's reader needs, and none where all three fail. A reference that reads back as U+FFFD
+   * loses its character, and the rest of a failed closure could break a run that the raw writing
+   * reads, so a failed closure keeps none of its references, as Go's mathAttentionFlanks does.
    */
   function flank(from: number): void {
-    const both = goldmarkLetter | micromarkLetter;
     for (let index = from; index < pending.length; index++) {
       const seed = pending[index];
-      if (seed.grouped !== undefined) continue;
-      gather(seed, both);
-      if (closeComponent(both)) {
+      if (seed.grouped) continue;
+      gather(seed);
+      if (
+        closeComponent(goldmarkLetter | micromarkLetter) ||
+        closeComponent(micromarkLetter) ||
+        closeComponent(goldmarkLetter)
+      ) {
         keep();
-        continue;
-      }
-      whole.length = 0;
-      for (const pair of component) whole.push(pair);
-      for (const part of whole) {
-        if (part.grouped === micromarkLetter) continue;
-        gather(part, micromarkLetter);
-        if (closeComponent(micromarkLetter)) keep();
       }
     }
     pending.length = from;
