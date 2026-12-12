@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -292,8 +293,10 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
+// role bucket and swallows that line and every one after it. For the hard claim's read that is
+// the read of the claim from the stream's leader (bus.KeyValue.ReadFromLeader), the stream
+// message get published to $JS.API.STREAM.MSG.GET.KV_<bucket>; for the soft claim's read it is
+// the direct get, published to $JS.API.DIRECT.GET; for the claim's write it is the
 // hard claim's conditional publish of the claim to its own subject, which nats.go sends after
 // the read and the claimant's interest write have answered, so the write itself is what meets the
 // silent bus, and the rollback that follows a write that did not answer must not take the request
@@ -321,10 +324,11 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	for _, freeze := range []struct {
 		name, trigger, body string
 		callerEndsWrite     bool
+		readsFromLeader     bool
 	}{
-		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
-		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
-		{"the claim's write", writeTrigger, writeBody, true},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, true},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false, false},
+		{"the claim's write", writeTrigger, writeBody, true, true},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
@@ -343,10 +347,22 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				// The refusal must name the claim read the store gave up at the route's deadline; a
+				// JetStream timeout would not name it. A soft claim reads the role's claim with
+				// GetLatest, which takes no context, so only bus.BoundedOn's wait ends at the
+				// deadline, and the refusal has one correct form. A hard claim reads the claim from
+				// the stream's leader on the route's own context, so the leader read and
+				// bus.BoundedOn's wait both end at the deadline. bus.BoundedOn lets an answer that is
+				// ready when that context ends win, so the refusal names either the context's end or
+				// the leader read's own error, which names the key and the bucket it read. Both forms
+				// are correct.
+				claimRead := "read role " + freeze.trigger + "'s claim: "
+				wants := []string{claimRead + context.DeadlineExceeded.Error()}
+				if freeze.readsFromLeader {
+					wants = append(wants, claimRead+"read key "+freeze.trigger+" of KV bucket "+bus.RoleClaimBucket+" from its stream's leader: "+context.DeadlineExceeded.Error())
+				}
+				if !slices.ContainsFunc(wants, func(want string) bool { return strings.HasSuffix(refusal, want) }) {
+					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline, ending with one of %q", route, refusal, wants)
 				}
 				return
 			}
