@@ -1476,6 +1476,28 @@
       ]
     },
     {
+      "name": "envoy-go-race-api-check-states",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800"],
+      "whole_once_selected": true,
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-go-race-api.yaml",
+        "job": "envoy-go-race-api-check-states",
+        "matrix": [{}],
+        "deadline_minutes": 45,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-go-race-api/check-states",
+          "patterns": ["//packages/envoy/internal/dispatch/api:api_check_states_test"]
+        }
+      ]
+    },
+    {
       "name": "envoy-go-race-api-legs",
       "architecture": "arm64",
       "execution": "bazel",

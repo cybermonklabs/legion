@@ -17,7 +17,7 @@ An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-recor
 `left-session-claims.sh --base-commit <rev>` calls it inside the subshell of its base run, once `root` names the base tree, so the base run builds Dispatch and the listener from that tree and runs its CLI.
 
 `check_jj` fails the run with `FAIL <check>: …` and exit 1 unless the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it.
-[`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) and [`merger-queued-conflict.sh`](../merger-queued-conflict.md#merger-queued-conflictsh) call it in their `arguments` checks, since each of their runs boots the whole daemon, whose boot refuses an older jj.
+[`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) and [`merger-queued-conflict.sh`](../merger-queued-conflict.md#merger-queued-conflictsh) call it in their `arguments` checks, since each of their runs boots the whole daemon, whose boot refuses an older jj; [`check-states.sh`](../check-states.md#check-statessh) calls it before its run, for the same reason.
 [`issue-branch-after-merge.sh`](../issue-branch-after-merge.md#issue-branch-after-mergesh) calls it before `live_daemon_proof`, since its driver's workspaces are jj's too.
 
 `key_leaks KEY_FILE EVIDENCE` prints how many times the key in the file `KEY_FILE` occurs in the evidence directory `EVIDENCE`, and nothing of the key: `grep` reads what it looks for from a pipe, and only the count of matches leaves it.

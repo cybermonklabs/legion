@@ -23,14 +23,15 @@ func main() {
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
-	if !startup.buildAppContext() {
+	closeWatch, ok := startup.buildAppContext()
+	if !ok {
 		return
 	}
+	defer closeWatch()
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	closeWatch := startup.startGitHubLoops()
-	defer closeWatch()
+	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and

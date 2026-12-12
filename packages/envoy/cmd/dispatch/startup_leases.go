@@ -26,18 +26,22 @@ func (startup *startupState) openLeasePool() {
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
 	//     reference excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel),
-	//     the suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
-	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
-	//     state intake checks each project's starting point (legion.SettingsChannel), and the
-	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
-	//     that failed and one soon after one whose safe horizon held an event back). The facts
-	//     consumer holds no pass a change woke: it starts as soon as the pass running when the
-	//     change came ends. The three leased ones, reference-excerpts, edit-notices and
-	//     legion-facts, take their lease with no period (duty.RunWoken): a process that finds it
-	//     held retries until a pass of its own runs, since the other process's pass may have read
-	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
-	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
-	//     serialises two processes woken by one commit, the first pass on a database included
+	//     the suggestion outcomes (api.EventsChannel), the check states (api.CheckStatesOwedChannel),
+	//     the delivery settings both delivery intakes route by (delivery.SettingsChannel), the
+	//     Legion settings, on whose every write the Legion state intake checks each project's
+	//     starting point (legion.SettingsChannel), and the Legion facts (legionfacts.Run, whose due
+	//     times are a pass legionfacts.PassRetry after one that failed and one soon after one whose
+	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
+	//     starts as soon as the pass running when the change came ends. The check states settler
+	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
+	//     lease, and a pass at most a second after the one before it settles a mark whose
+	//     notification no process received (api/check_states.go). The three leased ones,
+	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
+	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
+	//     the other process's pass may have read before the change that woke this one. The
+	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
+	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
+	//     commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
@@ -205,6 +209,9 @@ func (startup *startupState) reserveLeases() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
+	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
+	// this connection while it computes through the shared pool, so it reserves one like a loop.
+	leases.checkStates = reserve("check states")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
 	// reserved here so that this process's count is the same with the setting off.

@@ -703,8 +703,21 @@ class RetainedStepGates(unittest.TestCase):
         ):
             with self.subTest(job="envoy-go-check-states", event=event, changes=changes):
                 self.assertEqual(self.check_states(envoy, "envoy-go-check-states", event, changes), expected)
+        race_api = yaml.safe_load(workflow_text("ci-job-envoy-go-race-api.yaml"))
+        for event, changes, expected in (
+                ("merge_group", changes_input("success", {}), None),
+                ("merge_group", changes_input("success", {"envoy-go-race-api": {"legs": [1, 2, 3]}}), None),
+                ("merge_group", changes_input("success", {"envoy-go-race-api": {"check-states": [1]}}), (True,)),
+                ("merge_group", changes_input("success", {"envoy-go-race-api": {"legs": [1, 2, 3], "check-states": [1]}}),
+                 (True,)),
+                # The pull-request policy holds the legs back and admits this job: a pull request runs it
+                # on the unit its answer lists.
+                ("pull_request", changes_input("success", {"envoy-go-race-api": {"check-states": [1]}}), (True,)),
+        ):
+            with self.subTest(job="envoy-go-race-api-check-states", event=event, changes=changes):
+                self.assertEqual(self.check_states(race_api, "envoy-go-race-api-check-states", event, changes), expected)
         # Broken copies: the daemon job without its fail-open term skips when changes failed, and the
-        # envoy job without its unit test runs on an answer that lists no unit of it.
+        # envoy and race-api jobs without their unit tests run on an answer that lists no unit of them.
         no_term = broken_workflow("ci-job-daemon-go.yaml",
                                   "    name: daemon-go (check states)\n    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
                                   "    name: daemon-go (check states)\n    if: ")
@@ -713,6 +726,41 @@ class RetainedStepGates(unittest.TestCase):
                                   "    name: envoy-go (check states)\n    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['check-states'] != null\n",
                                   "    name: envoy-go (check states)\n")
         self.assertEqual(self.check_states(no_unit, "envoy-go-check-states", "merge_group", changes_input("success", {})), (True,))
+        no_race_api_unit = broken_workflow(
+            "ci-job-envoy-go-race-api.yaml",
+            "    name: envoy-go-race-api (check states)\n    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['check-states'] != null\n",
+            "    name: envoy-go-race-api (check states)\n")
+        self.assertEqual(self.check_states(no_race_api_unit, "envoy-go-race-api-check-states", "merge_group",
+                                           changes_input("success", {"envoy-go-race-api": {"legs": [1]}})), (True,))
+
+    def test_a_pull_request_admits_the_race_api_check_states_job_and_holds_its_legs(self):
+        # .github/ci/pull-request-held-back.json holds envoy-go-race-api's legs, and the receipt that
+        # waits on them, and no longer the whole caller: the caller and its check-states job run on a
+        # pull request whose reach selects the check-states unit, and the legs skip there even where an
+        # answer lists them. The merge queue still runs every unit its answer lists.
+        from ci_ok_classes import pull_request_held_back
+        ctx = make_context(CI_DOC, "pull_request")
+        ctx["needs"] = {"changes": {"result": "success", "outputs": {"envoy_go_race_api": "true"}}}
+        self.assertTrue(runs(CI_DOC["jobs"]["envoy-go-race-api"], Evaluator(ctx), "envoy-go-race-api"))
+        race_api = yaml.safe_load(workflow_text("ci-job-envoy-go-race-api.yaml"))
+        both = {"envoy-go-race-api": {"legs": [1, 2, 3], "check-states": [1]}}
+        for event, expected in (("pull_request", False), ("merge_group", True)):
+            ctx = called_context(event, {"ci-ok-changes": changes_input("success", both)})
+            with self.subTest(job="envoy-go-race-api-legs", event=event):
+                self.assertEqual(runs(race_api["jobs"]["envoy-go-race-api-legs"], Evaluator(ctx), "legs"), expected)
+        held = {"envoy-go-race-api-legs": None, "envoy-go-race-api-database-skips": None}
+        for event, units, expected in (
+                ("pull_request", both, (held, "true")),
+                ("pull_request", {"envoy-go-race-api": {"check-states": [1]}}, (None, "true")),
+                # Reach that selects the legs alone leaves the caller nothing to run on a pull request.
+                ("pull_request", {"envoy-go-race-api": {"legs": [1, 2, 3]}}, (held, "false")),
+                ("merge_group", both, (None, "true")),
+        ):
+            with self.subTest(policy=event, units=units):
+                projection = pull_request_held_back(REPO, {"event_name": event},
+                                                    {"bazel_units": json.dumps(units), "envoy_go_race_api": "true"})
+                self.assertEqual((projection["held_back"].get("envoy-go-race-api"),
+                                  projection["outputs"]["envoy_go_race_api"]), expected)
 
     def test_fail_open_text_checks_sub_job(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))

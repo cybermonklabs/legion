@@ -123,6 +123,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.stopArmed.Store(from.stopArmed.Load())
 	to.beforeRelease.Store(from.beforeRelease.Load())
 	to.attempted.Store(from.attempted.Load())
+	to.recordWatchAttached.Store(from.recordWatchAttached.Load())
 	to.retrying.Store(from.retrying.Load())
 	to.checked.Store(from.checked.Load())
 	to.awaitingSettings.Store(from.awaitingSettings.Load())

@@ -7,15 +7,20 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (startup *startupState) buildAppContext() bool {
+// buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
+// pass it builds before the app context, for main to defer. ok is false for a stop during the
+// parent status fix's wait, which comes before the watch is made, and closeWatch is then nil.
+func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	broker, boot, built := startup.broker, startup.boot, startup.built
+	appCfg, natsClient, gitHubCalls, renames := startup.appCfg, startup.natsClient, startup.gitHubCalls, startup.renames
 	parentStatusFixLeases := startup.leases.parentStatusFix
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
@@ -30,7 +35,7 @@ func (startup *startupState) buildAppContext() bool {
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")
-			return false
+			return nil, false
 		}
 		slog.Error("dispatch: run the parent status fix", "error", err)
 		os.Exit(1)
@@ -45,6 +50,50 @@ func (startup *startupState) buildAppContext() bool {
 	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	// The CI reconcile pass is built here, before the app context, and startGitHubLoops starts it
+	// with the loops that read GitHub: whether it runs decides how the check states settler treats
+	// the record of a current head (api.Deps.CheckStatesCurrentHeadExpiry).
+	ciReconcileInterval := cireconcile.Interval
+	if boot.CIReconcileInterval > 0 {
+		ciReconcileInterval = boot.CIReconcileInterval
+	}
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due. A test process can end its passes at its own give-up instead
+	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, which startGitHubLoops sets on the pass).
+	// ciInstance is filled in once serve registers this process, and each pass records its counts
+	// in ci_reconcile_passes under the id it then holds.
+	ciInstance := &registeredInstance{}
+	// The CI reconciler's writers share one verify requests watch for the process's life.
+	ciVerifyWatch := newCIVerifyWatch()
+	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
+	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
+	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+	returned := false
+	defer func() {
+		if !returned {
+			closeWatch()
+		}
+	}()
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
+	if err != nil {
+		slog.Error("dispatch: open the CI reconcile pass", "error", err)
+		os.Exit(1)
+	}
+	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
+	// the merge window reconcile's, which startGitHubLoops gives the reconcile and which reads the
+	// one key a head's identity builds, and the check states settler's, which the API's
+	// dependencies carry (api.Deps.CIRecords) and which reads a head under every spelling and every
+	// old name of its repository. With NATS off the settler has no reader, and each check a CI job
+	// proves reads unknown for read_failed.
+	windowRecords, settlerRecords := ciRecordReaders(natsClient, renames)
+	if natsClient != nil {
+		built.CIRecords = settlerRecords
+		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
+		// head again once its record expires, so the settler wakes itself at that expiry and
+		// publishes the head's state from what the bucket then holds.
+		built.CheckStatesCurrentHeadExpiry = reconciler == nil
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -66,5 +115,10 @@ func (startup *startupState) buildAppContext() bool {
 	// (see above), and after the parent status fix, before which nothing writes.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
-	return true
+	startup.ciReconcileInterval = ciReconcileInterval
+	startup.ciInstance = ciInstance
+	startup.reconciler = reconciler
+	startup.windowRecords = windowRecords
+	returned = true
+	return closeWatch, true
 }

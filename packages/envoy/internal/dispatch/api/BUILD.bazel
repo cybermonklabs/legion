@@ -42,6 +42,9 @@ go_library(
         "body_drain.go",
         "broadcasts.go",
         "broker_token.go",
+        "check_states.go",
+        "check_states_ci.go",
+        "check_states_fence.go",
         "ci_reconcile_passes.go",
         "cli_metadata.go",
         "comment_actions.go",
@@ -758,6 +761,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
@@ -768,6 +772,7 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -1022,6 +1027,15 @@ go_test(
         "caller_introspection_test.go",
         "caller_kind_checks_test.go",
         "check_constraints_test.go",
+        "check_states_ci_test.go",
+        "check_states_fence_test.go",
+        "check_states_former_heads_test.go",
+        "check_states_marks_test.go",
+        "check_states_publish_test.go",
+        "check_states_route_test.go",
+        "check_states_settle_test.go",
+        "check_states_subjects_test.go",
+        "check_states_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
@@ -1848,10 +1862,14 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
         "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
+        "//packages/contracts:fixtures/checks-settlement/listener-rules.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
+        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
+        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
+        # manifests, Bun version, patches); the job's bun install writes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
@@ -1918,6 +1936,7 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -1957,6 +1976,7 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2009,6 +2029,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -2036,6 +2057,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
@@ -2062,6 +2084,30 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+)
+
+# The check-states job's unit (envoy-go-race-api/check-states): the eleven tests whose
+# Verification checks name one check run at every head. api_test still runs them in its leg.
+# keep
+go_test_part(
+    name = "api_check_states_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAStateEventIsPublishedForEachCheckAtEachOpenHead",
+            "TestAFormerHeadOfAnOpenPullRequestKeepsItsStates",
+            "TestAChangeOfStatePublishesOneCheckStateChangedEvent",
+            "TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass",
+            "TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
+            "TestATestHandoffComesAfterTheStatesItsResultsCaused",
+            "TestTheSerialCountsEachStateEventOfTheIssue",
+            "TestASettledCIRunPublishesTheStateOfItsCheck",
+            "TestEachKindOfChangePublishesTheNewState",
+            "TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
+            "TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState",
+        ]),
     ],
 )
 

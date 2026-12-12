@@ -216,6 +216,11 @@ type heldDurable struct {
 	// it arrived on: that is what carries the handler's context and what says whether an answer
 	// of the handler's own is still the hold's to make (intakeDelivery.mayAnswer).
 	handle func(delivery *intakeDelivery, message intakeMessage)
+	// beforeTakeOver, when not nil, runs in each take-over under this intake's hold, before the
+	// take-over changes the durable, and a take-over it fails does not go on: the delivery
+	// intake's mark of every issue with an open head (markOpenHeadsOwed). Nil for the job intake
+	// and for a held durable outside this package.
+	beforeTakeOver func(ctx context.Context) error
 
 	// hold is the durable's hold while this intake holds it.
 	hold *duty.Hold
@@ -243,7 +248,9 @@ type heldDurable struct {
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
-	// two intakes of this package set none; a held durable outside it names one (NewHeldDurable).
+	// delivery intake starts its CI record watch there (heldRecordWatch.start), which must not
+	// block the run loop; the job intake sets none; a held durable outside this package names one
+	// (NewHeldDurable).
 	bound func()
 	// boundHook, when not nil, runs once a take-over has bound the durable, before the take-over
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the

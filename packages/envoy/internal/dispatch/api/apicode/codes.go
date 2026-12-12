@@ -547,6 +547,11 @@ var (
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
+	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. It is the one
+	// 5xx the keyed layer stores under the request's Idempotency-Key (storedAnswer), so a repeat
+	// under that key is answered it again and never writes the handoff after a later settle.
+	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)

@@ -68,11 +68,12 @@ Once reach selects one of them, every `whole_once_selected` configuration of the
 When reach selects none of them, none of them runs.
 A configuration not so marked keeps its own selection even in the same executor job, and no configuration of another executor job selects a marked one.
 A query that yields a configuration no labels fails planning, as for every configuration.
-The fixed-name proof jobs `daemon-go (check states)` and `envoy-go (check states)` run such units.
+The fixed-name proof jobs `daemon-go (check states)`, `envoy-go (check states)` and `envoy-go-race-api (check states)` run such units.
 A check's `ci_check` reads the job's check run under one name at every head, and a selected job runs every target its units declare.
 Each job tests its units' presence in `bazel_units` as every modelled sub-job does, and `daemon-go (check states)` carries its caller's fail-open term.
 A change that reaches either of that job's two units runs both, in its plain step and its race step.
-Each job's note explains its bundle: [ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own) and [ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own).
+On a pull request, `.github/ci/pull-request-held-back.json` holds back `envoy-go-race-api`'s legs and admits `envoy-go-race-api (check states)` by reach, and it holds back neither of the other two jobs.
+Each job's note explains its bundle: [ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own), [ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own) and [ci-job-envoy-go-race-api.md](ci-job-envoy-go-race-api.md#why-the-check-states-tests-run-in-a-job-of-their-own).
 
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own
 `steps.select.outputs.<output>` value. Graph checks retain the native callers' prepared step-input
@@ -2896,6 +2897,10 @@ as its own job's, and leaves the others' numbers standing when one is red.
 envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
 service.
 
+`envoy-go-race-api (check states)` runs `envoy-go-race-api/check-states` on one runner under `--config=race`, a second run of the eleven API tests the Verification checks name.
+It is the fixed-name proof bundle, which runs whole once reach selects it.
+It is the one job of its caller that a pull request runs, since `.github/ci/pull-request-held-back.json` holds back the legs there ([ci-job-envoy-go-race-api.md](ci-job-envoy-go-race-api.md#why-the-check-states-tests-run-in-a-job-of-their-own)).
+
 pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step
 (INFRA-1408). It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
 a race in production code - cost three review rounds when nothing ran the package under -race
@@ -2904,8 +2909,10 @@ compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, ra
 of pmdoc's own tests.
 
 Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
-Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it, and the
+check-state publication tests parse stored payloads through `packages/contracts/src/index.ts`.
+Both its legs and its check-states job install Bun and the workspace dependencies.
+pmdoc's Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 

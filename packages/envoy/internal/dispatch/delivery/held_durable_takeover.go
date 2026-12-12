@@ -67,6 +67,15 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // (TestATakeOverCreatesTheDurableAlreadyBound holds it for the create). Then this intake records
 // the subject alone as the hold's token, still under the lease.
 //
+// Before it changes the durable -- before keepDurable's update, and before finishTakeOver -- it
+// runs beforeTakeOver (runBeforeTakeOver), and a failure ends the take-over with the durable as it
+// was, for the next attempt to take over again. The delivery intake marks there the check states
+// of every issue with an open head owed (markOpenHeadsOwed): this intake holds the durable's hold,
+// so the holder before it has stopped delivering, and a settlement of a pull request's checks that
+// holder acknowledged with no mark, as a build before the settlements' marks does, is read again by
+// the settle each mark starts. A mark the take-over could not write would leave such a settlement
+// unread, so the take-over waits for one rather than go on without it.
+//
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
 // absent leaves behind). A take-over that keeps the durable never leaves it absent.
@@ -98,7 +107,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				d.keepDurable(kept, info, plan.start)
+				if d.runBeforeTakeOver(ctx) {
+					d.keepDurable(kept, info, plan.start)
+				}
 				return
 			}
 		}
@@ -114,7 +125,27 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
+	if !d.runBeforeTakeOver(ctx) {
+		return
+	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
+}
+
+// runBeforeTakeOver runs the owner's step before a take-over changes the durable
+// (beforeTakeOver), when it names one, bounded by takeOverCallTimeout, and reports whether the
+// take-over may go on: it may not once the step fails.
+func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
+	if d.beforeTakeOver == nil {
+		return true
+	}
+	before, cancel := context.WithTimeout(ctx, takeOverCallTimeout)
+	err := d.beforeTakeOver(before)
+	cancel()
+	if err != nil {
+		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
+		return false
+	}
+	return true
 }
 
 // The bounds on finishTakeOver and keepDurable, the steps of a take-over that make the durable

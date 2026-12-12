@@ -191,6 +191,7 @@ go_test(
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",
+        "cireconcile_test.go",
         "compaction_sweep_test.go",
         "conn_age_test.go",
         "connection_budget_test.go",

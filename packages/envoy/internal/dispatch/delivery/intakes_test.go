@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,8 +34,7 @@ import (
 // after the event, and the row moves the clock there once the read is armed. So this row does not
 // hold the tuning StartIntakes passes: TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning
 // runs StartIntakes itself and holds that the durable it creates carries production's ack wait and
-// max_ack_pending, and TestProductionsIntakeTuningIsTheShippedTimersAndNoHook pins production's
-// tuning (newIntakeTuning), its real clock among it.
+// max_ack_pending.
 func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -399,18 +400,82 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	}
 }
 
-// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything, so
-// StartIntakes opens no connection and its stop returns at once.
+// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything. With
+// no connect, or no pool, StartIntakes opens no connection at all and its stop returns at once.
+// With both, it opens one connection, the CI record watch's (dispatch-ci-record-watch), takes the
+// watch's own hold (ciRecordWatchHoldName) and neither the delivery durable's nor the job
+// durable's, creates neither durable, and its stop releases the hold and closes the connection.
+// It fails at main, whose StartIntakes opens nothing without the App.
 func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	t.Parallel()
-	stop, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
-		t.Error("connected a client for intakes that have no GitHub App")
+	pool, ctx := deliveryTestPool(t)
+	refuse := func(string) (*bus.Client, error) {
+		t.Error("connected a client for intakes that have no GitHub App and no pool")
 		return nil, errors.New("no connection here")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil, nil)
-	if err != nil {
-		t.Fatalf("start the intakes: %v", err)
 	}
-	testwait.Returns(t, "the stop of intakes with no GitHub App to return", stop)
+	for _, start := range []struct {
+		what    string
+		connect func(string) (*bus.Client, error)
+		pool    *store.Pool
+	}{
+		{"intakes with no GitHub App and no connect", nil, pool},
+		{"intakes with no GitHub App and no pool", refuse, nil},
+	} {
+		stop, err := StartIntakes(ctx, start.connect, start.pool, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil, nil)
+		if err != nil {
+			t.Fatalf("start %s: %v", start.what, err)
+		}
+		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
+	}
+
+	natsURL := testnats.URL(t)
+	publisher := intakeTestClient(t)
+	var names []string
+	var clients []*bus.Client
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
+		names = append(names, name)
+		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		if err == nil {
+			clients = append(clients, client)
+		}
+		return client, err
+	}, pool, deliveryTestIntakeLeases(t, pool), nil, events.NewBroker(), nil, nil, unrenamed(), nil, nil)
+	if err != nil {
+		t.Fatalf("start the intakes with no GitHub App: %v", err)
+	}
+	t.Cleanup(stop)
+	if want := []string{ciRecordWatchConnectionName}; !slices.Equal(names, want) {
+		t.Fatalf("StartIntakes with no GitHub App connected as %q, want %q", names, want)
+	}
+	holders := func() string {
+		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return strings.Join(held, ",")
+	}
+	waitFor(t, func() bool { return holders() == ciRecordWatchHoldName }, func() string {
+		return fmt.Sprintf("the holds held are %q, want the CI record watch's alone", holders())
+	})
+	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
+		}
+	}
+	cancel()
+	testwait.Returns(t, "the stop of the CI record watch to return", stop)
+	if !clients[0].Conn.IsClosed() {
+		t.Error("the CI record watch's client is open after stop")
+	}
+	if held := holders(); held != "" {
+		t.Errorf("the holds %q are held after stop, want the CI record watch's released", held)
+	}
 }
 
 // TestIntakesWhoseSecondConnectFailsStartNeither: the job intake's connect failing returns its

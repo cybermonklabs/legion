@@ -14,11 +14,15 @@ import (
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
 //     loop's own wait: 1 minute, doubled at each failure in a row up to 8 minutes.
-//   - its read left no record that carries the head on by itself (cistore's ReadHead): no
-//     webhook has marked the record (cistore's State.Webhook), or it holds no check run and no
-//     suite that holds the head. A read never marks a record, so a head whose record no webhook
-//     marks stays unread after every read: a fork's head, whose check runs' webhooks name no pull
-//     request, so the listener makes it no record, never holds it, and never asks for a read of
+//   - its read left no records that carry the head on by itself (cistore's CarriesHead, which
+//     reads them under every case spelling of the repository's name and, for its fold, under each
+//     old name the process's writer has of a rename pair, within one RecordWait): no webhook has
+//     marked the record (cistore's State.Webhook), it holds no check run and no suite that holds
+//     the head, or the head's records, folded as the check states settler folds them, wait on an
+//     end and none of those records is both webhook-marked and itself waiting on an end. A read
+//     written into an unmarked record can leave that state. A read never marks a record, so a head
+//     whose record no webhook marks stays unread after every read: a fork's head, whose check runs'
+//     webhooks name no pull request, so the listener makes it no record, never holds it or asks for a read of
 //     it; a head whose every delivery was lost; and a head whose record a listener that does not
 //     mark records wrote last, until a webhook of the head marks it.
 //
@@ -29,8 +33,9 @@ import (
 //     Dispatch to read a head it holds on a run whose end may be lost (cistore's read requests),
 //     the pass reads such a head again after unrecordedRetryAfter: UnrecordedRetry, doubled at each
 //     such read in a row up to UnrecordedRetryMax, for as long as it stays open at that commit and
-//     its record carries nothing. Only a head whose record carries nothing waits so: one no webhook
-//     marked, and one whose marked record holds no check run and no suite that holds it.
+//     its records carry nothing. Only a head whose records carry nothing waits so: one no webhook
+//     marked, one whose marked record holds no check run and no suite that holds it, and one whose
+//     records' fold waits on an end and no webhook-marked record itself waits on one.
 //   - Beside a listener that writes no mark, which neither writes the mark nor keeps it, and asks
 //     Dispatch for no read, a held head whose end webhook was lost reaches its record only through
 //     the pass's own read, and only an overflowed record carries its head (carriesHead). The pass
@@ -46,16 +51,15 @@ import (
 //     reads the unread heads by that rule and no stamped head.
 //
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before
-// one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or
-// not, or GitHub Actions' suite waiting for a person to approve its run; beside the older listener
-// only an overflowed record is stamped so. Its record then carries it on: it settles, or the
-// listener holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's
-// read requests) until the run ends or is approved. A head the pass gives up, for a failure no
-// later read mends, is stamped too: beside a listener that marks records no pass takes it up again
-// at that commit, and beside the older listener, where the process knows which listener ran in the
-// last hour, the round reads it again once a round, after every head read before it. So the waits
-// here stand only for a head whose record carries nothing, and a restart that forgets them reads
-// each such head once more, since the next pass finds its record carrying nothing still, after the
+// one, finds its records carrying it (carriesHead), by the record and fold rules above. Beside the
+// older listener only an overflowed record is stamped so. Its records then carry it
+// on: it settles, or the listener holds it and asks Dispatch to read it on the listener's own
+// doubling wait (cistore's read requests) until the run ends or is approved. A head the pass
+// gives up, for a failure no later read mends, is stamped too, and marked given up
+// (ci_gave_up_sha): no pass takes it up again
+// at that commit, beside either listener, the older listener's round included. So the waits
+// here stand only for a head whose records carry nothing, and a restart that forgets them reads
+// each such head once more, since the next pass finds its records carrying nothing still, after the
 // heads pushed since, which the newest-first order takes first.
 //
 // A head the pass waits on is left out of its read of the heads (unreadHeadsQuery,

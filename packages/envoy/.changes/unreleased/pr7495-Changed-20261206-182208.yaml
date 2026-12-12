@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The CI reconcile keeps when the CI record of each open head leaves the bucket
+  (`pull_request_heads.ci_record_expires_at`, migration `20261206090013`, which the check states
+  settler and the record watch move too), and once that time has passed with the record gone it
+  reads the head from GitHub again; a head it takes up and writes no record of, where the bucket
+  holds none, marks the issues that hold its pull request, so the settler withdraws a state
+  computed from a record that is gone. The trigger `pull_request_heads_ci_record_expiry` clears that
+  time on each update that moves the row's head to another commit, a push the release before this
+  one writes included. A head the reconcile gives up for good is marked so
+  (`pull_request_heads.ci_gave_up_sha`) and no pass reads it again at that commit, beside either
+  listener, where beside a listener of a release before #6376 the round read it again once a
+  round. No pass and no verify read asks GitHub about a former head of an open pull request: a read
+  request of one is deleted unread, and a verify request of one is deleted once the issues that
+  hold the pull request are marked. Each write of what GitHub answered is made under the lock of
+  the pull request's head, after a last check that the head is still current, so a push that moves
+  the pull request while GitHub answers leaves the former head's record as it was. A verify episode
+  given up marks those issues before its request is deleted. The pass and the verify loop read a
+  pull request's rows under every name of its repository and read GitHub under the canonical one.
+  The lease pool holds 34 connections, one more for the check states settler
+  (`store.LeasePoolSize`), so a serving process opens up to 125 connections to Postgres
+  (`store.ConnectionsPerProcess`) and the app pod's count in `infra/gcp`
+  (`dispatchConnectionsPerPod`) is 125: four app pods at once would hold 500, past the 497 the
+  default database tier admits, so that tier admits three app pods holding connections at once.
+time: 2026-12-06T18:22:08Z
+custom:
+  Issue: pr7495

@@ -52,6 +52,7 @@ go_test(
         "loop_test.go",
         "marks_test.go",
         "read_requests_test.go",
+        "reader_test.go",
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",

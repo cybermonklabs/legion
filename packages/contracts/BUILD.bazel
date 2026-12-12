@@ -733,6 +733,24 @@ filegroup(
     ],
 )
 
+# Files the check-states tests read at run time, each named in that test target's data.
+# keep
+exports_files(
+    ["fixtures/checks-settlement/listener-rules.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# The captured pull-request envelopes the delivery tests pass through the intake.
+# keep
+exports_files(
+    [
+        "fixtures/github-envelopes/pull-request-closed-merged.json",
+        "fixtures/github-envelopes/pull-request-opened.json",
+        "fixtures/github-envelopes/pull-request-synchronize.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/delivery:__pkg__"],
+)
+
 # The server's command-reply classifier is held to the same outcomes as the agent hosts.
 # keep
 exports_files(

@@ -23,9 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() (closeWatch func()) {
+func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
+	reconciler, ciReconcileInterval, windowRecords := startup.reconciler, startup.ciReconcileInterval, startup.windowRecords
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
@@ -92,34 +93,9 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// lists the runs of its recent window (cireconcile's Reconciler.recentSince and recentUntil)
 	// ahead of any sweep's older windows; it moves neither the watermark nor the sweep's position,
 	// so the watermark misses no run, the sweep still lists every run of the 72 days in later
-	// passes, and its reads count among the 100.
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
-	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
-	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. A test process can end its passes at its own give-up instead
-	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below). ciInstance is filled in once serve
-	// registers this process, and each pass records its counts in ci_reconcile_passes under the id
-	// it then holds.
-	ciInstance := &registeredInstance{}
-	// The CI reconciler's writers share one verify requests watch for the process's life.
-	ciVerifyWatch := newCIVerifyWatch()
-	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
-	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
-	returned := false
-	defer func() {
-		if !returned {
-			closeWatch()
-		}
-	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, startup.renames)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
-	}
+	// passes, and its reads count among the 100. buildAppContext builds the pass, before the app
+	// context, since whether it runs decides how the check states settler treats the record of a
+	// current head.
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {
@@ -152,7 +128,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
@@ -235,10 +211,6 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
-	startup.ciInstance = ciInstance
-	startup.reconciler = reconciler
-	returned = true
-	return closeWatch
 }
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through

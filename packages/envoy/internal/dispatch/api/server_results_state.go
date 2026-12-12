@@ -12,7 +12,8 @@ import (
 
 // serverResultsState holds what the check and results routes keep across requests: their
 // process-scoped GitHub caches, the counter of result writes that named a role, and the clock and
-// live-window overrides a test sets.
+// live-window overrides a test sets. It also holds the check states settler's timing and its test
+// hooks, which the settler's loop and the handoff routes' wait for the settler read.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -49,6 +50,12 @@ type serverResultsState struct {
 	// A read-only caller takes no claim and stores no answer. It reads the writers' holds
 	// (Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
+	// checkStatesSchedule is the check states settler's timing (check_states.go): the loop this
+	// process runs (runCheckStates) takes it. register sets production's; a test shortens it.
+	checkStatesSchedule checkStatesSchedule
+	// checkStatesHooks hold the settler of the loop this process runs at fixed points in a test;
+	// nil in production.
+	checkStatesHooks checkStatesHooks
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
 	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64

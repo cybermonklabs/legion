@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The CI reconcile reads a head again where a marked CI record of a finished run sits beside an
+  unmarked record of a newer run of the same check still running, under another letter case of the
+  repository's name or under its name before a rename. The check states settler folds both records
+  and sees the run still running, while the listener asks Dispatch to read only a marked record
+  that waits, so a pass that stamped the head on the finished record left a lost end of that run
+  unrepaired. `cistore.Writer.CarriesHead` now answers nothing carried, with no time, where the
+  head's records, folded as the settler's reader folds them (`cistore.MergeStates`), wait on a
+  check run or a suite and no marked record waits; this holds before and after a read and for the
+  check of a head whose record may have expired. The CI reconcile's writer folds the records under
+  each old name the rename pairs give the repository (`cistore.WithWriterAliases`, with
+  `refs.Renames.RepoAliases`), and a record under an old name alone still carries no head and marks
+  none overflowed. The start read's `records_uncarried` still judges each record alone.
+time: 2026-12-11T14:00:42Z
+custom:
+  Issue: pr7495

@@ -197,6 +197,7 @@ go_test(
         "refs_grammar_migrations_test.go",
         "refs_store_forms_migrations_test.go",
         "repo_projects_migration_test.go",
+        "repo_rename_columns_test.go",
         "repo_rename_pass_test.go",
         "repo_renames_test.go",
         "request_time_test.go",

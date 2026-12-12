@@ -60,3 +60,54 @@ each package no other unit runs (it subtracts the packages of the others, such a
 infra module's, so a package added later is picked up without a hand edit;
 `bazel/test-inventory.sh` holds every test file to a test target, and
 `.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit.
+
+## Why the check-states tests run in a job of their own
+
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The legs are no stable name for that proof: `bazel-shards plan` deals the unit's reached targets to its three legs, so the leg that runs a test depends on the other targets a change reaches.
+
+`envoy-go-race-api-check-states`, named `envoy-go-race-api (check states)`, runs `envoy-go-race-api/check-states` on one runner.
+Its configuration in `.github/ci/configurations.json` holds the legs' race flags, `--config=race` and the Bazel server's `--host_jvm_args=-Xmx1g`, with a `--test_timeout` of 1800.
+The job has the legs' Postgres, database URLs, Go and Bun setup, service-settings read-back and connection-ceiling check.
+Its sole target, `//packages/envoy/internal/dispatch/api:api_check_states_test`, is a `go_test_part` of `api_test` with an anchored `-test.run` of the eleven tests the Verification checks name:
+
+- `TestAStateEventIsPublishedForEachCheckAtEachOpenHead`;
+- `TestAFormerHeadOfAnOpenPullRequestKeepsItsStates`;
+- `TestAChangeOfStatePublishesOneCheckStateChangedEvent`;
+- `TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass`;
+- `TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason`;
+- `TestATestHandoffComesAfterTheStatesItsResultsCaused`;
+- `TestTheSerialCountsEachStateEventOfTheIssue`;
+- `TestASettledCIRunPublishesTheStateOfItsCheck`;
+- `TestEachKindOfChangePublishesTheNewState`;
+- `TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes`;
+- `TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState`.
+
+The eleven tests run in the last group, `api_test`, without entries in `test_groups.bzl`.
+They run in the legs as well as under the stable name above.
+The legs name only `api_group1_test`, `api_group2_test` and `api_test`.
+The native `envoy-go` legs leave the API package to this lane (`.github/go-legs.yaml`).
+Every other API unit names its targets individually, and no configuration's pattern takes the API package by a wildcard.
+Only `envoy-go-race-api/check-states` selects `api_check_states_test`.
+
+The graph and existing lane terms still select the outer `envoy-go-race-api` caller in `.github/workflows/ci.yaml`.
+Inside it, the job runs when `bazel_units` lists `envoy-go-race-api/check-states`, as the legs run when it lists their unit.
+`.github/ci/configurations.json` marks the unit `whole_once_selected`.
+Reach selects it as it selects any unit, and once selected it runs every target it declares, not the reached subset.
+A head that reaches none of its targets skips the job.
+A skipped job or a pass at an earlier head proves nothing at the current head.
+Whole selection shows that each target ran, not that each name of its anchored `-test.run` matched a test.
+`.github/scripts/go_name_lists.py` (rule 1) holds each name to a test the package declares.
+
+On a pull request, `.github/ci/pull-request-held-back.json` holds back the legs, and `envoy-go-race-api-database-skips` with them, since it waits on them.
+It does not hold back the whole caller, so a pull request whose change reaches this unit runs this job.
+The legs' matrix falls back to every leg, `[1, 2, 3]`, when `ci-ok-changes` holds no successful result, as `daemon-go-race`'s does, because `ci-ok.sh` names the legs of a job held back whole from the full matrix it resolves with `ci-ok-changes` set to `{}`.
+The merge queue runs every unit its answer lists.
+
+The schema tests run Bun in `packages/contracts`, importing `packages/contracts/src/index.ts`.
+`api_test` declares `//packages/contracts:srcs` (including its manifest and tsconfig) and `//:bun_install_inputs` (lock, manifests, Bun version and patches).
+The job's `bun install` writes `node_modules`.
+`//packages/contracts:fixtures/checks-settlement/listener-rules.json` is an explicit `data` entry with `# keep`.
+The part inherits `api_test`'s data and dependencies.
+

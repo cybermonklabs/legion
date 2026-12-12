@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -142,6 +143,13 @@ type harness struct {
 	// openWriter's, made once for the harness: nats.go refuses a flush whose context names no
 	// deadline, as giveUp's does not under -timeout 0.
 	natsGiveUp context.Context
+	// writerAliases is what each writer openWriter binds reads a repository's other names by
+	// (cistore.WithWriterAliases), as the process's writer reads its Renames' aliases
+	// (cmd/dispatch's ciReconciler): read at each bind, so a test that sets it after rename gives
+	// the passes after it, a restarted Reconciler's among them, a writer that reads the old name's
+	// records. Nil, as most tests leave it, names none: setting Reconciler.Renames alone gives the
+	// writer no alias.
+	writerAliases func(owner, repo string) []string
 }
 
 // newHarness is the whole stack with the listener already running, which every test wants but
@@ -262,13 +270,14 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
 // nothing driving the loop would wait for ever on a race it lost.
 // IO timeout contexts use the test's wall-clock give-up without changing that stamp clock or
-// the backoffs. The caller's context and the bus's own limits still apply.
+// the backoffs. The caller's context and the bus's own limits still apply. Each writer reads a
+// repository's other names by the harness's writerAliases as it stands at the bind.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	stamps := cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), now)))
 	return func() (Writer, error) {
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
+		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps, cistore.WithWriterAliases(h.writerAliases))
 		if err != nil {
 			return nil, err
 		}
@@ -704,8 +713,11 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
 	entry, err := h.ci.Get(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha))
-	if err != nil {
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
+	}
+	if err != nil {
+		h.t.Fatalf("read the CI record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {

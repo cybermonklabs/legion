@@ -430,10 +430,12 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
- * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
- * or the definition it committed, and the model is not called again. Keys belong to the signed-in
- * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
+ * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
+ * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * verdict that its wait ran out. A repeat under that key receives the refusal again and never
+ * writes the handoff after a later settle.
+ * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -497,16 +499,30 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
 /**
+ * The code of the `503` a `test` handoff (`POST /api/v1/issues/{key}/handoffs/test`, and `POST
+ * /api/v2/issues/{key}/handoffs` with phase `test`) answers when the check states its issue's
+ * results changed are not all published within its wait (30 s): nothing is recorded. It is a
+ * verdict, not an outage: Dispatch stores it under the request's `IDEMPOTENCY_KEY_HEADER`, so a
+ * repeat under that key is answered it again (with `IDEMPOTENCY_REPLAYED_HEADER`) and never writes
+ * the handoff once the states settle later. The caller writes the handoff again under a new key.
+ * Generated into Go as
+ * `contracts.CheckStatesUnsettled`, which the server answers.
+ */
+export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
+
+/**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
- * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
- * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
- * page reads as Dispatch's refusal before it asks this rule.
+ * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
+ * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+ * Dispatch's verdict, and the same key would be answered with it again. The page and the
+ * `dispatch` command both retry by this rule. The page first classifies a Define's stored 5xx
+ * after its model call as Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
+  if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
 }
 

@@ -80,7 +80,7 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Committed
 	case replayed:
 		return Refused
-	case !storedKeyStatus(status):
+	case !storedKeyAnswer(status, code):
 		return Unsettled
 	case code == IdempotencyKeyReused:
 		return Refused
@@ -92,18 +92,24 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 	}
 }
 
-// retriesUnderKey is the contracts' rule of the same name (packages/contracts/src/dispatch-api-limits.ts):
-// an answer Dispatch does not store, a 5xx, a 408 or a 429, or a key whose first request still runs.
+// retriesUnderKey is the contracts' rule of the same name
+// (packages/contracts/src/dispatch-api-constants.ts): an answer Dispatch does not store, a 5xx but
+// 503 CheckStatesUnsettled, a 408 or a 429, or a key whose first request still runs.
 func retriesUnderKey(status int, code string) bool {
+	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
+		return false
+	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
-// storedKeyStatus is a status the keyed layer stores as the key's answer: a 4xx but a 401, a 408
-// and a 429 (dispatch-http.ts, isStoredKeyStatus).
-func storedKeyStatus(status int) bool {
+// storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
+// key's answer: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled, the one 5xx it
+// stores (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer).
+func storedKeyAnswer(status int, code string) bool {
 	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
-		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests ||
+		status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
 }
 
 // VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus):

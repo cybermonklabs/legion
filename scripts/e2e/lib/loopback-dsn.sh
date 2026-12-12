@@ -49,12 +49,13 @@
 # through psql uses libpq. The connection string run_database_url below rebuilds is read back by
 # libpq inside the helper.
 #
-# Five proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
+# Six proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
 # dispatch-two-builds.sh and dispatch-search-two-builds.sh (through lib/two-builds.sh),
-# verification-results.sh, typed-block-parity.sh and dispatch-claimant-delivery.sh. Dispatch opens
-# its pool with pgxpool.ParseConfig (packages/envoy/internal/dispatch/store/store.go).
+# verification-results.sh, typed-block-parity.sh, dispatch-claimant-delivery.sh and
+# check-states-publish.sh. Dispatch opens its pool with pgxpool.ParseConfig
+# (packages/envoy/internal/dispatch/store/store.go).
 # These calls require pgx to read the same host as libpq, rather than a URL parser's different
-# interpretation. All five also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
+# interpretation. All six also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
 # again with pgx and refuses one that is not loopback
 # (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
@@ -111,11 +112,12 @@ require_loopback_env() {
 # what the run does on that server, in a few words.
 #
 # This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as
-# well. envoy-session-delivery.sh and dispatch-session-settings.sh therefore call it in their
-# setup step as their one read of the DSN, before the builds, the services and the `create
-# database`, so a refused input ends the run where the run's other refusals are. The database's
-# name is only the shell's pid and random bytes, so each has it that early. Other callers name a
-# database per run or per attempt, and call this where that name is made.
+# well. envoy-session-delivery.sh, dispatch-session-settings.sh and dispatch-live-stop.sh
+# therefore call it in their setup step as their one read of the DSN, before the builds, the
+# services and the `create database`, so a refused input ends the run where the run's other
+# refusals are. The database's name is only the shell's pid and random bytes, so each has it that
+# early. Other callers name a database per run or per attempt, and call this where that name is
+# made.
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
