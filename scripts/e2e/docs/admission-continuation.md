@@ -5,7 +5,7 @@
   Started runs return at a full ceiling without readmission, while every configured signal and the ceiling hold new runs.
   The proof uses the real daemon, scratch Dispatch HTTP writes, PostgreSQL and JetStream.
   It records actual agent-runtime requests, task deliveries and committed transitions, and uses the real Sandbox runtime to inspect pod priority metadata after ordinary P0/P3 edits.
-  No model, Docker, cluster or deployed service.
+  No live model service, Docker, cluster or deployed service.
 
   See [admission-continuation.sh](#admission-continuationsh).
 
@@ -80,6 +80,39 @@ The three steps are:
 The JSONL contains Dispatch edits, transition snapshots, runtime requests, actual task text/delivery IDs, their confirmations, return transaction IDs, cycle refusals, and the actual Sandbox objects and rendered pods.
 It contains no session transcript or launch credential.
 The script removes the broker store and driver work directory after stopping its broker; the Go fixtures stop their own daemons, Dispatch, HTTP servers and runtime readers before dropping their scratch databases.
+
+## Independent continuation comparisons
+
+`TestAdmissionReferenceContinuesStartedRunWithoutNewAdmission` and `TestAdmissionReferenceContinuationSurvivesProcessRestart` are untagged, directed completed-instance comparisons against the existing admission simulator.
+They are not exhaustive searches or induction.
+Each builds one complete reference from raw Dispatch identity facts and prescribed work before starting its daemon.
+The native run compares committed slot transitions once after each scripted producer, before waiting for the expected phase or runtime recovery.
+All four wait returns also require the slot and processed fact to share a PostgreSQL transaction.
+
+The live comparison has capacity one, three labelled roots, an unlabelled child and an unlabelled prerequisite, over twenty logical hours.
+It covers person and design waits, child and prerequisite waits, phase changes, send-back, periodic idle release and operator resume.
+Only the actual pod-start gate uses driven time through the existing supervising seam.
+Its full post-registration settle runs through the gate's own callbacks and per-generation completion records.
+Machine, workflow, database, state, totals-read and periodic idle/outbox clocks remain real.
+The RPC agents and runtime release boundary are recording stand-ins, not live model processes or Kubernetes pods.
+
+The restart comparison has capacity one, three labelled roots and one unlabelled prerequisite over six logical hours.
+It stops and waits for the current executable, destroys its private tmux server, then starts the same executable on the same store and Dispatch.
+Both workers must have new process incarnations and post-restart ready reports.
+This is separate from an in-process reboot and from the historical two-build rollout below.
+Every started run in both references must finish and return its slot and permit.
+
+With the driver built above, run each comparison separately, with `LEGION_TEST_PG_DSN` and the ordinary `testnats` inputs configured:
+
+```sh
+"$TMPDIR/admission.test" -test.run '^TestAdmissionReferenceContinuesStartedRunWithoutNewAdmission$' -test.count=1 -test.timeout=150s -test.v
+"$TMPDIR/admission.test" -test.run '^TestAdmissionReferenceContinuationSurvivesProcessRestart$' -test.count=1 -test.timeout=150s -test.v
+```
+
+The restart comparison also accepts `LEGION_E2E_ADMISSION_CURRENT_BIN` and `LEGION_E2E_ADMISSION_OMP_STANDIN` from the current checkout.
+Without those inputs it builds each program once, outside the restarted process.
+For a timed proof, prebuild them as the rollout instructions below show.
+`LEGION_E2E_ADMISSION_EVIDENCE_DIR` keeps the reference inputs, committed-transition readings, same-pass returns and runtime evidence.
 
 ## Two-build rollout
 
@@ -162,7 +195,7 @@ The admission package's lower-level named tests remain part of the check; the re
 
 | Fault | Minimal production edit sites | Assertion that must fail |
 | --- | --- | --- |
-| Require free capacity for A's return | In `admit/continuation.go:restoreContinuations`, skip a run once `a.cap > 0 && count >= a.cap`; in `admit/admit.go:capHold`'s `record.Continues` branch, return `record.PassedCap` when `facts.Rule.CapCounted(held) >= a.cap`, preserving the signal bypass. | After A's actual ask answer, `waitPhaseOf(A, admitted)` fails: A stays `awaiting_person` instead of returning beside B at the full ceiling. |
+| Require free capacity for a started return | Apply `packages/daemon/internal/daemon/testdata/admission/require-free-slot-for-continuation.patch` to production only. It caps `restoreContinuations` and the `capHold` continuation branch, without blocking an entry that already holds its row. | After the full passing baseline, the live reference comparison fails immediately at `answer-person-ask`; the process-restart comparison fails at `finish-prerequisite-after-restart`. Both report `holder-transition`: expected `took one of the cap's slots`, actual `neither took a slot nor gave one back`. A timeout or expected-phase wait is not detection. |
 | Offer A to signals | In `restoreContinuations`, read `a.gateFor(ctx, tx, signals.PassEvent)` and skip a run when `gate.bySignals` and `facts.Rule.SignalsLet(signals.PassEvent, gate.snapshot, 0, a.cap) != signals.Starts`; in `capHold`'s `record.Continues` branch, return `record.PassedSignal` under the same `SignalsLet(gate.kind, gate.snapshot, 0, a.cap)` test, using holder count 0 to isolate signal eligibility from capacity. | With Idle binding, A's actual ask answer leaves it `awaiting_person`; `waitPhaseOf(A, admitted)` fails. |
 | Admit B at a full ceiling | In `capHold`, set `capped := 0` in place of `facts.Rule.CapCounted(held)`, so a new run ignores counted holders while signals are still read. | The first holder snapshot, `A fills the ceiling`, reports all three roots active at ceiling 1. |
 | Admit B under a binding signal | In `capHold`, skip the `gate.bySignals` switch (`if false && gate.bySignals`), keeping the counted-holder cap check. | B takes the row A released for its person wait while Idle binds; the `a person wait reserves nothing` snapshot fails. |
