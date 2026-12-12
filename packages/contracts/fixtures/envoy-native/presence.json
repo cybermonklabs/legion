@@ -1,5 +1,5 @@
 {
-  "description": "Presence records (decodeEnvoyPresence and envoyPresenceKey in src/envoy-native-records.ts; native.DecodePresence, EncodePresence and PresenceKey in packages/envoy/listenerwire/native). valid: the key of the record's session and instance, the exact bytes Go's encoder writes (value), and the record a decoder reads from them; two instances of one session have two keys, and a missing instance id keeps the key <sid>._ and instance_missing true, with no id made up. refused: values both decoders refuse, a client timestamp among them: a presence holds no time, and a reader takes its age from the entry's server-stored time.",
+  "description": "Presence records (decodeEnvoyPresence, encodeEnvoyPresence and envoyPresenceKey in src/envoy-native-records.ts; native.DecodePresence, EncodePresence and PresenceKey in packages/envoy/listenerwire/native). valid: the key of the record's session and instance, the exact bytes Go's encoder writes (value), which both encoders write for the record, and the record a decoder reads from them; two instances of one session have two keys, and a missing instance id keeps the key <sid>._ and instance_missing true, with no id made up. refused: values both decoders refuse, a client timestamp among them: a presence holds no time, and a reader takes its age from the entry's server-stored time.",
   "valid": [
     {
       "name": "an instance of ses_a, with a tmux place",
@@ -95,6 +95,36 @@
           "zoomed": true
         }
       }
+    },
+    {
+      "name": "text JSON writes with U+2028 and U+2029 escaped, and <, > and & as they are",
+      "key": "ses_c.YzE",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_c\",\"client_instance_id\":\"c1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/<legion> & co\",\"title\":\"first line\\u2028second paragraph\\u2029<b>&</b> > done\",\"capabilities\":[\"aside\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"editor\\u2028notes\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_c",
+        "client_instance_id": "c1",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "dir": "/home/agent/<legion> & co",
+        "title": "first line\u2028second paragraph\u2029<b>&</b> > done",
+        "capabilities": ["aside", "steer"],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "editor\u2028notes",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "layout": "b25d,80x24,0,0,7",
+          "zoomed": false
+        }
+      }
     }
   ],
   "refused": [
@@ -185,6 +215,18 @@
     {
       "name": "a title holding an escaped lone surrogate",
       "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer \\ud800\",\"capabilities\":[]}"
+    },
+    {
+      "name": "a backspace in the title",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"a\\bb\",\"capabilities\":[]}"
+    },
+    {
+      "name": "a form feed in a tmux window name",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"a\\fb\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
+    },
+    {
+      "name": "a C1 control character in the dir",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/\\u0085legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}"
     }
   ]
 }

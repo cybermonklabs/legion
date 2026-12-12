@@ -1,13 +1,9 @@
+import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
 import { isEnvoySessionId, roleMailboxSubject } from "./envoy-native-subjects";
-import {
-  CONTROL_CHARACTER,
-  isWellFormedText,
-  isWholeNumber,
-  readNativeJson,
-} from "./envoy-native-text";
+import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-text";
 import { NO_PROJECT } from "./subject";
 
 /**
@@ -169,7 +165,7 @@ function isClientInstanceId(value: unknown): value is string {
     typeof value === "string" &&
     value !== "" &&
     isWellFormedText(value) &&
-    !CONTROL_CHARACTER.test(value) &&
+    !hasControlCharacter(value) &&
     utf8Bytes(value) <= ENVOY_PRESENCE_LIMITS.client_instance_id
   );
 }

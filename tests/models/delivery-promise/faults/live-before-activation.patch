@@ -1,7 +1,7 @@
 # live-before-activation: N handles a live frame before its activation point and skips O's unhandled copy, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -443,7 +443,7 @@
+@@ -497,7 +497,7 @@
      all {
        liveEnabled(c),
        if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }

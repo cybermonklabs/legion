@@ -4,8 +4,10 @@ import {
   type CatchupTailResult,
   FANOUT_COPY_TTL,
   FRAME_REFUSAL_REASONS,
+  headerBlockBytes,
   NATS_TTL_HEADER,
   type NativeHeaders,
+  SESSION_CONTEXTS_HEADER,
 } from "@legion/contracts";
 import {
   CTX,
@@ -182,6 +184,9 @@ describe("a live message that is no frame of a readable mailbox", () => {
       ready(whole);
       expect(said(whole.receive(live(frame)))).toEqual([`deliver ${name} 11`]);
       frame.forEach(([header], at) => {
+        // The contracts take a session copy that names no session contexts (`readItem`), so
+        // that header is the one whose absence is no refusal.
+        if (header === SESSION_CONTEXTS_HEADER) return;
         const m = holding();
         ready(m);
         const decisions = m.receive(live(frame.filter((_, i) => i !== at)));
@@ -502,7 +507,7 @@ describe("the live buffer", () => {
 
   test("the byte bound counts each frame's header block and payload", () => {
     const frame = own(11n, 10n);
-    const m = machine({ bound: { frames: 64, bytes: 1_000 } });
+    const m = machine({ bound: { frames: 64, bytes: headerBlockBytes(frame) + 100 } });
     expect(said(m.receive(live(frame, new Uint8Array(100))))).toEqual(["buffer"]);
     expect(said(m.receive(live(own(12n, 11n), new Uint8Array(1_000))))).toEqual([
       "drop buffer_full",

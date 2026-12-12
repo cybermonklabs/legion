@@ -7,6 +7,7 @@ import {
   encodeRoleReceiptAnswer,
   formatSequence,
   MAILBOX_STREAM_ID_HEADER,
+  msgIdPublicationId,
   NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
   NATS_TTL_HEADER,
   type NativeHeaders,
@@ -343,7 +344,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
       const headers = buildRoleCopyHeader({
         originSubject: copy.originSubject,
         sender: copy.sender,
-        publicationId: copy.publicationId,
+        publicationId: msgIdPublicationId(copy.publicationId),
         originProject: copy.originProject,
         mailboxSubject: mailbox,
         mailboxStreamId: identity,

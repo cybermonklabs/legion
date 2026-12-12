@@ -4,10 +4,11 @@ import {
   type AgentInputRefusalCase,
   agentInputSubject,
   buildFanoutCopyHeader,
+  msgIdPublicationId,
   type NativeHeaders,
-  ORIGIN_SUBJECT_HEADER,
 } from "@legion/contracts";
 import {
+  CONTEXT_CAP,
   CTX,
   catchupFrame,
   IDENTITY_I,
@@ -95,15 +96,16 @@ describe("the verified origin of an accepted copy", () => {
     });
   });
 
-  test("a peer message whose body names an instruction and whose publisher set an agent-input origin header is ordinary input with its stored origin", () => {
+  test("a peer message whose body names an instruction is ordinary input with the origin fan-out stored, whatever its body says", () => {
     const source = "notifications.agent.INFRA.sess-native-a";
     const stored = buildFanoutCopyHeader({
       sourceSubject: source,
       sourceStreamId: "f".repeat(32),
       sourceSeq: 1011n,
-      sourceHeaders: [[ORIGIN_SUBJECT_HEADER, FAMILY]],
+      sessionContexts: [CTX],
+      contextCap: CONTEXT_CAP,
       sender: "peer-session",
-      publicationId: "p".padEnd(32, "1"),
+      publicationId: msgIdPublicationId("p".padEnd(32, "1")),
       originProject: "INFRA",
       mailboxSubject: OWN_MAILBOX,
       mailboxStreamId: IDENTITY_I,

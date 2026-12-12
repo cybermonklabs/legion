@@ -11,8 +11,8 @@ import (
 
 // The subject builders of the native families, the twins of packages/contracts'
 // src/envoy-native-subjects.ts, which fixtures/envoy-native/subjects.json holds both to. A
-// project-less direct message keeps today's name, contracts.AgentSubject(contracts.NoProject, sid),
-// so no builder for it is added here.
+// project-less direct message's subject is contracts.AgentSubject(contracts.NoProject, sid); this
+// package has no builder for it.
 
 // catchupVerbPattern is a catch-up verb: one lowercase word.
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
@@ -21,18 +21,29 @@ var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 // ValidSubjectToken reports whether token is one NATS subject token that names nothing but itself:
-// non-empty UTF-8 holding no '.', '*', '>', white space or control character. It is the rule of
-// natsgrant.SessionToken, restated because this package imports no other Envoy package.
+// non-empty UTF-8 holding no '.', '*', '>', white space or control character. It is
+// natsgrant.SessionToken's rule plus valid UTF-8, restated because this package imports no other
+// Envoy package.
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	})
 }
 
-// ValidSessionID reports whether sid is a session id of the native path: one subject token
-// (ValidSubjectToken) of at most SessionIDMaxBytes bytes.
+// ValidSessionID reports whether sid is a session id of the native path: at most
+// SessionIDMaxBytes bytes of sessionIDPattern, the bound read first. The presence, position and
+// transfer keys hold the session id, and nats.go refuses a KV key byte outside [-/_=.a-zA-Z0-9];
+// the id is one token of those keys and of every subject here, so it holds no '.'.
 func ValidSessionID(sid string) bool {
-	return len(sid) <= SessionIDMaxBytes && ValidSubjectToken(sid)
+	return len(sid) <= SessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+}
+
+// checkSessionID refuses sid unless it is a session id of the native path.
+func checkSessionID(sid string) error {
+	if !ValidSessionID(sid) {
+		return fmt.Errorf("native: %q is not a session id of the native path", sid)
+	}
+	return nil
 }
 
 // ValidContextID reports whether ctx is a context id: lowercase hexadecimal SHA-256 (ContextID).
@@ -58,8 +69,8 @@ func legionTokenProject(token string) (string, bool) {
 
 // underContext is prefix followed by sid and ctx, the two tokens a context's subjects end in.
 func underContext(prefix, sid, ctx string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	if !ValidContextID(ctx) {
 		return "", fmt.Errorf("native: %q is not a context id", ctx)
@@ -174,24 +185,35 @@ func DeadLetterSubject(sid, ctx string) (string, error) {
 
 // TransferKeySubject is the subject of a session's transfer key, sid in the envoy_transfers bucket.
 func TransferKeySubject(sid string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	key, err := TransferKey(sid)
+	if err != nil {
+		return "", err
 	}
-	return "$KV." + TransfersBucket + "." + sid, nil
+	return "$KV." + TransfersBucket + "." + key, nil
+}
+
+// legionToken refuses token unless it is a Legion project token.
+func legionToken(token string) (string, error) {
+	if !validLegionToken(token) {
+		return "", fmt.Errorf("native: %q is not a Legion project token", token)
+	}
+	return token, nil
 }
 
 // DaemonReadSubject is a Legion daemon's trusted read, under its project token.
 func DaemonReadSubject(token string) (string, error) {
-	if !validLegionToken(token) {
-		return "", fmt.Errorf("native: %q is not a Legion project token", token)
+	token, err := legionToken(token)
+	if err != nil {
+		return "", err
 	}
 	return CatchupPrefix + "read.daemon." + token, nil
 }
 
 // DaemonReplyPrefix is the reply prefix of a Legion daemon's requests, under its project token.
 func DaemonReplyPrefix(token string) (string, error) {
-	if !validLegionToken(token) {
-		return "", fmt.Errorf("native: %q is not a Legion project token", token)
+	token, err := legionToken(token)
+	if err != nil {
+		return "", err
 	}
 	return DaemonInboxPrefix + token, nil
 }

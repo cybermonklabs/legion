@@ -14,6 +14,27 @@ const (
 	GapRangeDigestTag    = "envoy-gap-range-digest-v1"
 )
 
+// PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
+// before the id's text: a source's Nats-Msg-Id, or the stream position of a source that carries
+// none. Generated from PUBLICATION_ID_KINDS.
+type PublicationIDKind byte
+
+const (
+	PublicationIDKindMsgID    PublicationIDKind = 1
+	PublicationIDKindPosition PublicationIDKind = 2
+)
+
+// PublicationPositionSeparator stands between a position's stream identity and its sequence.
+// Generated from PUBLICATION_POSITION_SEPARATOR.
+const PublicationPositionSeparator = ":"
+
+// digestHexLength is the length of a SHA-256 digest in lowercase hexadecimal, and
+// randomIDHexLength of 128 random bits. Generated from DIGEST_HEX_LENGTH and RANDOM_ID_HEX_LENGTH.
+const (
+	digestHexLength   = 64
+	randomIDHexLength = 32
+)
+
 // The states of a covered message's copy that CurrentHistorySeq reads.
 const (
 	CoveredCopyPresent = "present"
@@ -51,6 +72,7 @@ const (
 	HeaderGapSeq                                 = "Envoy-Gap-Seq"
 	HeaderGapFrom                                = "Envoy-Gap-From"
 	HeaderGapThrough                             = "Envoy-Gap-Through"
+	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
 // The age and the Nats-Msg-Id prefix of each writer's copies.
@@ -60,6 +82,10 @@ const (
 	FanoutMsgIDPrefix   = "envoy-fanout:"
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
+
+// SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
+// Generated from SESSION_CONTEXTS_SEPARATOR.
+const SessionContextsSeparator = ","
 
 // The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's
 // kind and form, and a refusal's reason.
@@ -100,21 +126,26 @@ var (
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
-// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.
+// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on. The largest
+// fan-out copy header and the largest service frame of a session copy are functions of the
+// context cap (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which
+// FanoutCopyHeaderBaseBytes and SessionServiceFrameHeaderBaseBytes are every line but
+// Envoy-Session-Contexts.
 const (
-	SubjectMaxBytes                = 4032
-	StreamIDMaxBytes               = 64
-	ProjectKeyMaxBytes             = 10
-	JetStreamHeaderMaxBytes        = 65535
-	JSONSequenceMax                = 9007199254740991
-	FanoutCopyHeaderMaxBytes       = 4715
-	RoleCopyHeaderMaxBytes         = 4496
-	CopyHeaderMaxBytes             = 4715
-	RepublishHeaderGrowthBytes     = 4206
-	ServiceFrameHeaderMaxBytes     = 8874
-	StoredReadPageMetadataMaxBytes = 224
-	StoredReadPageMaxItems         = 100
-	StoredReadMaxWaitMs            = 30000
+	SubjectMaxBytes                    = 4032
+	StreamIDMaxBytes                   = 64
+	ProjectKeyMaxBytes                 = 10
+	JetStreamHeaderMaxBytes            = 65535
+	JSONSequenceMax                    = 9007199254740991
+	FanoutCopyHeaderBaseBytes          = 4715
+	RoleCopyHeaderMaxBytes             = 4496
+	SessionContextsMaxIDs              = 870
+	RepublishHeaderGrowthBytes         = 4206
+	SessionServiceFrameHeaderBaseBytes = 5020
+	RoleServiceFrameHeaderMaxBytes     = 8874
+	StoredReadPageMetadataMaxBytes     = 224
+	StoredReadPageMaxItems             = 100
+	StoredReadMaxWaitMs                = 30000
 )
 
 // The words of a role receipt answer (receipt.go).
@@ -129,4 +160,4 @@ const (
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var streamIDPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,64}$")

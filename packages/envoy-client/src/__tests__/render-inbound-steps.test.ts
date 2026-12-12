@@ -277,14 +277,14 @@ describe("parseDispatchFrame", () => {
     }
   });
 
-  test("a body read whole leaves an event that carried its body whole as it arrived", () => {
-    const frame = eventFrame(wireEvent("comment.created", { id: "c-4", body: "All of it." }));
-    const given = parseDispatchFrame(
+  test("a body read from Dispatch takes the place of a body the event carried whole too", () => {
+    const frame = parseDispatchFrame(
       wireEvent("comment.created", { id: "c-4", body: "All of it." }),
-      "Another body."
+      "The body Dispatch answers."
     );
+    if (!("event" in frame)) throw new Error("read no event");
 
-    expect(given).toEqual(frame);
+    expect(frame.event.payload).toEqual({ id: "c-4", body: "The body Dispatch answers." });
   });
 });
 

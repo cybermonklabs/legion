@@ -14,12 +14,14 @@ import {
   GAP_THROUGH_HEADER,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
+  msgIdPublicationId,
   NATS_LAST_SEQUENCE_HEADER,
   NATS_SEQUENCE_HEADER,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
   NATS_TIME_STAMP_HEADER,
   type NativeHeaders,
+  parseSessionMailboxSubject,
   ROLE_PREDECESSOR_HEADER,
   roleMailboxSubject,
   sessionLiveSubject,
@@ -50,6 +52,15 @@ export const ROLE = "reviewer";
 export const ROLE_MAILBOX = roleMailboxSubject(ROLE_PROJECT, ROLE);
 export const IDENTITY_I = "1".repeat(32);
 export const IDENTITY_N = "2".repeat(32);
+/** The deployment's context cap the test copies keep: two, the least a deployment may set. */
+export const CONTEXT_CAP = 2;
+
+/** The context a session mailbox subject names, the one context a test copy is copied to. */
+function mailboxContexts(mailbox: string): string[] {
+  const parsed = parseSessionMailboxSubject(mailbox);
+  if (parsed === undefined) throw new Error(`not a session mailbox: ${mailbox}`);
+  return [parsed.ctx];
+}
 export const IDENTITY_Y = "3".repeat(32);
 export const REQUEST_A = "a".repeat(32);
 export const REQUEST_B = "b".repeat(32);
@@ -74,9 +85,10 @@ export function sessionCopyHeaders(seq: bigint, options: CopyOptions = {}): Nati
     sourceSubject: options.originSubject ?? "notifications.agent.INFRA.sess-native-a",
     sourceStreamId: "f".repeat(32),
     sourceSeq: 1000n + seq,
-    sourceHeaders: [],
+    sessionContexts: mailboxContexts(options.mailbox ?? OWN_MAILBOX),
+    contextCap: CONTEXT_CAP,
     sender: "sender-session",
-    publicationId: `p${seq}`.padEnd(32, "0"),
+    publicationId: msgIdPublicationId(`p${seq}`.padEnd(32, "0")),
     originProject: options.originProject ?? "INFRA",
     mailboxSubject: options.mailbox ?? OWN_MAILBOX,
     mailboxStreamId: options.identity ?? IDENTITY_I,
@@ -90,7 +102,7 @@ export function roleCopyHeaders(predecessor: bigint, options: CopyOptions = {}):
   return buildRoleCopyHeader({
     originSubject: options.originSubject ?? "notifications.role.INFRA.reviewer",
     sender: "sender-session",
-    publicationId: `r${predecessor}`.padEnd(32, "0"),
+    publicationId: msgIdPublicationId(`r${predecessor}`.padEnd(32, "0")),
     originProject: options.originProject ?? "INFRA",
     mailboxSubject: options.mailbox ?? ROLE_MAILBOX,
     mailboxStreamId: options.identity ?? IDENTITY_I,
