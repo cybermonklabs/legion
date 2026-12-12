@@ -48,9 +48,14 @@ case $1 in
       echo "docker: name conflict" >&2
       exit 125
     fi
+    if [ -n "${FAKE_RUN_GATE:-}" ]; then
+      : >"$state/run-waiting"
+      while [ ! -e "$FAKE_RUN_GATE" ]; do sleep 0.05; done
+    fi
     if [ "${FAKE_RUN_CREATES:-yes}" != no ]; then
       : >"$state/exists"
       printf '%s\n' "$label" >"$state/containers/$name"
+      : >"$state/run-created"
     fi
     if [ -n "${FAKE_RUN_STATUS:-}" ]; then
       echo "docker: Error response from daemon: the fake start failed" >&2
@@ -550,6 +555,52 @@ then
   pass "a killed reaper makes the launcher fail and cleans up"
 else
   fail "a killed reaper makes the launcher fail and cleans up"
+fi
+
+# A killed reaper cannot let an in-flight Docker start create a container after cleanup.
+if python3 - "$script" "$temporary_dir" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+script, root = sys.argv[1:]
+root = pathlib.Path(root)
+case = root / "reaper-start-kill"
+case.mkdir()
+state = case / "state"
+state.mkdir()
+calls = case / "calls"
+gate = case / "gate"
+env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+           FAKE_STATE=str(state), FAKE_CALLS=str(calls), FAKE_RUN_GATE=str(gate))
+proc = subprocess.Popen(["bash", script, "--", "true"], env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True)
+try:
+    deadline = time.monotonic() + 30
+    while not (state / "run-waiting").exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError("Docker start did not reach the gate")
+        time.sleep(0.05)
+    os.kill(int((state / "reaper").read_text()), signal.SIGKILL)
+    deadline = time.monotonic() + 2
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    gate.touch()
+    deadline = time.monotonic() + 30
+    while not (state / "run-created").exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError("Docker start did not complete")
+        time.sleep(0.05)
+    if proc.wait(timeout=30) == 0 or (state / "exists").exists():
+        raise RuntimeError("reaper killed during startup: server remains or launcher succeeded")
+finally:
+    gate.touch()
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+PY
+then
+  pass "reaper death during startup waits for creation before cleanup"
+else
+  fail "reaper death during startup waits for creation before cleanup"
 fi
 
 

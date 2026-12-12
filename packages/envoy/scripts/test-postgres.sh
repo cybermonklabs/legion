@@ -193,6 +193,9 @@ cleanup() {
   trap '' HUP INT TERM
   if [ -n "${reaper_in:-}" ]; then
     exec {reaper_in}>&-
+    # The Docker start holds the reaper's output pipe until it finishes, even if the reaper dies.
+    # Drain it before the fallback lookup so a late container cannot appear after cleanup.
+    cat <&"$reaper_out" >/dev/null || true
     wait "$reaper_pid" || reaper_status=$?
     if [ "$reaper_status" -ne 0 ]; then
       say "the Docker reaper failed (status $reaper_status); cleaning up $owner"
@@ -226,12 +229,15 @@ not_started() {
 say "starting $name: $image, the postgres service of $workflow (job $job), with $line"
 coproc REAPER {
   exec setsid python3 -c '
+import os
 import subprocess
 import sys
 
 name, owner, *args = sys.argv[1:]
+start_pipe = os.dup(sys.stdout.fileno())
 status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
-                        stdout=subprocess.DEVNULL).returncode
+                        stdout=subprocess.DEVNULL, pass_fds=(start_pipe,)).returncode
+os.close(start_pipe)
 try:
     print(status if status >= 0 else 128 - status, flush=True)
     sys.stdin.buffer.read()
