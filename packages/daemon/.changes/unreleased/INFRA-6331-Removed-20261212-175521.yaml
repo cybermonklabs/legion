@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The `role_prompt_files` key of `legion.yaml` is removed, with the state's
+  `settings.role_prompt_files`: the loader and `legion config check` refuse it as an unknown key, so
+  remove it before you upgrade. To give a built-in role your own text, put it in the repository's
+  `.legion/roles/<role>.md`, with `mode: replace` where it takes the place of the role's own text.
+time: 2026-12-12T17:55:21Z
+custom:
+    Issue: INFRA-6331

@@ -37,7 +37,7 @@
 //
 //   - its prompt holds runtime.ComposePrompt of the role parts, backend part, repository role
 //     file, addressing and deployment instructions, byte for byte;
-//   - replace mode keeps only Working with Legion, overlay mode matches plain files, and an
+//   - replace mode keeps only the parts the role shares, overlay mode matches plain files, and an
 //     absent repository file adds no text;
 //   - its listed skills of Legion's and the community packages are its whole role row under Oh My
 //     Pi, and the visible skills of its generated plugins under Claude Code, and other sources
@@ -1998,7 +1998,7 @@ func (l *roleProfileLeg) composed(paths []string) string {
 }
 
 // checkPrompts holds each first request's system prompt to the composition of its role under the
-// leg's profile (cut to its Working with Legion section where its file says `mode: replace`,
+// leg's profile (the parts its role shares in its place where its file says `mode: replace`,
 // launchPaths), its backend's part, its repository role file, its addressing and the deployment's
 // instructions, as runtime.ComposePrompt joins them, and finds no composition of the other profile
 // in it.
@@ -2846,13 +2846,14 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 		// Oh My Pi's controller holds it as its template's post-render pass leaves it.
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		// A rebuilt controller whose repository's file says `mode: replace` holds the composition's
-		// title and its Working with Legion section alone (workingWithLegionOf).
-		cut, err := workingWithLegionOf(text)
+		// A rebuilt controller whose repository's file says `mode: replace` holds the parts the
+		// controller shares alone (replacedText), as runtime.ComposePrompt ends them.
+		kept, err := replacedText(roleProfileComposer(t), claim.RoleController)
 		if err != nil {
-			t.Fatalf("the controller's composition: %v", err)
+			t.Fatalf("the controller's shared parts: %v", err)
 		}
-		e.controllerTexts = append(e.controllerTexts, cut, ompPromptForm(cut))
+		kept = strings.TrimRight(kept, "\n")
+		e.controllerTexts = append(e.controllerTexts, kept, ompPromptForm(kept))
 	}
 	return e
 }

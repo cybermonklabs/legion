@@ -4,7 +4,7 @@ body: |-
   (`roles/pod.md`) says that either outcome ends a wait: a Kubernetes Job, a run or a check is
   waited for until it ends either way, since a wait for success alone sits out its timeout after a
   failure, and before a role repeats a `WAITING` line it reads again what no event brings it (a
-  reply, the state of its Job) and acts on it. The common part (`roles/core/common.md`) says that
+  reply, the state of its Job) and acts on it. The common part (`roles/common.md`) says that
   before a run of over 30 minutes the role settles the run's inputs and first runs the cheapest
   check that could make the run useless, and keeps the run's whole output in a file, since output
   cut by `tail` is lost and recovering it costs a second run.

@@ -702,7 +702,7 @@ What each part is for:
   `legion controller start` gets the controller's file and skills from the daemon.
   The file's front matter selects `mode: overlay` or `mode: replace`.
   Overlay, the default, follows Legion's role text.
-  Replace keeps only Legion's `Working with Legion` section before the repository's text.
+  Replace takes the place of the role's own text and keeps the parts the role shares, `roles/pod.md` and `roles/common.md` (the controller's `roles/common.md` and the part that says how it runs), before the repository's text.
   [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
   A controller still running legacy is relaunched in its session after its turn ends.

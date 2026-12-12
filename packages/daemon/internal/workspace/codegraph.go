@@ -107,7 +107,7 @@ const (
 // warmLeaseName is the lease file a warm-up holds under `.codegraph/`, beside the index itself, so
 // every process that shares the index shares the lease; CodeGraph's own `.gitignore` there (`*`)
 // keeps it out of the repository.
-// The role prompts (packages/daemon/internal/prompts/roles/core/common.md) and the worker image's
+// The role prompts (packages/daemon/internal/prompts/roles/common.md) and the worker image's
 // patch of @bopstack/pi-codegraph (packages/daemon/docker/omp-plugins/patches/) read this name.
 const warmLeaseName = "legion-warm.lock"
 

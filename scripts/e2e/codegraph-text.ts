@@ -37,7 +37,7 @@ import {
 import { linkOmpNatives } from "../../packages/pi-shared/test/omp-natives.ts";
 
 const checkout = resolve(import.meta.dir, "../..");
-const rolePromptFile = join(checkout, "packages/daemon/internal/prompts/roles/core/common.md");
+const rolePromptFile = join(checkout, "packages/daemon/internal/prompts/roles/common.md");
 const deployedProfile = "/home/legion/.omp/profiles/legion";
 const pluginName = "@bopstack/pi-codegraph";
 const installedPlugin = `/opt/omp-plugins/node_modules/${pluginName}`;

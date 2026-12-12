@@ -134,35 +134,3 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 		t.Errorf("tester.md, already holding the running daemon's content, was written again: %v", err)
 	}
 }
-
-// A configured step prompt replaces the job text and keeps the phase protocol.
-func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
-	stateDir := t.TempDir()
-	composer, err := New(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		t.Run(string(role), func(t *testing.T) {
-			file := string(role) + ".md"
-			promptCopy := filepath.Join(stateDir, "role-prompts", file)
-			got := composer.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths
-			if len(got) != 4 || got[0] != filepath.Join(stateDir, "prompts", "roles", podPart) || got[1] != promptCopy ||
-				got[3] != filepath.Join(stateDir, "prompts", "roles", commonPart) {
-				t.Fatalf("rebuilt role prompt parts = %q, want the pod part, the prompt, the role's protocol and the common part", got)
-			}
-			section, err := os.ReadFile(got[2])
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := string(section)
-			if !strings.Contains(text, "## Workflow\n") || !strings.Contains(text, "## Working with Legion\n") ||
-				!strings.HasSuffix(rolePart(t, file), text) {
-				t.Errorf("rebuilt %s keeps %q, want its workflow and Legion mechanics", role, section)
-			}
-			if got, want := strings.Contains(text, "## Principles\n"), role != claim.RolePlanner; got != want {
-				t.Errorf("rebuilt %s protocol has principles = %t, want %t", role, got, want)
-			}
-		})
-	}
-}

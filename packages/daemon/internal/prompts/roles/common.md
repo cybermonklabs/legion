@@ -34,6 +34,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
    - Read the repository's guides for your change. The root agent file (`AGENTS.md`, else `CLAUDE.md`) says where they are. Match guides by what the change does, not only by its paths. Read each matched guide whole, and each `AGENTS.md` of a directory that the change touches.
    - Query `codegraph` first when you explore code or trace an impact. Where its index is absent, stale or no help, search the source and read it. Follow the repository's rules for its index, and start no build of your own.
    - Give each subagent the paths of the skills, guides and agent files for its part.
+   - In a brief, state as fact only what you checked, with its source. Put anything else to the subagent as a question.
 2. **REQUIRED: check each step two times,** when its work is done and before the next step uses it.
    - Check the work against what the step must deliver.
    - Then give the goal, the work and its evidence to a fresh reader. A fresh reader is an agent that did not write the work and that you can start. Give the evidence before your own answer. Ask it to find what fails, and to name its strongest alternative.

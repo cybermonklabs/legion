@@ -63,11 +63,12 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 ## Role prompts
 
 - The daemon embeds one role catalog under `internal/prompts/roles` (`prompts.New`).
-  A deployment can supply its own job text through `ComposeStep` or `ComposeStepWithPrompt`, which keep the shared Legion mechanics.
-  The loader refuses `projects.<KEY>.role_profile` as an unknown key.
+  Each role's own text is one file, and a composition is its parts' files joined whole, in a fixed order, with one blank line between two of them: the daemon reads no heading in them.
+  A deployment-defined role supplies its own text through `ComposeStep`, which keeps the shared Legion mechanics.
+  The loader refuses `projects.<KEY>.role_profile` and `role_prompt_files` as unknown keys.
 
 - A repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
-  `prompts.ParseRepositoryRole` reads its front matter as `internal/daemon`'s `repositoryRoles` loads it: under `mode: replace` the role prompt is its `Working with Legion` section alone (`Composer.WorkingWithLegion`).
+  `prompts.ParseRepositoryRole` reads its front matter as `internal/daemon`'s `repositoryRoles` loads it: under `mode: replace` the file takes the place of the role's own parts, and the role prompt is the parts the role shares, `pod.md` and `common.md` (`Composer.ComposeReplaced`), or the controller's `common.md` and its launch's part (`Composer.ControllerReplacedPromptPaths`).
   A file with an invalid mode uses the last good copy; with no copy, the read fails.
   The controller's read also takes the `.omp/skills/` and `.claude/skills/` of its default repository at the same commit, which its registration and the controller secret answer carry.
 

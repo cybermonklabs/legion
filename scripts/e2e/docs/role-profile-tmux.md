@@ -66,7 +66,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
 | `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |
-| `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` | Replace retains Working with Legion, not the whole role text, while keeping its first message and tools. |
+| `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` | Replace retains the parts the role shares (pod and common for an issue role), not the whole role text, while keeping its first message and tools. |
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
 | `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
 | `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer, and a planted pointer is detected. |
@@ -90,7 +90,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
 | `precedence-reversed` | Reverses the repository precedence rule. | `rebuilt-each-repository-role-file-follows-the-precedence-line` |
 | `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
-| `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
+| `replace-drops-the-shared-parts` | Drops the pod part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
 | `guidance-in-generic-prompt` | Puts the repository CI-lane rule into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
@@ -133,7 +133,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
 for control in wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
-  replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt \
+  replace-drops-the-shared-parts overlay-differs unread-controller-skills guidance-in-generic-prompt \
   unfiltered-community-skills; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
