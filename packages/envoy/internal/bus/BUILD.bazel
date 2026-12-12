@@ -151,6 +151,7 @@ go_test(
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
         "inbox_prefix_test.go",
+        "jsapi_observation_control_test.go",
         "jsapi_test.go",
         "jsapi_wiring_test.go",
         "keeper_clock_test.go",
