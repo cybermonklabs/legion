@@ -4,6 +4,11 @@
 The reader uses ci.yaml's configured plan, bound Bazel invocations, terminal BEP
 results, test.xml reports and test.log files. A runner manifest binds concurrent
 forced-order Go event files to their commands, hashes and execution intervals.
+Retained metadata is run.json, jobs.json (the latest jobs API array) and
+artifacts.json. Each configured unit/leg binds to its own successful matrix job
+and attempt, artifact creation interval and native Bazel invocation interval.
+The configured-plan artifact belongs to changes; forced-order events belong only
+to the forced-order leg's check run.
 
 writer-hold requires four executed Bazel targets, five error-path tests in both
 the native and 2.15.3 wrapper reports, and five forced-order rows on each server.
@@ -40,7 +45,8 @@ import ci_unit_results as ci  # noqa: E402
 
 REPOSITORY = "cybermonklabs/legion"
 WORKFLOW = ".github/workflows/ci.yaml"
-JOB = "envoy-infra-hold / envoy-infra-hold"
+JOB_PREFIX = "envoy-infra-hold / envoy-infra-hold (leg "
+FORCED_JOB = JOB_PREFIX + "forced-order)"
 BAZEL_JOB = "envoy-infra-hold"
 RUNTIME_UNIT = "runtime-exclusion"
 WRITER = "//packages/envoy/infra/writerhold:writerhold_test"
@@ -136,6 +142,123 @@ def check_run_id(job):
     return positive_id(urlparse(job["check_run_url"]).path.rstrip("/").split("/")[-1])
 
 
+def unique_job(jobs, name):
+    if not isinstance(jobs, list):
+        raise ci.Refused("jobs.json: expected the latest jobs API array")
+    matches = [job for job in jobs if job.get("name") == name]
+    if len(matches) != 1:
+        raise ci.Refused(f"expected one job {name!r}, found {len(matches)}")
+    job = matches[0]
+    for field, value in (("id", positive_id(job["id"])), ("check_run_url", job["check_run_url"])):
+        if sum(str(other.get(field)) == str(value) for other in jobs) != 1:
+            raise ci.Refused(f"{name}: duplicate producer {field} {value!r}")
+    check_run_id(job)
+    return job
+
+
+def validate_job(job, name, head, run_id, current_attempt):
+    """Check a job unique_job already selected by name and producer id."""
+    if job.get("head_sha") != head or positive_id(job.get("run_id")) != positive_id(run_id):
+        raise ci.Refused(f"{name}: producer belongs to another head or run")
+    attempt = positive_id(job["run_attempt"])
+    if int(attempt) > int(positive_id(current_attempt)):
+        raise ci.Refused(f"{name}: producer attempt is later than the current run attempt")
+    if job.get("status") != "completed" or job.get("conclusion") != "success":
+        raise ci.Refused(f"{name}: expected completed/success, found "
+                         f"{job.get('status')!r}/{job.get('conclusion')!r}")
+    job_bounds(job)
+
+
+def planned_job_name(unit, leg, planned):
+    """Name the producer from the selected plan entry's executor coordinates, not from artifacts."""
+    if type(leg) is not int or leg < 1 or (unit == RUNTIME_UNIT and leg != 1):
+        raise ci.Refused(f"{unit} leg {leg!r}: invalid configured leg")
+    coordinate = RUNTIME_UNIT if unit == RUNTIME_UNIT and leg == 1 else leg
+    if (planned["job"] != BAZEL_JOB
+            or planned["matrix"] != {"leg": coordinate}
+            or type(planned["matrix"]["leg"]) is not type(coordinate)
+            or unit not in ("writer-hold", RUNTIME_UNIT)):
+        raise ci.Refused(f"{unit} leg {leg}: executor differs from the hold matrix contract")
+    return JOB_PREFIX + str(coordinate) + ")"
+
+
+def job_bounds(job):
+    start, end = timestamp_ns(job["started_at"]), timestamp_ns(job["completed_at"])
+    if start > end:
+        raise ci.Refused(f"{job['name']}: producer ends before it starts")
+    return start, end
+
+
+def artifact_binding(evidence, name, job, head, run_id, report, require_directory=True):
+    artifacts = ci.read_json(evidence / "artifacts.json")
+    matches = [artifact for artifact in artifacts if artifact.get("name") == name]
+    if len(matches) != 1:
+        raise ci.Refused(f"needed artifact {name!r}: expected one, found {len(matches)}")
+    artifact = matches[0]
+    positive_id(artifact["id"])
+    workflow = artifact.get("workflow_run", {})
+    if (artifact.get("expired") is not False or positive_id(workflow.get("id")) != positive_id(run_id)
+            or workflow.get("head_sha") != head):
+        raise ci.Refused(f"{name}: expired artifact or artifact run/head differs from requested run/head")
+    start, end = job_bounds(job)
+    if not start <= timestamp_ns(artifact["created_at"]) <= end:
+        raise ci.Refused(f"{name}: artifact creation is outside exact job/attempt "
+                         f"{job['id']}/{job['run_attempt']}")
+    report["bindings"][name] = {
+        "artifact": artifact, "job_id": job["id"], "job": job["name"],
+        "check_run_id": check_run_id(job), "run_attempt": job["run_attempt"],
+    }
+    folder = evidence / name
+    if require_directory and not folder.is_dir():
+        raise ci.Refused(f"{name}: missing downloaded artifact directory")
+    return folder
+
+
+def bep_time(payload, timestamp, millis):
+    values = []
+    if timestamp in payload:
+        values.append(timestamp_ns(payload[timestamp]))
+    if millis in payload:
+        value = payload[millis]
+        if type(value) not in (str, int) or not re.fullmatch(r"[0-9]+", str(value)):
+            raise ci.Refused(f"{millis}: expected nonnegative integer milliseconds")
+        values.append(int(value) * 1_000_000)
+    if not values or any(value // 1_000_000 != values[0] // 1_000_000 for value in values):
+        raise ci.Refused(f"missing or inconsistent native BEP {timestamp}/{millis}")
+    return values[0]
+
+
+def bind_bazel_invocation(events, results, invocation, job):
+    if invocation["run_attempt"] != positive_id(job["run_attempt"]):
+        raise ci.Refused(f"invocation attempt {invocation['run_attempt']} differs from "
+                         f"producer job attempt {job['run_attempt']}")
+    start = bep_time(next(event["started"] for event in events if "started" in event),
+                     "startTime", "startTimeMillis")
+    end = bep_time(next(event["finished"] for event in events if "buildFinished" in event["id"]),
+                   "finishTime", "finishTimeMillis")
+    job_start, job_end = job_bounds(job)
+    if not job_start <= start <= end <= job_end:
+        raise ci.Refused("native Bazel invocation is outside its exact producer interval")
+    for label, entries in results.items():
+        for identity, payload in entries:
+            # Cached build-unit reports describe the original execution, not this invocation.
+            if ci.execution(payload) != "executed":
+                continue
+            result_start = bep_time(payload, "testAttemptStart", "testAttemptStartMillisEpoch")
+            duration = payload.get("testAttemptDuration")
+            if duration is not None:
+                match = re.fullmatch(r"([0-9]+)(?:\.([0-9]{1,9}))?s", duration)
+                if match is None:
+                    raise ci.Refused(f"{label}: invalid native BEP testAttemptDuration")
+                elapsed = int(match[1]) * 1_000_000_000 + int((match[2] or "").ljust(9, "0"))
+            else:
+                elapsed = bep_time(payload, "testAttemptDuration", "testAttemptDurationMillis")
+            if not start <= result_start <= result_start + elapsed <= end:
+                raise ci.Refused(f"{result_source(label, identity)}: executed result is outside its invocation")
+    return {"started_ns": start, "completed_ns": end, "job_id": job["id"],
+            "run_attempt": job["run_attempt"]}
+
+
 def selected_plan(evidence, unit, report):
     selected = guarded(
         report, f"{unit} configured plan", ci.selected_plan,
@@ -157,34 +280,45 @@ def result_source(label, identity):
 
 
 def read_reports(folder, label, identity, payload, specification, observed, report):
+    """Read one result's own test.xml and test.log; False when either is unbound or reused."""
     source = result_source(label, identity)
-    xml_path = guarded(report, source, ci.report_path, folder, payload, "test.xml", "Bazel", "test.xml")
-    if xml_path is not None:
-        root = guarded(report, f"{source} {xml_path}", ET.parse, xml_path)
-        if root is not None:
-            for case in root.iter("testcase"):
-                for tag in ("skipped", "failure", "error"):
-                    if case.find(tag) is not None:
-                        reason(report, f"{source}: {tag} testcase {case.get('name')!r} in {xml_path}")
+    target_logs = Path("testlogs") / label[2:].replace(":", "/")
+    used = observed.setdefault("reports", set())
+    paths = {}
+    for kind in ("test.xml", "test.log"):
+        path = guarded(report, source, ci.report_path, folder, payload, kind, "Bazel", kind)
+        if path is None:
+            return False
+        if not path.relative_to(folder).is_relative_to(target_logs) or path.resolve() in used:
+            reason(report, f"{source}: {kind} is not a distinct report of this target/result: {path}")
+            return False
+        used.add(path.resolve())
+        paths[kind] = path
+    xml_path, log_path = paths["test.xml"], paths["test.log"]
+    root = guarded(report, f"{source} {xml_path}", ET.parse, xml_path)
+    if root is not None:
+        for case in root.iter("testcase"):
+            for tag in ("skipped", "failure", "error"):
+                if case.find(tag) is not None:
+                    reason(report, f"{source}: {tag} testcase {case.get('name')!r} in {xml_path}")
     if label in specification["xml"]:
         cases = guarded(report, f"{source} test.xml", ci.xml_cases, folder, payload)
         if cases is not None:
-            prefix = specification["exact_xml"].get(label)
+            exact_prefix = specification["exact_xml"].get(label)
             for name, passed in cases.items():
                 observed["xml"][label][name]["passed" if passed else "failed"] += 1
-                if prefix and name.startswith(prefix) and name not in specification["xml"][label]:
+                if exact_prefix and name.startswith(exact_prefix) and name not in specification["xml"][label]:
                     reason(report, f"{source}: unexpected runtime testcase {name!r} in {xml_path}")
-    log_path = guarded(report, source, ci.report_path, folder, payload, "test.log", "Bazel", "test.log")
-    if log_path is not None:
-        log_lines = guarded(report, f"{source} {log_path}", ci.lines, log_path)
-        if log_lines is not None:
-            for line in log_lines:
-                if "--- SKIP:" in line:
-                    reason(report, f"{source}: {log_path}: {line!r}")
-                if label in specification["logs"]:
-                    match = re.match(r"^--- PASS: (\S+) \(", line)
-                    if match:
-                        observed["logs"][label][match[1]]["passed"] += 1
+    log_lines = guarded(report, f"{source} {log_path}", ci.lines, log_path)
+    if log_lines is not None:
+        for line in log_lines:
+            if "--- SKIP:" in line:
+                reason(report, f"{source}: {log_path}: {line!r}")
+            if label in specification["logs"]:
+                match = re.match(r"^--- PASS: (\S+) \(", line)
+                if match:
+                    observed["logs"][label][match[1]]["passed"] += 1
+    return True
 
 
 def judge_leg_policy(events, results, required, report):
@@ -218,13 +352,14 @@ def judge_leg_policy(events, results, required, report):
                 count = event.get("testSummary", {}).get("shardCount")
                 if count is not None and count != REQUIRED_SHARDS[label]:
                     reason(report, f"{label}: summary shardCount is {count}, expected {REQUIRED_SHARDS[label]}")
-    if DRIVER in results:
-        identities = [identity for identity, _ in results[DRIVER]]
+    for label in set(results) - set(REQUIRED_SHARDS):
+        identities = [identity for identity, _ in results[label]]
         # Raw BEP result coordinates are one-based even for an unsharded target.
         if len(identities) != 1 or any(
-                type(identity.get(key)) is not int or identity[key] != value
-                for identity in identities for key, value in (("run", 1), ("attempt", 1), ("shard", 1))):
-            reason(report, f"{DRIVER}: expected one unsharded result in run 1 attempt 1, found {identities}")
+                type(identity.get(key)) is not int or identity[key] != 1
+                for identity in identities for key in ("run", "attempt", "shard")):
+            reason(report, f"{label}: expected one unsharded result in run 1 attempt 1, found {identities}")
+    if DRIVER in results:
         for event in events:
             if event.get("id", {}).get("testSummary", {}).get("label") == DRIVER:
                 count = event.get("testSummary", {}).get("shardCount")
@@ -233,13 +368,16 @@ def judge_leg_policy(events, results, required, report):
     return {"race_options": race, "required_shards": coverage}
 
 
-def judge_units(evidence, specification, report):
+def judge_units(evidence, jobs, specification, plan_attempt_expected, report):
     observed = {kind: defaultdict(lambda: defaultdict(Counter)) for kind in ("xml", "logs")}
+    owners = {}
     for unit, required in specification["units"].items():
         selected = selected_plan(evidence, unit, report)
         if selected is None:
             continue
         plan, state, _, profile, plan_attempt, plan_sha256 = selected
+        if plan_attempt != plan_attempt_expected:
+            reason(report, f"{unit}: configured plan attempt differs from changes producer attempt")
         unit_report = {"planned_legs": sorted(plan), "legs": {}, "required_targets": list(required),
                        "state": state, "profile": profile, "plan_run_attempt": plan_attempt,
                        "plan_sha256": plan_sha256}
@@ -249,11 +387,27 @@ def judge_units(evidence, specification, report):
             reason(report, f"{unit}: configured plan omits required targets: {', '.join(sorted(missing))}")
         seen = set()
         for leg, planned in sorted(plan.items()):
-            folder = evidence / (ci.artifact_prefix(f"{BAZEL_JOB}/{unit}") + f"-{leg}")
+            name = ci.artifact_prefix(f"{BAZEL_JOB}/{unit}") + f"-{leg}"
             leg_report = {"planned": sorted(planned["labels"]), "targets": [], "results": []}
+            for label in planned["labels"]:
+                if label in owners:
+                    reason(report, f"{label}: configured target repeats across unit/legs "
+                           f"{owners[label]} and {unit}/{leg}")
+                owners[label] = f"{unit}/{leg}"
             unit_report["legs"][str(leg)] = leg_report
-            if not folder.is_dir():
-                reason(report, f"{unit} planned leg {leg}: missing artifact folder {folder}")
+            def read_producer():
+                job_name = planned_job_name(unit, leg, planned)
+                job = unique_job(jobs, job_name)
+                validate_job(job, job_name, report["head"], report["run_id"], report["current_run_attempt"])
+                report["jobs"][job_name] = job
+                return job
+            producer = guarded(report, f"{unit} leg {leg} producer", read_producer)
+            if producer is None:
+                continue
+            leg_report["job_id"] = producer["id"]
+            folder = guarded(report, name, artifact_binding, evidence, name, producer,
+                             report["head"], report["run_id"], report)
+            if folder is None:
                 continue
             evaluated = guarded(
                 report, f"{unit} leg {leg}", ci.evaluate_leg, folder, planned,
@@ -264,22 +418,17 @@ def judge_units(evidence, specification, report):
                 continue
             rows, events, results, provenance = evaluated
             leg_report.update(targets=sorted(results), results=rows, provenance=provenance)
-            if provenance["run_attempt"] != positive_id(report["run_attempt"]):
-                reason(report, f"{unit} leg {leg}: invocation attempt {provenance['run_attempt']} "
-                       f"differs from producer job attempt {report['run_attempt']}")
+            leg_report["interval"] = guarded(report, f"{unit} leg {leg} producer interval",
+                bind_bazel_invocation, events, results, provenance, producer)
             leg_report["policy"] = guarded(report, f"{unit} leg {leg} policy",
                                            judge_leg_policy, events, results, required, report)
-            overlap = seen & set(results)
-            if overlap:
-                reason(report, f"{unit}: targets occur in more than one planned leg: {', '.join(sorted(overlap))}")
             seen.update(results)
             for label, entries in results.items():
                 for identity, payload in entries:
                     state = ci.execution(payload)
                     if state != "executed":
                         reason(report, f"{result_source(label, identity)}: {state}, not executed")
-                    if label in required:
-                        read_reports(folder, label, identity, payload, specification, observed, report)
+                    read_reports(folder, label, identity, payload, specification, observed, report)
         unit_report["found_targets"] = sorted(seen)
         for label in required:
             if label not in seen:
@@ -294,7 +443,7 @@ def judge_units(evidence, specification, report):
                 population["found"][name] = {"passed": passed, "failed": failed}
                 if not passed or failed:
                     reason(report, f"{label}: required {kind} row {name}: {passed} passed, {failed} failed or skipped")
-                if label in specification["exact_xml"] and kind == "xml" and passed + failed > 1:
+                if passed + failed > 1:
                     reason(report, f"{label}: duplicate required testcase {name}: {passed + failed} occurrences")
 
 
@@ -454,43 +603,37 @@ def judge_forced(evidence, job, specification, report):
 
 
 def judge(evidence, specification, report):
-    run = guarded(report, "run.json", ci.read_json, evidence / "run.json")
-    job = guarded(report, "job.json", ci.read_json, evidence / "job.json")
-    for filename, document in (("run.json", run), ("job.json", job)):
-        if not isinstance(document, dict):
-            reason(report, f"{filename}: expected a JSON object")
-    if not isinstance(run, dict) or not isinstance(job, dict):
-        return
+    run = ci.read_json(evidence / "run.json")
+    jobs = ci.read_json(evidence / "jobs.json")
+    if not isinstance(run, dict):
+        raise ci.Refused("run.json: expected a JSON object")
     if report.get("requested_head") is not None and run.get("head_sha") != report["requested_head"]:
         reason(report, "run.json: head differs from the requested head")
     if report.get("requested_run_id") is not None and str(run.get("id")) != report["requested_run_id"]:
         reason(report, "run.json: id differs from the requested run")
     report.update(head=run.get("head_sha"), run_id=run.get("id"),
-                  run_attempt=job.get("run_attempt"), job_id=job.get("id"))
-    report["current_run_attempt"] = guarded(report, "run.json run_attempt", positive_id, run.get("run_attempt"))
+                  current_run_attempt=positive_id(run["run_attempt"]))
     if not isinstance(report["head"], str) or not re.fullmatch(r"[0-9a-f]{40}", report["head"]):
-        reason(report, "run.json: head_sha must contain 40 lowercase hexadecimal digits")
+        raise ci.Refused("run.json: head_sha must contain 40 lowercase hexadecimal digits")
+    positive_id(report["run_id"])
     if run.get("path") != WORKFLOW or run.get("event") != "pull_request":
-        reason(report, "run.json: expected a ci.yaml pull_request run")
+        raise ci.Refused("run.json: expected a ci.yaml pull_request run")
     if run.get("status") != "completed":
         reason(report, "run.json: the workflow run is not completed")
-    if job.get("name") != JOB:
-        reason(report, f"job.json: expected job {JOB!r}, found {job.get('name')!r}")
-    if job.get("head_sha") != report["head"] or job.get("run_id") != report["run_id"]:
-        reason(report, "job.json: job head or run id differs from run.json")
-    if job.get("status") != "completed" or job.get("conclusion") != "success":
-        reason(report, f"job {JOB!r}: expected completed/success, "
-               f"found {job.get('status')!r}/{job.get('conclusion')!r}")
-    run_id = guarded(report, "run.json id", positive_id, report["run_id"])
-    attempt = guarded(report, "job.json run_attempt", positive_id, report["run_attempt"])
-    guarded(report, "job.json id", positive_id, report["job_id"])
-    current_attempt = report["current_run_attempt"]
-    if run_id is not None and attempt is not None and current_attempt is not None:
-        if int(attempt) > int(current_attempt):
-            reason(report, "job.json: producer attempt is later than the current run attempt")
-        judge_units(evidence, specification, report)
+    changes = unique_job(jobs, "changes")
+    validate_job(changes, "changes", report["head"], report["run_id"], report["current_run_attempt"])
+    report["jobs"]["changes"] = changes
+    artifact_binding(evidence, "configured-plan", changes, report["head"], report["run_id"], report)
+    judge_units(evidence, jobs, specification, positive_id(changes["run_attempt"]), report)
     if specification["forced"]:
-        guarded(report, "forced-order evidence", judge_forced, evidence, job, specification, report)
+        def forced():
+            job = unique_job(jobs, FORCED_JOB)
+            validate_job(job, FORCED_JOB, report["head"], report["run_id"], report["current_run_attempt"])
+            report["jobs"][FORCED_JOB] = job
+            artifact_binding(evidence, f"go-test-events-{check_run_id(job)}", job,
+                             report["head"], report["run_id"], report)
+            judge_forced(evidence, job, specification, report)
+        guarded(report, "forced-order evidence", forced)
 
 
 def gh(*arguments):
@@ -526,51 +669,30 @@ def online(args, evidence, specification, report):
                   current_run_attempt=positive_id(run["run_attempt"]))
     (evidence / "run.json").write_text(json.dumps(run) + "\n")
     jobs = api_list(f"actions/runs/{identifier}/jobs?filter=latest&per_page=100", "jobs")
-    producer = None
-    for name in ("changes", JOB):
-        matches = [job for job in jobs if job.get("name") == name]
-        if len(matches) != 1:
-            reason(report, f"expected one job {name!r}, found {len(matches)}")
-            continue
-        job = matches[0]
-        if job.get("head_sha") != args.head or positive_id(job.get("run_id")) != identifier:
-            raise ci.Refused(f"job {name!r} belongs to another head or run")
-        if int(positive_id(job["run_attempt"])) > int(report["current_run_attempt"]):
-            raise ci.Refused(f"job {name!r} belongs to a later attempt")
-        if job.get("status") != "completed" or job.get("conclusion") != "success":
-            reason(report, f"job {name!r}: expected completed/success, "
-                   f"found {job.get('status')!r}/{job.get('conclusion')!r}")
-        if name == JOB:
-            producer = job
-    if producer is None:
-        return
-    job = producer
-    report.update(run_attempt=job.get("run_attempt"), job_id=job.get("id"))
-    (evidence / "job.json").write_text(json.dumps(job) + "\n")
+    (evidence / "jobs.json").write_text(json.dumps(jobs) + "\n")
     artifacts = api_list(f"actions/runs/{run['id']}/artifacts?per_page=100", "artifacts")
+    (evidence / "artifacts.json").write_text(json.dumps(artifacts) + "\n")
 
-    def download(name):
-        matches = [artifact for artifact in artifacts if artifact.get("name") == name]
-        if len(matches) != 1:
-            raise ci.Refused(f"needed artifact {name!r}: expected one, found {len(matches)}")
-        artifact = matches[0]
-        if artifact.get("expired") is not False:
-            raise ci.Refused(f"needed artifact {name!r} is expired or has no expiry state")
-        producing_run = artifact.get("workflow_run", {})
-        if positive_id(producing_run.get("id")) != identifier or producing_run.get("head_sha") != args.head:
-            raise ci.Refused(f"needed artifact {name!r} belongs to another head or run")
+    def download(name, job):
+        validate_job(job, job["name"], args.head, identifier, report["current_run_attempt"])
+        artifact_binding(evidence, name, job, args.head, identifier, report, False)
         gh("run", "download", identifier, "-R", REPOSITORY, "-n", name, "-D", str(evidence / name))
 
-    guarded(report, "download", download, "configured-plan")
+    changes = unique_job(jobs, "changes")
+    download("configured-plan", changes)
     for unit in specification["units"]:
         selected = selected_plan(evidence, unit, report)
         if selected is not None:
-            for leg in selected[0]:
-                guarded(report, "download", download, ci.artifact_prefix(f"{BAZEL_JOB}/{unit}") + f"-{leg}")
+            for leg, planned in selected[0].items():
+                def download_leg():
+                    job = unique_job(jobs, planned_job_name(unit, leg, planned))
+                    download(ci.artifact_prefix(f"{BAZEL_JOB}/{unit}") + f"-{leg}", job)
+                guarded(report, f"download {unit} leg {leg}", download_leg)
     if specification["forced"]:
-        event_identifier = guarded(report, "job check_run_url", check_run_id, job)
-        if event_identifier is not None:
-            guarded(report, "download", download, f"go-test-events-{event_identifier}")
+        def download_forced():
+            job = unique_job(jobs, FORCED_JOB)
+            download(f"go-test-events-{check_run_id(job)}", job)
+        guarded(report, "download forced-order", download_forced)
     judge(evidence, specification, report)
 
 
@@ -594,10 +716,10 @@ def main():
             parser.error(str(error))
     specification = CHECKS[args.check]
     report = {"check": args.check, "proof": specification["proof"], "head": args.head,
-              "run_id": args.run, "run_attempt": None, "current_run_attempt": None,
+              "run_id": args.run, "current_run_attempt": None,
               "requested_head": args.head, "requested_run_id": args.run,
               "mode": "parser-only" if args.offline is not None else "live-ci",
-              "live_ci_proof": False, "job_id": None, "evidence_dir": None,
+              "live_ci_proof": False, "jobs": {}, "bindings": {}, "evidence_dir": None,
               "units": {}, "populations": [], "forced_order": {"steps": [], "bindings": []},
               "state": "refused", "reasons": []}
     try:
@@ -624,7 +746,7 @@ def main():
         report["live_ci_proof"] = args.offline is None
     print(json.dumps(report, sort_keys=True))
     summary = (f"{args.check} at {report['head']} in run {report['run_id']} "
-               f"attempt {report['run_attempt']}: {report['state']} ({report['mode']})")
+               f"attempt {report['current_run_attempt']}: {report['state']} ({report['mode']})")
     if report["reasons"]:
         summary += ": " + "; ".join(report["reasons"])
     print(" ".join(summary.splitlines()), file=sys.stderr)

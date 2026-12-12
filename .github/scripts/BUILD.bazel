@@ -618,7 +618,7 @@ harness_test(
     ],
 )
 
-# Job test: writer-hold's native BEP coordinates and race policy, without Bazel or network reads.
+# Job test: writer-hold's per-leg native evidence, producer provenance and CLI refusal policy.
 harness_test(
     name = "writer_hold_proofs_test",
     src = "writer-hold-proofs.test.sh",

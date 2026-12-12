@@ -779,8 +779,8 @@ not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job
 and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`.
 envoy-infra-hold's writer-hold and runtime-exclusion groups also use Bazel with `--config=race`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds. The three forced-order profiles in envoy-infra-hold's common step and its
-writer-hold group's 2.15.3 wrapper build with -race on the host go, against module files of their
+cache this entry holds. The three forced-order profiles in envoy-infra-hold's forced-order leg and
+its writer-hold group's 2.15.3 wrapper build with -race on the host go, against module files of their
 own, so the fill does not make those builds either. envoy-infra-build's two vet targets and
 quoted-path proof read the host-Go entry, as do the host-Go builds made by envoy-infra-go's live tests.
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the

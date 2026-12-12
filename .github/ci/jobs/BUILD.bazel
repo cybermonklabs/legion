@@ -953,8 +953,8 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-hold: the two configured proof groups and their Postgres service. The writer-hold
-# group holds the forced-order runner, its host-Go source closure and the hooks it applies.
+# envoy-infra-hold: the two configured proof groups and each matrix runner's Postgres service.
+# The writer-hold group also owns the separate forced-order leg's runner, Go closure and hooks.
 job_steps_test(
     name = "envoy-infra-hold_steps",
     data = [
