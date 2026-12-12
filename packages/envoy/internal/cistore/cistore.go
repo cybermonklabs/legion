@@ -2314,7 +2314,7 @@ func (s *Store) claimStillHeld(ctx context.Context, key string, generation uint6
 	if requested == 0 || !held {
 		return state, held, nil
 	}
-	if !state.Claim.Verify || !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() {
+	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() {
 		return state, false, nil
 	}
 	read, cancel := s.clock.WithTimeout(ctx, RecordWait)
