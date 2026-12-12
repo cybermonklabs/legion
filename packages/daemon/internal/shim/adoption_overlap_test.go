@@ -140,6 +140,7 @@ func (w podWorkspace) requireGitHeadAtParent() {
 // The jj is the pinned one (fixturegit.PinnedJJ), run by a recording wrapper that also makes the
 // overlap, with operation times that fix the merge's order.
 func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	overlapping := func(order overlapOrder) func(podWorkspace, string) string {
 		return func(_ podWorkspace, marker string) string { return overlappedChange(marker, order, "") }
@@ -183,7 +184,7 @@ func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdi
 			w.write(overlapEdits)
 			bin, _ := recordingJJ(t, jj, tc.arrange(w, filepath.Join(t.TempDir(), "overlapped")))
 
-			got, shim := w.adoptWith("tester", bin, 60_000)
+			got, shim := w.adoptWith("tester", bin, commandBudgetMillis(t))
 			if !w.merged() {
 				t.Fatalf("the repository's operation log holds no merge of two operations: the overlap was not made; log:\n%s", shim.log)
 			}
@@ -228,6 +229,7 @@ func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdi
 // Either way R1 and R4 hold, as
 // TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds them.
 func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	for _, tc := range []struct {
 		name string
@@ -267,7 +269,7 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 				w.requireJJWaitsFor(lock)
 				release = holdWorkingCopyLock(t, lock)
 			}
-			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 120_000})
+			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
 			if tc.atTheCheck {
 				// The recording jj's snapshot has ended and its metaedit waits for held: the test
 				// takes the lock between the two, so the check after the change finds it held.
@@ -329,13 +331,14 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 // adoption's own, the check after the third change still finds @ authored by that role, and the
 // adoption refuses, naming what that check found; it ran its change three times.
 func TestAnAdoptionOverwrittenAfterEveryChangeRefusesNamingWhatItFound(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	w := newPodWorkspace(t, jj)
 	w.as("implementer", "jj", "metaedit", "--update-author")
 	bin, log := recordingJJ(t, jj, "*' metaedit '*)\n\"$REAL\" \"$@\" || exit $?\n"+
 		"JJ_USER=implementer JJ_EMAIL=implementer@example.test exec \"$REAL\" --ignore-working-copy metaedit --update-author -r @ ;;\n")
 
-	got, shim := w.adoptWith("tester", bin, 60_000)
+	got, shim := w.adoptWith("tester", bin, commandBudgetMillis(t))
 	if got.OK || !strings.Contains(got.Error, "ran its change 3 times") || !strings.Contains(got.Error, "found @ authored by implementer <implementer@example.test>") {
 		t.Fatalf("the shim answered %#v, want a refusal after three changes naming @'s author; log:\n%s", got, shim.log)
 	}
@@ -421,13 +424,15 @@ func (w podWorkspace) requireJJWaitsFor(lock string) {
 // (.jj/legion-workspace.lock) from before their first jj command until their last one has ended,
 // across every role's shim of the workspace. A lock held past the adoption's whole budget, or
 // past the start's, refuses that frame before it runs any jj command, with a reason that names the
-// lock and the wait, and the shim's log says once that it waited. A workspace read sent to another
-// role's shim while an adoption holds the lock says once that it waits, and runs its first jj
-// command, the read's one snapshot, only once the adoption's last command has ended. So does an
-// adoption sent to another role's shim while a workspace read or a start at the branch holds the
-// lock: it says once that it waits, runs no jj command while the holder's last one runs, and runs
-// its first once that one has ended.
+// lock and the wait, and the shim's log says once that it waited: the budget is spent on the
+// shim's clock once that line is there. A workspace read sent to another role's shim while an
+// adoption holds the lock says once that it waits, and runs its first jj command, the read's one
+// snapshot, only once the adoption's last command has ended. So does an adoption sent to another
+// role's shim while a workspace read or a start at the branch holds the lock: it says once that it
+// waits, runs no jj command while the holder's last one runs, and runs its first once that one has
+// ended.
 func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) {
+	useCommandBudget(t)
 	t.Run("the lock held past the adoption's budget", func(t *testing.T) {
 		// A workspace needs no more than its .jj directory for the lock, and the adoption runs no
 		// jj at all.
@@ -439,8 +444,12 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 		holdLock(t, lock)
 		bin, log := recordingJJ(t, "jj-is-never-run", "")
 
-		got, shim := w.adoptWith("tester", bin, 1_500)
-		if got.OK || !strings.Contains(got.Error, "the workspace lock "+lock+" was still held") || !strings.Contains(got.Error, "its budget of 1.5s") {
+		p, shim := w.startShim(bin)
+		p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 1_500})
+		shim.log.await(t, "the adoption waits for the workspace lock "+lock, 1)
+		shim.clock.spendBudget(t, 1_500*time.Millisecond)
+		got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
+		if !ok || got.OK || !strings.Contains(got.Error, "the workspace lock "+lock+" was still held") || !strings.Contains(got.Error, "its budget of 1.5s") {
 			t.Fatalf("the shim answered %#v, want a refusal naming the workspace lock %s and the wait's bound; log:\n%s", got, lock, shim.log)
 		}
 		if ran, err := os.ReadFile(log); !os.IsNotExist(err) {
@@ -472,6 +481,8 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 
 		starting.send(t, shimwire.StartAtBranch{ID: "start", Bookmark: "legion/WIDGETS-42", Base: "main",
 			MergedHead: strings.Repeat("a", 40), TimeoutMs: 1_500})
+		shim.log.await(t, "the start at the branch waits for the workspace lock "+lock, 1)
+		shim.clock.spendBudget(t, 1_500*time.Millisecond)
 		got, ok := starting.next(t).(shimwire.StartAtBranchResult)
 		if !ok || got.OK || !strings.Contains(got.Error, "the workspace lock "+lock+" was still held") || !strings.Contains(got.Error, "its budget of 1.5s") {
 			t.Fatalf("the shim answered %#v, want a refusal of the start naming the workspace lock %s and the wait's bound; log:\n%s", got, lock, shim.log)
@@ -493,12 +504,12 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 		adopting, _ := w.startShim(bin)
 		reading, reader := w.startShim(bin)
 
-		adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 60_000})
+		adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
 		testwait.Until(t, "the adoption to reach its metaedit", func() (string, bool) {
 			data, _ := os.ReadFile(log)
 			return string(data), strings.Contains(string(data), " metaedit ")
 		})
-		reading.send(t, shimwire.WorkspaceWork{ID: "read", Issue: "WIDGETS-42", TimeoutMs: 60_000})
+		reading.send(t, shimwire.WorkspaceWork{ID: "read", Issue: "WIDGETS-42", TimeoutMs: commandBudgetMillis(t)})
 		reader.log.await(t, "the workspace read waits for the workspace lock "+filepath.Join(w.dir, ".jj", "legion-workspace.lock"), 1)
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -537,7 +548,7 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 		answered func(t *testing.T, frame shimwire.Frame)
 	}{
 		{name: "an adoption waits for a workspace read that holds it", what: "workspace read",
-			request: shimwire.WorkspaceWork{ID: "read", Issue: "WIDGETS-42", TimeoutMs: 60_000},
+			request: shimwire.WorkspaceWork{ID: "read", Issue: "WIDGETS-42", TimeoutMs: commandBudgetMillis(t)},
 			// The read's second command lists the work commits (workspace.WorkRevset).
 			last: "working_copies()",
 			answered: func(t *testing.T, frame shimwire.Frame) {
@@ -547,7 +558,7 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 			}},
 		{name: "an adoption waits for a start at the branch that holds it", what: "start at the branch",
 			request: shimwire.StartAtBranch{ID: "start", Bookmark: "legion/WIDGETS-42", Base: "main",
-				MergedHead: strings.Repeat("a", 40), TimeoutMs: 60_000},
+				MergedHead: strings.Repeat("a", 40), TimeoutMs: commandBudgetMillis(t)},
 			// The start's fetch, its third command, is its last here: the recording jj fails it as a
 			// fetch from an origin out of reach fails (the clone's origin is GitHub's URL).
 			last: " git fetch ", then: "echo 'Error: origin is out of reach' >&2; exit 1",
@@ -571,7 +582,7 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 				ran := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 				return ran, strings.Contains(" "+ran[len(ran)-1]+" ", holder.last)
 			})
-			adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 60_000})
+			adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
 			// An adoption that does not wait runs its first jj command at once, which ends this
 			// wait as its line would.
 			waits := "the adoption waits for the workspace lock " + filepath.Join(w.dir, ".jj", "legion-workspace.lock")

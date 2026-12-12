@@ -6,9 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherRole is a second workspace of the issue's clone, as another role of the issue works one:
@@ -117,6 +120,21 @@ func countLines(lines []string, substr string) int {
 	return n
 }
 
+// spendUpdateBound spends bound of the adoption's budget on the shim's fake clock, which ends the
+// adoption's `jj workspace update-stale` and leaves the budget running. Two deadlines are armed:
+// the budget's whole span, and the update's, which runAt arms at bound after the budget began less
+// what this process's monotonic clock read as gone of it when the update started, so by bound.
+func (c *fakeClock) spendUpdateBound(t *testing.T, budget, bound time.Duration) {
+	t.Helper()
+	began := c.Now()
+	if armed := c.AwaitArmed(t, "the update's bound beside the adoption's budget", 2); len(armed) != 2 || armed[0].After(began.Add(bound)) || !armed[1].Equal(began.Add(budget)) {
+		t.Fatalf("the shim armed %v, want the update's bound by %v and the budget's end at %v", armed, began.Add(bound), began.Add(budget))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Advance(bound)
+}
+
 // A stale working copy no longer stops a phase task. In a workspace an issue pod provisions,
 // another role's workspace rewrites the working-copy commit so that jj finds it stale, and a role
 // changes a tracked file and writes a new one with no jj command between. The adoption reads the
@@ -136,6 +154,7 @@ func countLines(lines []string, substr string) int {
 // release holds stable, so a bump that changes its shape fails here by name. The shim runs it
 // through a recording wrapper, which also stands for the rows' other actors.
 func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHoldsItsEdits(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	edits := map[string]string{"README.md": "smoke, edited by a role\n", "new.txt": "a file no jj command recorded\n"}
 	staleByRebase := func(w podWorkspace) string {
@@ -172,16 +191,16 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 		updates     int
 		afterChange bool
 		// updateEnded, where set, is the file the row's recording jj writes once the real update
-		// has ended with success: the row's update wrote before its bound cut it off.
+		// has ended with success; the test spends the update's bound only once it is there, so the
+		// bound cuts off an update that wrote.
 		updateEnded string
 	}{
 		{name: "stale with edits", arrange: staleByRebase, edits: true, ok: true, held: true, updates: 1},
 		{name: "stale, clean", arrange: staleByRebase, ok: true, updates: 1},
 		// The update's bound is the budget less its reserve, the smaller of 5 s and a quarter: 15 s
-		// of 20 s, counted from the frame's start, which leaves the commands before the update and
-		// the real update itself the time to end on a loaded runner. Once the real update has ended
-		// with success, the recording jj marks it and sleeps past the bound, which cuts the update
-		// off after it wrote.
+		// of 20 s, counted from the frame's start on the shim's clock. Once the real update has
+		// ended with success, the recording jj marks it and sleeps, and the test then spends the
+		// bound (spendUpdateBound), which cuts the update off after it wrote.
 		{name: "stale, update cut off after it wrote",
 			arrange: func(w podWorkspace) string {
 				staleByRebase(w)
@@ -227,18 +246,21 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 			bin, log := recordingJJ(t, jj, cases)
 			budget := tc.budget
 			if budget == 0 {
-				budget = 60_000
+				budget = commandBudgetMillis(t)
 			}
 
-			got, shim := w.adoptWith("tester", bin, budget)
-			if got.OK != tc.ok {
-				t.Fatalf("the shim answered %#v, want ok=%v; log:\n%s", got, tc.ok, shim.log)
-			}
+			p, shim := w.startShim(bin)
+			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: budget})
 			if tc.updateEnded != "" {
-				if _, err := os.Stat(tc.updateEnded); err != nil {
-					t.Fatalf("the real jj workspace update-stale did not end with success before the update's bound (%v), so the row cut off no update that wrote; the shim answered %#v; log:\n%s",
-						err, got, shim.log)
-				}
+				testwait.Until(t, "the real jj workspace update-stale to end with success", func() (string, bool) {
+					_, err := os.Stat(tc.updateEnded)
+					return "the shim's log: " + shim.log.String(), err == nil
+				})
+				shim.clock.spendUpdateBound(t, time.Duration(budget)*time.Millisecond, 15*time.Second)
+			}
+			got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
+			if !ok || got.OK != tc.ok {
+				t.Fatalf("the shim answered %#v, want the adoption's result with ok=%v; log:\n%s", got, tc.ok, shim.log)
 			}
 			for _, want := range tc.errorHas {
 				if !strings.Contains(got.Error, want) {
@@ -309,6 +331,7 @@ func TestAdoptWorkingCopyBringsAStaleWorkspaceUpToDateAndNamesTheCommitThatHolds
 // with no snapshot, rebased it onto a commit of the same tree, or re-authored a conflicted one —
 // and after the adoption's own change, which keeps both.
 func TestAdoptWorkingCopyOnAFreshWorkspaceRunsNoUpdateStale(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	conflicted := func(w podWorkspace) otherRole {
 		w.write(map[string]string{"README.md": "the workspace's side\n"})
@@ -343,7 +366,7 @@ func TestAdoptWorkingCopyOnAFreshWorkspaceRunsNoUpdateStale(t *testing.T) {
 			before := w.snapshots()
 			bin, log := recordingJJ(t, jj, "")
 
-			got, shim := w.adoptWith("tester", bin, 60_000)
+			got, shim := w.adoptWith("tester", bin, commandBudgetMillis(t))
 			if !got.OK || len(got.EditsCommits) != 0 {
 				t.Fatalf("the shim answered %#v, want a successful adoption that names no commit; log:\n%s", got, shim.log)
 			}

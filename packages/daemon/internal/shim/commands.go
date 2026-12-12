@@ -116,23 +116,25 @@ func (s *shim) drainCommands() {
 }
 
 // openedWorkspace is what one request of the daemon's runs its commands with in the workspace
-// its role works in (openWorkspace): the workspace, the jj of PATH, the request's budget, ctx,
-// which that budget ends, and runAt, which runs one command in the directory it is given with the
-// request's environment, with stdin fed to it, ended at bound after the budget began, and answers
-// its trimmed standard output (workspace.RunCommand); its timeout names that bound. The directory
-// is the workspace's, or, for an adoption in the working copy of a task beside the issue's
-// (adoptionDir) and for the workspace read's snapshot of each task's working copy
-// (readWorkspaceWork), that working copy (in). run runs a command within the whole budget; the
-// adoption's `jj workspace update-stale` runs within less, which leaves the reads after it a
+// its role works in (openWorkspace): the workspace, the jj of PATH, the request's budget, started,
+// this process's monotonic reading of when that budget began, ctx, which that budget ends on the
+// shim's clock, and runAt, which runs one command in the directory it is given with the request's
+// environment, with stdin fed to it, ended at bound after the budget began, on the shim's clock
+// too, and answers its trimmed standard output (workspace.RunCommand); its timeout names that
+// bound. The directory is the workspace's, or, for an adoption in the working copy of a task
+// beside the issue's (adoptionDir) and for the workspace read's snapshot of each task's working
+// copy (readWorkspaceWork), that working copy (in). run runs a command within the whole budget;
+// the adoption's `jj workspace update-stale` runs within less, which leaves the reads after it a
 // reserve of the budget (updateReserve). ctx bounds the work beside those commands too
 // (workspace.ProvisionLockedTask of a task's working copy, but for its checkout), and the waits
 // for the working copies' locks end with it (workspace_lock.go).
 type openedWorkspace struct {
-	dir    string
-	jj     string
-	budget time.Duration
-	ctx    context.Context
-	runAt  func(at string, bound time.Duration, stdin []byte, args ...string) (string, error)
+	dir     string
+	jj      string
+	budget  time.Duration
+	started time.Time
+	ctx     context.Context
+	runAt   func(at string, bound time.Duration, stdin []byte, args ...string) (string, error)
 }
 
 // in is opened with its commands run in the working copy at dir: for an adoption in the working
@@ -175,15 +177,22 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
 	}
-	ctx, cancel := context.WithTimeout(s.commands, budget)
+	ctx, cancel := s.clock.WithTimeout(s.commands, budget)
 	started := time.Now()
 	start := s.children.Starter()
 	runAt := func(at string, bound time.Duration, stdin []byte, args ...string) (string, error) {
-		within, end := context.WithDeadline(ctx, started.Add(bound))
-		defer end()
+		within := ctx
+		if bound < budget {
+			// A bound short of the budget ends on the shim's clock as the budget does. Clock has
+			// no reading of the time, so what has gone of the budget is read from this process's
+			// monotonic clock, as drainCommands reads what the commands have spent.
+			var end context.CancelFunc
+			within, end = s.clock.WithTimeout(ctx, bound-time.Since(started))
+			defer end()
+		}
 		return workspace.RunCommand(within, start, bound, started, env, at, stdin, args)
 	}
-	return openedWorkspace{dir: dir, jj: jj, budget: budget, ctx: ctx, runAt: runAt}, cancel, nil
+	return openedWorkspace{dir: dir, jj: jj, budget: budget, started: started, ctx: ctx, runAt: runAt}, cancel, nil
 }
 
 // adopt answers `adopt-working-copy`, which fromDaemon hands it, with the adoption's outcome

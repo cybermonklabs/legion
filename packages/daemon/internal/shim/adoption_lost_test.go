@@ -40,6 +40,7 @@ func (w podWorkspace) recordedOperation() string {
 //
 // The jj is the pinned one (fixturegit.PinnedJJ), which the shim runs through a recording wrapper.
 func TestAnAdoptionRecoversAWorkingCopyWhoseRecordedOperationNoLongerLoads(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	edits := map[string]string{"README.md": "smoke, edited by a role\n", "new.txt": "a file no jj command recorded\n"}
 	for _, tc := range []struct {
@@ -68,7 +69,7 @@ func TestAnAdoptionRecoversAWorkingCopyWhoseRecordedOperationNoLongerLoads(t *te
 			}
 			bin, log := recordingJJ(t, jj, "")
 
-			got, shim := w.adoptWith("tester", bin, 60_000)
+			got, shim := w.adoptWith("tester", bin, commandBudgetMillis(t))
 			if !got.OK || len(got.EditsCommits) != 0 {
 				t.Fatalf("the shim answered %#v, want a successful adoption that names no commit: no edit left the disk; log:\n%s", got, shim.log)
 			}

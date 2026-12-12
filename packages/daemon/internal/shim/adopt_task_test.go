@@ -138,7 +138,7 @@ func TestABranchRefusalRunsNoJJAndWaitsForNoWorkspaceLock(t *testing.T) {
 					Bookmark:   tc.branch,
 					Base:       "main",
 					MergedHead: strings.Repeat("a", 40),
-					TimeoutMs:  1_500,
+					TimeoutMs:  commandBudgetMillis(t),
 				})
 				frame := p.next(t)
 				got, ok := frame.(shimwire.StartAtBranchResult)
@@ -151,7 +151,7 @@ func TestABranchRefusalRunsNoJJAndWaitsForNoWorkspaceLock(t *testing.T) {
 					ID:        "adopt " + tc.branch,
 					JJUser:    adoptUser,
 					JJEmail:   adoptEmail,
-					TimeoutMs: 1_500,
+					TimeoutMs: commandBudgetMillis(t),
 					Branch:    tc.branch,
 				})
 				frame := p.next(t)
@@ -324,7 +324,7 @@ func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, 
 // result (peer.next, which waits as every wait of the test does).
 func (pod *taskPod) adopt(t *testing.T, p *peer, branch string) shimwire.AdoptWorkingCopyResult {
 	t.Helper()
-	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt " + branch, JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: branch})
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt " + branch, JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: commandBudgetMillis(t), Branch: branch})
 	frame := p.next(t)
 	got, ok := frame.(shimwire.AdoptWorkingCopyResult)
 	if !ok {

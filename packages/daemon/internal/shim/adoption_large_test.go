@@ -19,11 +19,6 @@ const largeCheckoutEnv = "LEGION_TEST_LARGE_CHECKOUT"
 // files.
 const adoptionBound = 10 * time.Second
 
-// largeCheckoutBudget is the budget, in milliseconds, each adoption of TestAdoptionOnALargeCheckout
-// is given: the daemon's default slow_command_timeout_seconds, 300, so an adoption past
-// adoptionBound still ends and its time is read.
-const largeCheckoutBudget = 300_000
-
 // largeCheckoutTime begins each line of TestAdoptionOnALargeCheckout that gives one elapsed time,
 // as `adopt-large-checkout time: <what> <seconds> s`, which the Job's verdict reads.
 const largeCheckoutTime = "adopt-large-checkout time:"
@@ -40,6 +35,7 @@ const largeCheckoutTime = "adopt-large-checkout time:"
 // --ignore-working-copy, which snapshot the working copy, run on the same workspace as the
 // baseline: their times are reported, not judged.
 func TestAdoptionOnALargeCheckout(t *testing.T) {
+	useCommandBudget(t)
 	remote := os.Getenv(largeCheckoutEnv)
 	if remote == "" {
 		t.Skip(largeCheckoutEnv + " is unset: this test runs only where " + largeCheckoutEnv + " names a directory holding a bare git repository")
@@ -64,7 +60,7 @@ func TestAdoptionOnALargeCheckout(t *testing.T) {
 		t.Helper()
 		p, shim := w.startShim(bin)
 		start := time.Now()
-		got := w.askAdoption(p, user, largeCheckoutBudget)
+		got := w.askAdoption(p, user, commandBudgetMillis(t))
 		took := time.Since(start)
 		t.Logf("%s %s %.3f s", largeCheckoutTime, what, took.Seconds())
 		if !got.OK || len(got.EditsCommits) != 0 {

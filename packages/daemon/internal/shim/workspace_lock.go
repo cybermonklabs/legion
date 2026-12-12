@@ -136,10 +136,12 @@ func takeLock(ctx context.Context, path string, waiting func()) (release func(),
 	}
 }
 
-// remaining is how long ctx has left before its deadline.
-func remaining(ctx context.Context) time.Duration {
-	deadline, _ := ctx.Deadline()
-	return time.Until(deadline).Round(time.Millisecond)
+// remaining is how long the budget of opened has left: the budget less what has gone of it, read
+// from this process's monotonic clock, as openWorkspace's runAt reads it. It is not read from
+// opened.ctx, which ends on the shim's clock: a test's fake clock gives a context whose Deadline
+// is its parent's, not the budget's end (clocktest).
+func remaining(opened openedWorkspace) time.Duration {
+	return (opened.budget - time.Since(opened.started)).Round(time.Millisecond)
 }
 
 // lockWorkspace takes the workspace lock of the role's workspace (opened.dir, which
@@ -156,7 +158,7 @@ func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error
 	began := time.Now()
 	release, err := takeLock(opened.ctx, path, func() {
 		s.log.Printf("[worker-shim] the %s waits for the workspace lock %s, which another adoption, workspace read or start at the branch of this workspace holds, in this role's shim or another role's: it waits at most %s",
-			what, path, remaining(opened.ctx))
+			what, path, remaining(opened))
 	})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -183,7 +185,7 @@ func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error
 func (s *shim) lockTaskCopy(opened openedWorkspace, dir string) (func(), error) {
 	began := time.Now()
 	release, err := workspace.LockTaskCopy(opened.ctx, dir, func(line string) {
-		s.log.Printf("[worker-shim] the adoption waits at most %s: %s", remaining(opened.ctx), line)
+		s.log.Printf("[worker-shim] the adoption waits at most %s: %s", remaining(opened), line)
 	})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -208,7 +210,7 @@ func (s *shim) awaitWorkingCopy(opened openedWorkspace, when string) error {
 	began := time.Now()
 	release, err := takeLock(opened.ctx, path, func() {
 		s.log.Printf("[worker-shim] the adoption waits for jj's working-copy lock %s, which a jj command that snapshots the workspace holds, %s: it waits at most %s",
-			path, when, remaining(opened.ctx))
+			path, when, remaining(opened))
 	})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):

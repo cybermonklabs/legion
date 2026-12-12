@@ -34,6 +34,7 @@ func laterWorkingCopyReads(marker, answer string) string {
 // The jj is the pinned one (fixturegit.PinnedJJ), and the second adoption runs it through a
 // recording wrapper that also fails or answers in its place where a row says.
 func TestAnAdoptionTakesNoEditOffTheDiskOfAWorkingCopyItDoesNotReadStale(t *testing.T) {
+	useCommandBudget(t)
 	jj := fixturegit.PinnedJJ(t)
 	edits := map[string]string{"README.md": "smoke, edited by a role\n", "new.txt": "a file no jj command recorded\n"}
 	const injected = "echo 'Error: an injected failure of the check' >&2; exit 1"
@@ -73,7 +74,7 @@ func TestAnAdoptionTakesNoEditOffTheDiskOfAWorkingCopyItDoesNotReadStale(t *test
 			w.adopt("tester")
 			bin, log := recordingJJ(t, jj, tc.cases(filepath.Join(t.TempDir(), "answered")))
 
-			got, shim := w.adoptWith("reviewer", bin, 60_000)
+			got, shim := w.adoptWith("reviewer", bin, commandBudgetMillis(t))
 			if got.OK != tc.ok {
 				t.Fatalf("the shim answered %#v, want ok=%v; log:\n%s", got, tc.ok, shim.log)
 			}

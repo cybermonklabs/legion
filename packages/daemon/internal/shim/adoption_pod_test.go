@@ -179,7 +179,7 @@ func (w podWorkspace) writeIn(dir string, files map[string]string) {
 // that the adoption succeeded.
 func (w podWorkspace) adopt(user string) {
 	w.t.Helper()
-	if got, _ := w.adoptWith(user, w.jjBin(), 60_000); !got.OK {
+	if got, _ := w.adoptWith(user, w.jjBin(), commandBudgetMillis(w.t)); !got.OK {
 		w.t.Fatalf("the shim answered %#v, want a successful adoption", got)
 	}
 }
@@ -244,6 +244,7 @@ func (w podWorkspace) askAdoption(p *peer, user string, budget int) shimwire.Ado
 // copy fresh. The adoption imports no git HEAD either: a role's own `git commit` before it reaches
 // jj at that status, the next ordinary jj command.
 func TestAdoptWorkingCopyInAPodWorkspaceLosesNoEdit(t *testing.T) {
+	useCommandBudget(t)
 	// The pinned jj: the adoption's freshness check reads jj's debug output, which no release
 	// holds stable, and another jj could take the update-stale path here unnoticed.
 	jj := fixturegit.PinnedJJ(t)

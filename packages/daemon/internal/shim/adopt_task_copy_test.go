@@ -270,6 +270,7 @@ func (c taskCopy) requireEditsHeld(t *testing.T, got shimwire.AdoptWorkingCopyRe
 // freshness check, which reads the working copy fresh, and the edits are in a commit the answer
 // does not name: the row fails.
 func TestTheAdoptionOfAStaleTasksWorkingCopyNamesTheCommitThatHoldsItsEdits(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	p, shim := pod.shimAt(t, pod.issue, nil)
@@ -311,6 +312,7 @@ func TestTheAdoptionOfAStaleTasksWorkingCopyNamesTheCommitThatHoldsItsEdits(t *t
 // read as `false` in workspace.ProvisionLockedTask): the checkout then meets the stale working
 // copy, and the row fails.
 func TestTheAdoptionChecksOutAStaleTasksWorkingCopyWhoseCheckoutDidNotRun(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	c := taskCopyOf(t, pod, "legion/INFRA-1.d")
@@ -348,6 +350,7 @@ func TestTheAdoptionChecksOutAStaleTasksWorkingCopyWhoseCheckoutDidNotRun(t *tes
 // Its control is the restore of the git worktree entry left out of the adoption's provision (the
 // call of restoreGitWorktree removed from workspace.ProvisionLockedTask), which fails the row.
 func TestTheAdoptionOfAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedNamesTheCommitThatHoldsItsEdits(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	p, shim := pod.shimAt(t, pod.issue, nil)
@@ -386,6 +389,7 @@ func TestTheAdoptionOfAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedNamesT
 // the row. The lock dropped from the adoption altogether (lockTaskCopy answering a release that
 // does nothing, at once) fails it the same way.
 func TestTheWorkspaceReadRefusesATasksWorkingCopyThatAnAdoptionHolds(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	adopting, adopter := pod.shimAt(t, pod.issue, nil)
@@ -398,12 +402,12 @@ func TestTheWorkspaceReadRefusesATasksWorkingCopyThatAnAdoptionHolds(t *testing.
 	log := c.recordJJ(t, "*' metaedit '*) while [ ! -e "+shellQuoted(release)+" ]; do sleep 0.01; done ;;\n")
 	reading, reader := pod.shimAt(t, pod.issue, nil)
 
-	adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: c.branch})
+	adopting.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: commandBudgetMillis(t), Branch: c.branch})
 	testwait.Until(t, "the adoption to reach its metaedit", func() (string, bool) {
 		data, _ := os.ReadFile(log)
 		return string(data), strings.Contains(string(data), " metaedit ")
 	})
-	reading.send(t, shimwire.WorkspaceWork{ID: "read", Issue: "INFRA-1", TimeoutMs: 60_000})
+	reading.send(t, shimwire.WorkspaceWork{ID: "read", Issue: "INFRA-1", TimeoutMs: commandBudgetMillis(t)})
 	read, ok := reading.next(t).(shimwire.WorkspaceWorkResult)
 	snapshot := "log -R " + c.dir + " -r @"
 	snapshots := countLines(commandsRan(t, log), snapshot)
@@ -454,6 +458,7 @@ const (
 // nothing, at once): the second then writes no wait line, and its provision's first command runs
 // while the first is held, before the first's last command, which fails the row.
 func TestTwoOverlappingAdoptionsOfATasksWorkingCopyTakeTurnsAndLoseNoEdit(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	first, firstShim := pod.shimAt(t, pod.issue, nil)
@@ -490,14 +495,14 @@ func TestTwoOverlappingAdoptionsOfATasksWorkingCopyTakeTurnsAndLoseNoEdit(t *tes
 		return false
 	}
 
-	first.send(t, shimwire.AdoptWorkingCopy{ID: "first", JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: c.branch})
+	first.send(t, shimwire.AdoptWorkingCopy{ID: "first", JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: commandBudgetMillis(t), Branch: c.branch})
 	held := 0
 	testwait.Until(t, "the first adoption to reach its freshness check", func() ([]string, bool) {
 		lines := ran()
 		held = len(lines)
 		return lines, slices.ContainsFunc(lines, func(line string) bool { return byFirst(line) && strings.Contains(line, " debug working-copy ") })
 	})
-	second.send(t, shimwire.AdoptWorkingCopy{ID: "second", JJUser: secondRoleUser, JJEmail: secondRoleEmail, TimeoutMs: 120_000, Branch: c.branch})
+	second.send(t, shimwire.AdoptWorkingCopy{ID: "second", JJUser: secondRoleUser, JJEmail: secondRoleEmail, TimeoutMs: commandBudgetMillis(t), Branch: c.branch})
 	// Either the second is seen waiting for the lock, or it runs a jj command without it, which
 	// ends the wait too, and the checks below fail.
 	testwait.Until(t, "the second adoption to wait for the lock of the working copy, or to run a jj command", func() (string, bool) {
@@ -570,6 +575,7 @@ func TestTwoOverlappingAdoptionsOfATasksWorkingCopyTakeTurnsAndLoseNoEdit(t *tes
 // the fresh working copy, without --ignore-working-copy, and snapshots the edit, which fails the
 // row.
 func TestTheAdoptionOfAFreshTasksWorkingCopyRunsNoUpdateStale(t *testing.T) {
+	useCommandBudget(t)
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	p, shim := pod.shimAt(t, pod.issue, nil)
