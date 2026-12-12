@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "plan": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "spec": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "verification": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "spec",
+    "verification",
+    "plan"
+  ],
+  "type": "object"
+}
