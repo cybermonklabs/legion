@@ -251,29 +251,35 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	seed(1000, 999+base)
 	checkFixtureProjects()
 	measure := func() ([]PausePodHold, []PausePodHold, pods.IdleView, pods.IdleView, pauseHoldMeasurements) {
-		trace.statements = nil
-		sweep, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), []string{"LEGION-300"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		view := idleViewOf(t, st, rootIssue)
-		heldView := idleViewOf(t, st, "LEGION-301")
-		statements := append([]pauseStatement(nil), trace.statements...)
-		if len(statements) != 4 {
-			t.Fatalf("captured %d statements, want sweep, issue and both idle pause cases", len(statements))
-		}
-		// Capture straight into named fields; a reorder of the two idle calls fails at the
-		// parameter check: statements[2] must carry the owed-role issue, statements[3] the
-		// held-outbox issue.
-		captureOne := func(i int, name, mustContain string) pauseMeasurement {
-			s := statements[i]
-			if mustContain != "" && !strings.Contains(fmt.Sprintf("%v", s.Args), mustContain) {
-				t.Fatalf("%s statement %d args %v do not contain %q", name, i, s.Args, mustContain)
+		capture := func(name string, want []any) pauseStatement {
+			t.Helper()
+			statements := trace.statements
+			trace.statements = nil
+			if len(statements) != 1 {
+				t.Fatalf("%s: captured %d statements, want exactly one", name, len(statements))
 			}
+			if !reflect.DeepEqual(statements[0].Args, want) {
+				t.Fatalf("%s: captured args %v, want %v", name, statements[0].Args, want)
+			}
+			return statements[0]
+		}
+		trace.statements = nil
+		since, now := pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour)
+		sweep, err := st.PausePodHoldsSince(ctx, "LEGION", since, now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sweepSQL := capture("sweep", []any{"LEGION", since, now})
+		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", since, now, []string{"LEGION-300"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		issueSQL := capture("issue", []any{"LEGION", since, now, []string{"LEGION-300"}})
+		view := idleViewOf(t, st, rootIssue)
+		idleOwedSQL := capture("idle-owed", []any{"legion", rootIssue})
+		heldView := idleViewOf(t, st, "LEGION-301")
+		idleHeldSQL := capture("idle-held-outbox", []any{"legion", "LEGION-301"})
+		captureOne := func(name string, s pauseStatement) pauseMeasurement {
 			plan := measurePauseStatement(t, st, s)
 			relations := make(map[string]bool)
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, plan.Plan)) {
@@ -281,16 +287,16 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			}
 			for _, required := range []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"} {
 				if !relations[required] {
-					t.Fatalf("captured statement %d (%s) is not the whole pause read: plan has no %s", i, name, required)
+					t.Fatalf("captured %s is not the whole pause read: plan has no %s", name, required)
 				}
 			}
 			return plan
 		}
 		return sweep, filtered, view, heldView, pauseHoldMeasurements{
-			Sweep:          captureOne(0, "sweep", ""),
-			Issue:          captureOne(1, "issue", "LEGION-300"),
-			IdleOwed:       captureOne(2, "idle-owed", rootIssue),
-			IdleHeldOutbox: captureOne(3, "idle-held-outbox", "LEGION-301"),
+			Sweep:          captureOne("sweep", sweepSQL),
+			Issue:          captureOne("issue", issueSQL),
+			IdleOwed:       captureOne("idle-owed", idleOwedSQL),
+			IdleHeldOutbox: captureOne("idle-held-outbox", idleHeldSQL),
 		}
 	}
 	counts := func() map[string]int64 {
