@@ -34,3 +34,10 @@ go_test(
         "//packages/envoy/testparallel",
     ],
 )
+
+# The load harness compares each series this program serves against its own count.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)

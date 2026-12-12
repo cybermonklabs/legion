@@ -661,7 +661,10 @@ filegroup(
 # keep
 exports_files(
     ["testdata/served-series.txt"],
-    visibility = ["//packages/envoy/alerts:__pkg__"],
+    visibility = [
+        "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )
 
 # The load harness checks its missing-series build control against this source.
