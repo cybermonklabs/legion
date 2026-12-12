@@ -476,7 +476,10 @@ func TestTableFromRuns(t *testing.T) {
 		lint.PRSince != lintHeads[0] {
 		t.Errorf("lint_check %+v", *lint)
 	}
-	if alone := got.Targets["//e:alone_test"]; alone.PRSamples != 0 {
+	// alone_test ran in those runs too, but its owner is not lint's: it keeps its pre-cut placement
+	// and carries its hold's reading before the hold, with no run or head of the cut's own.
+	if alone := got.Targets["//e:alone_test"]; alone.Placement != "pre-cut" || !reflect.DeepEqual(alone.PRRuns, []string{"803"}) ||
+		len(alone.PRHeads) != 0 || alone.PRSince != "" {
 		t.Errorf("alone_test took the cut's own runs: %+v", *alone)
 	}
 
