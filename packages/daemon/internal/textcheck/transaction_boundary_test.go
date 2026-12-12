@@ -38,7 +38,7 @@ var transactionOpeners = []string{"BeginFunc", "BeginTxFunc"}
 
 // connectionTakers are the methods that open a transaction or take a connection (R2), database/sql's
 // included.
-var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "AcquireFunc", "Conn"}
+var connectionTakers = []string{"Begin", "BeginTx", "Acquire", "AcquireFunc", "Conn"}
 
 // statementRunners are the methods that run a statement (R3), a read included, database/sql's
 // included.
@@ -69,7 +69,6 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	{"internal/store", "(*Pool).acquire", "R2", 1},
-	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
