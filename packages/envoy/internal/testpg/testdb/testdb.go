@@ -257,18 +257,19 @@ func WithRoleStatementTimeout(name string, d time.Duration) string {
 // for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
 // store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
 // an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
-// transaction-local statement_timeout cannot lift it. The session is a connection pool hands out
-// and Hijack takes out of it, so no pooled connection keeps the override; ctx still cancels the
-// statement. pool is a *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so
+// transaction-local statement_timeout cannot lift it. The session is a connection opened from
+// pool's configuration beside the pool, never one of the pool's own, so the caller's pool keeps
+// every connection it has and none of them keeps the override; ctx still cancels the statement.
+// The pool's AfterConnect does not run on that connection, and no VACUUM or ANALYZE reads what it
+// sets. pool is a *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so
 // store's own tests call it too.
 func ExecSetupMaintenance(ctx context.Context, pool interface {
-	Acquire(context.Context) (*pgxpool.Conn, error)
+	Config() *pgxpool.Config
 }, statement string) error {
-	pooled, err := pool.Acquire(ctx)
+	connection, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
 	if err != nil {
-		return fmt.Errorf("acquire a session for %q: %w", statement, err)
+		return fmt.Errorf("open a session for %q: %w", statement, err)
 	}
-	connection := pooled.Hijack()
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

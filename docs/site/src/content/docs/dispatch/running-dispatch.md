@@ -974,8 +974,10 @@ Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no fla
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration at start under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
-timeout. A migration that exceeds its timeout fails that start.
+with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
+migration that declares one for a build is refused; a concurrent index drop runs under its declared
+bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
+that start.
 Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the

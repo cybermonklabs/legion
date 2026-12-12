@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // backfillBatch is how many rows of one kind one transaction writes. Each row costs a node, a
@@ -708,14 +709,12 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
 
 // walkedColumnsAnalysisTimeout bounds walkedColumnsAnalysis, set transaction-local in a transaction
-// of its own: five minutes, the bound the migration runner gives a transactional migration's
-// statements (pgmigrate.MigrationStatementTimeout). The role's default (store.RoleStatementTimeout)
-// is a request's 30 s, and a cold, sampled analysis of three large tables can pass it, which
-// nothing has measured at production's size; a backfill that fails costs more than a slow
-// analysis does.
-const walkedColumnsAnalysisTimeout = 5 * time.Minute
+// of its own: the bound the migration runner gives a transactional migration's statements, five
+// minutes. The role's default (store.RoleStatementTimeout) is a request's 30 s, and a cold, sampled
+// analysis of three large tables can pass it, which nothing has measured at production's size; a
+// backfill that fails costs more than a slow analysis does.
+const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
 
-// analyzeWalkedColumns runs walkedColumnsAnalysis under walkedColumnsAnalysisTimeout.
 func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(walkedColumnsAnalysisTimeout)); err != nil {

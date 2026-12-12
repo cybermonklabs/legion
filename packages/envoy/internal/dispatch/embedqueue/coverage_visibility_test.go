@@ -76,9 +76,7 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 		from (select distinct on ((ctid::text::point)[0]) ctid from embeddings
 		      order by (ctid::text::point)[0], ctid) s
 		where e.ctid = s.ctid`)
-	// On database's pool, not single's: the maintenance session is taken out of its pool and
-	// closed, and single's one connection, whose scans embeddingsScans reads, must stay.
-	mustMaintain(t, database.Pool, `analyze embeddings`)
+	mustMaintain(t, single.Pool, `analyze embeddings`)
 	var visible, pages int64
 	if err := single.Pool.QueryRow(ctx, `select relallvisible::bigint, relpages::bigint from pg_class where oid = 'embeddings'::regclass`).Scan(&visible, &pages); err != nil {
 		t.Fatalf("read embeddings' statistics: %v", err)

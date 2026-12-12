@@ -99,8 +99,16 @@ type scaleState struct {
 	name           string
 	identity       string
 	changeEmbedder bool
-	prepare        []string
+	prepare        []prepareStep
 	lagging        bool
+}
+
+// prepareStep is one statement of a state's prepare: sql, and maintain, whether it is setup
+// maintenance, a VACUUM or an ANALYZE, which runs on a session with no statement bound
+// (mustMaintain), while a write keeps the role's default.
+type prepareStep struct {
+	sql      string
+	maintain bool
 }
 
 // changedEmbedderIdentity is the identity the scale test's embedder change moves the configured
@@ -148,17 +156,20 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 // From the embedder state on, the statements are compared and timed for the new identity; which
 // items there are stays the fresh state's, since dropping a vector removes no row.
 var scaleStates = []scaleState{
-	{name: "fresh", identity: configuredIdentity, prepare: []string{"vacuum (analyze) " + coverageScaleTables}},
-	{name: "third", identity: configuredIdentity, prepare: []string{updateOneRowOfPages("where ((ctid::text::point)[0])::int % 3 = 0"), "analyze embeddings"}},
-	{name: "all", identity: configuredIdentity, prepare: []string{updateOneRowOfPages(""), "analyze embeddings"}},
-	{name: "stale", identity: configuredIdentity, lagging: true, prepare: []string{
-		"vacuum embeddings",
-		updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0"),
-		"analyze embeddings",
-		updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 1"),
+	{name: "fresh", identity: configuredIdentity, prepare: []prepareStep{{sql: "vacuum (analyze) " + coverageScaleTables, maintain: true}}},
+	{name: "third", identity: configuredIdentity, prepare: []prepareStep{
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 3 = 0")},
+		{sql: "analyze embeddings", maintain: true},
+	}},
+	{name: "all", identity: configuredIdentity, prepare: []prepareStep{{sql: updateOneRowOfPages("")}, {sql: "analyze embeddings", maintain: true}}},
+	{name: "stale", identity: configuredIdentity, lagging: true, prepare: []prepareStep{
+		{sql: "vacuum embeddings", maintain: true},
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0")},
+		{sql: "analyze embeddings", maintain: true},
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 1")},
 	}},
 	{name: "embedder", identity: changedEmbedderIdentity, changeEmbedder: true},
-	{name: "embedder-analyzed", identity: changedEmbedderIdentity, prepare: []string{"analyze embeddings"}},
+	{name: "embedder-analyzed", identity: changedEmbedderIdentity, prepare: []prepareStep{{sql: "analyze embeddings", maintain: true}}},
 }
 
 // updateOneRowOfPages updates one row of each heap page of embeddings that where selects (a WHERE
@@ -512,14 +523,12 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				t.Fatalf("%s: the identity step of %s dropped no vector, so the state is no embedder change", stage, state.identity)
 			}
 		}
-		// A state's vacuums and analyzes are setup maintenance (mustMaintain); its writes keep
-		// the role's default.
-		for _, statement := range state.prepare {
-			if strings.HasPrefix(statement, "vacuum") || strings.HasPrefix(statement, "analyze") {
-				mustMaintain(t, database.Pool, statement)
+		for _, step := range state.prepare {
+			if step.maintain {
+				mustMaintain(t, database.Pool, step.sql)
 				continue
 			}
-			mustExec(t, database.Pool, statement)
+			mustExec(t, database.Pool, step.sql)
 		}
 		var size int64
 		var sizeText string

@@ -445,6 +445,14 @@
 //     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
 //     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
 //
+// One statement that no Query Insights row names keeps a bound of its own as well:
+//
+//   - 5 min, walkedColumnsAnalysisTimeout: the census backfill's analyze of the columns its walks
+//     read their rows by (graphcensus/backfill.go, analyzeWalkedColumns), the migration runner's
+//     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
+//     Nothing has measured it at production's size, and a backfill that fails costs more than a
+//     slow analysis.
+//
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
 // longest of 141 s and a mean of 8 ms, are statements that no Query Insights row names. They run
