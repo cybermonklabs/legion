@@ -371,56 +371,149 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 // reviewer starts once, a's implementer is not started again, and LEGION-208 stays in implementing,
 // so the return queues no status.
 //
+// The unrelated-work-finishes-before-return case takes a through its implementation and tester's
+// pass, using a's own open pull request. b's wait stays whole and its reviewer starts nothing
+// while the child is open. With a done and c still waiting, LEGION-208 is back in awaiting_children,
+// showing in_progress. The return starts b's reviewer once on b's own reviewing step, leaves a
+// done and c waiting, and puts LEGION-208 in reviewing: one status write, needs_review.
+//
 // The faults it catches: a wait cleared or rewritten when unrelated work changes the issue's
 // phase, a held start of b sent or a's start held, and the compound fault where the return also
 // reads a's place instead of b's, which fails b's release here rather than a check of the issues table.
 func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskPRs(t, pool, root.Key, "b")
-	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
+	t.Run("unrelated work stays implementing", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Reviewing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "b")
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
 
-	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", " Start now.", []string{"implementer:a", "tester"}), keyed(t, "b", "", []string{"implementer:b", "reviewer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "a", " Start now.", []string{"implementer:a", "tester"}), keyed(t, "b", "", []string{"implementer:b", "reviewer"}),
+			keyed(t, "c", "", []string{"tester"}, "a", "b"))))
 
-	advanced := issueOf(t, pool, engine, root.Key)
-	if advanced.Phase != phase.Implementing || !sameOwnedWait(advanced.ChildrenWait, &wait) {
-		t.Fatalf("%s after a's start stands in %s holding %+v, want implementing, a's, with the wait unchanged: %+v", root.Key, advanced.Phase, advanced.ChildrenWait, wait)
-	}
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
-		t.Fatalf("a's implementer's starts while the child is open = %+v, want one: no open child holds a task of a plan of several", starts)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-		t.Fatalf("the reviewer's starts while the child is open = %+v, want none: b's start waits", starts)
-	}
-	statuses := len(queuedStatuses(t, pool))
+		advanced := issueOf(t, pool, engine, root.Key)
+		if advanced.Phase != phase.Implementing || !sameOwnedWait(advanced.ChildrenWait, &wait) {
+			t.Fatalf("%s after a's start stands in %s holding %+v, want implementing, a's, with the wait unchanged: %+v", root.Key, advanced.Phase, advanced.ChildrenWait, wait)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
+			t.Fatalf("a's implementer's starts while the child is open = %+v, want one: no open child holds a task of a plan of several", starts)
+		}
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+			t.Fatalf("the reviewer's starts while the child is open = %+v, want none: b's start waits", starts)
+		}
+		statuses := len(queuedStatuses(t, pool))
 
-	returnsFromChildren(t, pool, engine, root.Key)
+		returnsFromChildren(t, pool, engine, root.Key)
 
-	starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b")
-	if len(starts) != 1 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, "reviewer-b") || starts[0].Phase != phase.Reviewing {
-		t.Fatalf("b's reviewer's starts after the return = %+v, want one of reviewing, on b's reviewer-b", starts)
-	}
-	if got := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(got) != 1 {
-		t.Fatalf("a's implementer's starts after the return = %+v, want the one it had", got)
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertRuns(t, tasks, "b", stepPlace(2))
-	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return stands in %s holding %+v, want implementing holding nothing", root.Key, back.Phase, back.ChildrenWait)
-	}
-	if got := queuedStatuses(t, pool)[statuses:]; len(got) != 0 {
-		t.Fatalf("the return queued the status writes %q, want none: implementing shows the status it shows", got)
-	}
+		starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b")
+		if len(starts) != 1 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, "reviewer-b") || starts[0].Phase != phase.Reviewing {
+			t.Fatalf("b's reviewer's starts after the return = %+v, want one of reviewing, on b's reviewer-b", starts)
+		}
+		if got := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(got) != 1 {
+			t.Fatalf("a's implementer's starts after the return = %+v, want the one it had", got)
+		}
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "a", stepPlace(1))
+		assertRuns(t, tasks, "b", stepPlace(2))
+		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
+			t.Fatalf("%s after the return stands in %s holding %+v, want implementing holding nothing", root.Key, back.Phase, back.ChildrenWait)
+		}
+		if got := queuedStatuses(t, pool)[statuses:]; len(got) != 0 {
+			t.Fatalf("the return queued the status writes %q, want none: implementing shows the status it shows", got)
+		}
+	})
+	t.Run("unrelated work finishes before return", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Reviewing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "a", "b")
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
+
+		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "a", " Start now.", []string{"implementer:a", "tester"}), keyed(t, "b", "", []string{"implementer:b", "reviewer"}),
+			keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+
+		advanced := issueOf(t, pool, engine, root.Key)
+		if advanced.Phase != phase.Implementing || !sameOwnedWait(advanced.ChildrenWait, &wait) {
+			t.Fatalf("%s after a's start stands in %s holding %+v, want implementing, a's, with the wait unchanged: %+v", root.Key, advanced.Phase, advanced.ChildrenWait, wait)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
+			t.Fatalf("a's implementer's starts while the child is open = %+v, want one: no open child holds a task of a plan of several", starts)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
+			t.Fatalf("b's reviewer's starts while the child is open = %+v, want none: b's start waits", starts)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+		testing := issueOf(t, pool, engine, root.Key)
+		if testing.Phase != phase.Testing || !sameOwnedWait(testing.ChildrenWait, &wait) {
+			t.Fatalf("%s after a's implementation stands in %s holding %+v, want testing, a's, with the wait unchanged: %+v", root.Key, testing.Phase, testing.ChildrenWait, wait)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 1 || starts[0].Phase != phase.Testing {
+			t.Fatalf("a's tester's starts while the child is open = %+v, want one of testing", starts)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
+			t.Fatalf("b's reviewer's starts after a's implementation = %+v, want none: the child is still open", starts)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		waiting := issueOf(t, pool, engine, root.Key)
+		if waiting.Phase != phase.AwaitingChildren || waiting.Status != "in_progress" || !sameOwnedWait(waiting.ChildrenWait, &wait) {
+			t.Fatalf("%s after a's tester passed stands in %s showing %s holding %+v, want awaiting_children showing in_progress with the wait unchanged: %+v",
+				root.Key, waiting.Phase, waiting.Status, waiting.ChildrenWait, wait)
+		}
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
+			t.Fatalf("b's reviewer's starts after a's tester passed = %+v, want none: the child is still open", starts)
+		}
+		// a is done: the return starts none of its steps again, so its starts stay as a's last move
+		// left them.
+		implementerStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")
+		testerStarts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a")
+		statuses := len(queuedStatuses(t, pool))
+
+		returnsFromChildren(t, pool, engine, root.Key)
+
+		starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b")
+		if len(starts) != 1 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, "reviewer-b") || starts[0].Phase != phase.Reviewing {
+			t.Fatalf("b's reviewer's starts after the return = %+v, want one of reviewing, on b's reviewer-b", starts)
+		}
+		if got := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(got) != len(implementerStarts) {
+			t.Fatalf("a's implementer's starts after the return = %+v, want the %d it had once done: %+v", got, len(implementerStarts), implementerStarts)
+		}
+		if got := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(got) != len(testerStarts) {
+			t.Fatalf("a's tester's starts after the return = %+v, want the %d it had once done: %+v", got, len(testerStarts), testerStarts)
+		}
+		tasks = tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+		assertRuns(t, tasks, "b", stepPlace(2))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != PhaseStatus(phase.Reviewing) || back.ChildrenWait != nil {
+			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing needs_review holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
+		}
+		if got := queuedStatuses(t, pool)[statuses:]; !slices.Equal(got, []string{PhaseStatus(phase.Reviewing)}) {
+			t.Fatalf("the return queued the status writes %q, want needs_review once: only b's reviewer runs", got)
+		}
+	})
 }
 
 // ownedStandings seeds key's plan rows of tasks and answers its plan and the stored identity of
