@@ -10,7 +10,7 @@ import (
 // WaitBuckets are the upper bounds, in seconds, of the wait histogram's buckets. 0.05 s bounds the
 // facts class's wait at p99 under load, 1 s bounds another class's begin, and 30 s is the
 // idle-in-transaction bound. A wait above the last bound lands in the overflow bucket.
-var WaitBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30}
+var WaitBuckets = []float64{0.001, 0.005, 0.01, 0.1, 0.5, 1, 5, 30}
 
 // Histogram is a copy of one class's waits: Counts[i] holds the waits no longer than Bounds[i]
 // and above the bound before it, and the last entry of Counts the waits above every bound.
@@ -37,7 +37,7 @@ type classCounter struct {
 }
 
 // waitBuckets fixes the bucket count for classCounter's array; WaitBuckets is its exported copy.
-var waitBuckets = [...]float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30}
+var waitBuckets = [...]float64{0.001, 0.005, 0.01, 0.1, 0.5, 1, 5, 30}
 
 func init() {
 	if !slices.Equal(WaitBuckets, waitBuckets[:]) {
