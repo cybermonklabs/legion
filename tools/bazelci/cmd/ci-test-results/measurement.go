@@ -126,12 +126,13 @@ func measuredKind(p string) string {
 }
 
 // classifyBuild compares a BUILD file's whole parsed content at both commits. It is external-tag
-// when the head file, with each allowed addition taken out, prints exactly as the base file, so
-// every statement, argument and comment of the file counts. An allowed addition is the string
+// when the head file, with each allowed addition taken out, prints exactly as the base file, and
+// when every comment of the head, read from every node before anything is taken out, is the
+// base's in order plus the trailing markers of the additions. An allowed addition is the string
 // "external" added to the tags list of a test rule, or a new tags = ["external"] argument on a
-// test rule, each with Gazelle's `# keep` marker where its line carries one; any number of test
-// rules may gain one. Both files print without buildifier's rewrite, which sorts lists and
-// shortens labels and so would hide a reordered list or a changed label.
+// test rule, each with at most one Gazelle `# keep` marker at the end of the tag's line; any number
+// of test rules may gain one. Both files print without buildifier's rewrite, which sorts lists
+// and shortens labels and so would hide a reordered list or a changed label.
 func classifyBuild(name string, before, after []byte) (class, reason string) {
 	b, err := build.ParseBuild(name, before)
 	if err != nil {
@@ -144,19 +145,26 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 	if len(b.Stmt) != len(h.Stmt) {
 		return "other", "a statement is added or removed"
 	}
+	// Every comment of both files, read before anything is taken out of the head.
+	was, is := fileComments(b), fileComments(h)
+	var markers []build.Comment
 	added := 0
 	for i := range h.Stmt {
-		gained, reason := takeOutExternal(b.Stmt[i], h.Stmt[i])
+		gained, keep, reason := takeOutExternal(b.Stmt[i], h.Stmt[i])
 		if reason != "" {
 			return "other", reason
 		}
 		if gained {
 			added++
+			markers = append(markers, keep...)
 		}
 	}
 	if bytes.Equal(build.FormatWithoutRewriting(b), build.FormatWithoutRewriting(h)) {
 		if added == 0 {
 			return "other", "only the layout changes"
+		}
+		if !sameComments(was, is, markers) {
+			return "other", "its comments are not the base's plus one trailing # keep at most for each added tag"
 		}
 		return "external-tag", ""
 	}
@@ -173,18 +181,18 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 // The base statement at the same place is the one the head must then print as. The tag on a rule
 // that is not a test is refused with a reason. An addition with another comment, a whole-line
 // comment or a second marker stays in the head, where the whole-file comparison refuses it.
-func takeOutExternal(base, head build.Expr) (bool, string) {
+func takeOutExternal(base, head build.Expr) (bool, []build.Comment, string) {
 	hc, ok := head.(*build.CallExpr)
 	if !ok {
-		return false, ""
+		return false, nil, ""
 	}
 	hi, ht, hl := tagsList(hc)
 	if hl == nil {
-		return false, ""
+		return false, nil, ""
 	}
 	at := slices.IndexFunc(hl.List, isExternal)
 	if at < 0 {
-		return false, ""
+		return false, nil, ""
 	}
 	bc, _ := base.(*build.CallExpr)
 	var bt *build.AssignExpr
@@ -193,27 +201,27 @@ func takeOutExternal(base, head build.Expr) (bool, string) {
 		_, bt, bl = tagsList(bc)
 	}
 	if bl != nil && slices.ContainsFunc(bl.List, isExternal) {
-		return false, ""
+		return false, nil, ""
 	}
 	if kind := (&build.Rule{Call: hc}).Kind(); !strings.HasSuffix(kind, "_test") && !strings.Contains(kind, "_test_") {
-		return false, describeStatement(head) + " is not a test rule"
+		return false, nil, describeStatement(head) + " is not a test rule"
 	}
 	el := hl.List[at].Comment()
 	if len(el.Before) != 0 || len(el.After) != 0 || !onlyKeep(el.Suffix) {
-		return false, ""
+		return false, nil, ""
 	}
 	markers := len(el.Suffix)
 	if len(hl.List) == 1 && bt == nil {
 		// A new tags argument goes whole, so it may carry nothing but the marker at its line's end.
 		whole := len(ht.Before) + len(ht.After) + len(hl.Before) + len(hl.After) + len(hl.End.Before) + len(hl.End.Suffix) + len(hl.End.After)
 		if whole != 0 || !onlyKeep(ht.Suffix) || !onlyKeep(hl.Suffix) || markers+len(ht.Suffix)+len(hl.Suffix) > 1 {
-			return false, ""
+			return false, nil, ""
 		}
 		hc.List = slices.Delete(hc.List, hi, hi+1)
 		if bc != nil {
 			hc.ForceCompact, hc.ForceMultiLine = bc.ForceCompact, bc.ForceMultiLine
 		}
-		return true, ""
+		return true, slices.Concat(el.Suffix, ht.Suffix, hl.Suffix), ""
 	}
 	// The tag's line may gain the marker at its end, on the argument or on the list, and the list
 	// may change its layout: the base list's layout is the one the head must keep. Whole-line
@@ -227,15 +235,14 @@ func takeOutExternal(base, head build.Expr) (bool, string) {
 	}
 	argAdded, listAdded := max(countKeep(ht.Suffix)-countKeep(argWas), 0), max(countKeep(hl.Suffix)-countKeep(listWas), 0)
 	if markers+argAdded+listAdded > 1 {
-		return false, ""
+		return false, nil, ""
 	}
 	hl.List = slices.Delete(hl.List, at, at+1)
-	dropKeep(&ht.Suffix, argAdded)
-	dropKeep(&hl.Suffix, listAdded)
+	keep := slices.Concat(el.Suffix, dropKeep(&ht.Suffix, argAdded), dropKeep(&hl.Suffix, listAdded))
 	if bl != nil {
 		hl.ForceMultiLine = bl.ForceMultiLine
 	}
-	return true, ""
+	return true, keep, ""
 }
 
 // tagsList returns the index of a call's tags argument, the argument, and its list, which is nil
@@ -266,14 +273,71 @@ func onlyKeep(group []build.Comment) bool {
 	return !slices.ContainsFunc(group, func(c build.Comment) bool { return !isKeep(c) })
 }
 
-// dropKeep removes the last n `# keep` markers of a comment group.
-func dropKeep(group *[]build.Comment, n int) {
+// dropKeep removes the last n `# keep` markers of a comment group and returns them.
+func dropKeep(group *[]build.Comment, n int) []build.Comment {
+	var dropped []build.Comment
 	for j := len(*group) - 1; j >= 0 && n > 0; j-- {
 		if isKeep((*group)[j]) {
+			dropped = append(dropped, (*group)[j])
 			*group = slices.Delete(*group, j, j+1)
 			n--
 		}
 	}
+	return dropped
+}
+
+var commentsType = reflect.TypeOf(build.Comments{})
+
+// fileComments lists every comment of a parsed file in source order. It walks the whole tree by
+// reflection, so it reaches the comments of every node, of each closing bracket and of the file
+// itself; buildtools' Walk visits expressions only, not the closing brackets' comments.
+func fileComments(f *build.File) []build.Comment {
+	var all []build.Comment
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			if v.Type() != commentsType {
+				for i := range v.NumField() {
+					walk(v.Field(i))
+				}
+				return
+			}
+			for _, name := range []string{"Before", "Suffix", "After"} {
+				group := v.FieldByName(name)
+				for i := range group.Len() {
+					c := group.Index(i)
+					all = append(all, build.Comment{Start: build.Position{Byte: int(c.FieldByName("Start").FieldByName("Byte").Int())}, Token: c.FieldByName("Token").String()})
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(f))
+	slices.SortStableFunc(all, func(a, b build.Comment) int { return a.Start.Byte - b.Start.Byte })
+	return all
+}
+
+// sameComments reports whether the head's comments are the base's, in order, once the trailing
+// markers the added tags brought are left out.
+func sameComments(was, is, markers []build.Comment) bool {
+	var base, rest []string
+	for _, c := range was {
+		base = append(base, strings.TrimSpace(c.Token))
+	}
+	for _, c := range is {
+		if !slices.ContainsFunc(markers, func(m build.Comment) bool { return m.Start.Byte == c.Start.Byte }) {
+			rest = append(rest, strings.TrimSpace(c.Token))
+		}
+	}
+	return slices.Equal(base, rest)
 }
 
 func countKeep(group []build.Comment) int {

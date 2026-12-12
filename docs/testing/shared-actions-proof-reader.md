@@ -184,6 +184,8 @@ An allowed addition is the string `"external"` added to the `tags` list of a tes
 Each addition may bring at most one Gazelle `# keep` marker, and only at the end of the tag's line: on the added element, on a new `tags` argument or on the `tags` list.
 Any number of test rules in one file may gain the tag, such as both of a package's test rules.
 Both files print whole, without buildifier's rewrite, which sorts lists and shortens labels: every statement and argument counts, and so does every comment except that one marker, a whole-line `# keep` above or after the tags and a comment at the end of another statement's line or on the line after it included; only layout does not.
+The provider also lists every comment of each file in source order, read from every node of the parsed tree and from the file itself before anything is taken out of the head.
+The head's list must be the base's plus the trailing markers of the additions, at most one for each, so a comment on any part of an addition that is taken out, such as one after the `tags` name, on the line of its `=` or inside a new list, is `other` too, with a reason that names the comments.
 The tag on a rule that is not a test, a tag that replaces another, an addition with another comment or a second marker, and any other change are `other`, with a reason that names the first rule or statement that differs.
 A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
 The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
