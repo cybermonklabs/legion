@@ -52,26 +52,33 @@
   So the reader calls a skipped test whose name the run's `<report>.t` does not find `unselected`:
   it did not run in that step, which says nothing about its code.
 
-- `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run, from both kinds of artifact:
+- `.github/scripts/bun_test_reports.py <run id>`, which needs Python 3.12 or later, prints one JSON line per test of the run, from both kinds of artifact:
   its job and the attempt that ran it, its report, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
   Where a record is not whole it prints an `unknown` line and exits 1; its docstring lists every such line.
   A directory of a job's artifact that the reader cannot list gets an `unknown` line of its own under that job, since the runs it may hold are unknown.
+
+- `--store DIR` keeps what the reader downloads, and `--store DIR --offline` reads only what `DIR` holds.
   A store the reader cannot make ends the read on one run-level `unknown` line that names it.
   A store it cannot list or, in a live read, write gets a run-level `unknown` line that names it, and the read goes on.
   A read that fails to see or record the store changes nothing it cannot account for.
-  Where the store cannot be listed, the reader looks up each artifact name it knows on its own, and never takes a name it could not see as absent.
-  Where a live read cannot save the inventory, it downloads, removes and replaces nothing in the store, and refuses each artifact it would have changed on that artifact's `unknown` line.
-  `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
+  Where the store cannot be listed, the reader looks up each artifact name it knows on its own.
+  It decides nothing from a lookup that failed: a known name whose lookup fails, in a store it can list or not, is refused on its `unknown` line, and keeps the record the store had for it while the run lists no other id for it.
+  Otherwise the name gets a pending record, or an expired one where the run lists it as expired, which an offline read names as `unknown` too.
+  Once a live read cannot publish the inventory, it writes nothing more to the store, and refuses each artifact it would have downloaded on that artifact's `unknown` line.
+  A job list it cannot write gets a run-level `unknown` line of its own, and the read's downloads go on, since the inventory that records them was published.
   The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
   The reader publishes that inventory atomically on the store's filesystem.
   A live read publishes the inventory before the initial job list.
   If the first snapshot stops between these writes, an offline read has no usable job list and exits 1; after the job-list write, known pending artifacts remain `unknown`.
   Offline reads report a refused or missing known artifact as `unknown` and exit 1, even if another artifact holds every required file.
-  A pending artifact from a stopped read is `unknown` with `has not been unpacked`; a known artifact whose cached directory is absent is `unknown` with `is missing from the store`.
+  A pending artifact, from a stopped read or from a read that could not look up its name, is `unknown` with `has not been unpacked`; a known artifact whose cached directory is absent is `unknown` with `is missing from the store`.
   Both live and offline reads refuse malformed or unreadable `artifacts.json` with a run-level `unknown` line and exit 1, rather than ignoring it.
   Successful cached files remain usable when the live artifact listing marks them expired or omits them.
   This includes stores without `artifacts.json` and successful inventory records with an unknown id.
-  A live read replaces a cached artifact when its known id changes: it first moves the old copy aside, so the artifact's name holds the old copy whole or nothing, and a failed replacement never falls back to the old reports.
+  The exception is a copy that the first read to record it could not reach: that read records it as pending, and a later read refuses it once its artifact expires.
+  A live read replaces a cached artifact when its known id changes: it first moves the old copy into the artifact's `.partial` directory, so the artifact's name holds the old copy whole or nothing, and a failed replacement never falls back to the old reports.
+  What a stopped or failed replacement leaves in that `.partial` directory, the artifact's next download removes, or names on the artifact's `unknown` line.
+  The download makes the `.partial` directory anew, and refuses one that is already there rather than unpack over it.
   A prior refusal, absent cached files, or an expired artifact that was never cached remains `unknown`.
   Stores without `artifacts.json` cannot recover the names of artifacts an older reader failed to save.
 

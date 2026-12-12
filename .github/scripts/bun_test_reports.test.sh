@@ -517,6 +517,53 @@ check "a job id of 300 digits and a bazel-bep name of 300 characters: exits 1, n
   "$(is "$status:$(unknowns):$(contains "$out" '"job": "long / long", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-10\{299\} cannot be looked up in the store .*: \[Errno 36\] File name too long: '):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-a\{300\} cannot be looked up in the store .*: \[Errno 36\] File name too long: .*, so the bun_test targets its leg ran are unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:2:true:true:false:true:true)"
 check "the store of the long names after the read is the store before it, file by file" "$(is "$(manifest "$long_name_store")" "$before")"
 
+echo "case: an exit status file, a -t pattern or a report the reader may not read is UNKNOWN by its clause, and the store's other runs still print"
+# Three runs of job 101 each hold one file of mode 000: run a its exit status file, run b its -t
+# pattern, run c its report. The read of each fails with PermissionError, which stays an unknown
+# line of that run's clause naming the file and the error, beside job 101's readable run and job
+# 102's. Root reads the files anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unreadable_store="$work/s-unreadable-files"
+  two_job_store "$unreadable_store"
+  unreadable_runs="$unreadable_store/bun-test-reports-101/packages"
+  for run in a b c; do cp -r "$unreadable_runs/ok" "$unreadable_runs/$run"; done
+  printf 'passes' > "$unreadable_runs/b/test.xml.t"
+  before=$(manifest "$unreadable_store")
+  chmod 000 "$unreadable_runs/a/test.xml.exit" "$unreadable_runs/b/test.xml.t" "$unreadable_runs/c/test.xml"
+  read_store "$unreadable_store"
+  chmod 644 "$unreadable_runs/a/test.xml.exit" "$unreadable_runs/b/test.xml.t" "$unreadable_runs/c/test.xml"
+  check "an exit status file, a -t pattern and a report of mode 000: exits 1, naming each run's clause, the file and the error, with no traceback, beside job 101's readable run and job 102's" \
+    "$(is "$status:$(contains "$out" '"report": "packages/a/test.xml", "unknown": "clause 1: its exit status file test.xml.exit cannot be read: \[Errno 13\] Permission denied: '):$(contains "$out" '"report": "packages/b/test.xml", "unknown": "clause 2: its -t pattern test.xml.t cannot be read: \[Errno 13\] Permission denied: '):$(contains "$out" '"report": "packages/c/test.xml", "unknown": "clause 2: the report cannot be read: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:true:true:true:false:true:true)"
+  check "the store of the unreadable files after the read is the store before it, file by file" "$(is "$(manifest "$unreadable_store")" "$before")"
+fi
+
+echo "case: an artifacts.json or a jobs.json the reader may not read ends the read on one run line that names it"
+# A store whose artifacts.json, or whose jobs.json, has mode 000: the read of either fails with
+# PermissionError, and with no inventory or no job list no record can be judged, so the read ends
+# on one run line that names the file and the error. Root reads the files anyway, so the case needs
+# an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  for file in artifacts.json jobs.json; do
+    unreadable_file_store="$work/s-unreadable-$file"
+    two_job_store "$unreadable_file_store"
+    printf '{}' > "$unreadable_file_store/artifacts.json"
+    before=$(manifest "$unreadable_file_store")
+    chmod 000 "$unreadable_file_store/$file"
+    read_store "$unreadable_file_store"
+    chmod 644 "$unreadable_file_store/$file"
+    case $file in
+      artifacts.json) what="artifact inventory" ;;
+      jobs.json) what="job list" ;;
+    esac
+    check "a store whose $file has mode 000: exits 1 on one run line naming the file and the error, with no row and no traceback, and leaves the store as it was" \
+      "$(is "$status:$(unknowns):$(contains "$out" "^{\"run\": null, \"unknown\": \"the store .* holds no $what this reader can read: $file: \[Errno 13\] Permission denied: "):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(is "$(manifest "$unreadable_file_store")" "$before")" 1:1:true:0:false:true)"
+  done
+fi
+
 echo "case: a signal sent to the wrapper itself is passed to bun, and bun's status is still written"
 temp="$work/t-term"
 start_slow "$temp"
@@ -1271,7 +1318,7 @@ check "and still prints the tests its reports hold" "$(is "$(grep -c '"status"' 
 mkdir -p "$work/s-nojobs"
 read_store "$work/s-nojobs"
 check "no jobs.json: exits 1 with one run line, and no traceback" \
-  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the store .* holds no job list this reader wrote: jobs.json: '):$(contains "$out" Traceback)" 1:true:false)"
+  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the store .* holds no job list this reader can read: jobs.json: \[Errno 2\] No such file or directory: '):$(contains "$out" Traceback)" 1:true:false)"
 store "$work/s-oldjobs"
 python3 - "$work/s-oldjobs/jobs.json" <<'EOF'
 import json, sys
@@ -1628,6 +1675,37 @@ else
     "$(is "$(manifest "$unreadable_targets_store")" "$before")"
 fi
 
+echo "case: a bep.json or a BUILD file the reader may not read is UNKNOWN, naming the file and the error"
+# A leg whose bep.json has mode 000 cannot be read at all: the leg's line names the file and the
+# error. Under a root whose BUILD file of packages/bz has mode 000, the directory bun ran that
+# package's target in is unknown: its line names the file and the error, beside the row of the leg's
+# other target. Root reads the files anyway, so the case needs an unprivileged user, as CI's runner
+# is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unreadable_bep_store="$work/s-bazel-unreadable-bep"
+  bazel_store "$unreadable_bep_store" //scripts/bz:bun_test=PASSED
+  before=$(manifest "$unreadable_bep_store")
+  chmod 000 "$unreadable_bep_store/bazel-bep-bz-bz-1/bep.json"
+  read_bazel "$unreadable_bep_store"
+  chmod 644 "$unreadable_bep_store/bazel-bep-bz-bz-1/bep.json"
+  check "a bep.json of mode 000: exits 1, naming the file and the error, with no row and no traceback, and leaves the store as it was" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that cannot be read: \[Errno 13\] Permission denied: .*/bep.json., so the bun_test targets its leg ran are unknown"}$'):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(is "$(manifest "$unreadable_bep_store")" "$before")" 1:1:true:0:false:true)"
+  unreadable_build_root="$work/root-unreadable-build"
+  mkdir -p "$unreadable_build_root/packages/bz" "$unreadable_build_root/scripts/bz"
+  cp "$ws/packages/bz/BUILD.bazel" "$unreadable_build_root/packages/bz/"
+  cp "$ws/scripts/bz/BUILD.bazel" "$unreadable_build_root/scripts/bz/"
+  unreadable_build_store="$work/s-bazel-unreadable-build"
+  bazel_store "$unreadable_build_store" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+  before=$(manifest "$unreadable_build_store")
+  chmod 000 "$unreadable_build_root/packages/bz/BUILD.bazel"
+  read_bazel "$unreadable_build_store" --root "$unreadable_build_root"
+  chmod 644 "$unreadable_build_root/packages/bz/BUILD.bazel"
+  check "a BUILD file of mode 000 under --root: exits 1, naming the file and the error for its target, with no traceback, beside the other target's row, and leaves the store as it was" \
+    "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "the directory bun ran it in is unknown: .*/packages/bz/BUILD.bazel cannot be read: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(row 'c passes'):$(is "$(manifest "$unreadable_build_store")" "$before")" '1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}:true')"
+fi
+
 echo "case: a bep.json event whose string holds U+0085, U+2028 or U+2029 raw is one event, and the leg reads whole"
 # A JSON string may hold these three raw (a progress event's stderr), and str.splitlines splits a
 # line at each. The file holds one event a line, so each event still parses.
@@ -1806,18 +1884,20 @@ check "empty package component in targets stays UNKNOWN" \
 
 echo "case: a package component longer than the filesystem allows stays UNKNOWN"
 # A canonical relative package can still name a path the filesystem refuses: a component longer
-# than its name limit makes the BUILD lookup raise. That stays an unknown line of this label, and
-# the reader still prints every other record.
+# than its name limit, under the root's packages directory, makes the BUILD lookup raise (a parent
+# that does not exist would raise ENOENT first). For a label the build events give, that stays an
+# unknown line of the label that names the lookup and the error; a label targets.txt alone names
+# has no result, which its line says. The reader still prints every other record.
 too_long=$(printf 'a%.0s' $(seq 300))
 root_before=$(manifest "$ws")
-read_package_label too-long "label-paths/$too_long" bep
-check "overlong package component in BEP stays UNKNOWN" \
-  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true)" 1:1:false:0)"
+read_package_label too-long "packages/$too_long" bep
+check "overlong package component in BEP stays UNKNOWN, naming the BUILD file's lookup and the error" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"unknown": "the directory bun ran it in is unknown: the BUILD file of the package packages/a\{300\} cannot be looked up: \[Errno 36\] File name too long: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:false:0)"
 check "the overlong component in BEP leaves its store and the root as they were, file by file" \
   "$(is "$(manifest "$work/s-package-too-long-bep"):$(manifest "$ws")" "$before:$root_before")"
-read_package_label too-long "label-paths/$too_long" targets
-check "overlong package component in targets stays UNKNOWN" \
-  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:false:1)"
+read_package_label too-long "packages/$too_long" targets
+check "overlong package component in targets stays UNKNOWN on the line that its leg holds no result for it" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/a\{300\}:bun_test", "unknown": "the bep.json of its bazel test holds no result for it: '):$(contains "$out" Traceback):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:false:1)"
 check "the overlong component in targets leaves its store and the root as they were, file by file" \
   "$(is "$(manifest "$work/s-package-too-long-targets"):$(manifest "$ws")" "$before:$root_before")"
 
@@ -2075,15 +2155,16 @@ EOF
 echo "case: a live read into a store it may not write names the store once, refuses each artifact by name, and writes nothing"
 # A store of mode 0555 lets the reader list and read it, not write it. Publishing the inventory
 # fails with PermissionError, so the job list is not written either (an offline read must never find
-# a job list without its inventory), and the read downloads nothing into the store. One run line
-# names the store, and the job's line says why its artifact is not read. Root writes the store
-# anyway, so the case needs an unprivileged user, as CI's runner is.
+# a job list without its inventory), and the read writes nothing more into the store: it downloads
+# nothing, and it does not try the inventory again for job 102, whose artifact the run does not
+# list, so one run line names the store. Each job's line says why its artifact is not read. Root
+# writes the store anyway, so the case needs an unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
   zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/42/zip)"
   answer "actions/runs/16" '{"id": 16, "run_attempt": 1}'
-  answer "actions/runs/16/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/16/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'ok / ok' 2026-11-27T10:00:00Z yes)]}"
   answer "actions/runs/16/artifacts?per_page=100" '{"artifacts": [{"id": 42, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
   unwritable_store="$work/s-live-unwritable"
   mkdir -p "$unwritable_store"
@@ -2091,8 +2172,8 @@ else
   chmod 0555 "$unwritable_store"
   read_run_of 16 --store "$unwritable_store"
   chmod 755 "$unwritable_store"
-  check "a store of mode 0555: exits 1, naming the store once and the artifact it does not download, with no traceback, and leaves the store empty" \
-    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '^{"run": "16", "unknown": "the store .*/s-live-unwritable cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-live-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$out" Traceback):$(find "$unwritable_store" -mindepth 1 | wc -l)" 1:1:true:true:false:0)"
+  check "a store of mode 0555: exits 1, naming the store once and each artifact it does not read, with no traceback, and leaves the store empty" \
+    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '^{"run": "16", "unknown": "the store .*/s-live-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so an offline read of the store does not hold this read"}$'):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-live-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so what it holds for the artifact stays as it is"'):$(contains "$out" '"job_id": 102, .*"report": null, "unknown": "the artifact bun-test-reports-102 is missing (the run lists no such artifact); its upload step concluded success"'):$(contains "$out" Traceback):$(find "$unwritable_store" -mindepth 1 | wc -l)" 1:1:true:true:true:false:0)"
   check "the empty store of mode 0555 after the read is the store before it" "$(is "$(manifest "$unwritable_store")" "$before")"
 fi
 
@@ -2118,18 +2199,20 @@ else
   read_run_of 18 --store "$kept_jobs_store"
   chmod 755 "$kept_jobs_store"
   check "a store of mode 0555 with a writable jobs.json: exits 1, naming the store once and the artifact, with no traceback, and the job list keeps its bytes" \
-    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-kept-jobs cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$out" Traceback):$(cmp -s "$work/kept-jobs.json" "$kept_jobs_store/jobs.json" && echo kept || echo changed)" 1:1:true:false:kept)"
+    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-kept-jobs cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so what it holds for the artifact stays as it is"'):$(contains "$out" Traceback):$(cmp -s "$work/kept-jobs.json" "$kept_jobs_store/jobs.json" && echo kept || echo changed)" 1:1:true:false:kept)"
   check "the store of mode 0555 with a writable jobs.json after the read is the store before it, file by file" \
     "$(is "$(manifest "$kept_jobs_store")" "$before")"
 fi
 
 echo "case: a live read that cannot remove an artifact's old files or a stale .partial refuses that artifact by name, and reads no old file"
 # The store's old copy of an artifact whose id changed, and the .partial directory a download cut
-# short left, each hold a directory of mode 0555 whose files the reader may not remove. The old copy
-# is moved aside before its removal, so its name holds no part of it, and no old file may stay to be
-# read as part of the new download: each artifact gets a refusal that names what remains, the store
-# records it, its job's line prints it, and no row prints. Root removes them anyway, so the case
-# needs an unprivileged user, as CI's runner is.
+# short left, each hold a directory of mode 0555 whose files the reader may not remove; the .partial
+# directory also holds one of mode 000, which the naming of what remains cannot list. The old copy
+# is moved into its artifact's .partial directory before its removal, so its name holds no part of
+# it, and no old file may stay to be read as part of the new download: each artifact gets a refusal
+# that names what remains, the store records it, its job's line prints it, and no row prints. The
+# next live read, and an offline read, name what is left of the old copy in that .partial directory
+# again. Root removes them anyway, so the case needs an unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
@@ -2139,51 +2222,176 @@ else
   answer "actions/runs/17/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'ok / ok' 2026-11-27T10:00:00Z yes)]}"
   answer "actions/runs/17/artifacts?per_page=100" '{"artifacts": [{"id": 43, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 44, "name": "bun-test-reports-102", "expired": false, "size_in_bytes": 4096}]}'
   stuck_store="$work/s-unremovable"
-  mkdir -p "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  mkdir -p "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck" \
+    "$stuck_store/bun-test-reports-102.partial/locked"
   cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-101/stuck/"
   cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-102.partial/stuck/"
   printf '%s' '{"bun-test-reports-101": {"id": 41, "refusal": null}}' > "$stuck_store/artifacts.json"
   old_copy=$(manifest "$stuck_store/bun-test-reports-101")
   stale_partial=$(manifest "$stuck_store/bun-test-reports-102.partial")
   chmod 0555 "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  chmod 000 "$stuck_store/bun-test-reports-102.partial/locked"
   read_run_of 17 --store "$stuck_store"
-  find "$stuck_store" -type d -exec chmod 755 {} +
-  aside=$(find "$stuck_store" -maxdepth 1 -name 'bun-test-reports-101.*.partial')
+  first_status=$status first_out=$out
+  first_recorded=$(recorded "$stuck_store" bun-test-reports-101 bun-test-reports-102 | tr '\n' ' ')
+  read_run_of 17 --store "$stuck_store"
+  second_out=$out
+  read_store "$stuck_store"
+  # Each directory gets its mode back as find comes to it, before find lists it, wherever the read
+  # left it.
+  find "$stuck_store" -type d -exec chmod 755 {} \;
   check "an old copy and a stale .partial holding a directory of mode 0555: exits 1, refusing each artifact by name, naming what remains, with no row and no traceback, and the store's inventory records each refusal" \
-    "$(is "$status:$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: its old copy, moved aside to .*/s-unremovable/bun-test-reports-101\..*\.partial, cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: bun-test-reports-101, bun-test-reports-101/stuck, '):$(contains "$out" '"job_id": 102, .*"report": null, "unknown": "the artifact bun-test-reports-102 could not be unpacked: the .*/s-unremovable/bun-test-reports-102\.partial an earlier download left cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: stuck, '):$(recorded "$stuck_store" bun-test-reports-101 bun-test-reports-102 | tr '\n' ' '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" '1:true:true:bun-test-reports-101 True bun-test-reports-102 True :0:false')"
-  check "the old copy is whole where the refusal names it, the stale .partial as it was, and the store holds nothing else but what the read records" \
-    "$(is "$(manifest "$aside/bun-test-reports-101"):$(manifest "$stuck_store/bun-test-reports-102.partial"):$(manifest "$stuck_store" artifacts.json jobs.json "${aside#"$stuck_store/"}" bun-test-reports-102.partial)" "$old_copy:$stale_partial:dir .")"
+    "$(is "$first_status:$(contains "$first_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: its old copy, moved to .*/s-unremovable/bun-test-reports-101\.partial, cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: stuck, '):$(contains "$first_out" '"job_id": 102, .*"report": null, "unknown": "the artifact bun-test-reports-102 could not be unpacked: its \.partial directory .*/s-unremovable/bun-test-reports-102\.partial cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: .*locked (unlisted)'):$first_recorded:$(grep -c '"status"' <<<"$first_out" || true):$(contains "$first_out" Traceback)" '1:true:true:bun-test-reports-101 True bun-test-reports-102 True :0:false')"
+  check "the next live read and an offline read name what is left of the old copy in its .partial directory, and print no row" \
+    "$(is "$(contains "$second_out" '"job_id": 101, .*"unknown": "the artifact bun-test-reports-101 could not be unpacked: its \.partial directory .*/s-unremovable/bun-test-reports-101\.partial cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: stuck, '):$(contains "$out" '"job_id": 101, .*"unknown": "the artifact bun-test-reports-101 could not be unpacked: its \.partial directory .*/s-unremovable/bun-test-reports-101\.partial cannot be removed: '):$(grep -c '"status"' <<<"$second_out$out" || true)" true:true:0)"
+  check "the old copy is whole in its .partial directory, the stale .partial as it was, and the store holds nothing else but what the read records" \
+    "$(is "$(manifest "$stuck_store/bun-test-reports-101.partial"):$(manifest "$stuck_store/bun-test-reports-102.partial"):$(manifest "$stuck_store" artifacts.json jobs.json bun-test-reports-101.partial bun-test-reports-102.partial)" "$old_copy:$stale_partial:dir .")"
 fi
 
-echo "case: a live read whose store cannot keep its inventory removes nothing from it, and an offline read after it still reads every run"
-# A store of mode 0555 holds a copy of job 101's artifact, five runs, that its artifacts.json vouches
-# for, and the run now lists another id for that artifact, which would replace the copy. The run
-# directory c is of mode 0555 too, as one the reader may not empty. The inventory cannot be saved,
-# so the read changes nothing: it refuses the artifact by name, leaves the copy whole, and an offline
-# read after it prints all five runs. Root writes the store anyway, so the case needs an
+# An observer around the reader's CLI: refuse.py <Path method> <suffix> <reader> <argument>... runs
+# the reader with that method of pathlib.Path raising PermissionError for each target whose path
+# ends with the suffix, as a writable store can still refuse one write.
+cat > "$work/refuse.py" <<'EOF'
+import errno, pathlib, runpy, sys
+
+method, suffix = sys.argv[1], sys.argv[2]
+original = getattr(pathlib.Path, method)
+
+
+def refuse(path, target):
+    if str(target).endswith(suffix):
+        raise PermissionError(errno.EACCES, "Permission denied", str(target))
+    return original(path, target)
+
+
+setattr(pathlib.Path, method, refuse)
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+
+echo "case: a live read whose inventory cannot be published replaces no artifact, and an offline read after it still reads every run"
+# A writable store holds a copy of job 101's artifact, five runs, that its artifacts.json vouches
+# for as id 50, and the run now lists id 51 for that artifact, which would replace the copy. The
+# observer makes the publish of artifacts.json fail, so the inventory still says id 50: had the read
+# replaced the copy, an offline read would take id 51's files for id 50's. It refuses the artifact
+# by name and leaves the store as it was, and the offline read after it prints all five runs.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/51/zip)"
+answer "actions/runs/20" '{"id": 20, "run_attempt": 1}'
+answer "actions/runs/20/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/20/artifacts?per_page=100" '{"artifacts": [{"id": 51, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+vouched_store="$work/s-vouched-unpublished"
+store "$vouched_store" "$work/t-ok"
+for run in a b c d e; do cp -r "$vouched_store/bun-test-reports-101/packages/ok" "$vouched_store/bun-test-reports-101/packages/$run"; done
+rm -r "$vouched_store/bun-test-reports-101/packages/ok"
+printf '%s' '{"bun-test-reports-101": {"id": 50, "refusal": null}}' > "$vouched_store/artifacts.json"
+before=$(manifest "$vouched_store")
+set +e
+live_out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/refuse.py" replace /artifacts.json \
+  "$reader" 20 --repo acme/repo --store "$vouched_store" 2>&1)
+live_status=$?
+set -e
+read_store "$vouched_store"
+check "an inventory whose publish fails in a writable store, whose vouched copy the run lists anew: exits 1, refusing the artifact by name with no traceback, and an offline read after it prints all five runs and exits 0" \
+  "$(is "$live_status:$(contains "$live_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-vouched-unpublished cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so what it holds for the artifact stays as it is"'):$(contains "$live_out" Traceback):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:true:false:0:5)"
+check "the writable store whose inventory publish failed is after the read the store before it, file by file" \
+  "$(is "$(manifest "$vouched_store")" "$before")"
+
+echo "case: an old copy the reader cannot move to its .partial directory is refused by name and stays whole at its name"
+# The observer makes the move of job 101's old copy to its artifact's .partial directory fail. The
+# read refuses the artifact, naming both places and the error, the store records that refusal, and
+# the old copy stays whole at its name.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/65/zip)"
+answer "actions/runs/33" '{"id": 33, "run_attempt": 1}'
+answer "actions/runs/33/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/33/artifacts?per_page=100" '{"artifacts": [{"id": 65, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+unmoved_store="$work/s-unmoved"
+store "$unmoved_store"
+printf '%s' '{"bun-test-reports-101": {"id": 64, "refusal": null}}' > "$unmoved_store/artifacts.json"
+before=$(manifest "$unmoved_store" artifacts.json jobs.json)
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/refuse.py" rename .partial \
+  "$reader" 33 --repo acme/repo --store "$unmoved_store" 2>&1)
+status=$?
+set -e
+check "an old copy whose move to its .partial directory fails: exits 1, naming both places and the error on its job's line, with no row and no traceback, and the store records that refusal" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: what the store holds at .*/s-unmoved/bun-test-reports-101 cannot be moved to .*/s-unmoved/bun-test-reports-101\.partial: \[Errno 13\] Permission denied: '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(recorded "$unmoved_store" bun-test-reports-101)" '1:1:true:0:false:bun-test-reports-101 True')"
+check "the store whose old copy could not be moved is after the read the store before it but for what the read records, file by file" \
+  "$(is "$(manifest "$unmoved_store" artifacts.json jobs.json)" "$before")"
+
+echo "case: a download the reader cannot move into its artifact's name is refused by name, and its .partial directory is all it leaves"
+# The observer makes the last step of an unpack fail: the move of the .partial directory, which
+# holds the download's files, to the artifact's name. The read refuses the artifact, naming the
+# error, the store records that refusal, and the store holds the .partial directory, which the
+# artifact's next download removes, and nothing at the artifact's name.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/66/zip)"
+answer "actions/runs/35" '{"id": 35, "run_attempt": 1}'
+answer "actions/runs/35/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/35/artifacts?per_page=100" '{"artifacts": [{"id": 66, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+unplaced_store="$work/s-unplaced"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/refuse.py" rename /bun-test-reports-101 \
+  "$reader" 35 --repo acme/repo --store "$unplaced_store" 2>&1)
+status=$?
+set -e
+check "a download whose move into its artifact's name fails: exits 1, naming the error on its job's line, with no row and no traceback, the store records that refusal, and holds only the .partial directory beside what the read records" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: \[Errno 13\] Permission denied: .*/s-unplaced/bun-test-reports-101."}$'):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(recorded "$unplaced_store" bun-test-reports-101):$(manifest "$unplaced_store" artifacts.json jobs.json bun-test-reports-101.partial):$([ -d "$unplaced_store/bun-test-reports-101.partial" ] && echo partial || echo none)" '1:1:true:0:false:bun-test-reports-101 True:dir .:partial')"
+
+echo "case: a download refuses a .partial directory another reader made after its slot was cleared, and never unpacks over it"
+# The download unpacks into the artifact's .partial directory, which it makes anew. An observer
+# around the reader's CLI plays another reader of the store: once this read has cleared that slot,
+# when the download asks for its temporary file, it makes the .partial directory with a run of its
+# own. The read refuses the artifact on its job's line, naming the directory and the error, prints
+# none of the other reader's rows, and leaves that directory as the other reader made it.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/96/zip)"
+answer "actions/runs/40" '{"id": 40, "run_attempt": 1}'
+answer "actions/runs/40/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/40/artifacts?per_page=100" '{"artifacts": [{"id": 96, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+raced_store="$work/s-raced-partial"
+mkdir -p "$raced_store"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B -c '
+import runpy, shutil, sys, tempfile
+
+source, partial, made = sys.argv[1], sys.argv[2], tempfile.TemporaryFile
+
+
+def after_another_reader(*args, **kwargs):
+    shutil.copytree(source, partial)
+    tempfile.TemporaryFile = made
+    return made(*args, **kwargs)
+
+
+tempfile.TemporaryFile = after_another_reader
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$work/t-outcomes/bun-test-reports" "$raced_store/bun-test-reports-101.partial" "$reader" 40 --repo acme/repo --store "$raced_store" 2>&1)
+status=$?
+set -e
+check "a .partial directory another reader made once the slot was cleared: exits 1, naming the directory and the error on its job's line, with no row and no traceback, the store records that refusal, and the directory is as the other reader made it" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: \[Errno 17\] File exists: .*/s-raced-partial/bun-test-reports-101\.partial'):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(recorded "$raced_store" bun-test-reports-101):$(manifest "$raced_store/bun-test-reports-101.partial"):$([ -e "$raced_store/bun-test-reports-101" ] && echo placed || echo none)" "1:1:true:0:false:bun-test-reports-101 True:$(manifest "$work/t-outcomes/bun-test-reports"):none")"
+
+echo "case: a live read whose store cannot keep its job list still downloads the artifacts its published inventory records"
+# A writable store whose jobs.json, an earlier read's, has mode 0444: the inventory is published,
+# and the write of the job list fails with PermissionError. The read names the job list on a run
+# line of its own, downloads the artifact the published inventory records as pending, prints its
+# row and records the artifact usable. Root writes the file anyway, so the case needs an
 # unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
-  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/51/zip)"
-  answer "actions/runs/20" '{"id": 20, "run_attempt": 1}'
-  answer "actions/runs/20/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
-  answer "actions/runs/20/artifacts?per_page=100" '{"artifacts": [{"id": 51, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
-  vouched_store="$work/s-vouched-unwritable"
-  store "$vouched_store" "$work/t-ok"
-  for run in a b c d e; do cp -r "$vouched_store/bun-test-reports-101/packages/ok" "$vouched_store/bun-test-reports-101/packages/$run"; done
-  rm -r "$vouched_store/bun-test-reports-101/packages/ok"
-  printf '%s' '{"bun-test-reports-101": {"id": 50, "refusal": null}}' > "$vouched_store/artifacts.json"
-  before=$(manifest "$vouched_store")
-  chmod 0555 "$vouched_store/bun-test-reports-101/packages/c" "$vouched_store"
-  read_run_of 20 --store "$vouched_store"
-  chmod 755 "$vouched_store" "$vouched_store/bun-test-reports-101/packages/c"
-  live_status=$status live_out=$out
-  read_store "$vouched_store"
-  check "a store of mode 0555 whose vouched copy the run lists anew: exits 1, refusing the artifact by name with no traceback, and an offline read after it prints all five runs and exits 0" \
-    "$(is "$live_status:$(contains "$live_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-vouched-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$live_out" Traceback):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:true:false:0:5)"
-  check "the store of mode 0555 with a vouched copy after the read is the store before it, file by file" \
-    "$(is "$(manifest "$vouched_store")" "$before")"
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/58/zip)"
+  answer "actions/runs/27" '{"id": 27, "run_attempt": 1}'
+  answer "actions/runs/27/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/27/artifacts?per_page=100" '{"artifacts": [{"id": 58, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  locked_jobs_store="$work/s-locked-jobs"
+  mkdir -p "$locked_jobs_store"
+  printf '[]' > "$locked_jobs_store/jobs.json"
+  chmod 0444 "$locked_jobs_store/jobs.json"
+  read_run_of 27 --store "$locked_jobs_store"
+  chmod 644 "$locked_jobs_store/jobs.json"
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["bun-test-reports-101"])' "$locked_jobs_store/artifacts.json")
+  check "a jobs.json of mode 0444 in a writable store: exits 1 on the job list's run line alone, with no traceback, prints the artifact's row, records it usable, and leaves the job list as it was" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "27", "unknown": "the store .*/s-locked-jobs cannot keep this read.s job list (\[Errno 13\] Permission denied: .*/jobs.json.), so an offline read of the store does not hold this read.s jobs"}$'):$(contains "$out" Traceback):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true):$kept:$(cat "$locked_jobs_store/jobs.json")" "1:1:true:false:1:{'id': 58, 'refusal': None}:[]")"
 fi
 
 echo "case: a live read of a store it may search but not list looks up each artifact it knows, and an offline read after it still reads every run"
@@ -2212,7 +2420,7 @@ else
   live_status=$status live_out=$out
   read_store "$searchable_store"
   check "a live read of a store of mode 0111 whose copy the run lists at the same id: exits 1 on the store's two run lines alone, with no traceback, prints all four runs, and an offline read after it prints them and exits 0" \
-    "$(is "$live_status:$(grep -c '"unknown"' <<<"$live_out" || true):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot be listed (\[Errno 13\] Permission denied: '):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$live_out" Traceback):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$live_out" || true):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:2:true:true:false:4:0:4)"
+    "$(is "$live_status:$(grep -c '"unknown"' <<<"$live_out" || true):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot be listed (\[Errno 13\] Permission denied: '):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot keep this read.s inventory (\[Errno 13\] Permission denied: '):$(contains "$live_out" Traceback):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$live_out" || true):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:2:true:true:false:4:0:4)"
   check "the store of mode 0111 after the live read is the store before it, file by file" \
     "$(is "$(manifest "$searchable_store")" "$before")"
 fi
@@ -2282,12 +2490,163 @@ else
   check "the store and the copy its link names after the read are as they were but for what the read records, file by file" "$(is "$after" "$before")"
 fi
 
-echo "case: a stale .partial whose entry vanishes as the reader removes it is removed whole on every Python, and no stale file is read"
+echo "case: an artifact name the live read cannot look up, which the inventory lacks, is recorded pending, and an offline read names it"
+# A store of mode 0311 lets the reader write it, not list it. The run lists job 101's artifact, whose
+# copy the store holds, and a bazel-bep artifact whose name of 310 bytes is longer than the
+# filesystem allows and which the store's artifacts.json does not name. Its lookup fails with
+# ENAMETOOLONG, and the read decides nothing from a lookup that failed: the inventory records it as
+# pending, and the offline read after the store can be listed again names that leg and exits 1.
+# Root lists the store anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  long_leg="bazel-bep-$(printf 'a%.0s' $(seq 300))"
+  answer "actions/runs/28" '{"id": 28, "run_attempt": 1}'
+  answer "actions/runs/28/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/28/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 59, \"name\": \"bun-test-reports-101\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 60, \"name\": \"$long_leg\", \"expired\": false, \"size_in_bytes\": 4096}]}"
+  unlisted_long_store="$work/s-unlisted-long-name"
+  store "$unlisted_long_store" "$work/t-ok"
+  printf '%s' '{"bun-test-reports-101": {"id": 59, "refusal": null}}' > "$unlisted_long_store/artifacts.json"
+  before=$(manifest "$unlisted_long_store" artifacts.json jobs.json)
+  chmod 0311 "$unlisted_long_store"
+  read_run_of 28 --store "$unlisted_long_store"
+  chmod 755 "$unlisted_long_store"
+  live_status=$status live_out=$out
+  after=$(manifest "$unlisted_long_store" artifacts.json jobs.json)
+  read_store "$unlisted_long_store"
+  check "a name of 310 bytes the live read of a store of mode 0311 cannot look up: the live read names the leg's lookup, and the offline read after it names the leg as not unpacked, prints job 101's row and exits 1" \
+    "$(is "$live_status:$(contains "$live_out" '^{"run": "28", "unknown": "the artifact bazel-bep-a\{300\} cannot be looked up in the store .*: \[Errno 36\] File name too long: .*, so the bun_test targets its leg ran are unknown"}$'):$(contains "$live_out" Traceback):$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-a\{300\} has not been unpacked, so the bun_test targets its leg ran are unknown"}$'):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:true:false:1:true:1)"
+  check "the store of mode 0311 with a name it cannot look up is after the read the store before it but for what the read records, file by file" \
+    "$(is "$after" "$before")"
+fi
+
+echo "case: an artifact whose link the reader cannot follow is not replaced while its record is pending, and stays pending"
+# A writable store holds job 101's artifact as a symbolic link to a copy under a directory of mode
+# 000, and its artifacts.json records that artifact as id 60 and pending, as a read stopped before
+# its download leaves it; the run now lists id 61. The artifact's lookup fails with PermissionError,
+# and the read decides nothing from a lookup that failed: it refuses the artifact on its job's line,
+# leaves the link as it is, and records the artifact pending for id 61, the id the run lists. Root
+# reaches the copy anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/61/zip)"
+  answer "actions/runs/29" '{"id": 29, "run_attempt": 1}'
+  answer "actions/runs/29/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/29/artifacts?per_page=100" '{"artifacts": [{"id": 61, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  pending_link_store="$work/s-pending-link"
+  store "$pending_link_store" "$work/t-ok"
+  mkdir -p "$work/pending-copy"
+  mv "$pending_link_store/bun-test-reports-101" "$work/pending-copy/leg"
+  ln -s "$work/pending-copy/leg" "$pending_link_store/bun-test-reports-101"
+  printf '%s' '{"bun-test-reports-101": {"id": 60, "refusal": "has not been unpacked"}}' > "$pending_link_store/artifacts.json"
+  before=$(manifest "$pending_link_store" artifacts.json jobs.json):$(manifest "$work/pending-copy")
+  chmod 000 "$work/pending-copy"
+  read_run_of 29 --store "$pending_link_store"
+  chmod 755 "$work/pending-copy"
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["bun-test-reports-101"])' "$pending_link_store/artifacts.json")
+  check "a pending artifact whose link into a directory of mode 000 the read cannot follow: exits 1, naming its lookup on its job's line, with no row and no traceback, and records it pending for the listed id" \
+    "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 cannot be looked up in the store .*/s-pending-link: \[Errno 13\] Permission denied: '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$kept" "1:1:true:0:false:{'id': 61, 'refusal': 'has not been unpacked'}")"
+  check "the store holding the pending link, and the copy it names, are after the read as they were but for what the read records, file by file" \
+    "$(is "$(manifest "$pending_link_store" artifacts.json jobs.json):$(manifest "$work/pending-copy")" "$before")"
+fi
+
+echo "case: an artifact recorded usable for an id the run no longer lists, whose link the reader cannot follow, is recorded pending, and an offline read names it"
+# A writable store holds job 101's artifact as a symbolic link to a copy under a directory of mode
+# 000, and its artifacts.json records that artifact as usable, id 91; the run now lists id 92. The
+# artifact's lookup fails with PermissionError, and the record of id 91 cannot stand for the
+# artifact the run lists: the read refuses the artifact and records it pending for id 92. Once the
+# copy can be reached, an offline read names the artifact as not unpacked and exits 1, rather than
+# take id 91's files for id 92's. Root reaches the copy anyway, so the case needs an unprivileged
+# user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  answer "actions/runs/36" '{"id": 36, "run_attempt": 1}'
+  answer "actions/runs/36/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/36/artifacts?per_page=100" '{"artifacts": [{"id": 92, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  relisted_store="$work/s-relisted-link"
+  store "$relisted_store" "$work/t-ok"
+  mkdir -p "$work/relisted-copy"
+  mv "$relisted_store/bun-test-reports-101" "$work/relisted-copy/leg"
+  ln -s "$work/relisted-copy/leg" "$relisted_store/bun-test-reports-101"
+  printf '%s' '{"bun-test-reports-101": {"id": 91, "refusal": null}}' > "$relisted_store/artifacts.json"
+  chmod 000 "$work/relisted-copy"
+  read_run_of 36 --store "$relisted_store"
+  chmod 755 "$work/relisted-copy"
+  live_status=$status live_out=$out
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("bun-test-reports-101"))' "$relisted_store/artifacts.json")
+  read_store "$relisted_store"
+  check "an artifact recorded usable as id 91 whose link the read cannot follow, the run listing id 92: the live read exits 1 naming the lookup, records it pending for id 92, and an offline read that reaches the copy names it as not unpacked, prints no row and exits 1" \
+    "$(is "$live_status:$(contains "$live_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 cannot be looked up in the store .*/s-relisted-link: \[Errno 13\] Permission denied: '):$kept:$status:$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 has not been unpacked"'):$(grep -c '"status"' <<<"$out" || true)" "1:true:{'id': 92, 'refusal': 'has not been unpacked'}:1:true:0")"
+fi
+
+echo "case: an expired artifact name the live read cannot look up, which the inventory lacks, is recorded expired, and an offline read names it"
+# A store of mode 0311 lets the reader write it, not list it. The run lists job 101's artifact, whose
+# copy the store holds, and, as expired, a bazel-bep artifact whose name of 310 bytes is longer than
+# the filesystem allows and which the store's artifacts.json does not name. Its lookup fails with
+# ENAMETOOLONG, so its record refuses it as an expired artifact the store does not hold, as for any
+# such listed name, and the offline read after the store can be listed again names that leg as
+# expired and exits 1. Root lists the store anyway, so the case needs an unprivileged user, as CI's
+# runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  expired_leg="bazel-bep-$(printf 'b%.0s' $(seq 300))"
+  answer "actions/runs/37" '{"id": 37, "run_attempt": 1}'
+  answer "actions/runs/37/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/37/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 93, \"name\": \"bun-test-reports-101\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 94, \"name\": \"$expired_leg\", \"expired\": true, \"size_in_bytes\": 4096}]}"
+  unlisted_expired_store="$work/s-unlisted-expired-name"
+  store "$unlisted_expired_store" "$work/t-ok"
+  printf '%s' '{"bun-test-reports-101": {"id": 93, "refusal": null}}' > "$unlisted_expired_store/artifacts.json"
+  chmod 0311 "$unlisted_expired_store"
+  read_run_of 37 --store "$unlisted_expired_store"
+  chmod 755 "$unlisted_expired_store"
+  live_status=$status
+  read_store "$unlisted_expired_store"
+  check "an expired name of 310 bytes the live read of a store of mode 0311 cannot look up: the live read exits 1, and the offline read after it names the leg as expired, prints job 101's row and exits 1" \
+    "$(is "$live_status:$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-b\{300\} is expired, so the bun_test targets its leg ran are unknown"}$'):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:1:true:1)"
+fi
+
+echo "case: a copy the first read to record it could not reach is recorded pending, and refused once its artifact expires"
+# A store with no artifacts.json, as an older reader kept it, holds job 101's good copy as a symbolic
+# link to a copy under a directory of mode 000. The first live read cannot look the copy up, and
+# decides nothing from that lookup: it records the artifact as pending. Once the copy can be reached,
+# a later live read whose run lists that artifact as expired refuses it as expired on its job's line
+# and exits 1, though the copy is whole: the exception to cached files staying usable after their
+# artifact expires. Root reaches the copy anyway, so the case needs an unprivileged user, as CI's
+# runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  answer "actions/runs/38" '{"id": 38, "run_attempt": 1}'
+  answer "actions/runs/38/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/38/artifacts?per_page=100" '{"artifacts": [{"id": 95, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  answer "actions/runs/39" '{"id": 39, "run_attempt": 1}'
+  answer "actions/runs/39/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/39/artifacts?per_page=100" '{"artifacts": [{"id": 95, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}]}'
+  unreached_store="$work/s-unreached-legacy"
+  store "$unreached_store" "$work/t-ok"
+  mkdir -p "$work/unreached-copy"
+  mv "$unreached_store/bun-test-reports-101" "$work/unreached-copy/leg"
+  ln -s "$work/unreached-copy/leg" "$unreached_store/bun-test-reports-101"
+  chmod 000 "$work/unreached-copy"
+  read_run_of 38 --store "$unreached_store"
+  chmod 755 "$work/unreached-copy"
+  first_status=$status first_out=$out
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("bun-test-reports-101"))' "$unreached_store/artifacts.json")
+  read_run_of 39 --store "$unreached_store"
+  check "a copy in a store with no artifacts.json that the first live read cannot reach: that read exits 1 naming the lookup and records it pending, and a later live read whose run lists it as expired refuses it as expired on its job's line, prints no row and exits 1" \
+    "$(is "$first_status:$(contains "$first_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 cannot be looked up in the store .*/s-unreached-legacy: \[Errno 13\] Permission denied: '):$kept:$status:$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is expired; its upload step concluded success"'):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" "1:true:{'id': 95, 'refusal': 'has not been unpacked'}:1:true:0:false")"
+fi
+
+echo "case: a stale .partial whose entries vanish as the reader removes it is removed whole on every Python, and no stale file is read"
 # A .partial directory a download cut short left holds three stale runs. Another reader removes
-# entries of it while this one does: an observer around the reader's CLI unlinks the other files of
-# the first directory the removal unlinks a file in, just before that unlink, and writes their names
-# to a marker file. Python 3.12's rmtree stops at the vanished entry, 3.13's goes on; the reader
-# removes what is left either way, so the new download holds no stale run, on every Python.
+# entries of it while this one does: an observer around the reader's CLI, on each unlink the removal
+# makes that has a file beside it, until it has done so three times, first unlinks one such file and
+# writes its name to a marker file. Python 3.12's rmtree stops at each vanished entry and 3.13's goes
+# on; the reader passes over each either way, so the new download holds no stale run, on every
+# Python.
 zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/54/zip)"
 answer "actions/runs/23" '{"id": 23, "run_attempt": 1}'
 answer "actions/runs/23/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
@@ -2304,23 +2663,22 @@ import os, runpy, shutil, stat, sys
 
 marker = sys.argv[1]
 unlink = os.unlink
-pending = True
+vanished = []
 
 
-def vanish_siblings(path, *, dir_fd=None):
-    global pending
-    if pending and dir_fd is not None:
-        pending = False
-        vanished = [name for name in os.listdir(dir_fd)
+def vanish_a_sibling(path, *, dir_fd=None):
+    if len(vanished) < 3 and dir_fd is not None:
+        siblings = [name for name in sorted(os.listdir(dir_fd))
                     if name != path and not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)]
-        for name in vanished:
-            unlink(name, dir_fd=dir_fd)
-        with open(marker, "w") as file:
-            file.write("".join(f"{name}\n" for name in vanished))
+        if siblings:
+            unlink(siblings[0], dir_fd=dir_fd)
+            vanished.append(siblings[0])
+            with open(marker, "w") as file:
+                file.write("".join(f"{name}\n" for name in vanished))
     return unlink(path, dir_fd=dir_fd)
 
 
-os.unlink = vanish_siblings
+os.unlink = vanish_a_sibling
 sys.argv = sys.argv[2:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 EOF
@@ -2329,8 +2687,8 @@ out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/vani
   "$reader" 23 --repo acme/repo --store "$vanished_partial_store" 2>&1)
 status=$?
 set -e
-check "a stale .partial two of whose files vanish as it is removed: exits 0 with the download's one run, no stale run, no traceback, and no .partial left" \
-  "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" stale-):$(contains "$out" Traceback):$([ -e "$vanished_partial_store/bun-test-reports-101.partial" ] && echo kept || echo removed):$([ -f "$work/vanished.txt" ] && wc -l < "$work/vanished.txt" || echo none)" 0:0:1:false:false:removed:2)"
+check "a stale .partial three of whose files vanish one at a time as it is removed: exits 0 with the download's one run, no stale run, no traceback, and no .partial left" \
+  "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" stale-):$(contains "$out" Traceback):$([ -e "$vanished_partial_store/bun-test-reports-101.partial" ] && echo kept || echo removed):$([ -f "$work/vanished.txt" ] && wc -l < "$work/vanished.txt" || echo none)" 0:0:1:false:false:removed:3)"
 
 echo "case: a stale .partial that is a symbolic link is removed as a link, never what it names"
 # A .partial a download cut short left can be a symbolic link to a directory outside the store. The
@@ -2349,12 +2707,61 @@ read_run_of 24 --store "$linked_partial_store"
 check "a .partial that is a link to a directory: exits 0 with the download's one run, no traceback, the link removed and the directory it named whole" \
   "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" stale):$(contains "$out" Traceback):$([ -L "$linked_partial_store/bun-test-reports-101.partial" ] && echo kept || echo removed):$(is "$(manifest "$work/partial-target")" "$target_before")" 0:0:1:false:false:removed:true)"
 
-echo "case: a temporary file the reader cannot make is named as that, not as a gh that could not start"
-# The reader keeps gh's standard error in a temporary file. An observer around the reader's CLI sets
-# Python's temporary directory, for this read alone, to a directory of mode 0555, where the file
-# cannot be made: the artifact's refusal names the temporary file and the error, the store records
-# it, and nothing else in the store changes. Root writes the directory anyway, so the case needs an
-# unprivileged user, as CI's runner is.
+echo "case: a live read replaces an artifact of a name 240 bytes long whose id changed"
+# The artifact's .partial directory is 8 bytes longer than its name, so a name of 240 bytes leaves
+# room for it: the read moves the old copy there, removes it, and downloads the new copy.
+long_id=$(printf '1%0222d' 0)
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/62/zip)"
+answer "actions/runs/30" '{"id": 30, "run_attempt": 1}'
+answer "actions/runs/30/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job "$long_id" 'long / long' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/30/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 62, \"name\": \"bun-test-reports-$long_id\", \"expired\": false, \"size_in_bytes\": 4096}]}"
+long_replace_store="$work/s-long-replace"
+mkdir -p "$long_replace_store"
+cp -r "$work/t-outcomes/bun-test-reports" "$long_replace_store/bun-test-reports-$long_id"
+printf '{"bun-test-reports-%s": {"id": 61, "refusal": null}}' "$long_id" > "$long_replace_store/artifacts.json"
+read_run_of 30 --store "$long_replace_store"
+check "an artifact name of 240 bytes whose id changed: exits 0 with the new copy's one row, no traceback, and no .partial left" \
+  "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$([ -e "$long_replace_store/bun-test-reports-$long_id.partial" ] && echo kept || echo removed)" 0:0:1:false:removed)"
+
+echo "case: an artifact name 250 bytes long, whose .partial directory the filesystem refuses, is refused with nothing named as remaining"
+# A name of 250 bytes leaves no room for its .partial directory, 8 bytes longer: its removal fails
+# with ENAMETOOLONG. The read decides nothing from a lookup that failed: it refuses the artifact
+# rather than unpack into a slot it could not clear. Its lookup of what remains finds nothing, so
+# the refusal names nothing as remaining, and the store keeps only what the read records.
+longer_id=$(printf '1%0232d' 0)
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/63/zip)"
+answer "actions/runs/31" '{"id": 31, "run_attempt": 1}'
+answer "actions/runs/31/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job "$longer_id" 'long / long' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/31/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 63, \"name\": \"bun-test-reports-$longer_id\", \"expired\": false, \"size_in_bytes\": 4096}]}"
+mkdir -p "$work/s-long-partial"
+read_run_of 31 --store "$work/s-long-partial"
+check "an artifact name of 250 bytes: exits 1, refusing the artifact on its job's line with the error and nothing remaining, with no traceback, and the store holds only what the read records" \
+  "$(is "$status:$(contains "$out" '"report": null, "unknown": "the artifact bun-test-reports-10\{232\} could not be unpacked: its \.partial directory .*/bun-test-reports-10\{232\}\.partial cannot be removed: \[Errno 36\] File name too long: .*; nothing remains of it"'):$(contains "$out" 'what remains of it'):$(contains "$out" Traceback):$(manifest "$work/s-long-partial" artifacts.json jobs.json)" '1:true:false:false:dir .')"
+
+# with_temp_dir <dir> <reader argument>...: the reader on a run, gh the stand-in, with Python's
+# temporary directory set to <dir> for this read alone by an observer around the reader's CLI.
+with_temp_dir() {
+  local dir=$1
+  shift
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B -c '
+import runpy, sys, tempfile
+
+tempfile.tempdir = sys.argv[1]
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$dir" "$reader" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: a temporary file or store the reader cannot make is named as that, not as a gh that could not start"
+# The reader keeps gh's standard error in a temporary file, and without --store makes its store in
+# Python's temporary directory. with_temp_dir sets that directory to one of mode 0555, where neither
+# can be made. With --store, the artifact's refusal names the temporary file and the error, the
+# store records it, and nothing else in the store changes. Without --store, the read ends on one run
+# line that names the error, before it asks gh for anything of run 34. Root writes the directory
+# anyway, so the case needs an unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
@@ -2366,21 +2773,16 @@ else
   mkdir -p "$no_temp_store" "$work/unwritable-temp"
   before=$(manifest "$no_temp_store" artifacts.json jobs.json)
   chmod 0555 "$work/unwritable-temp"
-  set +e
-  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B -c '
-import runpy, sys, tempfile
-
-tempfile.tempdir = sys.argv[1]
-sys.argv = sys.argv[2:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-' "$work/unwritable-temp" "$reader" 25 --repo acme/repo --store "$no_temp_store" 2>&1)
-  status=$?
-  set -e
+  with_temp_dir "$work/unwritable-temp" 25 --repo acme/repo --store "$no_temp_store"
+  stored_status=$status stored_out=$out stored_recorded=$(recorded "$no_temp_store" bun-test-reports-101)
+  with_temp_dir "$work/unwritable-temp" 34 --repo acme/repo
   chmod 755 "$work/unwritable-temp"
   check "a temporary directory of mode 0555: exits 1, naming the temporary file and the error on the job's line, not gh, with no traceback, and the store records that refusal" \
-    "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be downloaded: the temporary file for gh.s errors cannot be made: \[Errno 13\] Permission denied: .*/unwritable-temp'):$(contains "$out" 'gh could not start'):$(contains "$out" Traceback):$(recorded "$no_temp_store" bun-test-reports-101)" '1:1:true:false:false:bun-test-reports-101 True')"
+    "$(is "$stored_status:$(grep -c '"unknown"' <<<"$stored_out" || true):$(contains "$stored_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be downloaded: the temporary file for gh.s errors cannot be made: \[Errno 13\] Permission denied: .*/unwritable-temp'):$(contains "$stored_out" 'gh could not start'):$(contains "$stored_out" Traceback):$stored_recorded" '1:1:true:false:false:bun-test-reports-101 True')"
   check "the store after the read is the store before it but for what the read records, file by file" \
     "$(is "$(manifest "$no_temp_store" artifacts.json jobs.json)" "$before")"
+  check "a temporary directory of mode 0555 and no --store: exits 1 on one run line naming the error, with no row and no traceback, and makes nothing there" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "34", "unknown": "this reader cannot make a store in a temporary directory: \[Errno 13\] Permission denied: .*/unwritable-temp'):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback):$(find "$work/unwritable-temp" -mindepth 1 | wc -l)" 1:1:true:0:false:0)"
 fi
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"

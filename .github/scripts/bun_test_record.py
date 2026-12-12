@@ -264,7 +264,9 @@ def read_report(path: Path, directory: str):
     try:
         # An unsupported XML encoding can raise LookupError or ValueError, including UnicodeError.
         root = ElementTree.parse(path).getroot()
-    except (ElementTree.ParseError, OSError, ValueError, LookupError) as error:
+    except OSError as error:
+        return None, [], f"the report cannot be read: {error}"
+    except (ElementTree.ParseError, ValueError, LookupError) as error:
         return None, [], f"the report does not parse: {error}"
     if root.tag != "testsuites":
         return None, [], f"the report's root is <{root.tag}>, not <testsuites>"

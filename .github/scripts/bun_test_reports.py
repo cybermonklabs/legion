@@ -12,6 +12,8 @@ directory.
   bun_test_reports.py <run id> [--store DIR] [--root DIR] [--require-file PATH]...
   bun_test_reports.py --store DIR --offline [--root DIR] [--require-file PATH]...
 
+It needs Python 3.12 or later, for shutil.rmtree's onexc.
+
 It prints one JSON object per line, one per test:
 
   {"job_id", "job", "attempt", "report", "file", "name", "status", "seconds", "line"}
@@ -79,33 +81,32 @@ These are every such line:
       did not run;
     - its artifact is missing or expired and has no usable cached files, or, with --offline, the
       store holds none for it;
-    - the artifact could not be downloaded or unpacked (what the store holds at its name cannot be
-      moved aside, or its old copy moved aside or the .partial directory an earlier download left
-      cannot be removed, each named with what remains of it; the temporary file for gh's errors
-      cannot be made), the run lists no size for it, or its compressed download or the files this
-      reader extracts exceed ARTIFACT_LIMIT (a run's own tests can write into it);
-    - a live read whose store cannot keep its inventory does not download it, and changes nothing
-      in the store;
+    - the artifact could not be downloaded or unpacked (its .partial directory, or its old copy
+      moved there, cannot be removed, each named with what remains of it; what the store holds at
+      its name cannot be moved there; the temporary file for gh's errors cannot be made), the run
+      lists no size for it, or its compressed download or the files this reader extracts exceed
+      ARTIFACT_LIMIT (a run's own tests can write into it);
+    - a live read whose store cannot keep its inventory does not download it;
     - its artifact is not unpacked because it holds more than MEMBER_LIMIT zip members;
-    - its known artifact has not been unpacked (a stopped read left it pending), or its cached
-      directory is missing from the offline store, or cannot be looked up there (a name longer
-      than the filesystem allows, from the store's jobs.json or artifacts.json, or a link whose
-      target it may not reach);
+    - its known artifact has not been unpacked (a stopped read left it pending, or a read that
+      could not look up its name recorded it so), or its cached directory is missing from the
+      offline store, or cannot be looked up there (a name longer than the filesystem allows, from
+      the store's jobs.json or artifacts.json, or a link whose target it may not reach);
     - a directory of its artifact cannot be listed (a directory of mode 000): one line for each,
       naming it from the artifact's root with the error, since the runs under it are unknown;
     - its artifact holds no run, and no directory it cannot list.
   {"run", "unknown"}, `run` null with --offline:
     - the run's job list or artifact list could not be read, or gh could not start;
     - the store is no directory this reader can make or use;
-    - with --offline, the store holds no jobs.json, or one this reader did not write;
+    - with --offline, the store holds no jobs.json, or one this reader cannot read or did not write;
     - with or without --offline, the store holds an artifacts.json that is malformed, unreadable,
       or not an artifact id/refusal map this reader accepts;
     - an artifact of the run (or a directory of the store) is named for no job that has a step
       named "Keep the bun test reports";
     - the store cannot be listed (a directory of mode 0111), or an artifact directory in it cannot
       be looked up: an artifact it keeps that its artifacts.json does not name is unknown;
-    - a live read's store cannot keep its inventory or job list (a store it may not write): the
-      read then writes, removes and replaces nothing in the store;
+    - a live read's store cannot keep its inventory, or its job list (a store or a jobs.json it may
+      not write);
     - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
       or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
       offline store or cannot be looked up there; holds no bep.json, but for a leg that took no
@@ -132,16 +133,20 @@ reports of a required file. The inventory is published atomically on the store's
 A live read publishes that inventory before its job list, so an interrupted first snapshot cannot
 hide known pending artifacts offline.
 Successful cached files remain usable after remote expiry or omission, including legacy stores
-with no inventory or no known id. A known changed artifact id replaces its cached files: the old
-copy is first moved aside to a .partial directory, so its name holds the old copy whole or
-nothing; an unsuccessful replacement cannot reuse the old files. A refusal or absent cached files
-remains UNKNOWN. Malformed or unreadable inventories are refused in both live and offline reads.
+with no inventory or no known id, except a copy the first read to record it could not reach: that
+read records it as pending, and a later read refuses it once its artifact expires. A known
+changed artifact id replaces its cached files: the old copy is first moved to the artifact's
+.partial directory, which holds whatever a stopped or failed replacement left and which the
+artifact's next download removes or names; an unsuccessful replacement cannot reuse the old files.
+A refusal or absent cached files remains UNKNOWN. Malformed or unreadable inventories are refused
+in both live and offline reads.
 
 A read that fails to see or record the store changes nothing it cannot account for. Where the
 store cannot be listed, each artifact name the inventory or the run names is looked up on its
-own, never taken as absent; a name whose own lookup fails keeps the record the store had (or
-none), so a later read that sees it decides it afresh. Where the inventory cannot be saved, the
-read downloads, removes and replaces nothing, and refuses each artifact it would have changed.
+own. The read decides nothing from a lookup that failed: a known name whose lookup fails, in a
+store it can list or not, is refused, and keeps the record the store had while the run lists no
+other id for it, else gets a pending record, or an expired one where the run lists it expired.
+Once the inventory cannot be published, the read writes nothing more to the store.
 
 --offline reads DIR alone. Its tests are in bun_test_reports.test.sh.
 
@@ -276,14 +281,19 @@ def load_inventory(path: Path) -> dict:
     return inventory
 
 
+def same_artifact(old: dict, artifact) -> bool:
+    """Whether `old`, a record the store kept, can be of the artifact the run lists as `artifact`:
+    the run lists none of that name, the record holds no id, or the two ids are equal."""
+    return artifact is None or old["id"] is None or old["id"] == artifact["id"]
+
+
 def inventory_record(old, artifact, kept: bool) -> dict:
     """A live read's inventory record of one artifact, from `old`, the record the store kept (None
     for none), `artifact`, the run's listing of it (None where the run lists none), and `kept`,
     whether the store holds its directory: the listed id, else the old one; and no refusal where
     those cached files are usable (the old record holds no refusal and no id the listing changes),
     else why the artifact has no usable files: MISSING, EXPIRED, or PENDING, a download to come."""
-    cached = kept and (old is None or (old["refusal"] is None and (
-        artifact is None or old["id"] is None or old["id"] == artifact["id"])))
+    cached = kept and (old is None or (old["refusal"] is None and same_artifact(old, artifact)))
     if artifact:
         ident = artifact["id"]
     elif old:
@@ -301,7 +311,7 @@ def inventory_record(old, artifact, kept: bool) -> dict:
     return {"id": ident, "refusal": refusal}
 
 
-def stored_artifacts(store: Path, known=()):
+def stored_artifacts(store: Path, known):
     """The names of the store's artifact directories: each named for a wrapper or Bazel artifact,
     and none the .partial directory of a download cut short; and, as (path, OSError), the store if
     its listing failed and each such directory whose lookup did, read with the error sort runs()
@@ -332,58 +342,58 @@ def run_artifacts(repo: str, run: str) -> dict:
 
 
 def remains(path: Path) -> str:
-    """What is left at `path`: the entry itself, or the entries of a directory from it, at most ten
-    and how many more."""
+    """What is left at `path`: nothing, the entry itself, or the entries of a directory from it, at
+    most ten and how many more."""
+    if not os.path.lexists(path):
+        return "nothing remains of it"
     left = []
     if os.path.isdir(path) and not os.path.islink(path):
         for here, dirs, files in os.walk(path, onerror=lambda error: left.append(
                 f"{os.path.relpath(error.filename, path)} (unlisted)")):
             left += [os.path.relpath(os.path.join(here, name), path) for name in dirs + files]
     left = left or [path.name]
-    return ", ".join(left[:10]) + (f" and {len(left) - 10} more" if len(left) > 10 else "")
+    return "what remains of it: " + ", ".join(left[:10]) + (f" and {len(left) - 10} more" if len(left) > 10 else "")
 
 
 def remove(path: Path):
     """Removes `path`: a directory and all it holds, or the entry itself where it is a file or a
-    symbolic link, never what a link names. None once nothing is left there; else why not: the
-    error that stopped it, which names its cause and its entry, and what remains, so no old file
-    stays unnamed. An entry that vanishes partway is gone already; Python 3.12's rmtree stops there
-    and 3.13's goes on, so the removal runs once more, and nothing may be left either way."""
-    for _ in range(2):
-        try:
-            if os.path.islink(path) or not os.path.isdir(path):
-                os.unlink(path)
-            else:
-                shutil.rmtree(path)
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            return f"{error}; what remains of it: {remains(path)}"
-        if not os.path.lexists(path):
-            return None
-    return f"entries came back as it was removed; what remains of it: {remains(path)}"
+    symbolic link, never what a link names. An entry that vanishes on the way is gone already, as
+    rmtree takes it from Python 3.13 on. None once nothing is left there; else the error that stopped
+    it, which names its cause and its entry, and what remains, so no old file stays unnamed."""
+    def gone(function, entry, error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    try:
+        if os.path.islink(path) or not os.path.isdir(path):
+            os.unlink(path)
+        else:
+            shutil.rmtree(path, onexc=gone)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"{error}; {remains(path)}"
+    return None
 
 
 def replace(repo: str, artifact: dict, where: Path):
-    """Downloads `artifact` to `where`, the reason it could not instead. What the store holds there
-    is first moved aside, to a .partial directory no read takes for an artifact, so that a stopped
-    or failed replacement leaves either the old copy whole at its name or nothing there; a copy that
-    cannot be moved aside is refused, with nothing removed, and one moved aside that cannot be
-    removed is refused, with what remains of it named."""
+    """Downloads `artifact` to `where`, the reason it could not instead. Its .partial directory,
+    which holds whatever a stopped or failed replacement left, is cleared first; what the store
+    holds at `where` is then moved there and removed. A stopped or failed replacement leaves the
+    old copy whole at its name or nothing there, and what is left in the .partial directory the
+    artifact's next download removes or names."""
+    partial = where.with_name(where.name + PARTIAL)
+    error = remove(partial)
+    if error is not None:
+        return f"could not be unpacked: its .partial directory {partial} cannot be removed: {error}"
     if os.path.lexists(where):
-        unmoved = f"could not be unpacked: what the store holds at {where} cannot be moved aside to be replaced"
         try:
-            aside = Path(tempfile.mkdtemp(dir=where.parent, prefix=f"{where.name}.", suffix=PARTIAL))
+            where.rename(partial)
         except OSError as error:
-            return f"{unmoved}: {error}"
-        try:
-            where.rename(aside / where.name)
-        except OSError as error:
-            left = remove(aside)
-            return f"{unmoved}: {error}" + ("" if left is None else f"; the empty {aside} made for it stays: {left}")
-        error = remove(aside)
+            return f"could not be unpacked: what the store holds at {where} cannot be moved to {partial}: {error}"
+        error = remove(partial)
         if error is not None:
-            return f"could not be unpacked: its old copy, moved aside to {aside}, cannot be removed: {error}"
+            return f"could not be unpacked: its old copy, moved to {partial}, cannot be removed: {error}"
     return download(repo, artifact, where)
 
 
@@ -393,7 +403,9 @@ def download(repo: str, artifact: dict, into: Path):
     needs only BEP, TARGETS, and the reports and pattern sidecars of the results of the targets
     bun_target names: the label alone chooses them, never a BUILD file under --root, so the store
     reads the same under any root. Wrapper artifacts keep the whole archive's bound. Every zip is
-    held to MEMBER_LIMIT before any extraction."""
+    held to MEMBER_LIMIT before any extraction. It unpacks into the artifact's .partial directory,
+    which it makes anew: one already there, made after replace() cleared it, is refused, never
+    unpacked over."""
     bound = f"the bound of {ARTIFACT_LIMIT:,} bytes"
     listed = artifact.get("size_in_bytes")
     if not isinstance(listed, int):
@@ -419,11 +431,7 @@ def download(repo: str, artifact: dict, into: Path):
                 return f"could not be downloaded: {errors.read().decode(errors='replace').strip() or error}"
     except OSError as error:
         return f"could not be downloaded: gh could not start: {error}"
-    # A download cut short leaves its .partial directory behind; the next one starts it again.
     partial = into.with_name(into.name + PARTIAL)
-    error = remove(partial)
-    if error is not None:
-        return f"could not be unpacked: the {partial} an earlier download left cannot be removed: {error}"
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zipped:
             members = zipped.infolist()
@@ -437,7 +445,7 @@ def download(repo: str, artifact: dict, into: Path):
             unpacked = sum(member.file_size for member in needed)
             if unpacked > ARTIFACT_LIMIT:
                 return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
-            partial.mkdir(parents=True, exist_ok=True)
+            partial.mkdir()
             zipped.extractall(partial, needed)
             found, error = held(partial / BEP) if bazel else (False, None)
             if error is not None:
@@ -586,7 +594,9 @@ def bun_calls(root: Path, package: str):
         return None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
     try:
         tree = ast.parse(build.read_text(), str(build))
-    except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
+    except OSError as error:
+        return None, None, f"{build} cannot be read: {error}"
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
         return None, None, f"{build} does not parse: {error}"
     calls, others = [], set()
     for node in ast.walk(tree):
@@ -836,31 +846,27 @@ def main() -> int:
     try:
         inventory = load_inventory(inventory_path)
     except (OSError, ValueError, RecursionError) as error:
-        return run_unknown(f"the store {store} holds no artifact inventory this reader wrote: artifacts.json: {error}")
+        return run_unknown(f"the store {store} holds no artifact inventory this reader can read: artifacts.json: "
+                           f"{error}")
+
+    # Why the store cannot keep this read's inventory, once a publish of it failed: from then on the
+    # read writes nothing more to the store, and replaces no artifact the inventory could not record.
+    unkept = None
 
     def save_inventory():
         # Stage on the store's filesystem: interruption must leave the previous inventory whole.
-        with tempfile.TemporaryDirectory(dir=store) as staging:
-            pending = Path(staging) / inventory_path.name
-            pending.write_text(json.dumps(inventory))
-            pending.replace(inventory_path)
-
-    unkept = None
-
-    def keep(write) -> bool:
-        # A store this read cannot write keeps no more of it: after the first write that fails, the
-        # read writes nothing there and goes on, and says so once.
         nonlocal unkept
         if unkept is not None:
-            return False
+            return
         try:
-            write()
-            return True
+            with tempfile.TemporaryDirectory(dir=store) as staging:
+                pending = Path(staging) / inventory_path.name
+                pending.write_text(json.dumps(inventory))
+                pending.replace(inventory_path)
         except OSError as error:
             unkept = error
-            run_unknown_line(f"the store {store} cannot keep this read's inventory or job list ({error}), so an "
-                             "offline read of the store does not hold this read")
-            return False
+            run_unknown_line(f"the store {store} cannot keep this read's inventory ({error}), so an offline read of "
+                             "the store does not hold this read")
 
     refused = set()
     # Each name of an artifact the store or the run names whose own lookup failed, and its error.
@@ -868,9 +874,9 @@ def main() -> int:
 
     def stored(known) -> set:
         # The store's artifact directories; where the store cannot be listed, each name of `known` is
-        # looked up on its own. A known name whose lookup fails is unseen, and this read decides
-        # nothing about it. Any other listing or lookup that fails is named once: an artifact there
-        # that artifacts.json does not name would be passed over.
+        # looked up on its own. A known name whose lookup fails is unseen, and this read refuses it.
+        # Any other listing or lookup that fails is named once: an artifact there that artifacts.json
+        # does not name would be passed over.
         names, failed = stored_artifacts(store, known)
         for path, error in failed:
             if path != store and path.name in known:
@@ -887,7 +893,7 @@ def main() -> int:
         try:
             jobs = load_jobs(store / "jobs.json")
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            return run_unknown(f"the store {store} holds no job list this reader wrote: jobs.json: {error}")
+            return run_unknown(f"the store {store} holds no job list this reader can read: jobs.json: {error}")
         artifacts = None
     else:
         try:
@@ -902,16 +908,24 @@ def main() -> int:
             return run_unknown(f"the run's jobs or artifacts could not be read: {type(error).__name__}: {error}")
         previous = inventory
         directories = stored(previous.keys() | artifacts.keys())
-        # A name this read could not see keeps the record the store had, or none: no record rests on
-        # a lookup that failed, so a later read that sees the name decides it afresh.
-        inventory = {name: previous[name] if name in unseen else
-                     inventory_record(previous.get(name), artifacts.get(name), name in directories)
-                     for name in (previous.keys() | artifacts.keys() | directories) - (unseen.keys() - previous.keys())}
+        inventory = {name: inventory_record(previous.get(name), artifacts.get(name), name in directories)
+                     for name in previous.keys() | artifacts.keys() | directories}
+        # The read decides nothing from a lookup that failed: a name it could not look up keeps the
+        # record the store had while the run lists no other id for it; else its record is the one
+        # above, which refuses it as an artifact the store does not hold.
+        for name in unseen.keys() & previous.keys():
+            if same_artifact(previous[name], artifacts.get(name)):
+                inventory[name] = previous[name]
         # Publish the inventory before the job list and downloads, and no job list without it: an
         # empty job list must not hide known pending legs offline. A pending replacement must not
         # make old files evidence of success.
-        if keep(save_inventory):
-            keep(lambda: (store / "jobs.json").write_text(json.dumps(jobs)))
+        save_inventory()
+        if unkept is None:
+            try:
+                (store / "jobs.json").write_text(json.dumps(jobs))
+            except OSError as error:
+                run_unknown_line(f"the store {store} cannot keep this read's job list ({error}), so an offline read of "
+                                 "the store does not hold this read's jobs")
 
     def unpack(name: str, where: Path):
         if name in unseen:
@@ -921,13 +935,11 @@ def main() -> int:
             if record is None:
                 record = inventory[name] = {"id": None, "refusal": MISSING}
             elif unkept is not None:
-                # The store's inventory cannot say what this read does, so the read changes nothing
-                # there: the copy the store holds stays, and the inventory the store kept decides it.
-                return (f"is not downloaded: the store {store} cannot keep this read's inventory ({unkept}), so this "
-                        "read changes nothing in it")
+                return (f"is not downloaded: the store {store} cannot keep this read's inventory ({unkept}), so what "
+                        "it holds for the artifact stays as it is")
             else:
                 record["refusal"] = replace(args.repo, artifacts[name], where)
-            keep(save_inventory)
+            save_inventory()
         if record and record["refusal"]:
             return record["refusal"]
         found, error = held(where, stat.S_ISDIR)
