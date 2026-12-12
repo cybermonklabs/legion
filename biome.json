@@ -76,6 +76,7 @@
       "!scripts/e2e/testdata/github-compare/**",
       "!packages/envoy-client/test/kind-at-cut/captured/**",
       "!.github/scripts/testdata/dispatch-worker-image/**",
+      "!.github/ci/configurations.json",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
       "!packages/envoy/going/testdata/filtered-answers.json",
