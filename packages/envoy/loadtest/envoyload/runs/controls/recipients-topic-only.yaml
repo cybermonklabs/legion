@@ -5,6 +5,7 @@
 # excluded topic-matching rows among them. The recipient histogram then counts the excluded rows,
 # and recipients.eligibility fails. COUNTERS.md, "The thirteen census and freshness copies".
 checks: [h-v-recipients]
+variant: census_eligibility
 driver: listener
 executor: load
 seed: 20261201

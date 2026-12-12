@@ -9,6 +9,7 @@
 # messages above the new floor, the middle one purged under holds, then give U = 1 with every
 # retained new identity counted once. COUNTERS.md, "The reader cases".
 checks: [h-v-recipients]
+variant: census_record_loss
 driver: listener
 executor: load
 seed: 20261201

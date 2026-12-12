@@ -7,6 +7,7 @@
 # committed snapshots serve it, and the changed time alone opens a new segment. COUNTERS.md, "The
 # reader cases".
 checks: [h-v-recipients]
+variant: census_same_sequence
 driver: listener
 executor: load
 seed: 20261201

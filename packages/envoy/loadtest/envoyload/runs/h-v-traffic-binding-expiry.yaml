@@ -9,6 +9,7 @@
 # contribution while its delivery ownership stays unchanged, A2 serves the counts, and a real role
 # delivery reaches A2. COUNTERS.md, "The reader cases".
 checks: [h-v-traffic]
+variant: gauge_binding_expiry
 driver: listener
 executor: load
 seed: 20261201

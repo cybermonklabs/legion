@@ -5,6 +5,7 @@
 # would. A then still contributes at the 90-second boundary, and traffic.binding-freshness fails.
 # COUNTERS.md, "The thirteen census and freshness copies".
 checks: [h-v-traffic]
+variant: gauge_binding_expiry
 driver: listener
 executor: load
 seed: 20261201

@@ -5,6 +5,7 @@
 # A2 then double-counts before A stops, and traffic.binding-gauges fails. COUNTERS.md, "The
 # thirteen census and freshness copies".
 checks: [h-v-traffic]
+variant: gauge_two_process
 driver: listener
 executor: load
 seed: 20261201

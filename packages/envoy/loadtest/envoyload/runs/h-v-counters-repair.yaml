@@ -8,6 +8,7 @@
 # them before any listener fetches them, then releases the holds within the census pin's TTL. No
 # session moves and none is silenced. COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
+variant: repair_window
 driver: listener
 executor: load
 seed: 20261201

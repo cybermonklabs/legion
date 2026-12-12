@@ -10,6 +10,7 @@
 # each literal positive control count 1 are declared before any metric is read, then each fixture
 # message is stored on its actual subject. COUNTERS.md, "The reader cases".
 checks: [h-v-recipients]
+variant: census_eligibility
 driver: listener
 executor: load
 seed: 20261201

@@ -8,6 +8,7 @@
 # new segment counts the 258 retained and six fresh messages once, U = 1 for the new interior hole
 # alone, with no prefix count, no reset and no joined history. COUNTERS.md, "The reader cases".
 checks: [h-v-recipients]
+variant: census_full_erasure
 driver: listener
 executor: load
 seed: 20261201
