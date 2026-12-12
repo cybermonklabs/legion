@@ -159,14 +159,9 @@ func rankClientPrinted(output string) string {
 // rankBunCount is one count of a bun test summary line (" 52 pass").
 var rankBunCount = regexp.MustCompile(`(?m)^\s*(\d+) (pass|fail|skip|todo)$`)
 
-// codexToolTest runs the Codex dispatch tool's own test file, which holds DISPATCH_TOOL_COMMANDS
-// to every subcommand the bundled dispatch.js lists, with the package's own command for one file
-// (packages/claude-envoy/README.md, "Local checks"). Beside the preloads of the package's
-// bunfig.toml, which a bare `bun test` loads too, that command (package.json's `test` script) adds
-// --timeout=150000, the file's guard, and --preload @legion/test-fixtures/row-deadline, whose row
-// mark the file's settled waits end by: a bare `bun test` of the file gets Bun's 5 s and no row
-// mark. Nothing of the proof's environment reaches it but PATH and TMPDIR; it turns the transpiler
-// cache off with the same BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 that the step gives the driver.
+// The package's test script runs the whole suite, so this uses its documented one-file command.
+// The explicit timeout and row-deadline preload keep the file's settled waits from using Bun's
+// shorter default deadline.
 func (p *deliveryRankProof) codexToolTest() {
 	p.t.Helper()
 	dir := p.t.TempDir()
@@ -174,7 +169,8 @@ func (p *deliveryRankProof) codexToolTest() {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		p.t.Fatal(err)
 	}
-	cmd := exec.CommandContext(p.t.Context(), "bun", "run", "test", "tests/codex-dispatch-tool.test.ts")
+	args := []string{"test", "--timeout=150000", "--preload", "@legion/test-fixtures/row-deadline", "tests/codex-dispatch-tool.test.ts"}
+	cmd := exec.CommandContext(p.t.Context(), "bun", args...)
 	cmd.Dir = filepath.Join(p.root, "packages", "claude-envoy")
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -192,7 +188,7 @@ func (p *deliveryRankProof) codexToolTest() {
 		counts[match[2]] = n
 	}
 	if err != nil || counts["fail"] != 0 || counts["pass"] == 0 {
-		p.t.Fatalf("bun run test tests/codex-dispatch-tool.test.ts in packages/claude-envoy: %v, %d pass, %d fail, %d skip:\n%s", err, counts["pass"], counts["fail"], counts["skip"], out)
+		p.t.Fatalf("bun %s in packages/claude-envoy: %v, %d pass, %d fail, %d skip:\n%s", strings.Join(args, " "), err, counts["pass"], counts["fail"], counts["skip"], out)
 	}
-	p.note("bun run test tests/codex-dispatch-tool.test.ts in packages/claude-envoy exits 0: %d pass, %d fail, %d skip, %d todo", counts["pass"], counts["fail"], counts["skip"], counts["todo"])
+	p.note("bun %s in packages/claude-envoy exits 0: %d pass, %d fail, %d skip, %d todo", strings.Join(args, " "), counts["pass"], counts["fail"], counts["skip"], counts["todo"])
 }

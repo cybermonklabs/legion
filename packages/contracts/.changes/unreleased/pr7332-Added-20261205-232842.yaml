@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon's claim view and operator claim schemas take an optional launchProfile, and
+  Dispatch's step record answers profile, the role profile of the run's agent launch, null where
+  the record names none.
+time: 2026-12-05T23:28:42Z
+custom:
+  Issue: pr7332
