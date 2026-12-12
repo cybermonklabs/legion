@@ -25,7 +25,6 @@
   --color-status-pill-ink: var(--color-slate-800);
   --color-line: var(--color-slate-200);
   --color-line-strong: var(--color-slate-300);
-  --color-dot-unknown: var(--color-slate-400);
   --color-focus: var(--color-sky-600);
   --color-accent: var(--color-sky-500);
   --color-accent-soft: var(--color-sky-400);
@@ -47,23 +46,19 @@
   --color-badge-danger: var(--color-rose-100);
   --color-badge-danger-ink: var(--color-rose-800);
   --color-badge-danger-raised: var(--color-rose-100);
-  --color-dot-danger: var(--color-rose-500);
   --color-code-error: var(--color-white);
   --color-code-error-ink: var(--color-slate-900);
   --color-warning-ink: var(--color-amber-800);
-  --color-warning-line: var(--color-amber-700);
   --color-callout-warning: var(--color-amber-50);
   --color-callout-warning-line: var(--color-amber-200);
   --color-callout-warning-title: var(--color-amber-950);
   --color-badge-warning: var(--color-amber-100);
   --color-badge-warning-raised: var(--color-amber-100);
-  --color-dot-warning: var(--color-amber-500);
   --color-success: var(--color-emerald-700);
   --color-success-hover: var(--color-emerald-900);
   --color-callout-success: var(--color-emerald-50);
   --color-callout-success-line: var(--color-emerald-200);
   --color-callout-success-body: var(--color-emerald-800);
-  --color-dot-success: var(--color-emerald-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
      quote and reference rules, the backdrop, the navigation rail and the status scale. */
@@ -83,7 +78,6 @@
   --color-rail-accent-hover: var(--color-sky-200);
   --color-rail-danger: var(--color-rose-300);
   --color-rail-badge: var(--color-sky-500);
-  --color-rail-needs-you: var(--color-amber-500);
   --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
 
   /* The colours of this file's own rules below, each as the rule wrote it. */
@@ -91,11 +85,18 @@
   --color-root-canvas: #f8fafc; /* slate-50 */
 }
 
-/* The two class roles that only a contrast check of `@legion/design/theme/classes` reads.
-   `static` keeps each in the built stylesheet, though no class names it. */
+/* The class roles no class of this package names: a contrast check of `@legion/design/theme/classes`
+   reads them, or an app's own recipes draw them. `static` keeps each in the built stylesheet,
+   whether or not a class of the app names it. */
 @theme static {
+  --color-dot-unknown: var(--color-slate-400);
   --color-callout-danger-title: var(--color-rose-950);
+  --color-dot-danger: var(--color-rose-500);
+  --color-warning-line: var(--color-amber-700);
+  --color-dot-warning: var(--color-amber-500);
   --color-status-connected: var(--color-emerald-100);
+  --color-dot-success: var(--color-emerald-500);
+  --color-rail-needs-you: var(--color-amber-500);
 }
 
 /* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set

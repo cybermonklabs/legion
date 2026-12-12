@@ -117,11 +117,18 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["rail-needs-you", "amber-500"],
 ];
 
-/** The two class-role tokens no class string names, only a `ColorPair` constant a contrast check
- *  reads; `@theme static` keeps Tailwind from pruning them. */
+/** The eight class-role tokens no class string of the package names: a `ColorPair` constant a
+ *  contrast check reads, or an app's own recipe draws; `@theme static` keeps Tailwind from pruning
+ *  them. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
+  "dot-unknown",
   "callout-danger-title",
+  "dot-danger",
+  "warning-line",
+  "dot-warning",
   "status-connected",
+  "dot-success",
+  "rail-needs-you",
 ]);
 
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 55 read
