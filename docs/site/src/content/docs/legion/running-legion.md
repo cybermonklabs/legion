@@ -2500,10 +2500,14 @@ Their `decision` is the stored `record.RankDecision` with its stored keys: `proj
 
 **`admission: a delivery rank decision was taken`** is written where the daemon takes Dispatch's answer as its current decision.
 Its fields are `project`, `askId` (the ask the decision answered), `takenAt` (the moment the daemon took it), `decision`, and `deadline` (`RankDecision.Deadline`, absent for a decision with no hidden inputs).
+Where the store cannot say whether the take's transaction committed, the taken line is written once the store answers that it did, and never where it answers that it did not.
+It can then follow, in log order, the unread line that closes its decision: a reader orders the two by `takenAt`, which is the take's own time and never the time the store answered.
+Where the daemon stops before the store answers, the next start line names the stored decision.
 
 **`admission: the delivery rank is unread`** is written where the daemon marks its rank unread, and for each answer it sets aside.
 Its fields are `project`, `askId`, `at`, `reason`, `since` (when the line's unread state began, kept from an unread state already standing), `setAside` (whether the line is for an answer set aside) and `written` (whether the line changed the stored state; false only for an answer set aside for the reason that already stood).
-`askId` is the ask the answer set aside answered, or else the ask of the decision this line ends; it is absent where neither stands, as at the daemon's start, whose stored decision an earlier daemon took.
+`askId` is the ask the answer set aside answered, or else the ask of the decision this line ends, the stored decision that this daemon took: the line names that ask only where the stored decision is the one that take wrote, which its `read_at` tells, also where the take's commit outcome was not yet known.
+It is absent where neither stands, as at the daemon's start, whose stored decision an earlier daemon took.
 
 **`admission: the delivery rank state at the daemon's start`** is written once at each start, before the start marks the rank unread.
 Its fields are `project`, `at`, `state` (`decision` for a stored decision with no unread state, `unread` for a stored unread state, `none` for neither), `decision` and `deadline` where a decision is stored, and `unread` (`reason` and `since`) where an unread state is stored.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,9 +26,21 @@ type rankReads struct {
 	journal     []rankInput
 	accepted    uint64
 	decision    *record.RankDecision
-	// stored is the ask of the last decision this daemon wrote to the store, set once its take
-	// commits and before the next fact takes its turn. Only RankUnreadLine reads it (closedRankAsk).
-	stored uint64
+	// confirmed is the last decision this daemon took whose commit the store confirmed, set once
+	// that commit lands and before the next fact takes its turn. uncertain is the last one whose
+	// commit's outcome the store could not tell, set before the take's TransactWith returns, so
+	// before the next fact, while the take's other hooks, the one that sets confirmed among them,
+	// wait for the store's answer. Only RankUnreadLine reads them (closedRankAsk).
+	confirmed rankTake
+	uncertain rankTake
+}
+
+// rankTake is a decision this daemon wrote, or may have written, to the store: the ask it answered
+// and the moment Dispatch read it (record.RankDecision.ReadAt), which tells it apart from the other
+// decisions the store can hold. The zero value names no decision.
+type rankTake struct {
+	ask    uint64
+	readAt time.Time
 }
 
 // UseRankReads registers the reader's wake before Admission applies any facts.
@@ -155,12 +168,17 @@ func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 // RankUnreadLine, where state holds a current decision, and 0 where it holds none. That decision
 // is the one this transaction took, where it took one (takenRankKey): the pass that follows a take
 // in its transaction can write the line unread at once, as a slot it grants changes the holders,
-// and rankReads takes the ask only once the transaction commits. Otherwise it is the last decision
-// this daemon wrote to the store (rankReads.stored), and none where this daemon took none, since a
-// decision an earlier daemon took answered no ask of this one. applyRankRead sets rankReads.stored
-// once the take commits and before the next fact takes its turn (afterCommitBeforeNextFact), while
-// the take's commit hooks run once the next fact may already hold it, so a fact that writes the
-// rank unread right after the take's commit, before those hooks run, still names the take's ask.
+// and rankReads takes the ask only once the transaction commits. Otherwise it is the decision an
+// earlier take of this daemon wrote, and closedRankAsk names that take's ask only where the store
+// holds that take's decision, which the moment Dispatch read it tells (record.RankDecision.ReadAt):
+// first the last take whose commit the store confirmed (rankReads.confirmed), which applyRankRead
+// records once that commit lands and before the next fact takes its turn; then the last take whose
+// commit's outcome the store could not tell (rankReads.uncertain), which it records before that
+// take's TransactWith returns, so before the next fact, while the take's other hooks, the one that
+// records the confirmed take among them, wait for the store's answer. Where the store holds the
+// decision of neither, it is 0, and the line names no ask rather than another decision's: a
+// decision an earlier daemon took answered no ask of this one, and a take that never committed, or
+// that a later decision replaced, is not the one the line closes.
 func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) uint64 {
 	if state.Decision == nil || state.Unread != nil {
 		return 0
@@ -170,7 +188,12 @@ func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) u
 	}
 	a.rank.mu.Lock()
 	defer a.rank.mu.Unlock()
-	return a.rank.stored
+	for _, take := range []rankTake{a.rank.confirmed, a.rank.uncertain} {
+		if take.ask != 0 && take.readAt.Equal(state.Decision.ReadAt) {
+			return take.ask
+		}
+	}
+	return 0
 }
 
 // takenRankKey is the key the ask of the decision applyRankRead takes is kept under on its
@@ -375,11 +398,22 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			return false, err
 		}
 		store.Keep(ctx, takenRankKey{a.project}, ask.ID)
-		// The store holds this decision once the take commits, whatever the hook below finds, so its
-		// ask is recorded for closedRankAsk before the next fact can write the rank unread.
+		// The store holds this decision once the take commits, whatever the hook below finds, so the
+		// take is recorded for closedRankAsk before the next fact can write the rank unread. Where the
+		// store cannot tell whether the commit landed, the take is recorded as uncertain before the
+		// fact hands its turn on (store.OnCommitOutcomeUnknown), since the next fact may read this
+		// decision while the hook that records the take as confirmed waits for the store's answer.
+		taken := rankTake{ask: ask.ID, readAt: answer.ReadAt}
+		if store.CommitScoped(ctx) {
+			store.OnCommitOutcomeUnknown(ctx, func() {
+				r.mu.Lock()
+				r.uncertain = taken
+				r.mu.Unlock()
+			})
+		}
 		afterCommitBeforeNextFact(ctx, func() {
 			r.mu.Lock()
-			r.stored = ask.ID
+			r.confirmed = taken
 			r.mu.Unlock()
 		})
 		a.logRankOnCommit(ctx, RankTakenLine, rankTakenAttrs(a.project, ask.ID, takenAt, *answer))
