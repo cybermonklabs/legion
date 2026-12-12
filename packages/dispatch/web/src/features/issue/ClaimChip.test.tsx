@@ -87,9 +87,10 @@ test("a claimed issue names its holder and releases the claim from the header", 
   const release = spyOn(api, "releaseIssueClaim").mockResolvedValue({ ...base, claim: null });
   const view = header({ ...base, claim });
   try {
-    expect(await screen.findByTitle(/Claimed by Implementer/)).toBeDefined();
+    await view.user.hover(await screen.findByTestId("issue-claim"));
+    expect(await screen.findByRole("tooltip", { name: /Claimed by Implementer/ })).toBeDefined();
     // The chip is the only place a reader is told what a claim is.
-    expect(await screen.findByTitle(/two agents never take the same work/)).toBeDefined();
+    expect(await screen.findByRole("tooltip", { name: /two agents never take the same work/ })).toBeDefined();
     // The holder is drawn by `AgentName`: its name links to its live conversation, and the
     // registry lists it, so it reads as running and the chip adds nothing.
     const chip = screen.getByTestId("issue-claim");
@@ -123,7 +124,8 @@ test("a holder the registry no longer lists reads as not running", async () => {
   const view = header({ ...base, claim });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
-    expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeDefined();
+    await view.user.hover(screen.getByTestId("issue-claim"));
+    expect(await screen.findByRole("tooltip", { name: /no longer running, so anyone may claim it/ })).toBeDefined();
     const chip = screen.getByTestId("issue-claim");
     expect(
       chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
@@ -177,9 +179,8 @@ test("the claim shows the holder's live title, not the one stamped on the claim"
   }
 });
 
-// A pointer over the holder's name, most of the chip, shows the claim's own tooltip: the nearest
-// element with a `title` above the name is the chip, so what a claim is and when it was taken
-// are not hidden behind the bare name.
+// A pointer over the holder's name shows the claim's tooltip, whose description belongs to the
+// chip rather than the bare name.
 test("over the holder's name the claim chip's own tooltip shows, not the name alone", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgents").mockResolvedValue([
@@ -189,9 +190,11 @@ test("over the holder's name the claim chip's own tooltip shows, not the name al
   try {
     const chip = await screen.findByTestId("issue-claim");
     const name = within(chip).getByRole("link", { name: "Implementer" });
-    const tooltipOver = name.closest("[title]");
+    await view.user.hover(name);
+    const tooltip = await screen.findByRole("tooltip");
+    const tooltipOver = name.closest(`[aria-describedby~="${tooltip.id}"]`);
     expect(tooltipOver).toBe(chip);
-    expect(tooltipOver?.getAttribute("title")).toMatch(
+    expect(tooltip.textContent).toMatch(
       /^Claimed by Implementer · since .*two agents never take the same work/
     );
   } finally {
@@ -207,7 +210,7 @@ test("an unclaimed issue shows no holder and nothing to release", async () => {
   const view = header(base);
   try {
     expect(await screen.findByRole("heading", { level: 1 })).toBeDefined();
-    expect(screen.queryByTitle(/Claimed by/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("tooltip", { name: /Claimed by/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Release the claim/ })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -246,14 +249,16 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
         ?.getAttribute("datetime")
     ).toBe(new Date(lastSeen).toISOString());
     const chip = screen.getByTestId("issue-claim");
-    expect(chip.getAttribute("title")).toContain("missed its heartbeats without ending");
-    expect(chip.getAttribute("title")).toContain(
+    await view.user.hover(chip);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("missed its heartbeats without ending");
+    expect(tooltip.textContent).toContain(
       `last seen ${new Date(lastSeen).toLocaleString()}`
     );
     // The wait the chip names is the sum the server refuses by, not a guess of its own, and the
     // issue is not free until then.
     const takeableAt = lastSeen + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS;
-    expect(chip.getAttribute("title")).toContain(
+    expect(tooltip.textContent).toContain(
       `keeps this issue until ${new Date(takeableAt).toLocaleString()}, when another agent may take it`
     );
     expect(
@@ -295,8 +300,10 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
     expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
     const chip = screen.getByTestId("issue-claim");
-    expect(chip.getAttribute("title")).toContain("another agent may take it now");
-    expect(chip.getAttribute("title")).toContain("It has not ended, and may yet answer.");
+    await view.user.hover(chip);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("another agent may take it now");
+    expect(tooltip.textContent).toContain("It has not ended, and may yet answer.");
     expect(
       chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
     ).toBe("unresponsive");
@@ -337,7 +344,8 @@ test("the issue read's own holder_state outranks an agent list that does not nam
         .querySelector("time")
         ?.getAttribute("datetime")
     ).toBe(takeableAt);
-    expect(screen.getByTestId("issue-claim").getAttribute("title")).toContain(
+    await view.user.hover(screen.getByTestId("issue-claim"));
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
       `keeps this issue until ${new Date(takeableAt).toLocaleString()}`
     );
   } finally {

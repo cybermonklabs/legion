@@ -1,7 +1,9 @@
 import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import { pillClassName, usePillWrapped } from "@legion/design/components/Pill";
+import { Row } from "@legion/design/components/Row";
 import { useSurface } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
@@ -235,115 +237,107 @@ export function ClaimChip({
   // The pill draws none, as on `main`.
   const space = inDetails ? " " : null;
   return (
-    <span
-      className={
-        inDetails
-          ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
-            // a sentence does rather than moving whole to a line of its own. Below 1280 px the
-            // holder's name, an inline link, takes 6 px of padding above and below for a finger
-            // (`styles.css`'s `.dispatch-inline-link`), which moves no line: the 28 px line keeps
-            // that padded box off the letters of the lines above and below it, which text-sm's
-            // own 20 px line would let it reach into. From 1280 px the link has no padding, and
-            // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
-          : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
-            // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
-            `${pillClassName(takeable ? "label" : "selected-label", surface?.pill ?? null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
-      }
-      data-testid="issue-claim"
-      ref={pill.ref}
-      title={tooltips ? claimTitle() : undefined}
-    >
-      <ChipGroup box={holderGroup}>
-        {inDetails ? null : (
-          <span className="shrink-0" {...page?.pageChrome}>
-            {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
-          </span>
-        )}
-        {wrapping ? (
-          <AgentName actor={claim.actor} author={author} inline />
-        ) : (
-          <TruncatedText>
-            <AgentName actor={claim.actor} author={author} className="min-w-0 truncate" inline />
-          </TruncatedText>
-        )}
-      </ChipGroup>
-      <ChipGroup box={sinceGroup}>
-        {space}
-        <span aria-hidden="true" className={part} {...page?.pageChrome}>
-          ·
-        </span>
-        {space}
-        <Timestamp at={claim.at} className={part} exact />
-        {lapsed ? (
-          <>
+    <Row className="contents">
+      <Tooltip content={tooltips ? claimTitle() : undefined}>
+        <span
+          className={
+            inDetails
+              ? // A sentence wraps within its own value cell instead of moving whole flex groups.
+                `block min-w-0 max-w-full type-prose xl:type-body [overflow-wrap:anywhere] ${pageInkText}`
+              : // The pill's Since group moves whole under Holder when it does not fit.
+                `${pillClassName(takeable ? "label" : "selected-label", surface?.pill ?? null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+          }
+          data-testid="issue-claim"
+          ref={pill.ref}
+        >
+          <ChipGroup box={holderGroup}>
+            {inDetails ? null : (
+              <span className="shrink-0" {...page?.pageChrome}>
+                {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
+              </span>
+            )}
+            {wrapping ? (
+              <AgentName actor={claim.actor} author={author} inline />
+            ) : (
+              <TruncatedText>
+                <AgentName actor={claim.actor} author={author} className="min-w-0 truncate" inline />
+              </TruncatedText>
+            )}
+          </ChipGroup>
+          <ChipGroup box={sinceGroup}>
             {space}
             <span aria-hidden="true" className={part} {...page?.pageChrome}>
               ·
             </span>
             {space}
-            <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
-              {page?.CONTROL_LABELS.not_running ?? "not running"}
-            </span>
-          </>
-        ) : null}
-        {unresponsive ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
-            <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
-              {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
-              {heardAt === null ? null : (
-                <span data-testid="issue-claim-unresponsive-since">
-                  {` ${page?.CONTROL_LABELS.unresponsive_since ?? "since"} `}
-                  <Timestamp at={heardAt} exact />
+            <Timestamp at={claim.at} className={part} exact />
+            {lapsed ? (
+              <>
+                {space}
+                <span aria-hidden="true" className={part} {...page?.pageChrome}>
+                  ·
                 </span>
-              )}
-              {takeableAt === null ? null : (
-                <span data-testid="issue-claim-takeable">
-                  {takeable ? (
-                    `, ${page?.CONTROL_LABELS.takeable_now ?? "takeable now"}`
-                  ) : page === null ? (
-                    <>
-                      , takeable <Timestamp at={takeableAt} />
-                    </>
-                  ) : (
-                    <>
-                      {`, ${page.CONTROL_LABELS.takeable} `}
-                      {/* The moment itself, and no relative age: the words before it end in
-                        "from", and a `Timestamp` would finish the sentence with "in 3 minutes"
-                        or, inside the last minute of the wait, with "just now" - which reads as
-                        free while the server still refuses the take. */}
-                      <time className={part} dateTime={takeableAt} {...page.authorText}>
-                        {exactTimeLabel(new Date(takeableAt))}
-                      </time>
-                    </>
+                {space}
+                <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
+                  {page?.CONTROL_LABELS.not_running ?? "not running"}
+                </span>
+              </>
+            ) : null}
+            {unresponsive ? (
+              <>
+                {space}
+                <span aria-hidden="true" className={part} {...page?.pageChrome}>
+                  ·
+                </span>
+                {space}
+                <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
+                  {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
+                  {heardAt === null ? null : (
+                    <span data-testid="issue-claim-unresponsive-since">
+                      {` ${page?.CONTROL_LABELS.unresponsive_since ?? "since"} `}
+                      <Timestamp at={heardAt} exact />
+                    </span>
+                  )}
+                  {takeableAt === null ? null : (
+                    <span data-testid="issue-claim-takeable">
+                      {takeable ? (
+                        `, ${page?.CONTROL_LABELS.takeable_now ?? "takeable now"}`
+                      ) : page === null ? (
+                        <>
+                          , takeable <Timestamp at={takeableAt} />
+                        </>
+                      ) : (
+                        <>
+                          {`, ${page.CONTROL_LABELS.takeable} `}
+                          {/* Use the instant, not an age that could read as free before the
+                              server's takeable moment. */}
+                          <time className={part} dateTime={takeableAt} {...page.authorText}>
+                            {exactTimeLabel(new Date(takeableAt))}
+                          </time>
+                        </>
+                      )}
+                    </span>
                   )}
                 </span>
-              )}
-            </span>
-          </>
-        ) : null}
-        {/* Where a tooltip carries it, the title's `uncheckedNote` says it; inside `NoTooltips` the
-          chip says it, because a claim nobody could judge is not a held one and a reader on a
-          phone or on the keyboard has no other way to that. */}
-        {unchecked && page !== null ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page.pageChrome}>
-              ·
-            </span>
-            {space}
-            <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
-              {page.CONTROL_LABELS.unchecked}
-            </span>
-          </>
-        ) : null}
-      </ChipGroup>
-    </span>
+              </>
+            ) : null}
+            {/* The tooltip-free page must state when the claim's liveness could not be read. */}
+            {unchecked && page !== null ? (
+              <>
+                {space}
+                <span aria-hidden="true" className={part} {...page.pageChrome}>
+                  ·
+                </span>
+                {space}
+                <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
+                  {page.CONTROL_LABELS.unchecked}
+                </span>
+              </>
+            ) : null}
+          </ChipGroup>
+        </span>
+      </Tooltip>
+    </Row>
   );
 }
 

@@ -1,8 +1,10 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { onRealTurns, realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -48,7 +50,8 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       expect(within(drawn).getByText(`#${address.number}`)).toBeDefined();
       expect(within(drawn).getByText(`${address.owner}/${address.name}`)).toBeDefined();
       await within(drawn).findByText(answer(path));
-      expect(drawn.getAttribute("title")).toBe(`${reference}: ${answer(path)}`);
+      await userEvent.setup().hover(drawn);
+      expect((await within(document.body).findByRole("tooltip")).textContent).toBe(`${reference}: ${answer(path)}`);
       expect(githubRest.mock.calls).toEqual([[path]]);
     } finally {
       view.unmount();
@@ -168,13 +171,14 @@ test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stre
 
 // An address that is no safe link is text no click opens, cut to its cell; its title carries the
 // whole address and why it is not a link (dispatch://INFRA-5200, c-review F4).
-test("an unsafe address is no link, and its title holds the whole address", () => {
+test("an unsafe address is no link, and its title holds the whole address", async () => {
   const url = `javascript:alert(${"1".repeat(80)})`;
   const view = renderLink({ kind: "url", url });
   try {
     expect(view.q.queryByRole("link")).not.toBeInTheDocument();
     const text = view.q.getByText(url);
-    expect(text.getAttribute("title")).toBe(`Unsafe external link, not opened: ${url}`);
+    await userEvent.setup().hover(text);
+    expect((await within(document.body).findByRole("tooltip")).textContent).toBe(`Unsafe external link, not opened: ${url}`);
   } finally {
     view.unmount();
   }
@@ -306,8 +310,9 @@ for (const [code, status, asksAgain] of [
           expect(githubRest.mock.calls.length).toBeGreaterThan(1);
         } else {
           expect(githubRest).toHaveBeenCalledTimes(1);
-          expect(within(view.container).getByRole("link")).toHaveAttribute(
-            "title",
+          await userOnFakeClock().hover(within(view.container).getByRole("link"));
+          await tick(300);
+          expect((await within(document.body).findByRole("tooltip")).textContent).toBe(
             "GitHub details are unavailable for this repository."
           );
         }

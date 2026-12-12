@@ -1,6 +1,7 @@
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { StatusPill } from "@legion/design/components/Pill";
+import { Row } from "@legion/design/components/Row";
 import {
   card,
   linkHoverText,
@@ -48,42 +49,44 @@ export function ChildrenTab({
       ) : null}
       <ul className="space-y-2">
         {(issue.children ?? []).map((child) => (
-          <li className={`rounded-lg p-3 ${card}`} key={child.key}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <Link
-                className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-                to={buildIssuePath({ key: child.key, kind: "issue" })}
-                {...referenceTriggerProps({ key: child.key, kind: "issue" })}
-              >
-                {child.key} · {child.title}
-              </Link>
-              <span
-                className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
-              >
-                <StatusPill>{statusText(child.status)}</StatusPill>
-                <span>
-                  {child.subtree_done}/{child.subtree_total} done
-                </span>
-              </span>
-            </div>
-            <div
-              className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
-            >
-              <Timestamp at={child.active_at} />
-              {(child.external_links ?? []).length === 0 ? null : (
-                <CappedGroup
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
-                  label="links"
-                  name="child-links"
+          <li className={`rounded-card p-3 ${card}`} key={child.key}>
+            <Row>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Link
+                  className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+                  to={buildIssuePath({ key: child.key, kind: "issue" })}
+                  {...referenceTriggerProps({ key: child.key, kind: "issue" })}
                 >
-                  {(child.external_links ?? []).map((link) => (
-                    <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                      <GitHubLink link={link} />
-                    </span>
-                  ))}
-                </CappedGroup>
-              )}
-            </div>
+                  {child.key} · {child.title}
+                </Link>
+                <span
+                  className={`flex shrink-0 items-center gap-x-3 type-body whitespace-nowrap ${textSecondaryOnSurface}`}
+                >
+                  <StatusPill>{statusText(child.status)}</StatusPill>
+                  <span>
+                    {child.subtree_done}/{child.subtree_total} done
+                  </span>
+                </span>
+              </div>
+              <div
+                className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 type-body ${textSecondaryOnSurface}`}
+              >
+                <Timestamp at={child.active_at} />
+                {(child.external_links ?? []).length === 0 ? null : (
+                  <CappedGroup
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
+                    label="links"
+                    name="child-links"
+                  >
+                    {(child.external_links ?? []).map((link) => (
+                      <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                        <GitHubLink link={link} />
+                      </span>
+                    ))}
+                  </CappedGroup>
+                )}
+              </div>
+            </Row>
           </li>
         ))}
       </ul>

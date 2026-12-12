@@ -2,8 +2,11 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import { Button } from "@legion/design/components/Button";
+import { FieldControl } from "@legion/design/components/Field";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { useTooltips } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import {
@@ -19,7 +22,7 @@ import {
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { createContext, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { projectsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -79,7 +82,7 @@ interface RepoLayout {
  *   value has room for. The box draws no datalist arrow (Chromium's
  *   `::-webkit-calendar-picker-indicator`, some 22 px of a narrow row's box), so a name that fits
  *   the row's value shows whole; the list stays bound, and Chromium still opens its suggestions
- *   on a click in the box, on ArrowDown and as the reader types. Its padding is `pl-1.5 pr-1.5`
+ *   on a click in the box, on ArrowDown and as the reader types. Its horizontal padding is 8 px
  *   whether or not the issue has a repository of its own, since the clear control is on the
  *   line under it.
  * - `page-inline`: elsewhere on the new issue page. The line narrows to its row and wraps; the
@@ -104,7 +107,7 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
     box: "w-full min-w-0",
     clear: "absolute inset-y-0 right-0 inline-flex w-8",
     line: "min-w-0 max-w-full flex-wrap",
-    place: "inline-flex w-[200px] min-w-0 max-w-full",
+    place: "inline-flex w-48 min-w-0 max-w-full",
     placeText: "inline-flex min-w-0 max-w-full",
   },
 };
@@ -123,10 +126,10 @@ const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
  *  controls do, and the repository's text as the box draws it: the issue's own in the ink, and an
  *  inherited one in the quiet grey of the placeholder. */
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  clear: `${pageMutedText} hover:text-page-ink`,
+  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-text-muted ${focusBorder}`,
+  clear: `${pageMutedText} hover:text-text`,
   inherited: pageQuietText,
-  none: `${pageQuietText} hover:text-page-muted`,
+  none: `${pageQuietText} hover:text-text-muted`,
   own: pageInkText,
 } as const;
 
@@ -155,8 +158,7 @@ export function repoTextControlName(
   return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.none}, ${repoControlName(issueKey)}`;
 }
 
-/** What the repository control hands a host that says its failures in a line of its own
- *  (`sayFailure`): a write that stands refused. */
+/** The failed write available as typed data to the control's ordinary failure-line children. */
 export type RepoControlFailure = {
   readonly message: string;
   /** Makes the refused pick again; undefined where a newer write of the repository is live
@@ -167,15 +169,18 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
+export const RepoFailureContext = createContext<RepoControlFailure | null>(null);
+
 /**
  * The issue's repository. It has two shapes, one per surface: the shared list
  * (`RepositoryList`) on every page today, and `main`'s box (`RepositoryBox`) inside `NoTooltips`,
  * the new issue page's design, which that page's own tree decides. `inRow`,
- * `projectsFreshness` and `sayFailure` act inside `NoTooltips` alone, so only the box reads them.
+ * `projectsFreshness` and failure-line children act inside `NoTooltips` alone, so only the box reads them.
  * `RepositoryBox` is `main`'s text: its arms for outside `NoTooltips` cannot run here, and it
  * stays apart from `RepositoryList` until the new page's repository is decided there.
  */
 export function RepoControl({
+  children,
   disabled = false,
   inRow = false,
   issueKey,
@@ -183,7 +188,6 @@ export function RepoControl({
   projectsFreshness,
   repo,
   resolvedRepo,
-  sayFailure,
 }: {
   disabled?: boolean;
   /** Whether the control is the value of a row of the new issue page's Details. It acts inside
@@ -196,9 +200,8 @@ export function RepoControl({
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError` (`RepositoryBox`). It
-   *  acts inside `NoTooltips` alone. */
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
+  /** The host's failure line, drawn only while the write stands failed; its context holds data. */
+  children?: ReactNode;
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
@@ -208,8 +211,9 @@ export function RepoControl({
       {...shared}
       inRow={inRow}
       projectsFreshness={projectsFreshness}
-      sayFailure={sayFailure}
-    />
+    >
+      {children}
+    </RepositoryBox>
   );
 }
 
@@ -331,7 +335,7 @@ function RepositoryList({
   };
   return (
     <div
-      className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
+      className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 type-body ${textSecondaryOnSurface}`}
     >
       <span
         className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
@@ -366,12 +370,11 @@ function RepositoryList({
           triggerTitle={title}
           value={value}
         >
-          <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
-            title={resolvedRepo === null ? undefined : description}
-          >
-            {shown}
-          </span>
+          <Tooltip content={resolvedRepo === null ? undefined : description}>
+            <span className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}>
+              {shown}
+            </span>
+          </Tooltip>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>
           {description}
@@ -433,12 +436,12 @@ function RepositoryList({
  * its description there (`aria-describedby`), so its name stays `Clear the repository of <KEY>`
  * and a reader still hears that the issue then inherits a repository. The refusal keeps its
  * words, which the page's list has none for; a failed write shows `QueryError`, as on every
- * page, unless the host says it in a line of its own (`sayFailure`), as Details does. Each
+ * page, unless the host supplies its failure line as children, as Details does. Each
  * colour is the page's: the box is the page's field, the repository the issue
  * inherits (its placeholder) in the quiet grey; the clear control is the muted grey that turns
  * ink under the pointer; a refusal is the failed red; and the line is the ink in a row of Details
  * and the muted grey elsewhere. Nothing there keeps its width: the line wraps, the box, at most
- * `main`'s 200 px, narrows to its line, and the text a row draws in its place breaks anywhere. In
+ * `main`'s 192 px, narrows to its line, and the text a row draws in its place breaks anywhere. In
  * a row of Details the box fills the row's value at every width and draws no datalist arrow, so a
  * name that fits the value shows whole, and a longer one scrolls in the box as any one-line box
  * does. Its clear control is drawn there on the line under the box, at the line's start, and not
@@ -476,6 +479,7 @@ function RepositoryList({
  * then the line that says a refusal (`owner/name`, or Dispatch's).
  */
 function RepositoryBox({
+  children,
   disabled = false,
   inRow = false,
   issueKey,
@@ -483,7 +487,6 @@ function RepositoryBox({
   projectsFreshness,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
-  sayFailure,
 }: {
   disabled?: boolean;
   /** Whether the control is the value of a row of the new issue page's Details. It acts inside
@@ -503,10 +506,8 @@ function RepositoryBox({
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError`, while it stands
-   *  refused. The host draws the line, so the control imports nothing of the new issue page that
-   *  passes it, and the page's word list loads with that page alone (`components/tooltips.tsx`). */
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
+  /** The host's failure line, drawn only while the write stands failed; its context holds data. */
+  children?: ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -644,16 +645,17 @@ function RepositoryBox({
   const layout = REPO_LAYOUTS[page === null ? "today" : inDetails ? "page-details" : "page-inline"];
   const placeLayout = page !== null && showsText ? layout.placeText : layout.place;
   return (
-    <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
+    <div className={`flex ${layout.line} items-center gap-2 type-body ${lineText}`}>
       {page === null || inDetails ? null : (
         <span className="font-medium" {...page.pageChrome}>
           {`${page.PROPERTY_LABELS.repository}:`}
         </span>
       )}
       {showsNone ? (
-        <button
+        <Button
+          variant="ghost"
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
+          className={`min-h-11 rounded-control outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
           disabled={disabled}
           ref={noneControl}
           type="button"
@@ -661,7 +663,7 @@ function RepositoryBox({
           {...page.pageChrome}
         >
           {page.CONTROL_LABELS.none}
-        </button>
+        </Button>
       ) : (
         // `relative` is load-bearing: the description is `sr-only`, which is absolutely
         // positioned, and with no positioned ancestor it is laid out against the page and makes
@@ -698,10 +700,11 @@ function RepositoryBox({
           {showsText && resolvedRepo !== null ? (
             // The repository in the box's font, so that the box opened in its place shows it as
             // the text did, breaking anywhere so that a name with no space in it wraps too.
-            <button
+            <Button
+              variant="ghost"
               aria-describedby={descriptionId}
               aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
+              className={`min-h-11 min-w-0 max-w-full rounded-control text-left font-mono type-meta [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
               disabled={disabled}
               ref={textControl}
               type="button"
@@ -709,15 +712,15 @@ function RepositoryBox({
               {...page.authorText}
             >
               {resolvedRepo}
-            </button>
+            </Button>
           ) : (
             <>
-              <input
+              <FieldControl
                 aria-describedby={descriptionId}
                 aria-invalid={refused || undefined}
                 aria-label={repoControlName(issueKey)}
                 autoComplete="off"
-                className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+                className={`min-h-11 ${layout.box} rounded-control border py-1 pl-2 font-mono type-meta outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-2" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
                 disabled={disabled}
                 list={suggestionsId}
                 onBlur={(event) => {
@@ -767,56 +770,51 @@ function RepositoryBox({
                 value={draft ?? repo ?? ""}
               />
               {repo === null ? null : (
-                <button
-                  aria-describedby={page === null ? undefined : clearDescriptionId}
-                  aria-label={`Clear the repository of ${issueKey}`}
-                  className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
-                  disabled={disabled}
-                  // Inside `NoTooltips` the control holds the focus as the box does: a focus
-                  // moved back into the box, or a blur while the document itself has no focus,
-                  // leaves both drawn, and one that leaves the box's place from here gives the
-                  // row back to the text, as leaving the box does.
-                  onBlur={
-                    page === null
-                      ? undefined
-                      : (event) => {
-                          if (
-                            document.hasFocus() &&
-                            place.current?.contains(event.relatedTarget) !== true
-                          ) {
-                            focusHeld.current = false;
-                            setOpened(false);
+                <Tooltip content={tooltips ? CLEAR_EXPLAINS : undefined}>
+                  <Button
+                    variant="ghost"
+                    aria-describedby={page === null ? undefined : clearDescriptionId}
+                    aria-label={`Clear the repository of ${issueKey}`}
+                    className={`${layout.clear} items-center justify-center rounded-control type-body outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                    disabled={disabled}
+                    // A move back into the box, or a blur while the document has no focus,
+                    // leaves the editor drawn; leaving its place gives the row back to the text.
+                    onBlur={
+                      page === null
+                        ? undefined
+                        : (event) => {
+                            if (
+                              document.hasFocus() &&
+                              place.current?.contains(event.relatedTarget) !== true
+                            ) {
+                              focusHeld.current = false;
+                              setOpened(false);
+                            }
                           }
-                        }
-                  }
-                  onClick={() => {
-                    // Inside `NoTooltips` the focus goes into the box first, where a pointer
-                    // press leaves it (`onMouseDown`), so a press from the keyboard does not
-                    // leave it on the body when the write's optimistic value takes this control
-                    // off the page; once the write lands the box hands it to the row's text.
-                    if (page !== null) {
-                      box.current?.focus();
                     }
-                    restore();
-                    write.submit(null);
-                    setOpened(false);
-                  }}
-                  onFocus={
-                    page === null
-                      ? undefined
-                      : () => {
-                          focusHeld.current = true;
-                        }
-                  }
-                  // A press here must not take focus from the box. The box writes what was typed
-                  // when it is left, so the press would write a repository the reader is throwing
-                  // away and the click after it would write the clear: two writes for one action.
-                  onMouseDown={(event) => event.preventDefault()}
-                  title={tooltips ? CLEAR_EXPLAINS : undefined}
-                  type="button"
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
+                    onClick={() => {
+                      // Keep focus in the box while the write removes this clear control.
+                      if (page !== null) {
+                        box.current?.focus();
+                      }
+                      restore();
+                      write.submit(null);
+                      setOpened(false);
+                    }}
+                    onFocus={
+                      page === null
+                        ? undefined
+                        : () => {
+                            focusHeld.current = true;
+                          }
+                    }
+                    // Blurring the box would write the draft the reader is clearing.
+                    onMouseDown={(event) => event.preventDefault()}
+                    type="button"
+                  >
+                    <span aria-hidden="true">×</span>
+                  </Button>
+                </Tooltip>
               )}
               <datalist id={suggestionsId}>
                 {defaultRepo === undefined ? null : <option value={defaultRepo} />}
@@ -838,7 +836,7 @@ function RepositoryBox({
           the box or the text in its place. Hidden from assistive technology because their
           description says the same thing, and nothing is said twice. */}
       {page === null || resolvedRepo === null || repo !== null ? null : (
-        <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
+        <span aria-hidden="true" className="type-meta" {...page.pageChrome}>
           {page.CONTROL_LABELS.repository_inherited}
         </span>
       )}
@@ -851,20 +849,25 @@ function RepositoryBox({
           {NOT_OWNER_NAME}
         </p>
       ) : null}
-      {sayFailure === undefined && write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the repository of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+      {write.failed ? (
+        children === undefined ? (
+          <QueryError
+            message={write.error ?? `Could not update the repository of ${issueKey}.`}
+            onRetry={write.retry}
+            retrying={write.pending}
+          />
+        ) : (
+          <RepoFailureContext.Provider
+            value={{
+              message: write.error ?? `Could not update the repository of ${issueKey}.`,
+              retry: write.retry,
+              stopped: write.stopped !== undefined,
+            }}
+          >
+            {children}
+          </RepoFailureContext.Provider>
+        )
       ) : null}
-      {write.failed && sayFailure !== undefined
-        ? sayFailure({
-            message: write.error ?? `Could not update the repository of ${issueKey}.`,
-            retry: write.retry,
-            stopped: write.stopped !== undefined,
-          })
-        : null}
     </div>
   );
 }

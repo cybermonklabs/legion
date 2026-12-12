@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { heldPress } from "@legion/design/components/held-press";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { successText } from "@legion/design/theme/classes";
@@ -16,7 +17,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
 /** The toolbar's button: a 44 px tap target through tablet widths, 32 px from `md`. */
-const toolbarButton = `min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+const toolbarButton = `min-h-11 shrink-0 rounded-control px-3 py-2 type-body font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 /** Compact primary-Spec controls displayed at the end of the active issue tab row. `reference`
  *  is the document as shown — the spec, or a historical version of it. */
@@ -72,10 +73,10 @@ export function SpecToolbar({
         }
         options={["", ...toolbar.versions.map((item) => String(item.number))]}
         searchLabel="Search versions"
-        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
+        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded-control border px-2 py-2 text-left type-body md:min-h-8 md:py-1 ${inputClasses(false)}`}
         value={shown}
       />
-      <button
+      <Button
         aria-label="Name version"
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
@@ -87,12 +88,12 @@ export function SpecToolbar({
         type="button"
       >
         Name
-      </button>
+      </Button>
       <ConnectionDot connection={toolbar.connection} pending={toolbar.pending} />
       <CopyRefButton route={reference} />
       {version === undefined ? (
         <>
-          <button
+          <Button
             aria-label="Copy link to block"
             className={`${toolbarButton} ${secondaryButtonDisabledText}`}
             onClick={() => {
@@ -104,10 +105,10 @@ export function SpecToolbar({
             type="button"
           >
             Copy link
-          </button>
+          </Button>
           {copyFeedback === undefined ? null : (
             <span
-              className={`text-xs font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
+              className={`type-meta font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
               role="status"
             >
               {copyFeedback === "copied" ? "Copied" : "Copy failed - select the text"}
@@ -115,9 +116,9 @@ export function SpecToolbar({
           )}
         </>
       ) : (
-        <button className={toolbarButton} onClick={() => onShowDiffChange(!showDiff)} type="button">
+        <Button className={toolbarButton} onClick={() => onShowDiffChange(!showDiff)} type="button">
           {showDiff ? "Show version" : "Diff vs current"}
-        </button>
+        </Button>
       )}
     </div>
   );

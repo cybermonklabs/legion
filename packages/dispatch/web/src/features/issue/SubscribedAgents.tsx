@@ -1,4 +1,7 @@
+import { Button } from "@legion/design/components/Button";
+import { Row } from "@legion/design/components/Row";
 import { useTooltips } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
 import type { Subscriber } from "../../api/types";
@@ -13,8 +16,8 @@ import { UnsubscribeDialog } from "./UnsubscribeDialog";
 /** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,
  *  on `SessionChip`'s shapes: the page's label chip, and muted words that turn the failed red
  *  under the pointer, as `main`'s turn the danger red. */
-const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
-const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed disabled:cursor-not-allowed disabled:opacity-50`;
+const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 type-body ${pageLabelChip}`;
+const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-danger disabled:cursor-not-allowed disabled:opacity-50`;
 
 export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
@@ -41,6 +44,8 @@ export interface SubscribedAgentsProps {
  *
  * Each row's session id keys its Details keeper item (`data-details-property`); see the module
  * doc of `packages/design/src/components/focus-place.ts`.
+ * Unsubscribe stays directly in its list item so Details can find and hand off the controls in
+ * row order.
  */
 export function SubscribedAgents({
   onUnsubscribe,
@@ -62,7 +67,7 @@ export function SubscribedAgents({
   return (
     <section aria-label="Subscribed agents" className="mt-2">
       <h2
-        className={`text-sm font-semibold ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+        className={`type-body font-semibold ${page === null ? textSecondaryOnSurface : pageMutedText}`}
       >
         Subscribed agents
       </h2>
@@ -73,30 +78,39 @@ export function SubscribedAgents({
             data-details-property={`subscriber:${subscriber.session_id}`}
             key={subscriber.session_id}
           >
-            <span title={tooltips ? subscriber.session_id : undefined}>
-              <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
-            </span>
-            <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
-            {subscriber.removable ? null : page === null ? (
-              <span className="text-xs italic">via {subscriber.via}</span>
-            ) : (
-              <span className="text-xs italic" {...page.pageChrome}>
-                {page.STATE_LINES.subscription_wider}
-              </span>
-            )}
-            <button
-              className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
-              disabled={!subscriber.removable}
-              onClick={() => setConfirming(subscriber)}
-              title={
+            <Row className="contents">
+              <Tooltip content={tooltips ? subscriber.session_id : undefined}>
+                <span>
+                  <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
+                </span>
+              </Tooltip>
+              <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+              {subscriber.removable ? null : page === null ? (
+                <span className="type-meta italic">via {subscriber.via}</span>
+              ) : (
+                <span className="type-meta italic" {...page.pageChrome}>
+                  {page.STATE_LINES.subscription_wider}
+                </span>
+              )}
+            </Row>
+            <Tooltip
+              content={
                 subscriber.removable || !tooltips
                   ? undefined
                   : `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
               }
-              type="button"
+              keepTrigger
             >
-              Unsubscribe
-            </button>
+              <Button
+                variant="ghost"
+                className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
+                disabled={!subscriber.removable}
+                onClick={() => setConfirming(subscriber)}
+                type="button"
+              >
+                Unsubscribe
+              </Button>
+            </Tooltip>
           </li>
         ))}
       </ul>

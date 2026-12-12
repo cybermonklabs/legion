@@ -1,6 +1,7 @@
 import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { EmptyState } from "@legion/design/components/EmptyState";
+import { Row as FoundationRow } from "@legion/design/components/Row";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -69,24 +70,60 @@ export function collaboratorSections(collaborators: IssueCollaborators): Collabo
 }
 
 function SectionHeading({ children }: { children: ReactNode }): ReactNode {
-  return <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>{children}</h2>;
+  return <h2 className={`type-body font-semibold ${textSecondaryOnCanvas}`}>{children}</h2>;
 }
 
-/** One collaborator's row: who, then the line that says how they worked the issue. `card` carries
- *  the colours and no border width, as every other card in this app pairs it with one.
- *  `data-collaborator` marks the row's own name, which a test selects instead of the row's shape,
- *  since the detail line can name another session (the one that replaced this row's). */
-function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
+type CollaboratorRowValue =
+  | {
+      readonly kind: "legion";
+      readonly agent: IssueCollaboratorLegionAgent;
+      readonly replacementTitle: string | undefined;
+    }
+  | { readonly kind: "agent"; readonly agent: IssueCollaboratorAgent }
+  | { readonly kind: "person"; readonly person: IssueCollaboratorPerson };
+
+/** Who worked the issue, then how and when. The row's name keeps its own test mark because
+ *  the detail line can name another session: the one that replaced it. */
+function Row({ value }: { value: CollaboratorRowValue }): ReactNode {
   return (
-    <li className={`min-w-0 rounded-lg border p-3 break-words ${borderDefault} ${card}`}>
-      <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
-        {name}
-      </div>
-      <div
-        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}
-      >
-        {detail}
-      </div>
+    <li className={`min-w-0 rounded-card border p-3 break-words ${borderDefault} ${card}`}>
+      <FoundationRow>
+        <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
+          {value.kind === "person" ? (
+            value.person.login
+          ) : (
+            <AgentName
+              sessionId={value.agent.session_id}
+              storedTitle={value.agent.title ?? undefined}
+            />
+          )}
+        </div>
+        <div
+          className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-body ${textMutedOnSurface}`}
+        >
+          {value.kind === "legion" ? (
+            <>
+              <span>
+                started <Timestamp at={value.agent.legion.started_at} />
+              </span>
+              {value.agent.legion.replaced_by === null ? null : (
+                <span data-replaced-by={value.agent.legion.replaced_by}>
+                  replaced by{" "}
+                  <AgentName
+                    inline
+                    sessionId={value.agent.legion.replaced_by}
+                    storedTitle={value.replacementTitle}
+                  />
+                </span>
+              )}
+            </>
+          ) : value.kind === "agent" ? (
+            <Worked lastAt={value.agent.last_at} reasons={value.agent.reasons} />
+          ) : (
+            <Worked lastAt={value.person.last_at} reasons={value.person.reasons} />
+          )}
+        </div>
+      </FoundationRow>
     </li>
   );
 }
@@ -139,7 +176,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   return (
     <div className="min-w-0 space-y-6">
       {unavailable ? (
-        <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+        <p className={`type-body ${textMutedOnCanvas}`} role="status">
           Legion&apos;s record of this issue&apos;s agents could not be read.
         </p>
       ) : null}
@@ -151,34 +188,19 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           <SectionHeading>Legion agents</SectionHeading>
           {sections.legion.map(({ agents, role }) => (
             <section aria-label={role} className="space-y-2" key={role}>
-              <h3 className={`text-xs font-semibold uppercase ${textMutedOnCanvas}`}>{role}</h3>
+              <h3 className={`type-meta font-semibold uppercase ${textMutedOnCanvas}`}>{role}</h3>
               <ul className="space-y-2">
                 {agents.map((agent) => (
                   <Row
-                    detail={
-                      <>
-                        <span>
-                          started <Timestamp at={agent.legion.started_at} />
-                        </span>
-                        {agent.legion.replaced_by === null ? null : (
-                          <span data-replaced-by={agent.legion.replaced_by}>
-                            replaced by{" "}
-                            <AgentName
-                              inline
-                              sessionId={agent.legion.replaced_by}
-                              storedTitle={titles.get(agent.legion.replaced_by)}
-                            />
-                          </span>
-                        )}
-                      </>
-                    }
                     key={agent.session_id}
-                    name={
-                      <AgentName
-                        sessionId={agent.session_id}
-                        storedTitle={agent.title ?? undefined}
-                      />
-                    }
+                    value={{
+                      kind: "legion",
+                      agent,
+                      replacementTitle:
+                        agent.legion.replaced_by === null
+                          ? undefined
+                          : titles.get(agent.legion.replaced_by),
+                    }}
                   />
                 ))}
               </ul>
@@ -191,13 +213,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           <SectionHeading>Other agents</SectionHeading>
           <ul className="space-y-2">
             {sections.others.map((agent) => (
-              <Row
-                detail={<Worked lastAt={agent.last_at} reasons={agent.reasons} />}
-                key={agent.session_id}
-                name={
-                  <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
-                }
-              />
+              <Row key={agent.session_id} value={{ kind: "agent", agent }} />
             ))}
           </ul>
         </section>
@@ -207,11 +223,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           <SectionHeading>People</SectionHeading>
           <ul className="space-y-2">
             {sections.people.map((person) => (
-              <Row
-                detail={<Worked lastAt={person.last_at} reasons={person.reasons} />}
-                key={person.login}
-                name={person.login}
-              />
+              <Row key={person.login} value={{ kind: "person", person }} />
             ))}
           </ul>
         </section>
