@@ -685,9 +685,9 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 	}
 }
 
-// A run file of each case variant of a split check passes the driver's and the render's checks for
-// the check whose manifest names the variant, and is refused, naming the check, where a check whose
-// manifest names no clause of it stands beside that check or in its place.
+// A run file of each case variant, invalid_build among them, passes the driver's and the render's
+// checks for the check whose manifest names the variant, and is refused, naming the check, where a
+// check whose manifest names no clause of it stands beside that check or in its place.
 func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 	t.Parallel()
 	caseRun := func(checks, variant string) string {
@@ -701,6 +701,7 @@ func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 		{VariantCensusSameSequence, "h-v-recipients", "h-v-job"},
 		{VariantGaugeTwoProcess, "h-v-traffic", "h-v-recipients"},
 		{VariantGaugeBindingExpiry, "h-v-traffic", "h-v-counters"},
+		{VariantInvalidBuild, "h-v-job", "h-v-events"},
 	} {
 		text := caseRun("["+row.check+"]", row.variant)
 		if eff, err := ValidateRunFile(runTestFile(t, text), nil); err != nil || eff.Run.Variant != row.variant {
@@ -722,6 +723,10 @@ func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 				t.Errorf("the render of variant %s, checks %s: %v, want a refusal naming %s", row.variant, checks, err, row.lacking)
 			}
 		}
+	}
+	// h-v-job's committed invalid_build control is still accepted.
+	if eff, err := ValidateRunFile(readCommittedRun(t, filepath.Join("runs", "controls", "h-v-job-no-such-digest.yaml")), nil); err != nil || eff.Run.Variant != VariantInvalidBuild {
+		t.Errorf("h-v-job's invalid_build control: %v, want it accepted", err)
 	}
 }
 

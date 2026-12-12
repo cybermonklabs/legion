@@ -553,9 +553,7 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 		}
 	}
 	switch run.Variant {
-	case VariantNormal, VariantInvalidBuild:
-		// invalid_build keeps its acceptance beside any check: the judge refuses it for a check
-		// whose manifest names no clause of it (RequiredClauses).
+	case VariantNormal:
 	case VariantPreCounterBaseline:
 		if !slices.ContainsFunc(run.Builds, func(b RunBuild) bool { return b.BeforeCounters }) {
 			c.add("variant pre_counter_baseline needs a build with before_counters: true")
