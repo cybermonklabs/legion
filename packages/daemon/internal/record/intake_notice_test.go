@@ -44,6 +44,7 @@ func failingMessage(project string, seq uint64) IntakeMessage {
 	return IntakeMessage{
 		Project:     project,
 		Consumer:    intakeConsumers(project)[0],
+		Origin:      IntakeOriginStream,
 		Subject:     fmt.Sprintf("notifications.dispatch.issue.%s-208.issue.updated", project),
 		StreamSeq:   seq,
 		StoredAt:    time.Date(2026, 11, 18, 4, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Millisecond),

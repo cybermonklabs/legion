@@ -31,6 +31,7 @@ go_test(
         "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
+        "event_log_page_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",

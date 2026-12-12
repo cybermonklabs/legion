@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -21,6 +22,7 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	spec.CheckpointEvery = 100 * time.Millisecond
 	// A hang guard, not the subject: the row counts the review handler's runs and the processed
 	// events, and AckWait bounds the one store read each review's handling makes before either,
 	// whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait).
@@ -75,13 +77,9 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 
 	last := deliver(delivery, map[string]string{"event_id": "redelivered-review", "trace_id": "redelivered-review-trace"}, topics...)
 	applied(1)
-	var seq int64
-	if err := pool.QueryRow(context.Background(), `select stream_seq from consumer_positions where consumer = $1`, consumer).Scan(&seq); err != nil {
-		t.Fatalf("read %s's position: %v", consumer, err)
-	}
-	if seq != int64(last) {
-		t.Fatalf("%s's position = stream sequence %d, want %d: the redelivery it dropped is behind it", consumer, seq, last)
-	}
+	testwait.Eventually(t, "the redelivery's acknowledged prefix was checkpointed", func() bool {
+		return storedStreamSeq(t, pool, consumer) == int64(last)
+	})
 
 	deliver(delivery, map[string]string{"event_id": "another-review", "source_event_id": "another-delivery", "dedupe_key": "github.another-delivery"}, topics[2])
 	applied(2)

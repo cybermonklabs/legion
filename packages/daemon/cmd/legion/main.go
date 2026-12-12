@@ -1706,8 +1706,12 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 	lines := make([]string, len(consumers))
 	for i, consumer := range consumers {
 		line := "consumer " + consumer.Name + ": "
+		gap := ""
+		if consumer.CoverageGap != nil {
+			gap = fmt.Sprintf("; coverage lost: stream %d–%d (%s), re-read pending", consumer.CoverageGap.From, consumer.CoverageGap.To, consumer.CoverageGap.Reason)
+		}
 		if consumer.Unavailable != "" && consumer.Waiting == 0 {
-			lines[i] = line + "unavailable: " + consumer.Unavailable
+			lines[i] = line + "unavailable: " + consumer.Unavailable + gap
 			continue
 		}
 		switch {
@@ -1730,7 +1734,7 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 		if consumer.Unavailable != "" {
 			line += "; unavailable: " + consumer.Unavailable
 		}
-		lines[i] = line
+		lines[i] = line + gap
 	}
 	return lines
 }

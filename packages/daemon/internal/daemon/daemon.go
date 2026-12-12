@@ -981,6 +981,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
+		if err == nil && workflow.consumers != nil {
+			resolve, cancelResolve := context.WithTimeout(probing, bootTimeout)
+			err = workflow.consumers.ResolveSeededDispatchGapsAfterBoot(resolve)
+			cancelResolve()
+		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,
 		// which is the boot's first admission pass, and after the roots' catch-up, and before attach

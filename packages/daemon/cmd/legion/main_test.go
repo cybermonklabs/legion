@@ -3902,6 +3902,15 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}{
 		{name: "none", consumers: `[]`, want: []string{"durable consumers: none"}},
 		{
+			name: "coverage gap",
+			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"coverageGap":{"from":4,"to":8,"reason":"retention"}},` +
+				`{"name":"legion-go-LEGION-github","waiting":0,"unavailable":"NATS unavailable","coverageGap":{"from":10,"to":12,"reason":"stream restored"}}]`,
+			want: []string{
+				"consumer legion-go-LEGION-dispatch: 0 waiting; coverage lost: stream 4–8 (retention), re-read pending",
+				"consumer legion-go-LEGION-github: unavailable: NATS unavailable; coverage lost: stream 10–12 (stream restored), re-read pending",
+			},
+		},
+		{
 			name: "caught up, waiting, stalled since the last, stalled since the start",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
 				`{"name":"legion-go-LEGION-wake","waiting":2,"oldestAt":"2026-10-28T09:20:25Z","oldestAgeSeconds":5,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +

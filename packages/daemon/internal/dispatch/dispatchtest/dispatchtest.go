@@ -49,6 +49,16 @@ func NoStoredProjectEventsReader(t testing.TB, standIn string) func(context.Cont
 	}
 }
 
+// NoStoredEventLog refuses an unexpected global event-log read.
+func NoStoredEventLog(t testing.TB, standIn string, after int64, limit int) ([]json.RawMessage, error) {
+	err := fmt.Errorf("%s serves no global Dispatch event log after %d with limit %d", standIn, after, limit)
+	if t != nil {
+		t.Helper()
+		t.Errorf("%v", err)
+	}
+	return nil, err
+}
+
 // Feed is the events a stand-in of Dispatch stores, by issue key and id, which a test fills
 // before it publishes each one, as Dispatch stores an event before it publishes it. Read is the
 // reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent, dispatch.Client.IssueEvent):

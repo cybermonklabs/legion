@@ -205,6 +205,9 @@ func (d *postingDispatch) IssueEvent(_ context.Context, key string, id int64) (j
 func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "postingDispatch", project, id)
 }
+func (d *postingDispatch) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "postingDispatch", after, limit)
+}
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -306,6 +309,9 @@ func (d *laneBoard) IssueEvent(_ context.Context, key string, id int64) (json.Ra
 }
 func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "laneBoard", project, id)
+}
+func (d *laneBoard) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "laneBoard", after, limit)
 }
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

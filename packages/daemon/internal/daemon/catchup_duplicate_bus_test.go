@@ -282,12 +282,11 @@ func (r *busRig) mark(source, id string) {
 	})
 }
 
-// position is the stream sequence the daemon's Dispatch consumer has recorded as applied
-// (consumer_positions), 0 for none.
+// position is the Dispatch consumer's latest completed-prefix checkpoint, 0 for none.
 func (r *busRig) position() uint64 {
 	r.t.Helper()
 	var seq int64
-	if err := r.st.Pool().QueryRow(context.Background(), "select coalesce(max(stream_seq), 0) from consumer_positions where consumer = $1",
+	if err := r.st.Pool().QueryRow(context.Background(), "select coalesce((select checkpoint_seq from intake_epochs where consumer = $1 order by epoch desc limit 1), 0)",
 		"legion-go-"+r.cfg.Project+"-dispatch").Scan(&seq); err != nil {
 		r.t.Fatalf("read the Dispatch consumer's position: %v", err)
 	}
@@ -411,9 +410,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		if lines := r.lines("an intake fact was delivered again and dropped as already applied", map[string]any{"event_id": fmt.Sprintf("dispatch-%d", answer.ID)}); len(lines) != 1 {
 			t.Fatalf("duplicate lines of dispatch-%d = %v, want one", answer.ID, lines)
 		}
-		if position := r.position(); position < seq {
-			t.Fatalf("the Dispatch consumer's position = %d, want it at the duplicate's stream message %d or past it", position, seq)
-		}
+		testwait.Eventually(t, "the duplicate's stream sequence was checkpointed", func() bool { return r.position() >= seq })
 		if after := r.recorded(caught); after.Phase != before.Phase || after.LastDispatchSeq != before.LastDispatchSeq || waitShown(after) != waitShown(before) {
 			t.Fatalf("%s after the duplicate = %s at %d, want it as the catch-up and admission left it, %s at %d", caught, waitShown(after), after.LastDispatchSeq,
 				waitShown(before), before.LastDispatchSeq)
@@ -456,9 +453,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 			t.Fatalf("%s after the envelope = %s at %d, want it unchanged, %s at %d", deployed, waitShown(after), after.LastDispatchSeq, waitShown(before),
 				before.LastDispatchSeq)
 		}
-		if position := r.position(); position < seq {
-			t.Fatalf("the Dispatch consumer's position = %d, want it at stream message %d or past it", position, seq)
-		}
+		testwait.Eventually(t, "the event's stream sequence was checkpointed", func() bool { return r.position() >= seq })
 	})
 
 	t.Run("the race of a person's handover", func(t *testing.T) {

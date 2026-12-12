@@ -409,17 +409,18 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // this is what goes on with them after a restart. A computed merge state queues nothing.
 // An issue in merging queues nothing whatever the start read found, since that was its one read
 // (classify.MergeStateReadOnce).
-func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
+func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) error {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("list the issues to read the pull request of as the daemon starts", "error", err)
 		}
-		return
+		return err
 	}
+	var failed error
 	for i, read := range reads {
 		if ctx.Err() != nil {
-			return
+			return errors.Join(failed, ctx.Err())
 		}
 		computing, err := w.readStartRead(ctx, read)
 		if err == nil {
@@ -430,6 +431,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			}
 			continue
 		}
+		failed = errors.Join(failed, fmt.Errorf("read %s's pull request: %w", read.issue, err))
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.RateLimited {
 			// Every read after this one on the same installation meets the same limit, so the start
@@ -441,12 +443,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			for _, left := range reads[i:] {
 				w.startReadFailed(ctx, left)
 			}
-			return
+			return failed
 		}
 		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
 			"issue", read.issue, "task", read.task, "error", err)
 		w.startReadFailed(ctx, read)
 	}
+	return failed
 }
 
 // readStartRead makes one read of the start (startRead): of the open pull request it names by its
