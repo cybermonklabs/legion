@@ -320,7 +320,9 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 // floor moves: admission's release would run a whole pass on each such reading and release
 // nothing, and while a backlog drains the floor moves at almost every tick. The reader below moves
 // the floor on every read, from 1 up to one short of the target, then reaches it: no position fact
-// may apply until the floor reaches the target, and the reached one releases the hold.
+// may apply until the floor reaches the target, and the reached one releases the hold. The count
+// leaves out the closing pass the poll applies once the hold has cleared, so only the positions
+// applied while the hold stands are judged.
 func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -344,7 +346,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	}
 
 	reader := &movingPositionReader{reach: target}
-	positions := &positionCounter{}
+	positions := &positionCounter{held: admission.Held}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, positions},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
@@ -383,15 +385,19 @@ func (r *movingPositionReader) DispatchPosition(context.Context) (intake.Dispatc
 }
 
 // positionCounter records the ack floor of every DispatchConsumerPosition fact a transaction
-// applied it in, and nothing of any other fact.
+// applied while held reported a hold standing, and nothing of any other fact. That leaves out the
+// closing pass the poll applies once the hold has cleared (promoteAfterHoldClears), yet still
+// records the position that released the hold: a release clears its hold only once its own
+// transaction commits (Admission.release), so held still reports it while that position applies.
 type positionCounter struct {
+	held   func() bool
 	mu     sync.Mutex
 	floors []int64
 }
 
 func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	position, ok := fact.(intake.DispatchConsumerPosition)
-	if !ok {
+	if !ok || !c.held() {
 		return intake.Result{}, nil
 	}
 	store.OnCommit(ctx, func() {
