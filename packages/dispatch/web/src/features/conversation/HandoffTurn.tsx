@@ -16,7 +16,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
-import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
+import { AvatarTurn, UnreadMark } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
 
 /** How a handoff shows JSON: an array or object field. */
@@ -124,7 +124,7 @@ export function HandoffTurn({
   const { author, phase, version } = item.handoff;
   return (
     <AvatarTurn
-      actions={<TurnPin onPin={onPin} pinned={pinned} />}
+      actions={{ pin: { onPin, pinned } }}
       author={author}
       current={current}
       id={item.id}

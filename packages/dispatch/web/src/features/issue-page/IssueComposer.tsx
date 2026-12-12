@@ -14,12 +14,11 @@ import { useHeldSend } from "../conversation/held-sends";
 import {
   MentionComposer,
   type OutlineAnswers,
-  type OutlineKind,
   type OutlineLook,
   type OutlineNames,
 } from "../conversation/MentionComposer";
+import type { OutlineKind } from "../conversation/OutlineKindChips";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
-import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
@@ -59,21 +58,15 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_comment_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_comment}</span>
-      </>
-    ),
+    label: CONTROL_LABELS.composer_comment,
+    mark: CONTROL_LABELS.composer_comment_mark,
+    labelMarks: pageChrome,
   },
   {
     kind: "ask",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_question_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_question}</span>
-      </>
-    ),
+    label: CONTROL_LABELS.composer_question,
+    mark: CONTROL_LABELS.composer_question_mark,
+    labelMarks: pageChrome,
   },
 ];
 
@@ -515,9 +508,16 @@ function WriteLine({
             take: CONTROL_LABELS.use_it_here,
           },
     target:
-      aim === undefined ? undefined : (
-        <TargetNamed author={aim.author} doing={CONTROL_LABELS.replying_to} kind={aim.kind} />
-      ),
+      aim === undefined
+        ? undefined
+        : {
+            author: aim.author,
+            doing: CONTROL_LABELS.replying_to,
+            kind: NODE_TYPE_NAMES[aim.kind],
+            separator: CONTROL_LABELS.target_separator,
+            stateWords: TARGET_STATE_WORDS,
+            marks: pageChrome,
+          },
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
   };
@@ -615,7 +615,14 @@ function EditLine({
     retry: CONTROL_LABELS.retry,
     send: CONTROL_LABELS.save,
     sending: ANSWER_LINES.saving_field,
-    target: <TargetNamed author={author} doing={CONTROL_LABELS.editing} kind="comment" />,
+    target: {
+      author,
+      doing: CONTROL_LABELS.editing,
+      kind: NODE_TYPE_NAMES.comment,
+      separator: CONTROL_LABELS.target_separator,
+      stateWords: TARGET_STATE_WORDS,
+      marks: pageChrome,
+    },
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
   };
@@ -643,36 +650,3 @@ function EditLine({
   );
 }
 
-/**
- * What a target line says of its target (R3, R5, R11): what the line does to it - "Replying to:"
- * or "Editing:" - the target's author, where the line knows one, named as the page names an
- * author (`AgentName`'s `author`), so a person who acted through a session reads as their row
- * names them, an agent's state mark named in the page's words (`TARGET_STATE_WORDS`), and the
- * page's word for its kind, with a middle dot between the two. It draws none of the target's
- * words: the entry stands whole in its own row, and an edited comment's words stand whole in the
- * field.
- */
-function TargetNamed({
-  author,
-  doing,
-  kind,
-}: {
-  author: Actor | undefined;
-  doing: string;
-  kind: NodeType;
-}): ReactNode {
-  return (
-    <>
-      <span {...pageChrome}>{doing}</span>{" "}
-      {author === undefined ? null : (
-        <>
-          <b className="font-semibold text-page-ink">
-            <AgentName actor={author} author inline stateWords={TARGET_STATE_WORDS} />
-          </b>{" "}
-          <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
-        </>
-      )}
-      <span {...pageChrome}>{NODE_TYPE_NAMES[kind]}</span>
-    </>
-  );
-}

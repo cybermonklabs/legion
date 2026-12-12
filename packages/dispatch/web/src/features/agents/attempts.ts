@@ -1,6 +1,6 @@
 import type { MessageDelivery } from "../../api/types";
 import { deliveryMode, deliveryOutcomeState, rowAnsweredWithError } from "../conversation/delivery";
-import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
+import type { TargetedMessageAttempt } from "../conversation/TargetedMessageDelivery";
 import type { AgentPart } from "../refs/AgentName";
 
 /** Dispatch lists attempts in ascending order. Only the latest one to this session can mark the message. */

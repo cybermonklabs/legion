@@ -34,7 +34,6 @@ import {
   suggestionRemovedText,
 } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
-import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import type { CommentDeliveryAttempt } from "../conversation/conversation-model";
 import {
   duplicateText,
@@ -52,7 +51,7 @@ import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { capabilitiesForTarget } from "../conversation/TargetedMessageCard";
+import { capabilitiesForTarget } from "../conversation/TargetedMessageDelivery";
 import { useTabAgents } from "../conversation/tab-values";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName, type AgentPart, AgentParts, useAgentPerson } from "../refs/AgentName";
@@ -433,15 +432,7 @@ function KeptReplyToDecided({
 }): ReactNode {
   return (
     <KeptReplyOffer
-      lead={
-        <>
-          {DECIDED_REPLY_WORDS.before}
-          <AgentName actor={actor} inline />
-          {DECIDED_REPLY_WORDS.answered}
-          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
-          {DECIDED_REPLY_WORDS.kept}
-        </>
-      }
+      lead={{ kind: "decided-suggestion", actor, decision: accepted ? "accepted" : "rejected" }}
       mutationKey={mutationKey}
     />
   );

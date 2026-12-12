@@ -4785,6 +4785,47 @@ test("a host move in the paste's own task cannot move the upload", async () => {
   }
 });
 
+// A refused upload whose file was pasted for another owner offers no Retry where the composer
+// now is (`pastedElsewhere`): only its own owner may upload it again, and the refusal says where
+// that is. Back at CORE-1 the upload's own refusal offers Retry, and nothing uploads by itself.
+test("a refused upload pasted elsewhere offers no Retry until the composer is back at its owner", async () => {
+  const refused = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValueOnce(refused.promise);
+  const { rerender, view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+    // As in the host-move case above: the move lands in the paste's own task, so the upload
+    // keeps CORE-1 as its home while the composer is on CORE-2.
+    act(() => {
+      fireEvent.paste(field, { clipboardData: { files: [file] } });
+      rerender({ owner: { issueKey: "CORE-2", kind: "issue" } });
+    });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(uploadArtifact.mock.calls[0]?.[0]).toEqual({ issue: "CORE-1" });
+
+    await act(async () => {
+      refused.reject(new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." }));
+    });
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.textContent).toBe(
+      "This file was pasted for CORE-1. Go back to it to try the upload again."
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    rerender({});
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      screen.queryByText("This file was pasted for CORE-1. Go back to it to try the upload again.")
+    ).not.toBeInTheDocument();
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 // A draft the reader carried here from another composer goes in the field only while this
 // composer holds nothing of its own (`DraftIntake`): a refusal it holds is a send of its own,
 // even once the reader has emptied the field over it, so the carried draft is turned down and

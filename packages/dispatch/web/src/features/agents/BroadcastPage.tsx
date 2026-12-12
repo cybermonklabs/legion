@@ -36,7 +36,7 @@ import {
   capabilitiesForTarget,
   DeliveryRetry,
   DeliveryStatus,
-} from "../conversation/TargetedMessageCard";
+} from "../conversation/TargetedMessageDelivery";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";

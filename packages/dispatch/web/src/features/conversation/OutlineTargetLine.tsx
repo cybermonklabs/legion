@@ -1,6 +1,37 @@
 import type { MouseEvent, ReactNode } from "react";
 
+import type { Actor } from "../../api/types";
 import { pageComposer, pageComposerControl } from "../../theme/classes";
+import type { TextMarks } from "../ask-body/ask-text";
+import { AgentName } from "../refs/AgentName";
+import type { AgentStateWords } from "../refs/SessionName";
+
+export interface OutlineTargetData {
+  readonly author: Actor | undefined;
+  readonly doing: string;
+  readonly kind: string;
+  readonly separator: string;
+  readonly stateWords: AgentStateWords;
+  readonly marks: TextMarks["pageChrome"];
+}
+
+/** The target's operation, author and kind, with the host's words and page marks. */
+export function OutlineTargetNamed({ target }: { readonly target: OutlineTargetData }): ReactNode {
+  return (
+    <>
+      <span {...target.marks}>{target.doing}</span>{" "}
+      {target.author === undefined ? null : (
+        <>
+          <b className="font-semibold text-page-ink">
+            <AgentName actor={target.author} author inline stateWords={target.stateWords} />
+          </b>{" "}
+          <span aria-hidden="true">{target.separator}</span>{" "}
+        </>
+      )}
+      <span {...target.marks}>{target.kind}</span>
+    </>
+  );
+}
 
 /** The line above the box's line on the issue page that names its target - the entry a reply
  *  answers, the statement a comment is on, the comment an edit changes (`OutlineLook.target`) -

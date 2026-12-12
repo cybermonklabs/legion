@@ -6,14 +6,16 @@ import {
   textMutedOnSurfaceMuted,
 } from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { Actor } from "../../api/types";
+import { AgentName } from "../refs/AgentName";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
   CHANGED_EDIT_LEAD,
+  DECIDED_REPLY_WORDS,
   KEPT_EDIT_WORDS,
   KEPT_REPLY_NOTE,
   OFFER_LABELS,
@@ -38,6 +40,36 @@ interface OfferPress {
   readonly press: () => void;
 }
 
+export type OfferLead =
+  | { readonly kind: "text"; readonly text: string }
+  | ({ readonly kind: "gone-reply" } & ComponentProps<typeof GoneReply>)
+  | {
+      readonly kind: "decided-suggestion";
+      readonly actor: Actor;
+      readonly decision: "accepted" | "rejected";
+    };
+
+export type KeptReplyOfferLead = Exclude<OfferLead, { kind: "text" }>;
+
+function DraftOfferLead({ lead }: { readonly lead: OfferLead }): ReactNode {
+  switch (lead.kind) {
+    case "text":
+      return lead.text;
+    case "gone-reply":
+      return <GoneReply {...lead} />;
+    case "decided-suggestion":
+      return (
+        <>
+          {DECIDED_REPLY_WORDS.before}
+          <AgentName actor={lead.actor} inline />
+          {DECIDED_REPLY_WORDS.answered}
+          {DECIDED_REPLY_WORDS.decided[lead.decision]}
+          {DECIDED_REPLY_WORDS.kept}
+        </>
+      );
+  }
+}
+
 /**
  * A draft the reader wrote that waits outside the field: the line that says why, the draft's text,
  * a suggestion's replacement where it has one, and a warning where its send may have been
@@ -55,7 +87,7 @@ export function DraftOffer({
 }: {
   readonly body: string;
   readonly drop: OfferPress;
-  readonly lead: ReactNode;
+  readonly lead: OfferLead;
   readonly note?: string;
   readonly replacement?: string;
   readonly take?: OfferPress;
@@ -63,7 +95,9 @@ export function DraftOffer({
   return (
     <div className="space-y-2">
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
-        <p>{lead}</p>
+        <p>
+          <DraftOfferLead lead={lead} />
+        </p>
         <blockquote
           className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
         >
@@ -120,7 +154,7 @@ export function KeptReplyOffer({
   lead,
   mutationKey,
 }: {
-  readonly lead: ReactNode;
+  readonly lead: KeptReplyOfferLead;
   readonly mutationKey: MutationKey;
 }): ReactNode {
   const store = useHeldSends();
@@ -179,7 +213,7 @@ export function KeptReplyToDeleted({
 }): ReactNode {
   return (
     <KeptReplyOffer
-      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
+      lead={{ kind: "gone-reply", actor, agentNames, deleted: true, parentKind }}
       mutationKey={mutationKey}
     />
   );
@@ -248,11 +282,13 @@ export function KeptDraftOffers({
         <DraftOffer
           body={changed.body}
           drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
-          lead={
-            keptEdit === undefined
-              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
-              : KEPT_EDIT_WORDS[keptEdit]
-          }
+          lead={{
+            kind: "text",
+            text:
+              keptEdit === undefined
+                ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+                : KEPT_EDIT_WORDS[keptEdit],
+          }}
           take={
             onTakeChanged === undefined
               ? undefined
@@ -272,7 +308,10 @@ export function KeptDraftOffers({
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
           // The words the draft was written for, as the document has them: `anchor-quote`.
-          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          lead={{
+            kind: "text",
+            text: `You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`,
+          }}
           note={offered.note}
           replacement={offered.draft.replacement}
           take={
@@ -294,15 +333,14 @@ export function KeptDraftOffers({
           body={away.draft.body}
           drop={{ label: OFFER_LABELS.dropDraft, press: () => onDropGone(away) }}
           key={away.replyTo.id}
-          lead={
-            <GoneReply
-              actor={away.replyTo.actor}
-              deleted={away.listing === "deleted"}
-              parentKind={away.replyTo.parentKind}
-              waits={goneTakes === "once empty"}
-              words={words?.goneReply}
-            />
-          }
+          lead={{
+            kind: "gone-reply",
+            actor: away.replyTo.actor,
+            deleted: away.listing === "deleted",
+            parentKind: away.replyTo.parentKind,
+            waits: goneTakes === "once empty",
+            words: words?.goneReply,
+          }}
           replacement={away.draft.replacement}
           take={
             goneTakes === "here"

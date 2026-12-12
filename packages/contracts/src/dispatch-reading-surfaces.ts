@@ -297,7 +297,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
-    files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationThreads.tsx"],
     reach: "/agents, a row's reply turn to a message sent on an issue",
     record: true,
     rendered: true,
@@ -442,7 +442,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationThreads.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,

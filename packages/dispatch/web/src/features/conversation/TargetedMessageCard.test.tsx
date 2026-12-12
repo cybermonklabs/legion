@@ -12,7 +12,8 @@ import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
-import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
+import { TargetedMessageCard } from "./TargetedMessageCard";
+import type { TargetedMessageAttempt } from "./TargetedMessageDelivery";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
   return {
@@ -35,17 +36,17 @@ function card(props: {
   return (
     <ul>
       <TargetedMessageCard
-        body={<p>Ship it.</p>}
         canAside={capabilities.includes("aside")}
         canBtw={capabilities.includes("btw")}
         canSteer={capabilities.includes("steer")}
         deleted={props.deleted ?? null}
         deliveries={props.attempts}
-        header={null}
         onRetry={props.onRetry ?? (() => {})}
         targetName="planner"
         turnID="turn-1"
-      />
+      >
+        <p>Ship it.</p>
+      </TargetedMessageCard>
     </ul>
   );
 }

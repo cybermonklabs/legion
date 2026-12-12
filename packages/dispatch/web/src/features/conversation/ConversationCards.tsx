@@ -13,35 +13,29 @@ import type {
   Actor,
   Artifact,
   CommentWithTrees,
-  MessageDelivery,
   MessageDeliveryMode,
-  MessageWithTrees,
 } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { compareTimestamps } from "../../lib/timestamps";
 import { deliveryAttempts } from "../agents/attempts";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
-import { AgentName, type AgentPart, type AgentText, useAgentText } from "../refs/AgentName";
+import { AgentName, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { postDeletion } from "../refs/post-marks";
-import { documentItemPath } from "../refs/routes";
+import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout } from "../threads/thread-layout";
-import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
 import type { ReplyTarget } from "./composer-model";
@@ -51,30 +45,22 @@ import {
   commentDeliveries,
   type MessageConversation,
 } from "./conversation-model";
-import { deliveryMode, MODE_LABELS } from "./delivery";
+import {
+  ConversationThread,
+  type ConversationThreadData,
+  type QuoteReply,
+  recipientOf,
+  replyTargetFor,
+  targetPart,
+} from "./ConversationThreads";
+import { MODE_LABELS } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
-import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
+import { TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { TargetedMessageCard } from "./TargetedMessageCard";
+import { capabilitiesForTarget } from "./TargetedMessageDelivery";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`; a role address stays text. */
-function targetPart(target: string | null): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
-}
-
-/** The session a thread's newest attempt reached, or the target it was aimed at: what the card
- *  and its delivery lines call the recipient. */
-function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
-  const last = deliveries.at(-1);
-  return last === undefined || last.session_id === ""
-    ? targetPart(target)
-    : { sessionId: last.session_id, storedTitle: undefined };
-}
 
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
@@ -109,200 +95,18 @@ export function UnreadMark({ at, corner = false }: { at: string; corner?: boolea
   return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
 }
 
-/** The delivery a reply into this thread inherits: the root's target, in the mode of the
- *  thread's most recent attempt (root or any reply). */
-function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | undefined {
-  if (root.kind !== "targeted-message" || root.root.target === null) {
-    return undefined;
-  }
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(root.root.deliveries ?? []),
-    ...root.replies.flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: root.root.target };
-}
-
-/** What the composer quotes when the reader replies to `message`. */
-function replyTargetFor(
-  message: MessageWithTrees,
-  root: MessageConversation,
-  issueKey: string
-): ReplyTarget {
-  const thread = threadDelivery(root);
-  return {
-    actor: message.author,
-    excerpt: message.body,
-    excerptTree: message.body_tree,
-    id: message.id,
-    parentKind: "message",
-    to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
-    ...(thread === undefined ? {} : { thread }),
-  };
-}
-
-/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
- *  `target`, and the words' Markdown blocks go at the end of what it holds. */
-export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
-
-/** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
- *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
- *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
-function ConversationReply({
-  currentReplyId,
-  issueKey,
-  markRef,
-  onQuoteReply,
-  onReply,
-  reply,
-  replyDisabled,
-  root,
-}: {
-  currentReplyId: string | undefined;
-  issueKey: string;
-  /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
-  markRef?: DwellRef;
-  onReply: (target: ReplyTarget) => void;
-  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
-  reply: MessageWithTrees;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  const agents = useTabAgents();
-  const queryClient = useQueryClient();
-  const text = useAgentText();
-  const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
-  const lastAttempt = (reply.deliveries ?? []).at(-1);
-  const answer = root.replies.find(
-    (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
-  );
-  const parent = [root.root, ...root.replies].find((node) => node.id === reply.in_reply_to);
-  return (
-    <ReplyTurn
-      actions={<CopyRefButton route={{ id: reply.id, key: issueKey, kind: "message" }} />}
-      at={reply.created_at}
-      author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-          />
-        </QuotableText>
-      }
-      current={reply.id === currentReplyId}
-      deleted={postDeletion(reply)}
-      edited={reply.edited_at}
-      markRef={markRef}
-      delivery={
-        lastAttempt === undefined
-          ? undefined
-          : {
-              answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
-              targetName,
-            }
-      }
-      onReply={() => onReply(replyTargetFor(reply, root, issueKey))}
-      quote={{
-        author: parent?.author,
-        block: reply.reply_block,
-        deleted: postDeletion(parent),
-        edited: parent?.edited_at,
-        excerpt: parent?.body ?? "",
-        excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
-        to:
-          reply.in_reply_to === null
-            ? undefined
-            : buildIssuePath({ id: reply.in_reply_to, key: issueKey, kind: "message" }),
-      }}
-      replyDisabled={replyDisabled}
-      turnID={conversationItemId("message", reply.id)}
-    />
-  );
-}
-
-function Thread({
-  currentReplyId,
-  issueKey,
-  onQuoteReply,
-  onReply,
-  replyDisabled,
-  root,
-}: {
-  currentReplyId: string | undefined;
-  issueKey: string;
-  onQuoteReply: QuoteReply | undefined;
-  onReply: (target: ReplyTarget) => void;
-  replyDisabled: boolean;
-  root: MessageConversation;
-}): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
-  const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
-  // A thread in the Conversation folds nothing: the reader's order alone places its replies
-  // (`features/threads/thread-layout.ts`).
-  const [threadOrder] = useThreadOrder();
-  const { shown } = threadLayout({ collapse: false, order: threadOrder, replies: root.replies });
-  if (root.replies.length === 0) return null;
-  return (
-    <ThreadReplies>
-      {shown.map((reply) => (
-        <ConversationReply
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          key={reply.id}
-          markRef={reply === newest ? markRef : undefined}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          reply={reply}
-          replyDisabled={replyDisabled}
-          root={root}
-        />
-      ))}
-    </ThreadReplies>
-  );
-}
-
 export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
+}
+
+interface TurnActionsData {
+  readonly reference?: DispatchReferenceRoute;
+  readonly reply?: {
+    readonly disabled: boolean;
+    readonly target: ReplyTarget;
+    readonly onReply: (target: ReplyTarget) => void;
+  };
+  readonly pin: { readonly onPin: () => void; readonly pinned: boolean };
 }
 
 /** A card drawn beside its author's avatar, a message's or a handoff's: the avatar, the card's
@@ -317,14 +121,14 @@ export function AvatarTurn({
   register,
   under,
 }: {
-  actions: ReactNode;
+  actions: TurnActionsData;
   author: Actor;
   children: ReactNode;
   current: boolean;
   /** The card's `data-turn`. */
   id: string;
   register?: DwellRef;
-  under?: ReactNode;
+  under?: ConversationThreadData;
 }): ReactNode {
   return (
     <li
@@ -336,22 +140,33 @@ export function AvatarTurn({
       <div className="flex gap-3">
         <Avatar actor={author} />
         <div className="min-w-0 flex-1">{children}</div>
-        <TurnActions>{actions}</TurnActions>
+        <TurnActions>
+          {actions.reference === undefined ? null : <CopyRefButton route={actions.reference} />}
+          {actions.reply === undefined ? null : (
+            <ReplyButton
+              disabled={actions.reply.disabled}
+              onClick={() => {
+                if (actions.reply !== undefined) actions.reply.onReply(actions.reply.target);
+              }}
+            />
+          )}
+          <TurnPin {...actions.pin} />
+        </TurnActions>
       </div>
-      {under}
+      {under === undefined ? null : <ConversationThread {...under} />}
     </li>
   );
 }
 
 /** A message's byline, as both message cards draw it: its author, when it was sent and whether it
- *  was edited since, what the card puts beside them (`actions`), and its `New` mark. `layout` is
+ *  was edited since, its copy `reference` where given, and its `New` mark. `layout` is
  *  the line's own flex layout, which each card sets. */
 function MessageByline({
-  actions,
+  reference,
   item,
   layout,
 }: {
-  actions?: ReactNode;
+  reference?: DispatchReferenceRoute;
   item: MessageConversation;
   layout: string;
 }): ReactNode {
@@ -363,7 +178,7 @@ function MessageByline({
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
       </span>
-      {actions}
+      {reference === undefined ? null : <CopyRefButton route={reference} />}
       <UnreadMark at={item.at} />
     </p>
   );
@@ -440,32 +255,23 @@ export function MessageTurn({
 }): ReactNode {
   return (
     <AvatarTurn
-      actions={
-        <>
-          <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
-          {postDeletion(item.root) === null ? (
-            <ReplyButton
-              disabled={replyDisabled}
-              onClick={() => onReply(replyTargetFor(item.root, item, issueKey))}
-            />
-          ) : null}
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </>
-      }
+      actions={{
+        reference: { id: item.root.id, key: issueKey, kind: "message" },
+        reply:
+          postDeletion(item.root) === null
+            ? {
+                disabled: replyDisabled,
+                onReply,
+                target: replyTargetFor(item.root, item, issueKey),
+              }
+            : undefined,
+        pin: { onPin, pinned },
+      }}
       author={item.root.author}
       current={current}
       id={item.id}
       register={register}
-      under={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
+      under={{ currentReplyId, issueKey, onQuoteReply, onReply, replyDisabled, root: item }}
     >
       <MessageByline item={item} layout="flex items-baseline gap-2" />
       <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
@@ -783,40 +589,36 @@ export function TargetedMessageTurn({
   return (
     <TargetedMessageCard
       answeredBy={item.answer?.author}
-      body={
-        <>
-          <MessageByline
-            actions={<CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />}
-            item={item}
-            layout="flex flex-wrap items-center gap-x-2"
-          />
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </>
-      }
       canAside={capabilities?.includes("aside") !== false}
       canBtw={capabilities?.includes("btw") !== false}
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName)}
-      header={<Avatar actor={asker} />}
+      avatar={asker}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}
       register={register}
       replyDisabled={replyDisabled}
       retrying={retry.isPending}
       targetName={targetName}
-      thread={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
+      thread={{
+        kind: "conversation",
+        currentReplyId,
+        issueKey,
+        onQuoteReply,
+        onReply,
+        replyDisabled,
+        root: item,
+      }}
       turnID={item.id}
-    />
+    >
+      <MessageByline
+        reference={{ id: item.root.id, key: issueKey, kind: "message" }}
+        item={item}
+        layout="flex flex-wrap items-center gap-x-2"
+      />
+      <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+    </TargetedMessageCard>
   );
 }

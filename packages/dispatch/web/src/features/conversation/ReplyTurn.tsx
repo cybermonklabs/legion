@@ -3,8 +3,10 @@ import { secondaryButtonBorder, textSecondaryOnSurface } from "@legion/design/th
 import type { ReactNode } from "react";
 import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { AgentName, type AgentPart } from "../refs/AgentName";
+import { CopyRefButton } from "../refs/CopyRefButton";
 import { EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
+import type { DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -17,7 +19,7 @@ import {
   DeliveryStatus,
   type TargetedMessageAttempt,
   takenAsUserTurn,
-} from "./TargetedMessageCard";
+} from "./TargetedMessageDelivery";
 
 /** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
  *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
@@ -58,15 +60,14 @@ interface ReplyDelivery {
 }
 
 /** One reply in a thread: author, time, the quoted parent, the body, and - when the reply was
- *  itself delivered to a session - what became of that delivery. `actions` sit beside the Reply
- *  button (the Conversation adds copy-reference). `edited` marks the byline where the reply's
- *  author replaced its body, and `deleted` keeps that mark off a reply whose author then deleted
- *  it; the deleted line itself is in `body`, which its host draws through `PostBody`. */
+ *  itself delivered to a session - what became of that delivery. A copy `reference` sits before
+ *  the Reply button. `edited` marks the byline where the reply's author replaced its body, and
+ *  `deleted` keeps that mark off a reply whose author then deleted it; the deleted line itself
+ *  is in `children`, which its host draws through `PostBody`. */
 export function ReplyTurn({
-  actions,
   at,
   author,
-  body,
+  children,
   current = false,
   deleted,
   delivery,
@@ -74,16 +75,16 @@ export function ReplyTurn({
   markRef,
   onReply,
   quote,
+  reference,
   replyDisabled = false,
   turnID,
 }: {
-  actions?: ReactNode;
   at: string;
   author: Actor;
-  body: ReactNode;
+  children: ReactNode;
   current?: boolean;
   /** The reply's deletion, where its author deleted it: it keeps ` · edited` off the byline,
-   *  since the deleted line in `body` already says what became of the text, the retry row off a
+   *  since the deleted line in `children` already says what became of the text, the retry row off a
    *  delivered reply, which is sent again in no mode (`resendable`), and its Reply: a post its
    *  author deleted takes no reply (`409 POST_DELETED`), as the margin's card offers no reply
    *  composer under a deleted root. */
@@ -108,6 +109,7 @@ export function ReplyTurn({
     readonly source?: TextSource;
     readonly to?: string;
   };
+  reference?: DispatchReferenceRoute;
   /** Holds the Reply button while the composer it would address is busy with a send. */
   replyDisabled?: boolean;
   turnID: string;
@@ -151,7 +153,7 @@ export function ReplyTurn({
             to={quote.to}
           />
         )}
-        {body}
+        {children}
         {delivery === undefined ? null : (
           <>
             <DeliveryStatus
@@ -175,7 +177,7 @@ export function ReplyTurn({
         )}
       </div>
       <TurnActions>
-        {actions}
+        {reference === undefined ? null : <CopyRefButton route={reference} />}
         {onReply === undefined || (deleted ?? null) !== null ? null : (
           <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}

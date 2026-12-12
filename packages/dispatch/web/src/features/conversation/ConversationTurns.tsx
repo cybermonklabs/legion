@@ -8,11 +8,11 @@ import type { DwellRef } from "../shell/useDwell";
 import {
   CommentTurn,
   MessageTurn,
-  type QuoteReply,
   TargetedMessageTurn,
   TurnPin,
   UnreadMark,
 } from "./ConversationCards";
+import type { QuoteReply } from "./ConversationThreads";
 import type { ReplyTarget } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";

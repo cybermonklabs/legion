@@ -8,7 +8,6 @@ export function ComposerFoot({
   footId,
   footTone,
   held,
-  hint,
   pills,
   sendBusy,
   sendMark,
@@ -21,8 +20,6 @@ export function ComposerFoot({
   readonly footTone: string;
   /** Holds Send while the draft is held: its send is out, or an Inbox reply's read after it. */
   readonly held: boolean;
-  /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
-  readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly sendBusy: string | undefined;
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
@@ -51,7 +48,9 @@ export function ComposerFoot({
       >
         {title}
       </RefusableButton>
-      {hint}
+      <p className={`text-xs ${footTone}`} id={footId}>
+        {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+      </p>
     </>
   );
 }

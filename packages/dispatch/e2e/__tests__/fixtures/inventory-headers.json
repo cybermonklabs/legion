@@ -563,7 +563,11 @@
     {
       "component": "AgentExchangeReply",
       "file": "features/agents/AgentsPage.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "AgentExchangeReply",
+        "file": "features/conversation/ConversationThreads.tsx"
+      }
     },
     {
       "component": "GroupHeading",

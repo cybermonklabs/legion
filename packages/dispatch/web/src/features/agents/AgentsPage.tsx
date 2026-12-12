@@ -10,7 +10,6 @@ import {
   controlsLikeRow,
   focusNoScroll,
   inSightWhole,
-  pressOfWrite,
   useFocusPlace,
   type WritePress,
 } from "@legion/design/components/focus-place";
@@ -59,7 +58,7 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
+import type { Agent, MessageRead } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -68,11 +67,17 @@ import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyParentOf } from "../conversation/composer-model";
+import {
+  type AgentExchangeProps,
+  type AgentQuoteReply,
+  rowTarget,
+  useAgentDeliveryRetry,
+} from "../conversation/ConversationThreads";
 import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
-import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
-import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
+import { TargetedMessageCard } from "../conversation/TargetedMessageCard";
+import { capabilitiesForTarget } from "../conversation/TargetedMessageDelivery";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
@@ -81,7 +86,6 @@ import {
   AgentControl,
   AgentControlName,
   AgentName,
-  type AgentPart,
   AgentUnresponsiveNote,
   useAgentText,
 } from "../refs/AgentName";
@@ -129,132 +133,6 @@ import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
 
-/** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
- *  `AgentName`, which names it by its current registry title. */
-function rowTarget(agent: Agent): AgentPart {
-  return { sessionId: agent.session_id, storedTitle: agent.title };
-}
-
-/** Quote reply on a message of a row's conversation (`threads/quote-reply.ts`): the row's composer
- *  answers that message, and the selected words' Markdown goes at the end of what it holds.
- *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
-type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
-
-/** The shared reply, retry and quote inputs for a message and its exchange replies. */
-interface AgentExchangeProps {
-  agent: Agent;
-  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
-   *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
-  liveAgents: readonly Agent[] | undefined;
-  onQuoteReply: AgentQuoteReply | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  replyDisabled: boolean;
-}
-
-/** A delivery retry stays held until the conversation read draws its new attempt, or the read
- *  deadline releases it (`useReadBound`). Root messages and replies keep the same press. */
-function useAgentDeliveryRetry(
-  agent: Agent,
-  messageId: string,
-  holdThroughRead: AgentExchangeProps["holdThroughRead"]
-) {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  return useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
-  });
-}
-
-function AgentExchangeReply({
-  agent,
-  holdThroughRead,
-  liveAgents,
-  onQuoteReply,
-  onReply,
-  read,
-  reply,
-  replyDisabled,
-}: AgentExchangeProps & { reply: MessageWithTrees }): ReactNode {
-  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
-  const replies = read.replies ?? [];
-  const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
-  const answer = replies.find(
-    (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
-  );
-  const capabilities = capabilitiesForTarget(read.message.target, liveAgents);
-  return (
-    <ReplyTurn
-      at={reply.created_at}
-      author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-            />
-          </div>
-        </QuotableText>
-      }
-      delivery={
-        (reply.deliveries ?? []).length === 0
-          ? undefined
-          : {
-              answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent)),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
-              targetName: rowTarget(agent),
-            }
-      }
-      deleted={postDeletion(reply)}
-      edited={reply.edited_at}
-      onReply={() => onReply(agentReplyTo(agent, read, reply))}
-      quote={
-        parent === undefined
-          ? undefined
-          : {
-              author: parent.author,
-              block: reply.reply_block,
-              deleted: postDeletion(parent),
-              edited: parent.edited_at,
-              excerpt: parent.body,
-              excerptTree: parent.body_tree,
-              source: textSourceOf("message", parent.id, parent.issue_key),
-              ...(parent.issue_key === null
-                ? {}
-                : {
-                    to: buildIssuePath({ id: parent.id, key: parent.issue_key, kind: "message" }),
-                  }),
-            }
-      }
-      replyDisabled={replyDisabled}
-      turnID={`message:${reply.id}`}
-    />
-  );
-}
-
 function AgentTargetedMessage({
   agent,
   holdThroughRead,
@@ -270,66 +148,53 @@ function AgentTargetedMessage({
   return (
     <TargetedMessageCard
       answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf("message", read.message.id, read.message.issue_key)}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
       canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
       canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
       canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
       deleted={postDeletion(read.message)}
       deliveries={deliveryAttempts(read.message.deliveries ?? [], rowTarget(agent))}
-      header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
       onRetry={retry.mutate}
       replyDisabled={replyDisabled}
       retrying={retry.isPending}
       targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
+      thread={{
+        kind: "agents",
+        agent,
+        holdThroughRead,
+        liveAgents,
+        onQuoteReply,
+        onReply,
+        read,
+        replyDisabled,
+      }}
       turnID={`message:${read.message.id}`}
-    />
+    >
+      <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
+        <AgentName actor={read.message.author} className="font-semibold" inline />
+        <span>
+          <Timestamp at={read.message.created_at} />
+          <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+        </span>
+      </p>
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(read.message) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            deleted={postDeletion(read.message)}
+            markdown={read.message.body}
+            source={textSourceOf("message", read.message.id, read.message.issue_key)}
+            surface="agents-row-message"
+            tree={read.message.body_tree}
+          />
+        </div>
+      </QuotableText>
+    </TargetedMessageCard>
   );
 }
 

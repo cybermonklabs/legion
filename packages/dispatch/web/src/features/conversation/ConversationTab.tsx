@@ -15,7 +15,6 @@ import {
   primaryButtonHoverBg,
   secondaryButtonBorder,
   surfaceMutedBg,
-  textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
 import {
@@ -47,7 +46,8 @@ import { useDwell } from "../shell/useDwell";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { CommentTurn, type QuoteReply } from "./ConversationCards";
+import { CommentTurn } from "./ConversationCards";
+import type { QuoteReply } from "./ConversationThreads";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -75,8 +75,7 @@ import {
   useHeldSends,
   useHeldSendsUnder,
 } from "./held-sends";
-import { DraftOffer } from "./KeptDraftOffers";
-import { GoneReply, KeptReply } from "./KeptReply";
+import type { ParkedReplyNotice } from "./ComposerSendState";
 import { MentionComposer } from "./MentionComposer";
 import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
@@ -389,28 +388,20 @@ export function ConversationTab({
   // reader to read or copy, with Discard my draft, and says which. It offers no Use it here: the
   // docked field holds a draft of its own, which is why the reply was put away rather than
   // carried there (`usePhoneThread`'s `cancelReply`), and Use it here would write over it.
-  let parkedNotice: ReactNode;
+  let parkedNotice: ParkedReplyNotice | undefined;
   if (phone.parked !== undefined && phone.replyTo !== null) {
     const parkedFor = listed === undefined ? "standing" : listed.get(phone.replyTo.id);
     parkedNotice =
-      parkedFor === "standing" ? (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          <KeptReply actor={phone.replyTo.actor} />
-        </p>
-      ) : (
-        <DraftOffer
-          body={phone.parked.body}
-          drop={{ label: "Discard my draft", press: phone.dropParked }}
-          lead={
-            <GoneReply
-              actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
-              parentKind={phone.replyTo.parentKind}
-            />
-          }
-          replacement={phone.parked.replacement}
-        />
-      );
+      parkedFor === "standing"
+        ? { kind: "kept", actor: phone.replyTo.actor }
+        : {
+            kind: "gone",
+            actor: phone.replyTo.actor,
+            deleted: parkedFor === "deleted",
+            parentKind: phone.replyTo.parentKind,
+            draft: { body: phone.parked.body, replacement: phone.parked.replacement },
+            onDiscard: phone.dropParked,
+          };
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);

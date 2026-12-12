@@ -404,7 +404,7 @@ export const designApp: DesignApp = {
     ),
     header(
       "AgentExchangeReply",
-      "features/agents/AgentsPage.tsx",
+      "features/conversation/ConversationThreads.tsx",
       "card",
       ["who", "time", "status", "actions"],
       writeStates
