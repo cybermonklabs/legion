@@ -85,14 +85,14 @@ func (e *DecisionBlock) Error() string {
 // An error of the Markdown engine, which read no syntax of the body, is answered as it came.
 //
 // A body the browser's reader reads differently from this parser is read for an ask block a
-// second time, over a copy with one leading byte-order mark dropped and every lone carriage
-// return written as a line feed. The browser drops one U+FEFF before reading the first line,
-// where the parser reads it as paragraph text. Both readers end a line at a lone carriage
-// return, but Parse keeps its legacy reading as text where the line-feed reading refuses the
-// body. That accepted tree can hold no ask where the browser draws one, so this check still needs
-// the line-feed copy. The copy changes no stored bytes or bounds: Split measures the original
-// body, and the caller stores the body it passed in. A position found in the copy is that reading's
-// top-level index.
+// second time, over a copy with every lone carriage return written as a line feed. Both readers
+// end a line at a lone carriage return, but Parse keeps its legacy reading as text where the
+// line-feed reading refuses the body. That accepted tree can hold no ask where the browser draws
+// one, so this check still needs the line-feed copy. The copy changes no stored bytes or bounds:
+// Split measures the original body, and the caller stores the body it passed in. A position found
+// in the copy is that reading's top-level index. A leading byte-order mark needs no copy: the
+// engine's parser drops one U+FEFF before it reads the first line, as the browser's does, since
+// both are the same parser.
 func Check(field, body string) error {
 	blocks, doc, err := split(body)
 	if err != nil {
@@ -147,21 +147,21 @@ func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	return pmdoc.DecisionCard{}, false
 }
 
-// readerCopy drops one leading U+FEFF. It writes each line ending as a line feed
-// (pmdoc.LineFeeds) only when the body holds a lone carriage return, so a body whose carriage
-// returns all stand in CR LF pairs keeps them. The browser drops one byte-order mark and ends a
-// line at every lone carriage return. Parse can retain its legacy reading of those returns as
-// text when the line-feed reading refuses the body, so the check must also read this copy. A body
-// needing neither change is returned without a copy.
+// readerCopy writes each line ending as a line feed (pmdoc.LineFeeds) when the body holds a lone
+// carriage return, so a body whose carriage returns all stand in CR LF pairs keeps them. The
+// browser ends a line at every lone carriage return, and Parse can retain its legacy reading of
+// those returns as text when the line-feed reading refuses the body, so the check must also read
+// this copy. A body holding no lone carriage return is returned without a copy. It drops no
+// byte-order mark: Parse's engine drops one itself, and a copy that dropped another would read an
+// ask behind two marks, which the browser reads as a paragraph.
 func readerCopy(body string) (string, bool) {
-	withoutTheMark := strings.TrimPrefix(body, "\ufeff")
 	// pmdoc.LineFeeds writes a CR LF pair as one line feed, as both parsers end one line there,
 	// so a body whose every carriage return is half of a pair is read alike by both and is left
 	// uncopied rather than parsed a second time for a reading that cannot differ.
-	if firstLoneCarriageReturn(withoutTheMark) < 0 {
-		return withoutTheMark, len(withoutTheMark) != len(body)
+	if firstLoneCarriageReturn(body) < 0 {
+		return body, false
 	}
-	return pmdoc.LineFeeds(withoutTheMark), true
+	return pmdoc.LineFeeds(body), true
 }
 
 func firstLoneCarriageReturn(body string) int {

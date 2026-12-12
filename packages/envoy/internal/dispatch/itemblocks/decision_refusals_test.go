@@ -116,6 +116,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "> :::callout{kind=\"note\" title=\"\"}\n> Body.\nlazy\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *extensionast.Footnote: nested definition",
@@ -151,6 +152,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "> | a |\n> | - |\n> | b |\ntail\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *extensionast.Table: blockRowAttr",
@@ -158,6 +160,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *extensionast.Table: wideRowAttr",
@@ -172,6 +175,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "text\n| a | b |\n| - | - |\n| 1 | 2 |\n-\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *ast.FencedCodeBlock: decoded language",
@@ -179,6 +183,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "```a\\*b\nx\n```\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *ast.CodeBlock: held open by a list",
@@ -186,6 +191,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "100. a\n\n    x\n    y\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "blockRefusal *ast.CodeBlock: held open by a quote",
@@ -193,6 +199,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + ">\n    a\n    b\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "paragraphDirectiveReason: opening continues a paragraph",
@@ -228,6 +235,7 @@ var decisionRefusalRows = []struct {
 		body:      theAsk + "\n\n" + "- t\n\n  -\n\n  para\n",
 		position:  1,
 		blockType: "ask",
+		parsed:    true,
 	},
 	{
 		reason:    "nestingError: maxNesting blocks",
@@ -379,10 +387,12 @@ const decisionRefusalReasons = 43
 // Every one of the measured bodies is refused with a *DecisionBlock naming the top-level block
 // the ask block stands in, which is the block the browser reader draws its card in wherever
 // it draws one. The parse's own verdict decides nothing, and neither does the ask's content rule:
-// a body the reader opens an `ask` container in is refused whatever that ask holds. Each row but
-// the control is a body the parse refuses, so the tree the rule reads is the one that refusal
+// a body the reader opens an `ask` container in is refused whatever that ask holds. A row whose
+// parsed is false is a body the parse refuses, so the tree the rule reads is the one that refusal
 // leaves behind (pmdoc.FindDecisionCard); the row asserts that refusal still stands, since a body
-// the parse came to read would stop driving the reason its name carries.
+// the parse came to read would stop driving the fallback. A row named for a refusal only the
+// earlier Go parser made is read by the editor's parser, which the server follows, so it holds
+// parsed true and asserts the card that reading draws.
 func TestCheckRefusesEveryMeasuredBodyTheReaderOpensAnAskIn(t *testing.T) {
 	for _, test := range decisionRefusalRows {
 		t.Run(test.reason, func(t *testing.T) {
@@ -507,8 +517,8 @@ var byteOrderMarkRows = []struct {
 		blockType: "ask",
 	},
 	{
-		// readerCopy drops the mark and then reads the lone carriage returns as line endings,
-		// so a body written with both is refused as either on its own is.
+		// The engine's parser drops the mark, and readerCopy reads the lone carriage returns as
+		// line endings, so a body written with both is refused as either on its own is.
 		name:      "an ask block behind one byte-order mark whose line endings are lone carriage returns",
 		body:      "\ufeff:::ask\rWhich?\r:::",
 		position:  1,
