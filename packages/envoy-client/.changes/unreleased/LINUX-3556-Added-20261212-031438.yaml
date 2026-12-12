@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>` and `dispatch issue blocker remove`,
+  with `--blocked-by` repeated for up to 20 keys, add or remove only the named blocked-by links and
+  keep every other link, inside Dispatch's own write, so no read of the list comes first. Each
+  prints the issue's list after the write and the keys it changed, and on a Dispatch server older
+  than the command it exits 1 and says that the issue's links did not change.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

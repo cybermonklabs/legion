@@ -2080,7 +2080,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	onQ := []rigWrite{
 		r.commandWrite(role, env, "comment on "+r.qIssue, "comment", "--issue", r.qIssue,
 			"--body", "The P run's comment through the dispatch command, on an issue of "+rigQ+"."),
-		r.commandWrite(role, env, "issue-update --blocked-by "+r.qIssue, "issue-update", "--issue", r.pIssue, "--blocked-by", r.qIssue),
+		r.commandWrite(role, env, "issue blocker add --blocked-by "+r.qIssue, "issue", "blocker", "add", "--issue", r.pIssue, "--blocked-by", r.qIssue),
 		r.commandWrite(role, env, "issue-update --title of "+r.qIssue, "issue-update", "--issue", r.qIssue,
 			"--title", "An issue of the other project, retitled by a role of "+rigP),
 	}

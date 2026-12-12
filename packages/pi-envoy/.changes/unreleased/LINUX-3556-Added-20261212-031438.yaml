@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The plugin's `dispatch` command has `dispatch issue blocker add` and `dispatch issue blocker
+  remove`, which add or remove only the named blocked-by links of an issue and keep every other
+  link. The `dispatch` skill names them in place of `dispatch issue-update --blocked-by`, tells an
+  agent to read no list first, and says to move a wait by adding the new link before removing the
+  old one.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

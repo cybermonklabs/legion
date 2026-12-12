@@ -306,6 +306,14 @@ The issue create and `PATCH /api/v1/issues/{key}` make the same check for the pa
 For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
 Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
+`PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, each a list of at most 20 issue keys whose blocked-by links the write adds or removes, keeping every other link the issue holds.
+Neither goes beside `blocked_by`, and a key in both, or a merge that would leave the issue more than 20 links, is `400 BLOCKED_BY_INPUT`.
+Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks), and an added key that would make the issue wait on itself is `409 DEPENDENCY_CYCLE` (`ISSUE_CYCLE` under `/api/v2`).
+A key of `needs_remove` gets no check, since removing a link closes no cycle.
+The write takes the dependency locks that a `blocked_by` write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
+A write of either member alone that changes no link appends no event.
+The answer to a write that carries either member holds `needs_change`, `{added, removed}`: the keys the write added and the keys it removed, each sorted, `[]` when none, also where the write changed nothing.
+The answer to any other write has no `needs_change`.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.

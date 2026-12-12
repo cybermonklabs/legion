@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` take `needs_add` and
+  `needs_remove`, each a list of up to 20 issue keys whose blocked-by links the write adds or
+  removes under the issue's dependency locks, so every other link stays and two such writes of one
+  issue each keep their change. Dispatch checks only the added keys, refuses either member beside
+  `blocked_by` and a key named in both (400 `BLOCKED_BY_INPUT`), appends no event for a write that
+  changes no link, and answers a write that carries either member with `needs_change`, the keys it
+  `added` and the keys it `removed`.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

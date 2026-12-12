@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `dispatch issue-update` no longer takes `--blocked-by`, which replaced the issue's whole list of
+  blocked-by links and dropped each link the list left out, or `--clear-blocked-by`. Either flag
+  exits 2, sends nothing, and names `dispatch issue blocker add` and `dispatch issue blocker remove`.
+  `dispatch issue --blocked-by` still sets the first list of a new issue.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556
