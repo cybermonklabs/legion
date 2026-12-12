@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -83,7 +84,7 @@ func forEachDurableTopology(t *testing.T, row func(t *testing.T, r *durableForce
 			if servers.Cluster != nil {
 				servers.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, durableSelectionStream)
 			}
-			row(t, &durableForcedRig{Servers: servers, client: client, conn: conn, durable: bus.ListenerDurable("forced-" + id.New())})
+			row(t, &durableForcedRig{Servers: servers, client: client, conn: conn, durable: listenerwire.ListenerDurable("forced-" + id.New())})
 		})
 	}
 }

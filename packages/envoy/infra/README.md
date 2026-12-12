@@ -5497,7 +5497,7 @@ and `Subscribe`, each an allow list and a deny list. The grants themselves are `
 NATS auth service answers each connection it admits with a grant of the same table
 ([The auth service](docs/nats-hub.md#the-auth-service)),
 so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
+lists included. Below, `<m>` is the machine id as `listenerwire.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below

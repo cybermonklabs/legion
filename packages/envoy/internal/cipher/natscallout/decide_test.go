@@ -20,7 +20,6 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -457,9 +457,9 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) at the auth service: a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
-// (bus.CheckListenerMachineID), and the grant the service answers it with names the durable and
+// (listenerwire.CheckListenerMachineID), and the grant the service answers it with names the durable and
 // the queue group the listener creates, each with its dots escaped into one subject token
-// (bus.ListenerDurable, bus.ListenerQueue). cmd/listener's test of this name runs that listener.
+// (listenerwire.ListenerDurable, listenerwire.ListenerQueue). cmd/listener's test of this name runs that listener.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
@@ -471,7 +471,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
 			grant := serviceGrant(services[0])
-			durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
+			durable, queue := listenerwire.ListenerDurable(machineID), listenerwire.ListenerQueue(machineID)
 			require.False(t, strings.ContainsAny(durable, ".*> "), "the durable %q is not one token", durable)
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 			require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
@@ -524,9 +524,9 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
 // listener whose machine id is a fully qualified host name is listed under that id, and the grant
-// the service answers it with spells the id as the listener does (bus.ListenerSpelling), each dot
+// the service answers it with spells the id as the listener does (listenerwire.ListenerSpelling), each dot
 // as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
-// natsgrant.EdgeRelayReplyPrefix) and in its durable (bus.ListenerDurable). So each is one subject
+// natsgrant.EdgeRelayReplyPrefix) and in its durable (listenerwire.ListenerDurable). So each is one subject
 // token. cmd/listener's TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix checks that the edge
 // start names its inboxes under the same prefix.
 func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
@@ -543,7 +543,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"notifications.envoy.deliver.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
-	durable := bus.ListenerDurable(machineID)
+	durable := listenerwire.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")

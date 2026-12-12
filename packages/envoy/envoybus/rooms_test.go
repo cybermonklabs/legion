@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
@@ -1573,7 +1574,7 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 	publishedAfterSubs(t, h.admin, receiver)
 
 	listener := h.listenerConn(t)
-	durable := bus.ListenerDurable("example-hub")
+	durable := listenerwire.ListenerDurable("example-hub")
 	const forgedSubject = "notifications.team.forged"
 	body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
 		"durable_name": durable, "deliver_subject": relaySubject, "filter_subject": forgedSubject,

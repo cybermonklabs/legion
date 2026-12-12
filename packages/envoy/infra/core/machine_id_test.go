@@ -11,7 +11,7 @@ import (
 )
 
 // CheckMachineID refuses the ids a hub grant entry or the watchdog's files cannot carry, the ids
-// bus.CheckListenerMachineID refuses (one holding '%', which starts the escape of every character
+// listenerwire.CheckListenerMachineID refuses (one holding '%', which starts the escape of every character
 // NATS refuses in a durable name, so its names could be another id's, and one whose durable is over
 // NATS's 255-byte limit), and accepts the rest: an interior ordinary space, because both generated
 // names replace it with a hyphen, and a dot, a wildcard or a path separator, which both names

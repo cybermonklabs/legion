@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -932,7 +933,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) for the edge: Edge takes a dotted machine id, such as a
 // fully qualified host name, and spells it in its inbox prefix and its receipt family as the
-// listener spells it in its durable (bus.ListenerSpelling): each dot as %2E, so each name is one
+// listener spells it in its durable (listenerwire.ListenerSpelling): each dot as %2E, so each name is one
 // subject token. An id that holds none of the characters the spelling escapes keeps its prefix
 // byte for byte, so a deployed edge's prefix does not move.
 func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
@@ -941,8 +942,8 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
 	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
-	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+listenerwire.ListenerDurable(id))
+	require.Equal(t, "listener-"+spelled, listenerwire.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+plain, natsgrant.EdgeInboxPrefix(plain), "EdgeInboxPrefix(%q)", plain)
 		require.Equal(t, "notifications.envoy.relayreply."+plain, natsgrant.EdgeRelayReplyPrefix(plain), "EdgeRelayReplyPrefix(%q)", plain)
@@ -1082,8 +1083,8 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			for _, subject := range []string{
 				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
 				"$KV.envoy_listener.seen.ses_a",
-				"$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
-				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$KV.envoy_last_seen.lease." + listenerwire.ListenerDurable(id),
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + listenerwire.ListenerDurable(id),
 				"$JS.API.STREAM.MSG.GET.KV_envoy_last_seen",
 				"$JS.API.CONSUMER.CREATE.KV_envoy_last_seen.watch",
 				"$JS.API.STREAM.PURGE.KV_envoy_last_seen",

@@ -96,7 +96,7 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 // service reads a BROKER_NATS_SERVICES entry's machine id by that core.CheckMachineIDInMode, which
 // holds it in either mode, does not already hold: natsgrant.ServiceMachineID, the part the entry's
 // form makes, an id natsgrant.MachineIDToken takes that holds neither '/' nor '=' and is not '-'.
-// core.CheckMachineIDInMode holds the other part, bus.CheckListenerMachineID, or with
+// core.CheckMachineIDInMode holds the other part, listenerwire.CheckListenerMachineID, or with
 // consumerNames fresh the stricter bus.CheckFreshListenerMachineID, so the auth service takes every
 // id core takes. A dotted id, which core refuses in the seeded mode because it names the
 // listener's user, names no user here and is taken, and an id holding '/' or '=', or the id '-',

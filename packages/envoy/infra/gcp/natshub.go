@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // natsHubType is the component's token. pulumi-go-provider derives the same one from the NatsHub
@@ -636,7 +637,7 @@ type listenerUser struct {
 // validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
 // any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
 // id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
-// token (bus.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
+// token (listenerwire.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
 // a core.InputError naming the later input. Every other refusal of its own is a core.InputError
 // too: a user's names users (its githubWebhook, for the refusal below), the seeded listener's nkey
 // is named under the listener's path, and the session user's nkey names sessionUser, as
@@ -661,7 +662,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 	}
 	durables := map[string]string{}
 	if l != nil {
-		durables[bus.ListenerDurable(l.machineID)] = "the hub's own listener"
+		durables[listenerwire.ListenerDurable(l.machineID)] = "the hub's own listener"
 	}
 	auth := core.Authorization{Users: make([]core.User, 0, len(users)+2)}
 	for i, u := range users {
@@ -689,7 +690,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 			if err := core.CheckMachineID(input, id); err != nil {
 				return core.Authorization{}, err
 			}
-			for _, durable := range append([]string{bus.ListenerDurable(id)}, kind.fixed...) {
+			for _, durable := range append([]string{listenerwire.ListenerDurable(id)}, kind.fixed...) {
 				if prior, ok := durables[durable]; ok {
 					return core.Authorization{}, core.InputErrorf(input, "%s: %s gives the same durable name as %s", where, kind.input, prior)
 				}

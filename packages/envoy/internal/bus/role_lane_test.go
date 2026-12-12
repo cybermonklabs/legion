@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const roleLaneMachine = "example machine"
@@ -63,7 +64,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
-	machineQueue := bus.ListenerQueue(roleLaneMachine)
+	machineQueue := listenerwire.ListenerQueue(roleLaneMachine)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)

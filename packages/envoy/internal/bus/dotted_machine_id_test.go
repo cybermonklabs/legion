@@ -6,9 +6,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The listener's durable and queue group keep the names of every machine id NATS takes, so no
@@ -24,10 +24,10 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			{"dispatch", "listener-dispatch", "envoy-listener-dispatch"},
 			{"example_host:1@a", "listener-example_host:1@a", "envoy-listener-example_host:1@a"},
 		} {
-			if got := bus.ListenerDurable(row.machineID); got != row.durable {
+			if got := listenerwire.ListenerDurable(row.machineID); got != row.durable {
 				t.Errorf("ListenerDurable(%q) = %q, want %q", row.machineID, got, row.durable)
 			}
-			if got := bus.ListenerQueue(row.machineID); got != row.queue {
+			if got := listenerwire.ListenerQueue(row.machineID); got != row.queue {
 				t.Errorf("ListenerQueue(%q) = %q, want %q", row.machineID, got, row.queue)
 			}
 		}
@@ -37,7 +37,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 		ids := []string{"host.example", "host*example", "host>example", "host/example", "host\\example", "host\texample"}
 		seen := make(map[string]string, len(ids))
 		for _, machineID := range ids {
-			durable := bus.ListenerDurable(machineID)
+			durable := listenerwire.ListenerDurable(machineID)
 			if other, ok := seen[durable]; ok {
 				t.Errorf("ListenerDurable(%q) = ListenerDurable(%q) = %q, want two durables", machineID, other, durable)
 			}
@@ -47,7 +47,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 
 	t.Run("a dotted machine id names a durable NATS creates", func(t *testing.T) {
 		const machineID = "host.example.internal"
-		durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
+		durable, queue := listenerwire.ListenerDurable(machineID), listenerwire.ListenerQueue(machineID)
 		// nats-server refuses these in a consumer name (server/jetstream.go isValidAssetName),
 		// and nats.go refuses a dot (jsm.go checkConsumerName).
 		if strings.ContainsAny(durable, " \t\r\n\f.*>\\/") || len(durable) > 255 {

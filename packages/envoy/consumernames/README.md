@@ -140,7 +140,7 @@ revision:
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
   daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
   `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
-  a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
+  a listener's durable (`listenerwire.ListenerDurablePrefix`, the prefix `listenerwire.ListenerDurable` names it by). Any
   other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
   (`Naming.CheckKey`), so a `Names` built from it refuses another family's key before it reads the
   record. The fence judges a record's names by its key's own prefix, so without the key rule a

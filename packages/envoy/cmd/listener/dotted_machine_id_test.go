@@ -9,16 +9,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A listener whose machine id is a fully qualified host name starts and delivers. NATS refuses a
 // dot in a consumer name, so the listener's durable and queue group spell each dot as an escape
-// (bus.ListenerDurable, bus.ListenerQueue): the listener reaches ready on a real server, binds its
-// durable under that name, and a session registered through it receives a stored message on its
-// agent subject from its consumer, once. Without the escape the listener never leaves starting,
-// and its bind retries "nats: invalid consumer name". A machine id that spells the escape itself
-// gives the dotted id's durable and queue group, so a second listener started with it would take
-// the first one's durable: it is refused at start, naming ENVOY_MACHINE_ID.
+// (listenerwire.ListenerDurable, listenerwire.ListenerQueue): the listener reaches ready on a real
+// server, binds its durable under that name, and a session registered through it receives a stored
+// message on its agent subject from its consumer, once. Without the escape the listener never
+// leaves starting, and its bind retries "nats: invalid consumer name". A machine id that spells the
+// escape itself gives the dotted id's durable and queue group, so a second listener started with it
+// would take the first one's durable: it is refused at start, naming ENVOY_MACHINE_ID.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
@@ -35,7 +36,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 		listener.waitHealthy(t)
 
 		publisher := connectPublisher(t, uri)
-		durable := bus.ListenerDurable(machineID)
+		durable := listenerwire.ListenerDurable(machineID)
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
 		if err != nil {
 			t.Fatalf("read the durable %q of the listener %s: %v", durable, machineID, err)
@@ -60,13 +61,13 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Run("a machine id that would encode as the dotted one is refused at start", func(t *testing.T) {
 		// twin is the dotted id's escape, written out: the id whose plain spelling is the dotted
 		// id's durable.
-		twin := strings.TrimPrefix(bus.ListenerDurable(machineID), "listener-")
+		twin := strings.TrimPrefix(listenerwire.ListenerDurable(machineID), "listener-")
 		if twin == machineID {
 			t.Fatalf("the durable of %s is listener-%s: the dots are not encoded, so NATS refuses the name", machineID, twin)
 		}
-		if bus.ListenerDurable(twin) != bus.ListenerDurable(machineID) || bus.ListenerQueue(twin) != bus.ListenerQueue(machineID) {
+		if listenerwire.ListenerDurable(twin) != listenerwire.ListenerDurable(machineID) || listenerwire.ListenerQueue(twin) != listenerwire.ListenerQueue(machineID) {
 			t.Fatalf("%q and %q no longer encode alike (durables %q and %q): choose another pair",
-				twin, machineID, bus.ListenerDurable(twin), bus.ListenerDurable(machineID))
+				twin, machineID, listenerwire.ListenerDurable(twin), listenerwire.ListenerDurable(machineID))
 		}
 		listener := startListenerProcess(t, binary, uri, twin)
 		listener.WaitExit(t, "a start as "+twin)

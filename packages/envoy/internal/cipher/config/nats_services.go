@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -142,9 +142,9 @@ const (
 // edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
 // ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
-// refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
+// refuses (listenerwire.CheckListenerMachineID: one holding the escape character '%', or whose durable name
 // is too long), so the auth service takes every machine id a listener starts with, a dotted one
-// among them, whose names the grant escapes as the listener does (bus.ListenerSpelling), an edge
+// among them, whose names the grant escapes as the listener does (listenerwire.ListenerSpelling), an edge
 // listener's inbox prefix among them; a measure entry with -, since its grant holds a KV read no
 // project scope can hold and it reads no project's messages; a jsread entry with -, since its
 // stream reads list every project's subjects and cannot be held to projects; a stepdown entry with
@@ -211,7 +211,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		if !natsgrant.ServiceMachineID(machineID) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
 		}
-		if err := bus.CheckListenerMachineID(machineID); err != nil {
+		if err := listenerwire.CheckListenerMachineID(machineID); err != nil {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID

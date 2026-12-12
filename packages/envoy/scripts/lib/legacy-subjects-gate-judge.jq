@@ -315,7 +315,7 @@ def daemon_dispatch: durable_name | .logical // "" | test("^legion-go-.+-dispatc
     (if $consumersread and all($consumers[]; old_filters | length == 0) then
        {pass: "no consumer of the stream's \($consumers | length) filters a name only the old form matches (\($consumers | map(select(.name | startswith("legion-go-"))) | length) of them are Legion daemons')"}
      else empty end),
-    # Every listener that has served on the bus, by its durable (bus.ListenerDurable,
+    # Every listener that has served on the bus, by its durable (listenerwire.ListenerDurable,
     # listener-<machine>, under its fixed name or a fresh one, durable_name), bound now or not: one
     # whose counter this reading did not read is a reader the counter leg could not see. A durable
     # outlives its listener for its inactive_threshold, so a listener that is offline, asleep or

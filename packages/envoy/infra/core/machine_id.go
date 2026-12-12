@@ -11,12 +11,12 @@ import (
 const machineIDCarryRefusal = ", which a hub's grant entries or the watchdog's files cannot carry"
 
 // CheckMachineID refuses a machine id that cannot safely name a listener's NATS identities or
-// ride in a hub grant entry or the watchdog's files. bus.ListenerDurable and bus.ListenerQueue
+// ride in a hub grant entry or the watchdog's files. listenerwire.ListenerDurable and listenerwire.ListenerQueue
 // produce listener-<id> and envoy-listener-<id>: each ordinary space is a hyphen, and each other
 // character NATS refuses in a consumer name (a dot, '*', '>', '/', '\', a tab, a line break, a form
 // feed) is '%' and two hex digits, so an id with a dot, such as a fully qualified host name, is
 // accepted, and the grant names the durable and the queue group the listener creates. The listener
-// refuses at start what bus.CheckListenerMachineID refuses, and so does this rule: an id holding
+// refuses at start what listenerwire.CheckListenerMachineID refuses, and so does this rule: an id holding
 // '%', which could give the names of another id, and an id whose durable is over NATS's 255-byte
 // limit for a consumer name. The rule is stricter than the listener where a hub grant entry
 // (core/nats_auth.go) or the watchdog's heredoc and environment file could not carry the
