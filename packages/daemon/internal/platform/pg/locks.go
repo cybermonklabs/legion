@@ -30,44 +30,63 @@ const (
 	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 )
 
+// TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
-	var sql string
-	switch key {
-	case KeyApplyFact:
-		sql = takeApplyFact
-	case KeyIntakeGiveUpNotice:
-		sql = takeGiveUp
-	case KeyOutboxLifecycle:
-		sql = takeLifecycle
-	case KeyOutboxCatchUp:
-		sql = takeCatchUp
-	case KeyHookPromptsMessage:
-		sql = takeHookPrompts
-	case KeyPauseIssue:
-		sql = takePause
-	case KeyMigrate:
-		sql = takeMigrate
-	case KeyLeader:
-		sql = takeLeader
-	default:
-		return fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	sql, err := takeSQL(key)
+	if err != nil {
+		return err
 	}
-	_, err := q.Exec(ctx, sql, params...)
+	_, err = q.Exec(ctx, sql, params...)
 	return err
 }
 
+// takeSQL is the statement that takes key in a transaction: one constant for each transaction key
+// of the registry, picked by key, so that the static walk of the daemon's SQL (claimwalk) reads
+// each text.
+func takeSQL(key Key) (string, error) {
+	switch key {
+	case KeyApplyFact:
+		return takeApplyFact, nil
+	case KeyIntakeGiveUpNotice:
+		return takeGiveUp, nil
+	case KeyOutboxLifecycle:
+		return takeLifecycle, nil
+	case KeyOutboxCatchUp:
+		return takeCatchUp, nil
+	case KeyHookPromptsMessage:
+		return takeHookPrompts, nil
+	case KeyPauseIssue:
+		return takePause, nil
+	case KeyMigrate:
+		return takeMigrate, nil
+	case KeyLeader:
+		return takeLeader, nil
+	default:
+		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	}
+}
+
+// TakeLockEach takes key over the column of each row that from selects, in q's transaction.
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, column, from string, args ...any) error {
-	var sql string
+	sql, err := takeEachSQL(key, column, from)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, args...)
+	return err
+}
+
+// takeEachSQL is the statement that takes key over column of each row from selects: one constant
+// for each selection the registry knows.
+func takeEachSQL(key Key, column, from string) (string, error) {
 	switch {
 	case key == KeyOutboxLifecycle && column == "issue" && from == "outbox where id = $1 and kind = any($2::text[])":
-		sql = takeEachLifecycle
+		return takeEachLifecycle, nil
 	case key == KeyOutboxCatchUp && column == "issue" && from == "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'":
-		sql = takeEachCatchUp
+		return takeEachCatchUp, nil
 	default:
-		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
+		return "", fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
 	}
-	_, err := q.Exec(ctx, sql, args...)
-	return err
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {

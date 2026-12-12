@@ -22,8 +22,8 @@ type BeginPool interface {
 
 // logOf uses a guarded pool's logger, or the default for another BeginPool.
 func logOf(pool BeginPool) *slog.Logger {
-	if guarded, ok := pool.(interface{ PG() *Pool }); ok {
-		return guarded.PG().logger()
+	if layer := layerOf(pool); layer != nil {
+		return layer.logger()
 	}
 	return slog.Default()
 }
@@ -439,23 +439,38 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	if isolation(options) != isolation(s.options) || access(options) != access(s.options) {
 		return ErrJoinOfOtherOptions
 	}
-	savepoint, err := s.tx.Begin(ctx)
+	return inSavepoint(ctx, s, s.tx, write)
+}
+
+// inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
+// savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
+// each on the commit's context (commitContext), as join says. scope, where not nil, is the open
+// transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
+// the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
+// transaction commits nothing. join and Tx.Savepoint run every savepoint through it.
+func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
+	savepoint, err := parent.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	registered, uncertain := len(s.hooks), len(s.unknown)
+	registered, uncertain := 0, 0
+	if scope != nil {
+		registered, uncertain = len(scope.hooks), len(scope.unknown)
+	}
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
 	defer stop()
 	var ended error
 	if written != nil {
-		s.hooks, s.unknown = s.hooks[:registered], s.unknown[:uncertain]
+		if scope != nil {
+			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
+		}
 		ended = savepoint.Rollback(ending)
 	} else {
 		ended = savepoint.Commit(ending)
 	}
-	if ended != nil {
-		s.savepointNotEnded = errors.Join(s.savepointNotEnded, written, ended)
+	if ended != nil && scope != nil {
+		scope.savepointNotEnded = errors.Join(scope.savepointNotEnded, written, ended)
 	}
 	return errors.Join(written, ended)
 }
@@ -476,11 +491,24 @@ func access(options pgx.TxOptions) pgx.TxAccessMode {
 	return options.AccessMode
 }
 
-// samePool reports whether a and b are one pool: the same comparable value. A pool whose dynamic
-// type cannot be compared is no pool the join can prove the same.
+// samePool reports whether a and b are one pool. Two openers over one layer pool (PG) are that
+// pool: the store's doors and the typed transaction (Pool.Write, Pool.Read) join each other's open
+// transaction. Any other pool is the same comparable value. A pool whose dynamic type cannot be
+// compared is no pool the join can prove the same.
 func samePool(a, b BeginPool) bool {
+	if layerA, layerB := layerOf(a), layerOf(b); layerA != nil || layerB != nil {
+		return layerA == layerB
+	}
 	kind := reflect.TypeOf(a)
 	return kind == reflect.TypeOf(b) && kind != nil && kind.Comparable() && a == b
+}
+
+// layerOf is the layer pool under pool, or nil for a pool that has none: a test's pgx pool.
+func layerOf(pool BeginPool) *Pool {
+	if guarded, ok := pool.(interface{ PG() *Pool }); ok {
+		return guarded.PG()
+	}
+	return nil
 }
 
 // settleLostReply is TransactRaw's answer for a commit whose reply was lost with lost, for the
