@@ -1136,6 +1136,8 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
       },
       openDelivery,
     )
+    await waitFor(async () => replies.length === 1, "the moved reply to reach Dispatch")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
   } finally {
