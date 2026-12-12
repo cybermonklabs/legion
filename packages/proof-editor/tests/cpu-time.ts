@@ -79,9 +79,9 @@ const parseCpuBudgetMs = 12_000;
  * this ceiling is about 4.7 times the slowest (bun's junit reporter, one loaded run of the two
  * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while the
  * `dispatch-ui` job is still inside its `timeout-minutes: 15` in
- * .github/workflows/ci-job-dispatch-ui.yaml. The 36 rows that carry it, 28 in
+ * .github/workflows/ci-job-dispatch-ui.yaml. The 38 rows that carry it, 30 in
  * tests/heavy-bodies.test.ts, 4 in tests/nested-directive.test.ts, 3 in
- * tests/parser-patches-cost.test.ts and 1 in tests/parse-order.test.ts, hold 180 minutes of it
+ * tests/parser-patches-cost.test.ts and 1 in tests/parse-order.test.ts, hold 190 minutes of it
  * between them, so a slowdown spread over many rows, or a real hang, ends the job first. The rows
  * of those files that read no cost take the script's `--timeout`.
  */
