@@ -13,7 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 17 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared
@@ -370,7 +370,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12 to 17, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
 harness_test(
@@ -741,16 +741,6 @@ harness_test(
         "//:.github/merge-group-cancels.cases.json",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/merge-group-removed.yaml",
-    ],
-)
-
-# Job test: the check and the masks of the CI results secret (placeholder values).
-harness_test(
-    name = "ci_results_private_forms_test",
-    src = "ci-results-private-forms.test.sh",
-    data = [
-        "ci-results-private-forms.sh",
-        "test-lib.sh",
     ],
 )
 
@@ -1152,16 +1142,14 @@ harness_test(
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
-# reads each spec file for rule 19 (m)'s program checks (ci_workflow_rules.py, program_checks),
 # and imports the modules beside it, each declared, so its copy of the runfiles holds every file
 # it reads; a workflow added later is in //:github_workflows' glob, an action in
-# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec.
+# //.github/actions:tree, and a script in :all_files.
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
-        "//:dispatch_spec",
         "//.github/actions:tree",
     ],
 )

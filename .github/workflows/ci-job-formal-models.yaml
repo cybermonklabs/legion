@@ -149,8 +149,7 @@ jobs:
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-results.yaml's elan-cache step of job formal-models and in
-        # ci-caches.yaml's elan job.
+        # add its key here and in ci-caches.yaml's elan job.
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
@@ -192,6 +191,8 @@ jobs:
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
+      # This job currently uploads its model report, which contains Go test events, without a
+      # Dispatch results step.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

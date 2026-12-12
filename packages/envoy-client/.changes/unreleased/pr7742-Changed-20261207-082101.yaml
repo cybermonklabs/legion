@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch result --project` presents a `DISPATCH_RESULTS_TOKEN` that reads as a JWT (three
+  base64url parts whose first two are JSON objects, the payload holding an `iss`), a CI job's own
+  GitHub Actions OIDC token as `.github/actions/dispatch-results` gives it, as
+  `Authorization: Bearer <token>`, with no proof, and Dispatch's results route verifies it. Any
+  other value is the secrets broker's placeholder, which goes out as `DPoP <placeholder>` through
+  the airlock as before. No line the command prints quotes the token. With no value, or one that
+  holds white space or a control character, the command's refusal now names both credentials.
+time: 2026-12-07T08:21:01Z
+custom:
+    Issue: pr7742

@@ -66,6 +66,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",

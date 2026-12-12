@@ -28,6 +28,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/runnerlog",
     ] + select({

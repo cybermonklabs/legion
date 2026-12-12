@@ -997,6 +997,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/checkrunjob/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1160,6 +1161,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/checkrunjob/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1265,6 +1267,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/itemblocks$
             - github.com/sjawhar/envoy/internal/dispatch/rank$
             - github.com/sjawhar/envoy/internal/dispatch/bytelru$
+            - github.com/sjawhar/envoy/internal/dispatch/checkrunjob$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -1412,6 +1415,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/itemblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/rank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/bytelru$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/checkrunjob$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/retry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -2123,6 +2127,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/checkrunjob/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -2272,6 +2277,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/checkrunjob/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'

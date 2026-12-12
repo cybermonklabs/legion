@@ -216,7 +216,7 @@ conflict there.
 The configured planner writes modelled admission outputs and applies measured pull-request holds
 through `.github/ci/pull-request-held-back.json`. Native fallback outputs read event and scope policy,
 not graph reach (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 19 in
+The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 17 in
 `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` leaves it in none of ci-ok's
 classes, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file
 but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those
@@ -621,9 +621,7 @@ to space-separated model IDs, or leave it empty for every model; the input is re
 specialized inputs. `formal-models-deep` skips the `base` step, writes an empty entry manifest with
 `scope: "formal-models-deep"`, and selects `formal-models` alone.
 
-ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
-names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
-any other model runs at deep only on such a dispatch.
+A model runs at deep only on such a dispatch.
 Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
 concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
 leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
@@ -772,8 +770,66 @@ request's file list, which this public repository serves without `pull-requests:
 jobs whose scopes differ declare them in blocks of their own: pr-title (what check-pr-text.sh
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
-ci-images (the ghcr.io push its copy makes) and worker-image (the image
-push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
+ci-images (the ghcr.io push its copy makes), worker-image (the image
+push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
+scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
+GitHub Pages.
+
+## Why each Go test job ends by reporting the results of its spec checks
+
+Each Go test job with a results step runs .github/actions/dispatch-results as the step just before
+its ci-ok report, which rule 16 of check-workflow-files.sh holds last.
+The step writes to Dispatch the result of each check of .dispatch/spec whose test part names the job its check run maps to, from the job's go test -json files, with the job's own GitHub Actions token.
+A job reports its own executed or reused runs.
+Dispatch takes such a result only for the job the token's check run maps to and the commit that check run names, its head_sha.
+On every leg that runs Go test targets, .github/actions/bazel-test converts each Go test result's test.log with the host go the job sets up.
+An executed result goes into `$RUNNER_TEMP/go-test-events/`, one `*.jsonl` per result.
+A result Bazel reused from its cache goes into `$RUNNER_TEMP/go-test-reused/`, under the same name.
+The results step reads both directories, one `report` pattern a line, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
+Only `go-test-events/` is the execution stream, which the job's upload and its CPU record read.
+Each result goes to only one directory, so no run is in both streams.
+Native Go test steps keep their events in `go-test-events/` too.
+Where a job uploads the events, its results step runs after the upload.
+Its `if:` is `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
+formal-models-legs (ci-job-formal-models.yaml) has no results step, though its `models run --report` file holds Go test events that the reporter can read for checks whose runner is `models`.
+envoy-go-race-forced-order also has no results step: its targets are harnesses that run go test themselves and so are no Go test targets.
+Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a test can print a line that reads as its own pass.
+
+It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
+red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
+tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
+for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
+inherit`. Their scopes are the `bazel-cache` anchor most jobs share, whose four scopes the
+remote cache needs too (.github/ci-notes/ci-caches.md#the-remote-cache). Their secrets are one
+anchor, `go-test-secrets` on daemon-go, the first of them, which holds the three cache secrets
+beside dispatch_results and which the others name as an alias, so the set is written once.
+envoy-go-race-docs, whose called file uses no cache, passes dispatch_results alone.
+
+This repository runs no large-pr-lanes.yaml, and ci.yaml has no workflow_call, so none of its
+runs is a pull request review's run. The action, spec-check, ci-report and Dispatch's route still
+take such a run of large-pr-lanes.yaml, a caller of ci.yaml at a pull request's approval: its check
+runs are named `approval / <ci.yaml's job> / <called file's job>`, the action reads
+large-pr-lanes.yaml through git at the token's workflow_sha and hands it to spec-check and
+ci-report as `--caller-workflow`, which take the name after `approval / ` as the name of a run of
+ci.yaml. Such a token names no base_ref, so the action reads the pull request's base from the
+event's payload, and Dispatch from the first parent of the merge commit the run tested, which must
+be a commit of the default branch; that merge commit must have two parents, the second of them the
+check run's head_sha, since a stale refs/pull/<n>/merge could run an older head while the run's
+check runs name the newer one. Each run that reads its token prints one notice that names the run
+the token names, its event, refs, commits and check run, and never the token.
+
+A job no check names pays the token request, one read of its check run from GitHub's API, and a
+`go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
+module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
+builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
+the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
+another event, and a fork's pull request, stop before any of that. So does a pull request into
+another branch than the repository's default branch, the base the event's payload names on
+either pull request event (`.pull_request.base.ref`), since GitHub sets GITHUB_BASE_REF on
+pull_request and pull_request_target alone, with a notice that names both, since its run tests
+its head merged into code the default branch does not hold and Dispatch takes none of its
+results.
 
 ## ci-ok's classes are read off each job's if
 
@@ -923,8 +979,7 @@ the script's header counts the git merge-tree runs it makes for each.
 
 ## Priority checkout
 
-The priority-conflicts job reads only `.github`: `priority-conflicts.sh`, the scripts it runs and its report action.
-Its sparse checkout therefore names only that directory.
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the merge-group-entries.sh it runs on a merge group for the group's pull requests, with the edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## Priority fetch
 
@@ -2734,7 +2789,8 @@ The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
 The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
-It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
+It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none there for a result it reused.
+Reused results' events go to `$RUNNER_TEMP/go-test-reused/` for the results step alone.
 Each test's `Elapsed` comes from its own result line.
 The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
 The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).
@@ -2879,9 +2935,9 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
-Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
+Of this lane's jobs, envoy-go-race-api installs Bun before its tests: the API's TestAReadingIsAChildNodeOfTheDecisionItReads and TestTheResultsActionWritesTheChecksOfItsCheckRunsJob both run this tree's dispatch command under it.
+The other jobs install it only if their results step has checks to report.
+The pmdoc Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
@@ -3078,6 +3134,7 @@ ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no 
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
 The job installs host Go for `go tool test2json`, not for its test build.
+The results step also uses host Go to build spec-check and ci-report.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -3190,7 +3247,7 @@ The `ci` depth fuzzes for two minutes because that time counts against the model
 limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
 The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
 Nothing prunes older corpora:
-[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts them.
+[the fuzz corpus family](ci-caches.md#the-fuzz-corpus-family) says how GitHub evicts them.
 
 ## Why the container smoke test is a job of its own
 
@@ -3283,9 +3340,9 @@ and restart), recreate-live (both shapes) and refuse.
 Runs three workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
 (`.github/workflows/ci-job-ci-filters.yaml`):
 
-- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
+- `.github/scripts/check-workflow-files.sh` (rules 1 to 17, including `.github/scripts/ci_workflow_rules.py`),
   holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
-  `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it
+  `ci-ok` and browser-binaries rules; `.github/workflows/workflow-files.yaml` runs it
   a second time in a file small enough to start when `ci.yaml` is too large to.
 - `actionlint` 1.7.12 (with `.github/actionlint.yaml` and ShellCheck at warning severity).
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries
@@ -3914,66 +3971,6 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
-
-## Why the CI results workflows are a pair, and why their jobs hold no private input
-
-.github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
-jobs, and each job uploads its report as one artifact of the run, named
-spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
-for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
-nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
-attempt's artifact by that name with its own GitHub App and writes each result itself: when the
-run completes, and, for a run the event missed, in its reconcile pass within those 7 days. It
-takes a run only of main's copy of the workflow: a push run of
-.github/workflows/ci-results-push.yaml whose referenced workflows name ci-results.yaml at
-refs/heads/main, or a scheduled run of ci-results.yaml on refs/heads/main. A branch's own copy is
-a file anyone who can push the branch can edit, so a run of it gives no result. That is why a push
-has a caller of its own: its one job calls
-cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that run the tests and
-upload the report are main's, run on the pushed commit. A local path would run the branch's own
-copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
-the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
-where its one job has the permission `contents: read`, the call and at most
-`with: {depth: ci | deep}`, with no `secrets:`, `name:`, `if:` or other key. Rule 19 (p) of
-`.github/scripts/check-workflow-files.sh` (via `.github/scripts/ci_workflow_rules.py`) holds main's
-own caller to that shape with no `with:`, so main's caller runs at the depth ci, and a branch's
-caller can ask for the depth deep. ci-results.yaml has no push trigger of its own, since a push
-run of it would run the branch's copy, and its schedule runs main's newest commit once a day.
-
-ci-results.yaml's job formal-models runs the checks of model properties: the model each program
-check that names it gives as the first word of its selector, run with the models command
-(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
-daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
-ci-caches.yaml fills the elan home for and the runner
-[ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
-checks on, where each model's limit was measured. Its select step asks the models command for
-the legs of those models before step checks, since rule 19 (j) puts no step between checks,
-tests and upload, and the job installs what a leg needs from that answer: the elan home for a
-Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
-models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
-Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
-saves Bun to the Actions cache on a run of main, while rule 19 (c) admits one save in the file,
-the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
-check and its runner, since such a check gives it no model to run. The job restores the newest
-Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
-it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
-branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
-an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
-at most one entry: the deep probe's run saved one entry of 53,399 bytes.
-Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
-own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
-at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
-runs named in the comment above it. The last line of its step summary names the minutes and
-seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
-
-No job of the pair holds a private input: with Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker.
-A push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so each stored secret lives in an Environment that admits main alone, which a push run of a branch cannot read.
-Rule 19 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
-
-What stays the same: a branch's test code still runs in the job that writes the report, and can
-still print a false verdict, as it could when the job wrote its results through the broker. The
-commit, the job and the check of each result are read from GitHub's record of the run and from
-the files at its commit, never from the job.
 
 ## Changelog base
 

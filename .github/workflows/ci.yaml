@@ -389,9 +389,14 @@ jobs:
   daemon-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
+    secrets: &go-test-secrets
+      LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+      LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+      LEGION_CACHE_WRITER_ROLE: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -400,8 +405,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    secrets: *go-test-secrets
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: plugin-pack
@@ -592,8 +597,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
@@ -613,8 +618,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       round-trips: ${{ inputs.round-trips }}
@@ -625,8 +630,8 @@ jobs:
     # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    secrets: *go-test-secrets
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-infra-go
@@ -637,8 +642,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
+    secrets: *go-test-secrets
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-infra-build
@@ -649,8 +654,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
@@ -660,8 +665,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -670,8 +675,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -680,8 +685,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -689,11 +694,10 @@ jobs:
   envoy-go-race-docs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-cache
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
+    secrets:
+      dispatch_results: ${{ secrets.DISPATCH_RESULTS }}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -702,8 +706,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -712,8 +716,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -722,8 +726,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
@@ -734,8 +738,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-listener-server-change.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -744,8 +748,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -768,8 +772,8 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions: *bazel-cache
-    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-smoke.yaml
+    secrets: *go-test-secrets
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

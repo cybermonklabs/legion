@@ -30,6 +30,17 @@ A verified caller acts as the `session` it names in the request body, and every 
 — set from the token, never from the body.
 A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 
+A CI job's own GitHub Actions OIDC token is a bearer credential of the results route alone (`POST /api/v1/projects/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), whose description gives every refusal of a result such a token writes).
+Its audience must be Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of `DISPATCH_SERVED_ORIGINS`, never `DISPATCH_FORMER_ORIGINS`, `DISPATCH_PROOF_ORIGINS` alone or `DISPATCH_OIDC_AUDIENCE`.
+A job with `permissions: id-token: write` asks GitHub for its token under one of those audiences.
+A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, is answered as it was before.
+The verifier is `internal/oidc`'s (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature once against those shared keys, its issuer, one configured audience and its expiry.
+The audience list comes only from the resolved configuration, never from a request's Host or a token.
+A token it takes is a results-only credential that names no person, no session and no project and carries the run its verified claims name (`model.Credential.Actions`): each claim set, `sha` and `job_workflow_sha` 40 lowercase hex digits, and `run_id`, `run_attempt` and `check_run_id` positive decimal numbers, read at any ref, `refs/pull/<n>/merge` as well as a branch.
+Every other route of the table, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, as it answers a broker's results token (below), and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
+Each refusal of the token is its own code and none repeats it: `401 ACTIONS_TOKEN_AUDIENCE` (minted for another audience), `401 ACTIONS_TOKEN_EXPIRED`, `401 ACTIONS_TOKEN_INVALID` (any other fault, a signature GitHub's keys do not verify named by its class, or a claim of the run not in its form named by the claim) and `503 ACTIONS_ISSUER_UNAVAILABLE` (GitHub's keys could not be read, so the token was never judged).
+With no canonical URL or served origin, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
+
 With `DISPATCH_AGENT_SECRETS_URL` set, an access token the secrets broker issued is a fifth credential, and the only one that proves a session of its own.
 It is presented under RFC 9449's DPoP scheme
 — `Authorization: DPoP <token>` with a `DPoP:` proof header signed by the key the token is bound to
@@ -199,6 +210,7 @@ It may also call the caller-introspection routes (below).
 Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
+A CI job's own GitHub Actions token (above) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to the same routes.
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
 Where the broker serves the approve capability, a box session trades its sign-in for a placeholder of that grant.
