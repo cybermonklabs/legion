@@ -136,10 +136,11 @@ type Statement struct {
 	Tag string
 	// Code is the SQLSTATE of the ErrorResponse that ended it, "" for none.
 	Code string
-	// Rows counts the DataRows of its answer and MaxRow is the largest one's whole length on the
-	// wire, type byte and length word included.
+	// Rows counts the DataRows of its answer, MaxRow is the largest one's whole length on the
+	// wire, type byte and length word included, and Bytes is the sum of those whole lengths.
 	Rows   int
 	MaxRow int64
+	Bytes  int64
 	// Formats are the result-format codes the portal's Bind asked for; nil for a simple Query,
 	// whose results are text.
 	Formats []int16
@@ -1248,6 +1249,7 @@ func (r *Relay) answer(c *relayConn, cur *entry, kind byte, payload, head []byte
 		case 'D':
 			s.Rows++
 			s.MaxRow = max(s.MaxRow, 1+length)
+			s.Bytes += 1 + length
 			if head != nil {
 				s.Heads = append(s.Heads, head)
 			}

@@ -134,6 +134,9 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 			t.Fatal("the real startup drain did not finish before judged timing")
 		}
 	}
+	// Each broker's cgroup cpu.stat at each source transaction's BEGIN and end, for the fill timing
+	// recorded after the premise; installed before the burst's and the page load's hooks.
+	fillCPU := r.observeFillCPU()
 	// The page load under the bound for the whole case, as the 25,000-row case runs it
 	// (exportBacklogDelivery), after each broker's real account-bucket refusal.
 	refs := r.accountRefusals()
@@ -191,6 +194,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 		x.judge("large-two-minute-delivery", "effective-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "both timed brokers retain 500m/1GiB limits and readonly non-root mounts", isolation)
 	}
 	r.assertPremise("new-writer-produced-judged", began, nil, "fill", "run", "discovery", "sampler")
+	r.recordFillTimings(fillCPU, began)
 	r.judgePageBound("new-writer-produced-judged", pages, refs, burstResult, began, end)
 	// This synthetic direct insert is explicitly outside the delivery claim.
 	// Its encoded body is at least twice the writer-produced fixture's actual size.

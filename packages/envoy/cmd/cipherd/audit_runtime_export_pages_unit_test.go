@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -761,5 +762,149 @@ func TestAPremiseIsJudgedAtTheEndOfEachTransactionThatBeganBeforeItsRead(t *test
 	justBegun.End = read.Add(time.Second)
 	if !premiseSettled([]pgrelay.Transaction{ended, justBegun}, nil, nil, nil, read.Add(time.Second)) {
 		t.Error("transactions that have all ended keep the judgment waiting")
+	}
+}
+
+// A fill's timing splits its span into its statements' Ready minus Start, the gaps between one
+// statement's Ready and the next one's Start, and what neither bounds; counts its FETCHes, with the
+// bytes each answered, and its MOVEs; takes the cpu.stat reads started for its own BEGIN and its
+// own end, by connection and ordinal, with their counters' delta only when both answered; and
+// counts its own backend's samples within its span by state and wait event. A run, a fill begun
+// before the window, another backend's sample and samples outside the fill's span are left out.
+func TestAFillsTimingSplitsItsSpanAndKeepsOnlyItsOwnReadsAndSamples(t *testing.T) {
+	t.Parallel()
+	after := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return after.Add(time.Duration(ms) * time.Millisecond) }
+	seconds := func(ms int) float64 { return (time.Duration(ms) * time.Millisecond).Seconds() }
+	// statement is one statement of connection conn's backend pid at ordinal, sent start ms after
+	// after and answered with bytes of DataRows, its ReadyForQuery ready ms after after (-1: none).
+	statement := func(conn int, pid uint32, ordinal int, sql string, start, ready int, bytes int64) pgrelay.Statement {
+		s := pgrelay.Statement{Conn: conn, PID: pid, Ordinal: ordinal, SQL: sql, Start: at(start), Bytes: bytes}
+		if ready >= 0 {
+			s.Ready = at(ready)
+		}
+		return s
+	}
+	transaction := func(statements ...pgrelay.Statement) pgrelay.Transaction {
+		last := statements[len(statements)-1]
+		return pgrelay.Transaction{Conn: last.Conn, PID: last.PID, Begin: statements[0].Start, End: last.Ready, Statements: statements}
+	}
+	// A fill begins and bounds itself as a run does (runSQLBegin, runSQLIdle).
+	const (
+		fillDeclare = "declare audit_projection_v1 scroll cursor without hold for with selected as materialized (select 1)"
+		fillHeader  = "fetch absolute 1 from audit_projection_v1"
+		fillMove    = "move absolute 15 in audit_projection_v1"
+		fillSpan    = "FETCH FORWARD 16 FROM audit_projection_v1"
+		fillClose   = "close audit_projection_v1"
+	)
+	first := transaction(
+		statement(1, 11, 4, runSQLBegin, 0, 10, 0),
+		statement(1, 11, 5, runSQLIdle, 20, 30, 0),
+		statement(1, 11, 6, fillDeclare, 40, 240, 0),
+		statement(1, 11, 7, fillHeader, 300, 400, 1000),
+		statement(1, 11, 8, fillMove, 450, 460, 0),
+		statement(1, 11, 9, fillSpan, 500, 2500, 8<<20),
+		statement(1, 11, 10, fillClose, 2600, 2610, 0),
+		statement(1, 11, 11, "commit", 2700, 2750, 0),
+	)
+	// The same connection's run after the first fill.
+	run := transaction(
+		statement(1, 11, 12, runSQLBegin, 3000, 3005, 0),
+		statement(1, 11, 13, runSQLIdle, 3010, 3015, 0),
+		statement(1, 11, 14, runSQLDeclare, 3020, 3100, 0),
+		statement(1, 11, 15, runSQLFetch, 3110, 3500, 40000),
+		statement(1, 11, 16, runSQLClose, 3510, 3515, 0),
+		statement(1, 11, 17, "commit", 3520, 3600, 0),
+	)
+	// A fill whose second FETCH saw no ReadyForQuery before its ROLLBACK.
+	second := transaction(
+		statement(2, 22, 0, runSQLBegin, 1000, 1005, 0),
+		statement(2, 22, 1, runSQLIdle, 1010, 1015, 0),
+		statement(2, 22, 2, fillDeclare, 1020, 1120, 0),
+		statement(2, 22, 3, fillHeader, 1130, 1230, 500),
+		statement(2, 22, 4, fillSpan, 1240, -1, 3000),
+		statement(2, 22, 5, "rollback", 1500, 1520, 0),
+	)
+	early := transaction(
+		statement(3, 33, 0, runSQLBegin, -1000, -995, 0),
+		statement(3, 33, 1, runSQLIdle, -990, -985, 0),
+		statement(3, 33, 2, fillDeclare, -980, -900, 0),
+		statement(3, 33, 3, "commit", -890, -880, 0),
+	)
+	if sourceKindOf(first) != "fill" || sourceKindOf(second) != "fill" || sourceKindOf(early) != "fill" || sourceKindOf(run) != "run" {
+		t.Fatalf("the transactions are kinds %q, %q, %q and %q; want three fills and a run", sourceKindOf(first), sourceKindOf(second), sourceKindOf(early), sourceKindOf(run))
+	}
+	stat := func(raw string) map[string]int64 {
+		values, err := cpuStat(raw)
+		if err != nil {
+			t.Fatalf("cpuStat(%q): %v", raw, err)
+		}
+		return values
+	}
+	before := stat("usage_usec 1000000\nuser_usec 700000\nsystem_usec 300000\ncore_sched.force_idle_usec 0\nnr_periods 100\nnr_throttled 10\nthrottled_usec 500000\nnr_bursts 0\nburst_usec 0\n")
+	later := stat("usage_usec 2250000\nuser_usec 1650000\nsystem_usec 600000\ncore_sched.force_idle_usec 0\nnr_periods 128\nnr_throttled 30\nthrottled_usec 1700000\nnr_bursts 0\nburst_usec 0\n")
+	if _, err := cpuStat("usage_usec 1\nnr_throttled many\n"); err == nil {
+		t.Error("a cpu.stat line whose value is no count is read")
+	}
+	read := func(conn int, pid uint32, ordinal int, which string, sent int, values map[string]int64, failed string) cpuStatRead {
+		return cpuStatRead{Conn: conn, PID: pid, Ordinal: ordinal, Statement: which, Sent: at(sent), Done: at(sent + 40), Values: values, Error: failed}
+	}
+	reads := []cpuStatRead{
+		read(1, 11, 12, "begin", 3000, later, ""),
+		// Another connection's read at the first fill's COMMIT ordinal.
+		read(2, 22, 11, "commit", 2700, before, ""),
+		read(1, 11, 11, "commit", 2700, later, ""),
+		read(2, 22, 5, "rollback", 1500, later, ""),
+		read(1, 11, 4, "begin", 0, before, ""),
+		read(2, 22, 0, "begin", 1000, nil, "exit 1: cat: can't open '/sys/fs/cgroup/cpu.stat'"),
+	}
+	text := func(s string) *string { return &s }
+	sample := func(ms int, pid uint32, state string, waitType, wait *string) backendSample {
+		return backendSample{At: at(ms), PID: pid, State: state, WaitEventType: waitType, WaitEvent: wait}
+	}
+	samples := []backendSample{
+		sample(-100, 11, "idle", text("Client"), text("ClientRead")),
+		sample(100, 11, "active", text("IO"), text("DataFileRead")),
+		sample(600, 11, "active", text("Client"), text("ClientWrite")),
+		sample(600, 99, "active", text("Client"), text("ClientWrite")),
+		sample(700, 11, "active", text("Client"), text("ClientWrite")),
+		sample(1100, 22, "active", nil, nil),
+		sample(2650, 11, "idle in transaction", text("Client"), text("ClientRead")),
+		sample(3100, 11, "active", nil, nil),
+	}
+
+	got := fillTimings([]pgrelay.Transaction{second, early, first, run}, reads, samples, after)
+	if len(got) != 2 || got[0].Conn != 1 || got[1].Conn != 2 {
+		t.Fatalf("the fill timings = %+v; want the first fill's, then the second's, and none of the run or of the fill begun before the window", got)
+	}
+	a, b := got[0], got[1]
+	if a.PID != 11 || !a.Begin.Equal(at(0)) || !a.End.Equal(at(2750)) || a.Seconds != seconds(2750) || a.Statements != 8 || a.MoveCount != 1 || a.FetchCount != 2 || !slices.Equal(a.FetchBytes, []int64{1000, 8 << 20}) {
+		t.Errorf("the first fill = backend %d from %v to %v, %v s, %d statements, %d MOVEs, %d FETCHes of %v bytes; want backend 11 for 2.75 s, 8 statements, 1 MOVE and FETCHes of 1000 and 8 MiB",
+			a.PID, a.Begin, a.End, a.Seconds, a.Statements, a.MoveCount, a.FetchCount, a.FetchBytes)
+	}
+	if a.BackendSeconds != seconds(2390) || a.BrokerSeconds != seconds(360) || a.UnaccountedSeconds != 0 {
+		t.Errorf("the first fill's backend, broker and unaccounted seconds = %v, %v, %v; want 2.39, 0.36 and 0", a.BackendSeconds, a.BrokerSeconds, a.UnaccountedSeconds)
+	}
+	if a.BeginCPU == nil || a.BeginCPU.Conn != 1 || a.BeginCPU.Ordinal != 4 || a.EndCPU == nil || a.EndCPU.Conn != 1 || a.EndCPU.Ordinal != 11 || a.EndCPU.Statement != "commit" {
+		t.Errorf("the first fill's reads = %+v and %+v; want connection 1's at its BEGIN, ordinal 4, and at its COMMIT, ordinal 11", a.BeginCPU, a.EndCPU)
+	}
+	if want := map[string]int64{"usage_usec": 1250000, "user_usec": 950000, "system_usec": 300000, "nr_periods": 28, "nr_throttled": 20, "throttled_usec": 1200000}; !maps.Equal(a.CPUDelta, want) {
+		t.Errorf("the first fill's cpu delta = %v, want %v", a.CPUDelta, want)
+	}
+	if want := []fillWait{{"active", "Client", "ClientWrite", 2}, {"active", "IO", "DataFileRead", 1}, {"idle in transaction", "Client", "ClientRead", 1}}; !slices.Equal(a.Waits, want) {
+		t.Errorf("the first fill's waits = %+v, want %+v: its own backend's samples within its span alone", a.Waits, want)
+	}
+	if b.PID != 22 || b.Seconds != seconds(520) || b.Statements != 6 || b.MoveCount != 0 || b.FetchCount != 2 || !slices.Equal(b.FetchBytes, []int64{500, 3000}) {
+		t.Errorf("the second fill = backend %d, %v s, %d statements, %d MOVEs, %d FETCHes of %v bytes; want backend 22 for 0.52 s, 6 statements, no MOVE and FETCHes of 500 and 3000",
+			b.PID, b.Seconds, b.Statements, b.MoveCount, b.FetchCount, b.FetchBytes)
+	}
+	if b.BackendSeconds != seconds(230) || b.BrokerSeconds != seconds(30) || b.UnaccountedSeconds != seconds(260) {
+		t.Errorf("the second fill's backend, broker and unaccounted seconds = %v, %v, %v; want 0.23, 0.03 and the 0.26 from its unready FETCH to its ROLLBACK", b.BackendSeconds, b.BrokerSeconds, b.UnaccountedSeconds)
+	}
+	if b.BeginCPU == nil || b.BeginCPU.Ordinal != 0 || b.BeginCPU.Error == "" || b.EndCPU == nil || b.EndCPU.Ordinal != 5 || b.EndCPU.Statement != "rollback" || b.CPUDelta != nil {
+		t.Errorf("the second fill's reads = %+v and %+v with delta %v; want its failed BEGIN read, its ROLLBACK read and no delta", b.BeginCPU, b.EndCPU, b.CPUDelta)
+	}
+	if want := []fillWait{{"active", "", "", 1}}; !slices.Equal(b.Waits, want) {
+		t.Errorf("the second fill's waits = %+v, want %+v", b.Waits, want)
 	}
 }
