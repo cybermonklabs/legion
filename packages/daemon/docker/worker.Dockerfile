@@ -831,8 +831,7 @@ WORKDIR /src/packages/daemon
 # directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
 # packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
-# at the version that go.work's replace holds:
-# .github/ci-notes/ci.md, "The gorilla/websocket hold").
+# at the version that go.work's replace holds, the one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.

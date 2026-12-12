@@ -6,8 +6,7 @@ name: CI job envoy-e2e-local
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
+# .github/scripts/check-workflow-files.sh allows it, and both build the same listener and
 # natsd from the go-envoy cache.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
@@ -15,7 +14,6 @@ name: CI job envoy-e2e-local
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -79,7 +77,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy: the listener and natsd e2e-local.sh builds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -103,7 +101,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The refill live proof (.github/ci-notes/ci.md#what-the-refill-live-proof-shows).
+  # The refill live proof.
   envoy-refill:
     if: inputs.job == 'envoy-refill'
     runs-on: ubuntu-24.04-arm

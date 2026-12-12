@@ -9,7 +9,6 @@ name: CI job dispatch-multiprocess
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -77,8 +76,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -105,8 +103,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so
-      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:

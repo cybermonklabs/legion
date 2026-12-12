@@ -14,8 +14,7 @@ conflict, a person's dequeue). A removed group's ci.yaml merge-group run tests a
 not land, and nothing else ends it: it keeps its runners to the end and decides nothing. That
 runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
 That act, `cancel-started`, cancels the older groups of a pull request when a new group of it
-starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
-and a pull request that left the queue builds no new group.
+starts, and a pull request that left the queue builds no new group.
 
 The workflow this one replaces ran on `pull_request_target` with the activity
 type `dequeued`. GitHub stops starting `pull_request_target` runs under its default Actions

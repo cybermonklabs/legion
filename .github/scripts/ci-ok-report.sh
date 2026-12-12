@@ -10,8 +10,7 @@
 # does not read: post-check-run.sh's header holds the measurement. A job's own check run is in
 # its run's own suite by construction, so the verdict is a job. What that shape costs is the
 # verdict job's wait for a runner of its own, which it begins only once the last of its needs has
-# ended; .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
-# measures that wait.
+# ended.
 # The verdict is a job all the same, because one that lands late is right while one filed in
 # another workflow's suite blocks the head until a person re-runs it.
 #

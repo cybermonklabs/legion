@@ -4,14 +4,13 @@ name: CI job envoy-go-race
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
 # own `if:` reads only its unit's presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# target of.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The race units run in legs, all at the same time: envoy-go-race-legs (cmd/listener),
 # envoy-go-race-packages and envoy-go-race-store each run once per leg of their unit. Each leg
@@ -21,7 +20,6 @@ name: CI job envoy-go-race
 # packages. ci-ok reads the legs through the caller's result, which GitHub makes out of every job
 # of this file: a leg that failed or was cancelled fails it, so no job here waits for the legs
 # only to pass their result on.
-# why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -99,7 +97,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -205,7 +203,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -301,7 +299,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -405,7 +403,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

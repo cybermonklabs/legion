@@ -4,8 +4,8 @@
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
 # as a change that had nothing to do. So the limit held here is 64,000 bytes, far below the cap: a
-# workflow file is a list of jobs, and filter data, inline shell and prose belong in a file of their
-# own that a job reads, where a reviewer can read them too.
+# workflow file is a list of jobs: filter data and inline shell belong in a file of their own that a
+# job reads, and a comment stays short and beside its step.
 #
 # What it refuses, reporting every fault of every file in one run:
 #
@@ -24,8 +24,7 @@
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
 #      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      like it;
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.

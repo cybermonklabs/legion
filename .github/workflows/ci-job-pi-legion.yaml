@@ -5,15 +5,13 @@ name: CI job pi-legion
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
@@ -116,7 +114,6 @@ jobs:
       # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml): the
       # PostgreSQL the Dispatch server of controller-start-omp.test.ts's open-records cases makes its
       # database on (DISPATCH_TEST_DATABASE_URL on the test step).
-      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
@@ -155,7 +152,7 @@ jobs:
           token: ''
           cache: false
       # go-daemon, shared with typecheck, daemon-go and step-models-chain.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -209,8 +206,7 @@ jobs:
     if: inputs.job == 'pi-legion-build'
     # arm64, as every job of ci.yaml that needs no x86_64 machine runs: what kept pi-legion on
     # ubuntu-24.04 is the pinned Oh My Pi build, whose release ships linux-x64 alone, and this job
-    # installs none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-    # "Runners").
+    # installs none.
     runs-on: ubuntu-24.04-arm
     # The parts of pi-legion's budget above this job runs, at their slowest: the set-up and the
     # checkout (15 s, with the NATS service it no longer starts), setup-bun (2), the workspace
@@ -235,8 +231,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the typecheck, the skills' guard (every skill within its budget and
       # every link resolving; a text check a pull request runs here rather than leave it to
-      # pi-legion's suite in the merge queue,
-      # .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
+      # pi-legion's suite in the merge queue) and the release's
       # pack (release.yaml's pi_legion_build job; scripts/pack-check.sh checks what the tarball
       # ships and its legion.daemonApiVersion), each in a copy of its own, on Bazel's own Bun and
       # install.

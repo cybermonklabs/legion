@@ -9,7 +9,6 @@ name: CI job sessions-script
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What runs here is scripts/sessions' own suite, which measures message-wait.ts over a session
 # store of its own: it creates a database on the server LEGION_TEST_PG_DSN names, writes the

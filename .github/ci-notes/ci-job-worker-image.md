@@ -38,7 +38,7 @@ The checker reads the event term (`.github/scripts/check-image-trigger-paths.sh#
 The re-run term. `github.run_attempt == '1'` is the form rule 13 of check-workflow-files.sh gives a
 merge-group job (`.github/scripts/ci_workflow_rules.py#check_rerun_guard`).
 That attempt guard applies only to `merge_group`; a scheduled re-run still builds and probes while ci-ok requires the selected caller to succeed.
-A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries).
+A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once.
 
 ci-ok's class.
 `.github/scripts/ci-ok-classes.jq` reads the job into `selected_by`, by its `worker_image` output, and into `merge_group_only`, because its `if:` holds `github.event_name == 'merge_group'`.
