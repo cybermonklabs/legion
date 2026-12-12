@@ -1438,7 +1438,7 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 		return e.Barrier == listenertest.BarrierCensusBeforeFetch
 	})
 	rig := &liveAPIRig{listener: listener, binary: r.binary, uri: r.server.AdminURL, seed: r.deniedSeed, prefix: trafficDeniedPrefix,
-		recorder: r.recorder, prefixes: []string{trafficDeniedPrefix, trafficRestrictedPrefix}}
+		recorder: r.recorder, prefixes: []string{trafficDeniedPrefix, trafficRestrictedPrefix}, background: backgroundLedger{lanes: backgroundLanes(trafficDenied)}}
 	rig.openWithPrefix(t, "restricted", r.server.URL(), r.deniedSeed, trafficRestrictedPrefix)
 	row := func(what string, want map[string]uint64, work func()) {
 		t.Helper()
