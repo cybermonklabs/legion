@@ -461,7 +461,7 @@ holds "$result" applied "the recorded candidate pin, the Deployment, each candid
    verdict((.candidate.pods.items | length) > 0; "the artifact records no candidate pod"),
    ((.candidate.pods.items // [])[]
     | verdict((container("envoy-dispatch") | length == 1 and .[0].image == $image)
-        and ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .imageID] | length == 1 and all(.[]; endswith("@" + $digest)));
+        and ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .imageID] | length == 1 and all(.[]; . == $digest or endswith("@" + $digest)));
       "the candidate pod \(.metadata.name) runs \(container("envoy-dispatch") | map(.image) | tojson) with the imageID \([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .imageID] | tojson), not \($digest)")),
    verdict(.candidate.versionsGate | container("versions") | length == 1 and .[0].image == $image;
      "the candidate versions gate ran \(.candidate.versionsGate | container("versions") | map(.image) | tojson), not \($image)")]
@@ -526,6 +526,11 @@ holds "$result" isolation "the candidate booted, and its versions gate ran, on t
    verdict(.candidate.versionsGate | container("versions") | length == 1 and (.[0] | database_secret) == [$binding];
      "the candidate versions gate reads DATABASE_URL from \(.candidate.versionsGate | container("versions") | map(database_secret) | tojson), not \($binding)")]
 | first_fault
+JQ
+show "$result" "the closed-state readback of the ordinary callers" '.lifecycle.quiescence.closed'
+holds "$result" isolation "the supported isolation closed the ordinary callers before the candidate booted" <<'JQ'
+verdict(.lifecycle.quiescence.closed == true;
+  "the ordinary callers were not recorded closed: lifecycle.quiescence.closed is \(.lifecycle.quiescence.closed | tojson)")
 JQ
 
 section provenance
@@ -616,7 +621,7 @@ holds "$result" baseline "staging served the build of BASELINE_SHA, from the ima
    verdict(($b.pods.items | length) > 0; "the artifact records no baseline pod"),
    (($b.pods.items // [])[]
     | verdict(([(.spec.initContainers // [])[] | select(.name == "baseline") | .image] == [$b.image])
-        and ([.status.initContainerStatuses[]? | select(.name == "baseline") | .imageID] | length == 1 and all(.[]; endswith("@" + $s.imageDigest)));
+        and ([.status.initContainerStatuses[]? | select(.name == "baseline") | .imageID] | length == 1 and all(.[]; . == $s.imageDigest or endswith("@" + $s.imageDigest)));
       "the baseline pod \(.metadata.name) ran \([.status.initContainerStatuses[]? | select(.name == "baseline") | .imageID] | tojson), not \($s.imageDigest)"))]
 | first_fault
 JQ
@@ -749,6 +754,16 @@ holds "$result" writes "after the move the baseline build wrote a priority, an a
        and $p.writes.advances == {issue: $p.readbacks.after.baseline.ids.retracted, priority: $after}
        and ($p.writes.run | type == "string" and length > 0);
      "its writes are \($p.writes | tojson), not the priority \($after), the retracted issue advancing it and a run")]
+| first_fault
+JQ
+show "$result" "the image each Pod of that build ran (imageID), and the digest the run recorded" '.postmove.imageAttestation | "\(.podImageIDs // [] | map(tostring) | join(", ")); recorded \(.recordedDigest)"'
+holds "$result" writes "the build that wrote through the views ran the selected baseline image" <<'JQ'
+.postmove.imageAttestation as $a | .baseline.productionProvenance.selectedBaseline.imageDigest as $digest
+| [verdict($a.recordedDigest == $digest;
+     "the writer's recorded baseline digest is \($a.recordedDigest | tojson), and the run selected \($digest | tojson)"),
+   verdict(($a.podImageIDs | type == "array" and length > 0)
+       and all($a.podImageIDs[]; type == "string" and (. == $digest or endswith("@" + $digest)));
+     "the writer's Pods ran \($a.podImageIDs | tojson), not \($digest)")]
 | first_fault
 JQ
 holds "$result" writes "each write reads back through that build and through the candidate, and both builds read every fixture alike" <<'JQ'
