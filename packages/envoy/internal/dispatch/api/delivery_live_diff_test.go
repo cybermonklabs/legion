@@ -22,17 +22,19 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// eight tests here write files the repository commits, in seven places:
+// nine tests here write files the repository commits, in eight places:
 // TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
 // TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
 // (packages/contracts/fixtures/ask-reply-recipients.json),
 // TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
 // (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission
 // (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json),
+// TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers),
 // TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree),
 // TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
 // TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
-var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
+// packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
+var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {
@@ -326,20 +328,23 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+			Roles: []string{"implementer"}, BlockedBy: []string{}, Needs: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
 		}},
 		legion.ColumnAwaitingChildren: {{
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseAwaitingChildren, PhaseSince: new(liveLegionAt.Add(-4 * time.Hour)), Roles: []string{},
-			BlockedBy: []string{"ACME-2"},
-			Waiting:   &legionBoardWaiting{Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)), BlockedBy: []string{"ACME-2"}},
-			Tree:      "ACME-1",
+			BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+			Waiting: &legionBoardWaiting{
+				Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)),
+				BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+			},
+			Tree: "ACME-1",
 		}},
 	}
 	queued := legionBoardCard{
 		Key: "ACME-3", Title: "The queued root", Priority: new(2), ResolvedPriority: new(2),
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
-		BlockedBy: []string{}, Tree: "ACME-3",
+		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
 	}
 	slots, cursorAge := 1, 12
 	if started {
@@ -354,7 +359,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		slots, cursorAge = 2, 7
 	} else {
 		queued.WaitingPlace = new(1)
-		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}}
+		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
 		cards[legion.ColumnQueue] = []legionBoardCard{queued}
 	}
 	columns := make([]legionBoardColumn, 0, len(legion.Columns))

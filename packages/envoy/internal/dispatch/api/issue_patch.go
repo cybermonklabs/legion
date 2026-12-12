@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,7 +59,9 @@ type updateIssueInput struct {
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
-	BlockedBy     *[]string             `json:"blocked_by"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	waits         issueWaitsInput
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -97,6 +100,17 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	if call.fields.Labels != nil {
+		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+	}
+	if call.fields.LabelsAdd != nil {
+		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+	}
+	if call.fields.ExternalLinks != nil {
+		for _, link := range *call.fields.ExternalLinks {
+			warnOfALoneCR(r, "external_links.url", link.URL)
+		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
@@ -248,14 +262,11 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	var blockers []string
-	if input.BlockedBy != nil {
-		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
+	waits, err := resolveIssueWaits(input.waits)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
+	blockers, waitsProvided := waits.targets, waits.provided
 	var advances []string
 	if input.Advances != nil {
 		var err error
@@ -265,7 +276,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(*input.Title)
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is, and as
+		// a create stores the title.
+		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -342,12 +355,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	// Each link URL is stored under its repository's new name where a rename pair renames it
-	// away (refs.Renames.CanonicalURL), as every write of a stored URL is. It is rewritten here,
-	// before the closed-issue gate compares the links with the stored ones, so a link resent
-	// under the old name is the link the issue already has.
+	// away (refs.Renames.CanonicalURL), as every write of a stored URL is, and each kind, free
+	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. Both
+	// are rewritten here, before the closed-issue gate compares the links with the stored ones,
+	// so a link resent under the old name is the link the issue already has.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
-			(*input.ExternalLinks)[i].URL = s.deps.Renames.CanonicalURL((*input.ExternalLinks)[i].URL)
+			link := &(*input.ExternalLinks)[i]
+			link.URL = s.deps.Renames.CanonicalURL(link.URL)
+			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}
 	}
 
@@ -370,7 +386,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, waits, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -438,7 +454,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -448,7 +464,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, waits, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -598,7 +614,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -756,7 +772,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -846,8 +862,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if input.BlockedBy != nil {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+	if waitsProvided {
+		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

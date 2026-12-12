@@ -26,6 +26,14 @@ func childOptions(comp pulumi.Resource, adopt bool) []pulumi.ResourceOption {
 	return child
 }
 
+// disableExec rolls existing tasks when Exec is disabled on an existing service.
+func disableExec(service *ecs.ServiceArgs, enabled bool) {
+	if !enabled {
+		service.ForceNewDeployment = pulumi.Bool(true)
+		service.Triggers = pulumi.StringMap{"ecsExec": pulumi.String("false")}
+	}
+}
+
 // refuseServiceTag refuses baseTags holding service, which serviceTags sets on each child.
 func refuseServiceTag(baseTags map[string]string) error {
 	if _, ok := baseTags["service"]; ok {

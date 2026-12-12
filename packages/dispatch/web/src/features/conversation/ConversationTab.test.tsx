@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
@@ -6,7 +7,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -33,6 +35,7 @@ import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -53,6 +56,8 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -60,6 +65,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -1234,6 +1240,47 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
     );
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+// A field of JSON is drawn in a box no taller than 16 rem, which scrolls once its text runs past
+// it, and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named
+// as the issue page names its own box of a handoff's JSON text. The test's DOM loads no
+// stylesheet and lays nothing out, so the case gives the box its scroll and its overflow.
+test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [
+      handoffRecord(
+        "handoff-1",
+        1,
+        JSON.stringify({ files: ["a.ts"], summary: "Second pass" }),
+        "2026-09-10T09:00:00Z"
+      ),
+    ],
+  });
+  const sheet = document.createElement("style");
+  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing("[data-handoff-field] pre");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Second pass");
+    // The box is named in the microtask after the commit that draws it.
+    await act(async () => {});
+    const field = view.container.querySelector('[data-handoff-field="files"] pre');
+    expect(field).not.toBeNull();
+    expect(screen.getByRole("region", { name: CONTROL_LABELS.handoff_data_text })).toBe(
+      field as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
     stub.restore();
   }
 });
@@ -2639,6 +2686,20 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
+async function openRootEdit(user: UserEvent, text: string): Promise<HTMLElement> {
+  const card = await screen.findByTestId("margin-comment-root-comment");
+  await user.click(screen.getByRole("button", { name: "Expand thread" }));
+  await waitFor(() =>
+    expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+  );
+  await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const editField = screen.getByLabelText("Edit comment");
+  await user.clear(editField);
+  await user.click(editField);
+  await user.paste(text);
+  return card;
+}
+
 test("Conversation hides reply editing while its owner saves a comment", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -2651,16 +2712,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Updated root");
+    const card = await openRootEdit(user, "Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2700,16 +2752,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Draft survives");
+    const card = await openRootEdit(user, "Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2734,6 +2777,69 @@ test("Conversation restores edit controls and the draft when its owner save reje
     view.unmount();
     editComment.mockRestore();
     stub.restore();
+  }
+});
+
+// The tab's save of an edit reads the comments again once it lands (`readAfterOwnEdit`): the
+// viewer's own edit event, arriving while that read is out, writes its mark beside the read and
+// neither gives the read up nor asks it again.
+test("Conversation keeps an edit's comments read through the viewer's own edit event", async () => {
+  const user = userEvent.setup();
+  const root = comment("root-comment", { body: "Root comment" });
+  const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
+  const saved = { ...root, body: "Updated root", edited_at: EDITED_AT };
+  const stub = stubLists({ comments: [root, reply] });
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const read = Promise.withResolvers<CommentThreadPage>();
+  const editComment = spyOn(api, "saveCommentBody").mockResolvedValue({
+    blocks: [],
+    body: saved.body,
+    id: root.id,
+    indexed: false,
+  });
+  // The client the app runs on (`main.tsx`): the read after the save goes out through its refetch.
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const key = conversationCommentsQuery("CORE-1").queryKey;
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const card = await openRootEdit(user, saved.body);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const before = commentsRead.mock.calls.length;
+    commentsRead.mockImplementationOnce(() => read.promise);
+    stub.lists.comments = [saved, reply];
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(before + 1));
+    expect(editComment).toHaveBeenCalledWith(
+      commentBodyRequest(root.id, { body: saved.body }, '"0"'),
+      keyedAttempt
+    );
+
+    expectReadKept(queryClient, key, correction("comment", root.id, true), "alice");
+
+    expect(commentsRead).toHaveBeenCalledTimes(before + 1);
+    const marked = queryClient
+      .getQueryData(key)
+      ?.pages[0]?.threads?.find((row) => row.comment.id === root.id)?.comment;
+    expect(marked?.edited_at).toBe(EDITED_AT);
+    await act(async () => read.resolve(commentThreadPage([saved, reply])));
+    await waitFor(() =>
+      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await waitFor(() => expect(card).toHaveTextContent(saved.body));
+  } finally {
+    await act(async () => {
+      read.resolve(commentThreadPage([root, reply]));
+      view.unmount();
+    });
+    editComment.mockRestore();
+    stub.restore();
+    queryClient.clear();
   }
 });
 
@@ -3132,7 +3238,7 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// INFRA-869: a message that is nothing but a reference shows the reference's card under it, as
+// A message that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -3166,7 +3272,7 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// INFRA-869: a turn's text is its message's, so its `#id` resolves against the question map the
+// A turn's text is its message's, so its `#id` resolves against the question map the
 // server answers for that message (its issue's spec) - the one map the reference graph stores
 // its edges from.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {

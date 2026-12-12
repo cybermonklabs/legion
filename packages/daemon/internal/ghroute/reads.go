@@ -30,12 +30,12 @@ import (
 // timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
 // gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
 // spell the lookup out with any change of its words, its variables or that time; run
-// INFRA-3562's xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
+// the xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
 // the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
 // sha256sum` in the shared check's own repository.
 const (
-	ReadsProvenCheckTag    = "leak-check-v40"
-	ReadsProvenCheckSHA256 = "076b39968f1d9b8a9734c8a43dcdc1b952fc2b0e066c37eb32a8e0d96068fe7b"
+	ReadsProvenCheckTag    = "leak-check-v45"
+	ReadsProvenCheckSHA256 = "cc127dc80a94e9e46638384a96e2f7b95437152538835e075145ae2ec376e6c8"
 )
 
 // readLeaves are the leaves that send GitHub no request that writes, by the canonical path the
@@ -150,10 +150,10 @@ const (
 // apiReadOptions are the options a `gh api` read may be given (readGrammar), none of which makes
 // gh send anything but a GET of its endpoint: --jq/-q, --template/-t, --cache, -X/--method and
 // -H/--header, each taking a value, and --paginate and --slurp. A method is admitted only as
-// exactly GET, and a header only where it names no method override (apiReadValue). INFRA-3562's
-// spec v20 admits -X/--method GET and -H/--header only where the pinned check reads every
-// spelling of them as a read too, and the generated spellings of
-// TestGhReadsOnlyWhatTheSharedCheckReadsAsARead hold that, against ghroutetest.PinnedCheckReads.
+// exactly GET, and a header only where it names no method override (apiReadValue). -X/--method
+// GET and -H/--header are admitted only where the pinned check reads every spelling of them as a
+// read too, and the generated spellings of TestGhReadsOnlyWhatTheSharedCheckReadsAsARead hold
+// that, against ghroutetest.PinnedCheckReads.
 var apiReadOptions = readOptions("-q --jq -t --template --cache -X --method -H --header", "--paginate --slurp")
 
 // apiReadValue says whether a `gh api` read admits value for option, beyond what readGrammar
@@ -212,10 +212,10 @@ func readOptions(values, switches string) map[string]bool {
 // hour that may have none to spare.
 //
 // So this admits a read by a grammar of the words as typed, which gh's parse and the check's
-// read alike, and never by refusing the shapes the two were found to read otherwise
-// (INFRA-3562's spec v20): argv begins with the leaf's canonical path, with no cobra alias
-// (`pr ls`) and no option before the command (`-R o/r pr view`, which the check also reads as a
-// read, and this does not, to keep one rule); the leaf is on readLeaves or is `gh api`; and the
+// read alike, and never by refusing the shapes the two were found to read otherwise: argv begins
+// with the leaf's canonical path, with no cobra alias (`pr ls`) and no option before the command
+// (`-R o/r pr view`, which the check also reads as a read, and this does not, to keep one rule);
+// the leaf is on readLeaves or is `gh api`; and the
 // words after the path are in that leaf's grammar (readGrammar). Every other call writes, and is
 // guarded whole: a read typed in another shape costs the visibility read and nothing more, which
 // a role avoids by typing the shape admitted here. TargetOf asks this only of a command it read
@@ -238,10 +238,10 @@ func writesNothing(argv, path []string) bool {
 var graphQLReadOptions = readOptions("-f --raw-field -F --field -H --header -q --jq -t --template", "--paginate --slurp")
 
 // graphQLQueryRead says whether argv, a call as typed, is a query of GitHub's GraphQL API that
-// writes nothing, which R4 of dispatch://INFRA-3399 lets run with GH_CONFIG_DIR's directory where
-// it names only owners the bundle holds no directory for, as it lets a call writesNothing admits
-// (selectors.dir). It is no rule of the guard's: writesNothing admits no `gh api graphql`, so a
-// caller's guard reads such a call whole (Target.WritesNothing).
+// writes nothing. Such a query runs with GH_CONFIG_DIR's directory where it names only owners the
+// bundle holds no directory for, as a call writesNothing admits does (selectors.dir). It is no
+// rule of the guard's: writesNothing admits no `gh api graphql`, so a caller's guard reads such a
+// call whole (Target.WritesNothing).
 //
 // gh sends a call to its GraphQL API where the endpoint is exactly the word `graphql` (cli/cli
 // v2.98.0 pkg/cmd/api/api.go, `isGraphQL := opts.RequestPath == "graphql"`), as a POST of its

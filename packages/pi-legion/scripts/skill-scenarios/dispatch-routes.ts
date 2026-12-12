@@ -9,10 +9,12 @@ export const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v2/issues"],
   ["PATCH", "/api/v2/issues/{key}"],
 ] as const;
-// These two inbox operations use priority as a filter; neither writes an issue's priority.
+// These inbox operations use priority as a filter; none writes an issue's priority.
 export const PRIORITY_FILTER_ROUTES = [
   ["POST", "/api/v1/me/inbox/read"],
+  ["POST", "/api/v1/me/inbox/read-by-type"],
   ["POST", "/api/v1/me/inbox/dismiss"],
+  ["POST", "/api/v1/me/inbox/dismiss-by-type"],
 ] as const;
 
 export const CREDENTIAL_ROUTES = [

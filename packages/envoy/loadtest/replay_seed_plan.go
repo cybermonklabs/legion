@@ -420,6 +420,7 @@ func issuePatch(cur liveIssue, want *replayIssue) map[string]any {
 	}
 	if !sameSet(want.BlockedBy, cur.BlockedBy) {
 		body["blocked_by"] = nonNil(want.BlockedBy)
+		body["needs"] = body["blocked_by"]
 	}
 	if want.Route != nil && !equalStrPtr(want.Route, cur.Route) {
 		body["route"] = *want.Route
