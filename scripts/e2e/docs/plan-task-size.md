@@ -2,7 +2,7 @@
 
 `bash scripts/e2e/plan-task-size.sh` runs `TestPlanTaskSizeLive`, a focused real-process proof of a plan task's `size`, a whole number of minutes from 1 to 10000, at the size pull request's head, and of a size-only change of a running plan.
 It uses `ownerStepsRig`: real Dispatch subprocesses, real HTTP registration, the whole daemon and the claimant worker stream.
-GitHub, Envoy's listener and the worker runtime are the rig's stand-ins; no model, Docker, user namespace or external service account is used.
+GitHub, Envoy's listener and the worker runtime are the rig's stand-ins, and so is a browser page built at `6cece6d2631c`, which the driver plays over the document's room (`plan_task_size_page_test.go`); no model, Docker, user namespace or external service account is used.
 The project uses `config.Project{}`, with no experiment override.
 
 ## Inputs
@@ -97,8 +97,14 @@ and uploads setting `a`'s size to 0 and to 10001, and attribute edits setting `b
 A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
 One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
 An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
+Then a page built at `6cece6d2631c` sets `a`'s size to 45 through the document's room, as that page's editor sends it (`sizePageSetsSize`).
+The driver plays the page over the room's Hocuspocus framing: it dials `/ws/doc/{id}` as `step-records` in `X-Dispatch-User`, with `schema_version=16`, `schema_creatable=16` and the token `16` that the page presents, takes the room's document, and sends one update that sets the `plan_task` element's `size` to the number 45, written as lib0 writes a JavaScript integer.
+It requires the room to grant the token `read-write`, `a` to hold no size before the update, and the room to answer the update with SyncStatus 1, applied and stored, within 30 s.
+The room checks no element of a browser's update, so the ordinary build takes it although it cannot create `size`, and the room's settlement writes the size in the stored form.
+The driver waits up to 30 s for the live text to settle at the next version.
+It requires the live text, `/api/v2`'s read and that version to hold `a` with `size="45m"` and `b` with none, and the live text, `/api/v2`'s document and version reads, the blocks read, the version read and the daemon's plan read to give `a`'s size as 45.
 The creation of a document holding `size="90m"` is refused, and no document is written.
-The browser editor's update of a typed block's attribute is not the driver's: the editor refuses it itself, which `packages/proof-editor/tests/manifest-schema.test.ts`'s test "task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them" holds (its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })`).
+The update of a typed block's attribute by the head's own browser editor is not the driver's: the editor refuses it itself, which `packages/proof-editor/tests/manifest-schema.test.ts`'s test "task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them" holds (its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })`).
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
@@ -112,7 +118,8 @@ The driver then attempts each refused value on the candidate in a replacement up
 
 Each attempt must be refused 400 with a code, naming `size` and saying it must be a whole number of minutes from 1 to 10000.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
-The ordinary build then reads every version the candidate stored, at its own version over the raised store: each version read, `/api/v2`'s version read and the daemon's plan read give the same text and the same numbers.
+The ordinary build then reads every version the candidate stored, at its own version over the raised store.
+It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
 
 `c-size-plan` creates a separate plan with `size="45"`, registers version 1, opens its gate and holds the implementer working without completing it.
 It publishes version 2, changing only the task's size to 90 through the edit route, and registers it through the daemon's HTTP route.
@@ -153,6 +160,10 @@ Each names the first assertion that must fail.
 
 - Write an unchanged stored size as the integer before the raise: let `encodeTypedAttribute` in the same file write a `minutes` value with no `m` where this build cannot create the attribute.
   The unrelated edit of `stored-plan.md`, which must keep `size="90m"`, must fail.
+
+- Write a size that a Yjs update brings as the integer before the raise: in `encodeTypedAttribute` in the same file, write a `minutes` value with no `m` where it is an `int64`, the type a Yjs update's integer reads as (lib0's tag 125), and keep the `m` for every other value.
+  The text of the page's update, which must hold `size="45m"`, must fail.
+  The control before it writes every value with no `m` and fails first at the unrelated edit; this one keeps the stored form for every value a markdown write or the server's own Yjs write holds, a `float64`, or a `float32` read back from the store, so the driver reaches the page's update.
 
 - Decode value as a string in the daemon's plan read, as `main` did before the daemon's decoder: in `packages/daemon/internal/dispatch/wire.go`, make `versionBlockAnswer`'s attribute `Value` a `string`.
   The daemon's plan read of `stored-plan.md`'s version 1, which holds the stored size 90, must fail.

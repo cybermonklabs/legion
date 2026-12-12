@@ -5,8 +5,9 @@
 // 18, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
 // block's attributes gives it as a JSON number. Until 18, a size that a version-16 build of the
 // release before stored as its total minutes followed by one `m` (size="90m") reads as that count,
-// a write keeps it in that form, and no write sets or changes a size. Legion takes a later version
-// of a plan that changes only a running task's size without restarting that task.
+// a write keeps it in that form, and no write sets or changes a size, but for a browser's Yjs
+// update, which the room takes unchecked and the settlement writes in that form. Legion takes a
+// later version of a plan that changes only a running task's size without restarting that task.
 // scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server it
 // runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
 //
@@ -21,9 +22,11 @@
 // the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
 // claimant holds an implementer working; nothing completes or stops that task. What is stood in for
 // lies outside the document and the registration: GitHub, Envoy's listener and the panes, which the
-// package's fake runtime launches and the driver plays. No model is called. Where the caller names
-// the dispatch command of the pi-envoy release Legion's pods run (sizeDispatchCLIEnv), the driver
-// also reads the document that holds size 90 with that command's `doc-read --blocks`.
+// package's fake runtime launches and the driver plays, and a browser page built at 6cece6d2631c,
+// which the driver plays over the document's room (plan_task_size_page_test.go). No model is
+// called. Where the caller names the dispatch command of the pi-envoy release Legion's pods run
+// (sizeDispatchCLIEnv), the driver also reads the document that holds size 90 with that command's
+// `doc-read --blocks`.
 package daemon
 
 import (
@@ -48,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sizeSince and sizeCreatableSince are the block schema versions that read and create a plan
@@ -105,12 +109,14 @@ var sizeRefused = []string{"1h30m", "90m", "0", "-1", "+5", "10001", "1.5", "30s
 // the JSON number it counts in every API read and the daemon's plan read; it refuses every other
 // unit spelling; it keeps a stored size through an unrelated edit and a write that repeats it in
 // either spelling, refuses each write that changes a size or gives a task one through each write
-// path, and takes its removal. The candidate writer creates, changes and removes a size, every API
+// path, and takes its removal; it takes a page's Yjs update giving a task size 45 and writes it
+// 45m, every read giving 45. The candidate writer creates, changes and removes a size, every API
 // read giving it as a JSON number, and the deployed dispatch command, where the caller names one,
 // lists every block of the document that holds size 90; the writer refuses every value outside the
 // integer form with no stored change, and the ordinary build then reads every version the writer
-// stored. Over the candidate writer, a plan whose second version changes only a running task's
-// size is taken, and the task, its step, its phase entry and its worker stay as they were.
+// stored, writing each size in the stored form and giving the same number. Over the candidate
+// writer, a plan whose second version changes only a running task's size is taken, and the task,
+// its step, its phase entry and its worker stay as they were.
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
@@ -167,7 +173,9 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, at its own version over the
-		// raised store.
+		// raised store. It cannot create size, so it writes each size it reads in the form a
+		// version-16 build stored (sizeUnitForm), which every build reads, and every read gives the
+		// same JSON number.
 		if !d.stop() {
 			t.Fatal("stop the candidate writer")
 		}
@@ -176,12 +184,13 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		requireSizeSchema(doc, schema.Version)
 		for index, held := range sizes {
 			what := fmt.Sprintf("the ordinary build's read of the candidate's version %d", index+1)
-			version := requireVersionSizes(doc, what, plan, index+1, sizeTask{"a", held, sizeBody})
-			if version.Markdown != sizePlan(held) {
-				t.Fatalf("%s: markdown = %q, want %q", what, version.Markdown, sizePlan(held))
+			read := sizeUnitForm(held)
+			version := requireVersionSizes(doc, what, plan, index+1, sizeTask{"a", read, sizeBody})
+			if version.Markdown != sizePlan(read) {
+				t.Fatalf("%s: markdown = %q, want %q", what, version.Markdown, sizePlan(read))
 			}
 		}
-		proof.note("the ordinary build at version %d reads the %d versions the candidate stored, sizes %q", schema.Version, len(sizes), sizes)
+		proof.note("the ordinary build at version %d reads the %d versions the candidate stored, sizes %q, each written in the stored form", schema.Version, len(sizes), sizes)
 
 		if !d.stop() {
 			t.Fatal("stop the ordinary build")
@@ -342,8 +351,9 @@ func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 // quote-anchored edit rewriting the task, an edit of the task's attributes and an insert of a new
 // task holding a size, and so is each write that sets a size to 0 or 10001, each leaving the
 // document as it was. A whole-document upload repeating a's size, as 90m and as 90, is taken and a
-// keeps 90m; one giving b 90m is refused; the removal of a's size is taken; and the creation of a
-// document holding 90m is refused.
+// keeps 90m; one giving b 90m is refused; the removal of a's size is taken. A Yjs update that sets
+// a's size to 45, as a page built at 6cece6d2631c sends it, is stored and versioned as 45m, and
+// every read gives 45 (pageGivesSize). The creation of a document holding 90m is refused.
 func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument) {
 	t := r.t
 	t.Helper()
@@ -408,11 +418,67 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	a.size = ""
 	requireWrittenSizes(r, conn, "the attribute edit removing task a's size", plan.id, plan.versions, a, b)
 
+	plan.versions = pageGivesSize(r, conn, plan.id, plan.versions, a, b)
+
 	count := sizeArtifactCount(t, conn, issue)
 	status, body = sizeCreate(r, issue, "new-unit-size.md", sizePlan("90m"))
 	requireSizeRefusal(r, `the ordinary build's creation of a document holding size="90m"`, sizeStaged, status, body)
 	if after := sizeArtifactCount(t, conn, issue); after != count {
 		t.Fatalf("the ordinary build's refused creation holding size=\"90m\" wrote a document: %d documents, then %d", count, after)
+	}
+}
+
+// sizePageMinutes is the size a page built at 6cece6d2631c gives task a of stored-plan.md through
+// the document's room, and sizePageWhat names that update in every note and failure of it.
+const (
+	sizePageMinutes = 45
+	sizePageWhat    = "the Yjs update setting task a's size to 45, as a page built at 6cece6d2631c sends it"
+)
+
+// sizeSettleWithin bounds the wait for a document's settlement: a room settles docs.DefaultSettle,
+// 2 s, after its last change, and the rest of the bound is a loaded machine's.
+const sizeSettleWithin = 30 * time.Second
+
+// pageGivesSize is a page built at 6cece6d2631c setting task a's size to sizePageMinutes in the
+// document artifact, whose newest version is version and whose tasks are a, holding no size, and
+// b, through the document's room (sizePageSetsSize), as step-records, the person the rig's writes
+// name. The ordinary build cannot create size and takes the update all the same: the room checks
+// no element of a browser's update, and the settlement writes the size in the stored form. It
+// waits for that settlement's version, the next one, and fails the test unless the live text,
+// /api/v2's read and that version hold a with size="45m" and b with none, and every API read and
+// the daemon's plan read give a's size as 45 (requireWrittenSizes, requireVersionSizes). It
+// answers the version.
+func pageGivesSize(r *ownerStepsRig, conn *pgx.Conn, artifact string, version int, a, b sizeTask) int {
+	r.t.Helper()
+	answer := sizePageSetsSize(r.t, r.dispatch.base, artifact, "step-records", a.id, sizePageMinutes)
+	r.note("%s: the room granted the token %q, task a's size before it was %v, and the room sent: %s",
+		sizePageWhat, answer.Scope, answer.Before, strings.Join(answer.Frames, ", "))
+	if answer.Before != nil {
+		r.t.Fatalf("%s: task a held size %v before the update, want none", sizePageWhat, answer.Before)
+	}
+	version++
+	awaitSizeVersion(r, sizePageWhat, artifact, version)
+	a.size = sizeUnitForm(fmt.Sprint(sizePageMinutes))
+	requireWrittenSizes(r, conn, sizePageWhat, artifact, version, a, b)
+	requireVersionSizes(r, sizePageWhat, artifact, version, a, b)
+	return version
+}
+
+// awaitSizeVersion waits until the live text of artifact is settled at version or a later one,
+// and fails the test, naming its last read, unless it is settled at version itself within
+// sizeSettleWithin; what names the write that version holds.
+func awaitSizeVersion(r *ownerStepsRig, what, artifact string, version int) {
+	r.t.Helper()
+	var live sizeText
+	var err error
+	settled := testwait.Holds(sizeSettleWithin, 100*time.Millisecond, func() bool {
+		live = sizeText{}
+		err = r.personRead("/api/v1/artifacts/"+artifact+"/text", &live)
+		return err == nil && !live.Unsettled && live.Version >= version
+	})
+	if !settled || live.Version != version {
+		r.t.Fatalf("%s: the live text of %s is not settled at version %d within %s: its last read is version %d, unsettled %t (%v): %q",
+			what, artifact, version, sizeSettleWithin, live.Version, live.Unsettled, err, live.Markdown)
 	}
 }
 
@@ -588,6 +654,15 @@ func withSize(task sizeTask, size string) sizeTask {
 // digits alone.
 func sizeCount(size string) string {
 	return strings.TrimSuffix(size, "m")
+}
+
+// sizeUnitForm is size as a build that cannot create size writes it: the count followed by one
+// `m`, the form a version-16 build stored, or none where size is "".
+func sizeUnitForm(size string) string {
+	if size == "" {
+		return ""
+	}
+	return sizeCount(size) + "m"
 }
 
 // sizeOpening is task's opening line as the plan document writes it, naming sizeSteps.

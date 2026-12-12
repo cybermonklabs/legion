@@ -12,11 +12,13 @@
 #     creation; it keeps a stored size through an unrelated edit and a write repeating it, as 90m
 #     or 90, refuses each write changing a size or giving a task one, through a whole-document
 #     upload, a quote-anchored edit, an attribute edit and an insert, and each setting 0 or 10001,
-#     and takes a size's removal; the candidate writer creates size="90", which the deployed
-#     dispatch command lists with doc-read --blocks where LEGION_E2E_SIZE_DISPATCH_CLI names it,
-#     changes it, removes it and writes 120, 1 and 10000, every API read giving the JSON number,
-#     and refuses each value outside the integer form with no stored change; the ordinary build
-#     then reads every version the candidate stored;
+#     and takes a size's removal; it takes a Yjs update giving a task size 45, as a page built at
+#     6cece6d2631c sends it through the document's room, and writes it size="45m", every read
+#     giving 45; the candidate writer creates size="90", which the deployed dispatch command lists
+#     with doc-read --blocks where LEGION_E2E_SIZE_DISPATCH_CLI names it, changes it, removes it
+#     and writes 120, 1 and 10000, every API read giving the JSON number, and refuses each value
+#     outside the integer form with no stored change; the ordinary build then reads every version
+#     the candidate stored, writing each size as <n>m and giving the number <n>;
 #   - c-size-plan: over the candidate writer, the daemon takes a plan carrying size="45" and then
 #     its second version, which changes only that task's size to 90, while the task's implementer
 #     works, and the task, its step, its phase entry and its worker stay as they were.
