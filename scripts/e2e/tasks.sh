@@ -359,4 +359,6 @@ PY
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 require_dispatch_cli
 apply_control_edit "${TASKS_CONTROL:-}"
-(live_daemon_proof 'tasks' tasks TestTasksLive "${TASKS_EVIDENCE_DIR:-}" 30m)
+(
+  live_daemon_proof 'tasks' tasks TestTasksLive "${TASKS_EVIDENCE_DIR:-}" 30m
+)
