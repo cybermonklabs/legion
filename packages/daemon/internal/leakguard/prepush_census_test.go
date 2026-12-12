@@ -328,6 +328,16 @@ func TestProgramsOfFollowsAThreadsExecveIntoItsLeadersPid(t *testing.T) {
 				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
 			},
 		},
+		{
+			name: "a thread execve whose record strace wrote after a leader execve start that ends in an address",
+			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
+200   execve("/bin/sh", ["sh"], 0x7ffd5e1c3a28200   +++ superseded by execve in pid 201 +++
+200   <... execve resumed>) = 0
+`,
+			want: []prepushExec{
+				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
