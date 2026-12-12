@@ -162,14 +162,15 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 // its directory is the one ghroute.DirFor picks for the repository, and it keeps neither the
 // airlock's proxy, nor ALL_PROXY or all_proxy, nor a trust store, so the relay that carries its
 // requests connects to GitHub directly and does not trust the airlock's CA. HTTP_PROXY and
-// http_proxy, which name no airlock, are kept. The call's record names the repository and that
-// directory's owner. So it is for a placeholder in GITHUB_TOKEN alone, and for one in GH_TOKEN
-// beside a token in GITHUB_TOKEN, since gh sends GH_TOKEN first. A caller's token that is no
-// placeholder, in GH_TOKEN alone or beside a placeholder in GITHUB_TOKEN, keeps the caller's path:
-// gh is handed the caller's variables and GH_CONFIG_DIR, and keeps the airlock's proxy and
-// ALL_PROXY and no trust store, and the record names neither repository nor owner. The shared
-// check's fork-parent lookup (answerParentLookup) runs its gh under the caller's placeholder in
-// GH_TOKEN, with GH_CONFIG_DIR and the airlock's proxy.
+// http_proxy, which name no airlock, are kept. The call's record names the repository, that
+// directory's owner and the app GIT_AUTHOR_NAME names, as a read under no caller's token does. So
+// it is for a placeholder in GITHUB_TOKEN alone, and for one in GH_TOKEN beside a token in
+// GITHUB_TOKEN, since gh sends GH_TOKEN first. A caller's token that is no placeholder, in
+// GH_TOKEN alone or beside a placeholder in GITHUB_TOKEN, keeps the caller's path: gh is handed
+// the caller's variables and GH_CONFIG_DIR, and keeps the airlock's proxy and ALL_PROXY and no
+// trust store, and the record names no repository, no owner and no app. The shared check's
+// fork-parent lookup (answerParentLookup) runs its gh under the caller's placeholder in GH_TOKEN,
+// with GH_CONFIG_DIR and the airlock's proxy.
 func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfACallersPlaceholder(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -185,6 +186,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 	const (
 		placeholder = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
 		callers     = "ghs_callers_not_a_secret"
+		app         = "legion-tester"
 	)
 	stub := filepath.Join(t.TempDir(), "gh")
 	record := filepath.Join(t.TempDir(), "env")
@@ -196,6 +198,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 		"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
 		"HTTP_PROXY=http://127.0.0.1:3", "http_proxy=http://127.0.0.1:4", "NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc",
 		"SSL_CERT_FILE=" + proxy.caFile, "CURL_CA_BUNDLE=" + proxy.caFile, "GIT_SSL_CAINFO=" + proxy.caFile,
+		"GIT_AUTHOR_NAME=" + app + "[bot]",
 	}
 	always := map[string]string{
 		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc", "HTTP_PROXY": "http://127.0.0.1:3", "http_proxy": "http://127.0.0.1:4",
@@ -248,12 +251,13 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 				}
 				call.guardReads(repo, read.Env)
 				handed = environmentOf(read.Env)
-				wantRepository, wantOwner := "", ""
+				wantRepository, wantOwner, wantApp := "", "", ""
 				if tc.direct {
-					wantRepository, wantOwner = repo.String(), "sjawhar"
+					wantRepository, wantOwner, wantApp = repo.String(), "sjawhar", app
 				}
-				if call.repository != wantRepository || call.owner != wantOwner {
-					t.Errorf("the read's record names %q of %q, want %q of %q", call.repository, call.owner, wantRepository, wantOwner)
+				if call.repository != wantRepository || call.owner != wantOwner || call.appSlug != wantApp {
+					t.Errorf("the read's record names %q of %q and the app %q, want %q of %q and the app %q",
+						call.repository, call.owner, call.appSlug, wantRepository, wantOwner, wantApp)
 				}
 			}
 			for _, want := range []map[string]string{always, tc.want} {

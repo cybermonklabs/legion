@@ -508,8 +508,8 @@ const (
 	// ghVisibilityCall is one of the guard's own visibility reads, REST or GraphQL
 	// (ghVisibilityRead), made by a guard that runs `gh` from PATH, such as one a `legion` of
 	// another build runs, which runs no guard, writes no line of the call log and takes the token
-	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set and is
-	// no airlock placeholder under the airlock (ghVisibilityReadChild).
+	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set unless
+	// leakguard.VisibilityTokenOf answers DirectoryToken (ghVisibilityReadChild).
 	ghVisibilityCall
 )
 
@@ -549,15 +549,15 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 //
 // runGh reads no gh help for these reads: their argv is exact, and their directory is the one the
 // repository the variable names routes to (ghroute.DirFor), or GH_CONFIG_DIR under a caller's
-// token that is no airlock placeholder under the airlock, as ghVisibilityReadChild routes them,
-// for runGh and for ghGuardRead alike.
+// token unless leakguard.VisibilityTokenOf answers DirectoryToken, as ghVisibilityReadChild routes
+// them, for runGh and for ghGuardRead alike.
 //
 // A caller's GH_TOKEN or GITHUB_TOKEN, which refuses every other call that reads the command
 // (ghroute.TargetOf), does not refuse these reads. runGh runs them with that token, which gh
-// sends in place of any directory's token, unless it is the secrets broker's airlock placeholder
-// under the airlock, which the reads drop for the directory's token (ghGuardReadEnviron,
-// leakguard.VisibilityTokenOf). That token, and not the bundle's directory for the repository or
-// its owner, is the credential of these reads on purpose:
+// sends in place of any directory's token, unless leakguard.VisibilityTokenOf answers
+// DirectoryToken: the reads then drop both variables and run with the directory's token
+// (ghGuardReadEnviron). Where they keep it, the caller's token, and not the bundle's directory for
+// the repository or its owner, is the credential of these reads on purpose:
 //
 //   - The guard reads a visibility under a caller's token for a write made with that token, such
 //     as a git push whose credential helper answers with GH_TOKEN. That token writes the
@@ -566,8 +566,13 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 //     directory would then be refused, and the guard could read the visibility only with no
 //     credential, which answers for a public repository alone (leakguard.OwnerNotServedError):
 //     a push to a private repository the token writes would be refused.
-//   - gh sends the caller's token first, so a read with the bundle's directory would also have to
-//     remove that token from gh's environment.
+//
+// Where leakguard.VisibilityTokenOf answers DirectoryToken, the caller's token is the secrets
+// broker's airlock placeholder under the airlock, which only the airlock swaps for the real token,
+// and a read through the airlock fails wherever the machine's trust store lacks the airlock's
+// roots. The reads take the pod's own credential and path instead, as the decision on that defect
+// asks, and accept the second reason's refusal: a push to a repository that only the caller's
+// token can read is refused.
 //
 // The visibility is the repository's own, so the answer is the same whichever token reads it. A
 // token that cannot read the repository makes the read fail, and the guard refuses the call.

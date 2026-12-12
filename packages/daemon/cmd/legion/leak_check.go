@@ -146,8 +146,10 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	call, err := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
-	// The owner is the one the guard's visibility read runs with, so a caller's airlock placeholder,
-	// which that read drops (ghGuardReadEnviron), names no caller's token here either.
+	// The owner and the app slug are those of the guard's visibility read, both read from the
+	// environment that read runs with (ghGuardReadEnviron): where the read drops the caller's
+	// token variables, the line names the routed directory's owner and its app, as with no
+	// caller's token.
 	if readEnv := environmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
 		dir := env["GH_CONFIG_DIR"]
 		owner, name, _ := strings.Cut(call.repository, "/")
@@ -157,6 +159,7 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 			}
 		}
 		call.owner = ghCallOwner(readEnv, dir, owner)
+		call.appSlug = ghAppSlug(readEnv)
 	}
 	defer func() { call.end(status) }()
 	if err != nil {

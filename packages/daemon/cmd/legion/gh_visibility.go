@@ -100,10 +100,9 @@ func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repos
 // is the wrapper first on PATH, and LEGION_GH_PATH the real gh, each refused already where it is
 // no such program (ghRunnable).
 //
-// It is ghRecordReadChild of ghGuardReadEnviron(environ): under HTTPS_PROXY or https_proxy naming
-// the secrets broker's airlock, a caller's GH_TOKEN or GITHUB_TOKEN that holds the airlock's
-// placeholder is no token of these reads, which send the token of the directory their repository
-// routes to in its place (leakguard.VisibilityTokenOf).
+// It is ghRecordReadChild of ghGuardReadEnviron(environ): where leakguard.VisibilityTokenOf answers
+// DirectoryToken though environ sets GH_TOKEN or GITHUB_TOKEN, these reads are handed neither, and
+// send the token of the directory their repository routes to.
 func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
 	return ghRecordReadChild(ghGuardReadEnviron(environ), wrapper, repo, relays)
 }
@@ -237,20 +236,20 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 // guardReads makes c the record of one of the guard's own visibility reads of repo, whose gh runs
 // with the environment childEnv: no line of the call log and the command `api`. Where childEnv
 // hands gh no caller's token it also names the repository by the owner lowercased, as `legion gh`
-// routes it, and the owner whose installation's token the read runs with (ghCallOwner), of
-// childEnv's gh directory. Where it hands gh the caller's GH_TOKEN or GITHUB_TOKEN the read is
-// routed by nothing (ghRecordReadChild), and its line names neither. runGh's ghVisibilityCall mode
-// and ghGuardRead's read, which the guard runs in this process, both record the read here, so
-// their lines never part.
+// routes it, the owner whose installation's token the read runs with (ghCallOwner), of childEnv's
+// gh directory, and that read's app (ghAppSlug). Where it hands gh the caller's GH_TOKEN or
+// GITHUB_TOKEN the read is routed by nothing (ghRecordReadChild), and its line names none of them.
+// runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process, both
+// record the read here, so their lines never part.
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.kind, c.command = ghKindGuardRead, "api"
 	c.guardRepository(repo, childEnv)
 }
 
-// guardRepository attributes a standalone guard to the repository and token of its actual read,
-// whose gh runs with childEnv: the token is the caller's where childEnv hands gh one, and the
-// call's own environment, which still holds a caller's airlock placeholder the read dropped
-// (ghGuardReadEnviron), does not decide it.
+// guardRepository attributes a standalone guard to the repository, token and app of its actual
+// read, whose gh runs with childEnv: the token is the caller's where childEnv hands gh one, and
+// the call's own environment, which still holds the caller's token variables where the read
+// dropped them (ghGuardReadEnviron), decides neither the owner nor the app slug.
 func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string) {
 	read := environmentOf(childEnv)
 	if ghroute.CallerToken(read) != "" {
@@ -259,6 +258,7 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 	owner := strings.ToLower(repo.Owner())
 	c.repository = owner + "/" + repo.Name()
 	c.owner = ghCallOwner(read, ghRoutedDir(childEnv), owner)
+	c.appSlug = ghAppSlug(read)
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo
@@ -268,7 +268,7 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 // REST read because the bundle holds no directory for the repository's owner, that same
 // ls-remote. Its guard runs its reads through gh with the real gh itself (ghGuardRead of env, this
 // process's environment), with the repository's token, or with the caller's GH_TOKEN or
-// GITHUB_TOKEN where one is set and is no airlock placeholder under the airlock
+// GITHUB_TOKEN where one is set unless leakguard.VisibilityTokenOf answers DirectoryToken
 // (ghVisibilityReadChild), as the guard of a guarded call does, so the read starts no second
 // `legion gh`; only where PATH's first gh is no wrapper does it run that gh. The real gh's read,
 // which the check made before, answers nothing while the installation's REST limit is spent, and
