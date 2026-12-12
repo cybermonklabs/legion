@@ -458,6 +458,9 @@ func (t familyTotals) balance() (uint64, bool) {
 // network operation, wait, trace or test gate holds: a writer reads an answer's code before it
 // takes the mutex and returns as soon as it has counted. A cut (Register) copies every field, the
 // wall-clock time and the process lifetime under that mutex, and its balances come from that copy.
+// The observation build's owner ledger (jsapi_observation_control.go) counts each SDK request's
+// source and subject in the same critical section; normal builds keep no owner, and the ledger
+// field is empty.
 //
 // NewJetStreamAPIBank puts the bank at zero with the lifetime of the process's identity, before any
 // event can arrive, so a program builds it and installs its observers before its first request and
@@ -469,6 +472,9 @@ type JetStreamAPIBank struct {
 	start    time.Time
 	// now is the wall clock each cut reads, under the mutex.
 	now func() time.Time
+	// owners is guarded by mu. It is declared before mu, never last, so its empty normal-build
+	// type adds no padding to the bank.
+	owners apiOwnerLedger
 
 	mu         sync.Mutex
 	attempts   sparseCounts[attemptKey]
@@ -490,23 +496,32 @@ func NewJetStreamAPIBank(process *metrics.ProcessIdentity) *JetStreamAPIBank {
 }
 
 // SDKAttempt counts an attempt of an SDK request on subject, as a JetStream context's trace reports
-// it (ClientTrace.RequestSent): origin sdk, caller none.
-func (b *JetStreamAPIBank) SDKAttempt(subject string) {
-	if b == nil {
-		return
-	}
-	b.countAttempt(familyOf(subject), originSDK, callerNone)
-}
+// it (ClientTrace.RequestSent): origin sdk, caller none. It names no owner.
+func (b *JetStreamAPIBank) SDKAttempt(subject string) { b.sdkAttempt(subject, apiOwner{}) }
 
 // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports
 // it (ClientTrace.ResponseReceived), by its code (answerCode). A request that gets no answer, at a
-// timeout, a no-responders, a denial or a closed connection, reaches no answer and no refusal.
+// timeout, a no-responders, a denial or a closed connection, reaches no answer and no refusal. It
+// names no owner.
 func (b *JetStreamAPIBank) SDKAnswer(subject string, payload []byte, header nats.Header) {
+	b.sdkAnswer(subject, payload, header, apiOwner{})
+}
+
+// sdkAttempt is SDKAttempt with the owner a trace names (apiTraceBank).
+func (b *JetStreamAPIBank) sdkAttempt(subject string, owner apiOwner) {
+	if b == nil {
+		return
+	}
+	b.countAttempt(familyOf(subject), originSDK, callerNone, owner)
+}
+
+// sdkAnswer is SDKAnswer with the owner a trace names (apiTraceBank).
+func (b *JetStreamAPIBank) sdkAnswer(subject string, payload []byte, header nats.Header, owner apiOwner) {
 	if b == nil {
 		return
 	}
 	family := familyOf(subject)
-	b.countAnswer(family, originSDK, callerNone, answerCode(family, payload, header))
+	b.countAnswer(family, originSDK, callerNone, answerCode(family, payload, header), owner)
 }
 
 // RawAttempt counts the attempt of a raw request on subject that a one-request sender of this
@@ -517,7 +532,7 @@ func (b *JetStreamAPIBank) RawAttempt(caller JetStreamCaller, subject string) Ra
 		return RawAPIAttempt{}
 	}
 	attempt := RawAPIAttempt{bank: b, family: familyOf(subject), caller: caller.raw()}
-	b.countAttempt(attempt.family, originRaw, attempt.caller)
+	b.countAttempt(attempt.family, originRaw, attempt.caller, apiOwner{})
 	return attempt
 }
 
@@ -536,7 +551,7 @@ func (a RawAPIAttempt) Answered(payload []byte, header nats.Header) {
 	if a.bank == nil {
 		return
 	}
-	a.bank.countAnswer(a.family, originRaw, a.caller, answerCode(a.family, payload, header))
+	a.bank.countAnswer(a.family, originRaw, a.caller, answerCode(a.family, payload, header), apiOwner{})
 }
 
 // Refused counts the request's proved no-publish refusal, F, where sendErr, the boundary's send
@@ -582,21 +597,24 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
 	b.countOperation(caller, kind, outcomeReturnedError, codeNone)
 }
 
-// countAttempt counts an attempt of family from origin and caller.
-func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller) {
+// countAttempt counts an attempt of family from origin and caller, and owner's attempt in the
+// owner ledger in the same critical section.
+func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller, owner apiOwner) {
 	if !apiCountsOff(b) {
 		b.mu.Lock()
 		totals := &b.totals[family]
 		totals.attempts++
 		wrapped := b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)})
 		b.overflowed = b.overflowed || wrapped || totals.attempts == 0
+		b.owners.attempt(owner)
 		b.mu.Unlock()
 	}
 	observeAPI(b, "api-attempt-recorded", family, origin, caller, codeNone)
 }
 
-// countAnswer counts an answer to a request of family from origin and caller, by its code.
-func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
+// countAnswer counts an answer to a request of family from origin and caller, by its code, and
+// owner's answer in the owner ledger in the same critical section.
+func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16, owner apiOwner) {
 	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
 	if !apiCountsOff(b) {
 		b.mu.Lock()
@@ -604,6 +622,7 @@ func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCal
 		totals.answers++
 		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
 		b.overflowed = b.overflowed || wrapped || totals.answers == 0
+		b.owners.answer(owner)
 		b.mu.Unlock()
 	}
 	observeAPI(b, "api-answer-accounted", family, origin, caller, code)
@@ -638,7 +657,9 @@ type jetStreamCut struct {
 	overflowed bool
 }
 
-// cut is a cut of the bank, the one event-consistent copy a scrape serves.
+// cut is a cut of the bank, the one event-consistent copy a scrape serves. The owner ledger is cut
+// under the same mutex, and reported with the cut's time once the mutex is released
+// (observeAPICutCopied).
 func (b *JetStreamAPIBank) cut() jetStreamCut {
 	b.mu.Lock()
 	c := jetStreamCut{
@@ -652,9 +673,16 @@ func (b *JetStreamAPIBank) cut() jetStreamCut {
 		totals:     b.totals,
 		overflowed: b.overflowed,
 	}
+	owners := b.owners.cut()
 	b.mu.Unlock()
-	observeAPI(b, "api-cut-copied", familyOther, originSDK, callerNone, codeNone)
+	observeAPICutCopied(b, c.at, owners)
 	return c
+}
+
+// cutSeconds is a cut's time at as the cut's timestamp series serves it: UTC wall-clock Unix
+// seconds.
+func cutSeconds(at time.Time) float64 {
+	return float64(at.Unix()) + float64(at.Nanosecond())/1e9
 }
 
 // valid reports whether a reading may take the cut: no count of its lifetime went past the largest
@@ -724,7 +752,7 @@ func (b *JetStreamAPIBank) Register(r *metrics.Registry) {
 				s.Float(balance, float64(t.attempts)-float64(t.answers)-float64(t.refusals), jetStreamAPIFamilies[f])
 			}
 		}
-		s.Float(timestamp, float64(c.at.Unix())+float64(c.at.Nanosecond())/1e9)
+		s.Float(timestamp, cutSeconds(c.at))
 		cutValid := uint64(0)
 		if c.valid() {
 			cutValid = 1

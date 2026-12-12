@@ -24,18 +24,38 @@ const (
 	EventAPINativeCallSettled            = "api-native-call-settled"
 )
 
-// APIReport carries native observation evidence, separately from bank samples.
+// APIReport carries native observation evidence, separately from bank samples. Source and Subject
+// name a reset request's owner, the inbox prefix of the connection whose trace counted it, and its
+// subject; an api-cut-copied report carries its cut's timestamp, CutAt, which equals the scrape's
+// APICut.At, and the bank's owner ledger at that cut, Owned.
 type APIReport struct {
-	Family         string `json:"family,omitempty"`
-	Origin         string `json:"origin,omitempty"`
-	Caller         string `json:"caller,omitempty"`
-	Code           string `json:"code,omitempty"`
-	Kind           string `json:"kind,omitempty"`
-	Outcome        string `json:"outcome,omitempty"`
-	Offset         *int   `json:"offset,omitempty"`
-	Error          string `json:"error,omitempty"`
-	CallbackID     uint64 `json:"callback_id,omitempty"`
-	DeliverSubject string `json:"deliver_subject,omitempty"`
+	Family         string          `json:"family,omitempty"`
+	Origin         string          `json:"origin,omitempty"`
+	Caller         string          `json:"caller,omitempty"`
+	Code           string          `json:"code,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	Outcome        string          `json:"outcome,omitempty"`
+	Offset         *int            `json:"offset,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	CallbackID     uint64          `json:"callback_id,omitempty"`
+	DeliverSubject string          `json:"deliver_subject,omitempty"`
+	Source         string          `json:"source,omitempty"`
+	Subject        string          `json:"subject,omitempty"`
+	CutAt          float64         `json:"cut_at,omitempty"`
+	Owned          []APIOwnedCount `json:"owned,omitempty"`
+}
+
+// APIOwnedCount is one count of the bank's owner ledger at a cut, cumulative over the listener's
+// lifetime: the attempts (Kind "A") or answers (Kind "R") of the SDK requests on Subject that the
+// trace of the connection with inbox prefix Source counted, an answer by its own Code ("none", a
+// decimal err_code, "missing" or "undecodable") and its Status header.
+type APIOwnedCount struct {
+	Source  string `json:"source"`
+	Subject string `json:"subject"`
+	Kind    string `json:"kind"`
+	Code    string `json:"code,omitempty"`
+	Status  string `json:"status,omitempty"`
+	N       uint64 `json:"n"`
 }
 
 // APICommand selects a native fixture action on the tagged listener. Counts-off
