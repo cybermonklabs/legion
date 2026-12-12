@@ -587,9 +587,13 @@ for (const [before, nested, outdented] of [
 // writes there, where CommonMark and the editor read it as more of those words: the key moves that
 // item, in a bullet, a `+` and a numbered list alike, for a caret at the line's start and the end
 // of a selection there. Where that item is the first of its list, Tab moves nothing and writes
-// nothing (`that moves nothing keeps the text and the selection`, below). `|` marks the caret, or
-// the selection's ends, before and after the key; `typed` is GFM's reading with `Zed` put in at the
-// caret, or at the selection's end.
+// nothing (`that moves nothing keeps the text and the selection`, below). The same holds after a
+// task's box, `[ ]` or `[x]`, that ends the empty task's line with no space after it: the key
+// writes the space after the box, so `Zed` typed there is the task's words, a task, where right
+// after the box it would make `[x]Zed`, no task, for a caret anywhere on that line and a
+// selection over it, on Shift+Tab and on Tab. `|` marks the caret, or the selection's ends, before
+// and after the key; `typed` is GFM's reading with `Zed` put in at the caret, or at the
+// selection's end.
 for (const [key, before, after, typed] of [
   [
     "Shift+Tab",
@@ -662,8 +666,58 @@ for (const [key, before, after, typed] of [
       ["Charlie", null, 1, null],
     ],
   ],
+  [
+    "Shift+Tab",
+    "- [ ] Zero\n  - [x]|\n\n    more\n- [ ] Bravo",
+    "- [ ] Zero\n- [x] |\n\n  more\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Zed", null, 1, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- [ ] Zero\n|  - [x]\n\n    more\n- [ ] Bravo",
+    "- [ ] Zero\n- [x] |\n\n  more\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Zed", null, 1, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- [ ] Zero\n|  - [x]|\n\n    more\n- [ ] Bravo",
+    "- [ ] Zero\n- [x] |\n\n  more\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Zed", null, 1, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n- [x]|\n\n  more\n- [ ] Bravo",
+    "- [ ] Zero\n  - [x] |\n\n    more\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Zed", "Zero", 2, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n|- [x]|\n\n  more\n- [ ] Bravo",
+    "- [ ] Zero\n  - [x] |\n\n    more\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Zed", "Zero", 2, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
 ] as const) {
-  test(`${key} writes the space after a bare marker it leaves the caret past: ${JSON.stringify(before)}`, () => {
+  test(`${key} writes the space after a bare marker or a task's box it leaves the caret past: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
@@ -698,6 +752,41 @@ for (const [key, before, after] of [
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, after);
   });
+}
+
+// Tab nests an item under an empty item whose marker only spaces or tabs follow at that item's
+// content column, one column past its marker however many follow it (`contentIndent`): two spaces
+// under a `-` item and the width of the marker under a numbered one, not at the end of the
+// padding, which puts Charlie further in, where GFM can read it as code or as more of Alpha's
+// words. The box reads the empty item under Alpha's words as the first item of
+// Alpha's sublist (`emptyItemChain`), which stays where it is. A caret in Charlie's words and a
+// selection from Alpha's words to Charlie's move Charlie alike, and GFM reads the result as
+// `parent`'s words with Charlie in it: none, where Alpha's words read as a heading over the `-`
+// line, or Alpha's words and the `1.` line, which read as more of them.
+for (const [before, after, parent] of [
+  ["- Alpha\n  -    \n  - Charlie", "- Alpha\n  -    \n    - Charlie", ""],
+  ["- Alpha\n  -\t\n  - Charlie", "- Alpha\n  -\t\n    - Charlie", ""],
+  ["- Alpha\n  -\t \n  - Charlie", "- Alpha\n  -\t \n    - Charlie", ""],
+  ["1. Alpha\n   1.   \n   1. Charlie", "1. Alpha\n   1.   \n      1. Charlie", "Alpha\n1."],
+  ["1. Alpha\n   1.\t\n   1. Charlie", "1. Alpha\n   1.\t\n      1. Charlie", "Alpha\n1."],
+  ["1. Alpha\n   1.\t \n   1. Charlie", "1. Alpha\n   1.\t \n      1. Charlie", "Alpha\n1."],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Tab nests an item at a padded empty item's content column: ${JSON.stringify(before)}`, () => {
+      const caret = before.indexOf("Charlie") + 3;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, caret, false)
+          : listSelectionTabEdit(before, before.indexOf("Alpha"), caret, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(gfmItems(moved)).toEqual([
+        [parent, null, 1, null],
+        ["Charlie", parent, 2, null],
+      ]);
+    });
+  }
 }
 
 // A line of markers alone directly under an item's words reads as empty items in the box,

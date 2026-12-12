@@ -1289,18 +1289,25 @@ for (const [blanks, before, after, caret, items, typed] of [
 // the blank lines between the item's line and the list go, and one blank line goes before the
 // list, so CommonMark keeps it a list in the item, once. The lift takes out lines before the line
 // it puts the blank line before, and the key makes its changes in order of where they start. The
-// editor stores `* P\n* \[ ]\n\n  2. x`, and GFM reads the items alike.
+// editor stores `* P\n* \[ ]\n\n  2. x`, and GFM reads the items alike. The caret right after the
+// box, which ends its line, gets a space after the box and goes past it, so words typed there are
+// the task's (`needsSpaceAt`).
 test("Shift+Tab writes one blank line before a later list it keeps in a lifted box", () => {
   const before = "- P\n  - [ ]\n  2. x";
   const caret = before.indexOf("]") + 1;
   const edit = listTabEdit(before, caret, true);
   if (edit === undefined) throw new Error("The key was not taken");
   const moved = applyEdit(before, edit);
-  expect(moved).toBe("- P\n- [ ]\n\n  2. x");
-  expect(edit.map(caret)).toBe("- P\n- [ ]".length);
+  expect(moved).toBe("- P\n- [ ] \n\n  2. x");
+  expect(edit.map(caret)).toBe("- P\n- [ ] ".length);
   expect(gfmItems(moved)).toEqual([
     ["P", null, 1, null],
     ["[ ]", null, 1, null],
     ["x", "[ ]", 2, null],
+  ]);
+  expect(gfmItems(typeZed(moved, edit.map(caret)))).toEqual([
+    ["P", null, 1, null],
+    ["Zed", null, 1, false],
+    ["x", "Zed", 2, null],
   ]);
 });

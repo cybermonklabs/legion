@@ -13,11 +13,11 @@ import {
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   afterTaskBox,
-  atBareMarker,
   type Block,
   blockLines,
   boxBlocks,
   caretLineItem,
+  contentIndent,
   continuedLine,
   continuesParagraph,
   endingParagraph,
@@ -30,6 +30,7 @@ import {
   lineStart,
   markerBefore,
   markerLine,
+  needsSpaceAt,
   ownLineItem,
   paragraphBeforeList,
   type SourceEdit,
@@ -53,9 +54,10 @@ import {
  *  on the next line where the marker line holds none of them and the item's first paragraph opens
  *  there (`wordsPlace`), past the opening delimiters of the marks they open with (`afterOpeners`).
  *  If blanks follow an empty non-task item's marker, its one place is one character past the
- *  marker (`wordsPlace`). Where its marker has nothing after it, the key writes the space after
- *  the marker, and the caret goes past it, where the newline key leaves it, so the words typed
- *  there are the item's (`spaceAfterMarker`). Any other caret `map` keeps where the person put it,
+ *  marker (`wordsPlace`). Where its marker, or a task's box `[ ]` or `[x]` after it, ends the line
+ *  with nothing after it, the key writes a space there, and the caret goes past it, where the
+ *  newline key leaves it, so the words typed there are the item's, a task's words after a box
+ *  (`needsSpaceAt`, `spaceAfterMarker`). Any other caret `map` keeps where the person put it,
  *  moved only with the text the key changes. Where the key moves nothing, as on
  *  the first item of a list, the text and the caret stay as they were. A caret on a line of an
  *  item's words after their first, lazy or indented, on the first line of its words where they open
@@ -95,7 +97,7 @@ export function listTabEdit(
   const itemEdit = itemTabEdit(text, start, item.found, outdent);
   if (itemEdit === undefined || changesNothing(itemEdit)) return itemEdit;
   const words = wordsPlace(text, item.head, caret, item.found.item);
-  const edit = atBareMarker(text, item.head, words)
+  const edit = needsSpaceAt(text, item.head, words)
     ? spaceAfterMarker(text, itemEdit, words)
     : itemEdit;
   if (words === caret) return edit;
@@ -103,13 +105,13 @@ export function listTabEdit(
   return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
 }
 
-/** `edit`, a list key's edit of `text`, with a space put after the marker that ends at `at`, the
- *  bare marker of an empty item, which has nothing after it (`atBareMarker`), and `map` taking
- *  `at`, that item's one place, past the space: the newline key writes such a marker so, and words
- *  typed right after the bare marker would join it and make it no marker, as `*Zed` is. Any other
- *  offset `map` takes where `edit` does, past the space where it stands after it. Where `edit`
- *  already writes a space right there, as when it puts the item's first block on the marker line
- *  (`itemOpening`), it is returned as it is. */
+/** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
+ *  the task's box, of an empty item that ends its line there (`needsSpaceAt`), and `map` taking
+ *  `at`, that item's one place, past the space: the newline key writes such a marker and box so,
+ *  and words typed right after them would join them and make no marker, as `*Zed`, or no box, as
+ *  `[x]Zed`. Any other offset `map` takes where `edit` does, past the space where it stands after
+ *  it. Where `edit` already writes a space right there, as when it puts the item's first block on
+ *  the marker line (`itemOpening`), it is returned as it is. */
 function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabEdit {
   const start = Math.min(edit.start, at);
   const end = Math.max(edit.end, at);
@@ -233,7 +235,8 @@ interface SinkTarget {
 }
 
 /** Tab on `item`, a selected item of `list` that stands `depth` blocks deep and whose marker
- *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
+ *  `head` reads: it moves into the sublist of `target.other` at that item's content column
+ *  (`contentIndent`), one past the marker of an empty item that only blanks follow. In a
  *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
  *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
  *  (`itemOpening`). An item that already stands at that column goes in with no change of its
@@ -257,7 +260,7 @@ function sinkItem(
   const { other, otherHead } = target;
   // One Tab puts the item in `other`'s sublist, two blocks deeper than it stands.
   if (other === undefined || otherHead === undefined || !fits(item, depth + 2)) return false;
-  const by = otherHead.indent + otherHead.width - head.indent;
+  const by = contentIndent(otherHead) - head.indent;
   const blanks =
     target.filled || other.children.length > 0 || head.split !== undefined
       ? undefined
@@ -324,11 +327,12 @@ export function listSelectionTabEdit(
  *  item's words on their line where the Proof editor's caret stands, which has no place there: at
  *  their start, past the opening delimiters of the marks they open with (`afterOpeners`), so
  *  typing over the selection keeps the marker; any other end it keeps. An end at the one place of
- *  an empty item whose marker has nothing after it gets the space after that marker and goes past
- *  it, as a caret there does (`spaceAfterMarker`). A line that is no list item line, of a heading,
- *  a quote, a table or code inside an item, makes no item touched (`touchesItem`, `blockLines`),
- *  so a selection that holds only such lines is the browser's own. `tree` is the whole of `text`
- *  as the box reads it (`boxBlocks`), as for a caret (`listTabEdit`). */
+ *  an empty item whose marker or task's box ends its line with nothing after it gets a space there
+ *  and goes past it, as a caret there does (`needsSpaceAt`, `spaceAfterMarker`). A line that is no
+ *  list item line, of a heading, a quote, a table or code inside an item, makes no item touched
+ *  (`touchesItem`, `blockLines`), so a selection that holds only such lines is the browser's own.
+ *  `tree` is the whole of `text` as the box reads it (`boxBlocks`), as for a caret
+ *  (`listTabEdit`). */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -346,7 +350,7 @@ function selectionTabEdit(
       ? []
       : [from, to].filter((end) => {
           const head = itemLineHead(text, end, items);
-          return head !== undefined && atBareMarker(text, head, end);
+          return head !== undefined && needsSpaceAt(text, head, end);
         });
   const placed = (edit: ListTabEdit): ListTabEdit => {
     const spaced = spacedEnds.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);

@@ -88,7 +88,7 @@ Only the columns up to that column change, written as spaces at their new place,
 Every other moved line, an opening or closing fence, an HTML block's first line, a paragraph line and an item's marker line among them, gets its whole indent written as spaces at its old column plus the move, as Markdown reads only the columns of those spaces and tabs.
 When the moved item is empty, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the first later sibling it takes in, or, where no later siblings follow it, the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.
 A task box alone on the moved item's marker line keeps those blank lines, because Markdown reads the box as words and does not end the item there; a sibling or a paragraph after them stays in the task.
-The newline key adds a space after a task box where none follows it.
+The newline key, `Tab` and `Shift+Tab` add a space after a task box where none follows it and they leave the caret there.
 Words typed there belong to the task.
 When `Tab` puts an item into an empty item that Markdown would end at a blank line, Dispatch removes the blank lines between the two, so the moved item lands in the empty item.
 The keys change only the lines of the items and blocks they move and the blank lines named above: no other line moves to keep its place.
@@ -97,7 +97,7 @@ Where a block outside the moved items would then stand in another item, read as 
 So `Tab` changes nothing on the empty item of `- a`, `-`, an empty line and `  - x`, as `x`, an item of the outer list written two spaces in, would go into `a`, and nothing where an indented code block after the list would go into the item before it.
 In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
-Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one press of `Tab` or `Shift+Tab`.

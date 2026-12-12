@@ -673,11 +673,14 @@ export function itemPlace(text: string, head: ListMarker, offset: number): numbe
 }
 
 /** Whether `place`, on the marker line whose marker `head` reads, is the one place of an empty
- *  item whose marker has nothing after it, not even a space (`itemPlace`): the line's end, right
- *  after that bare marker, where words typed would join the marker and make it no marker. */
-export function atBareMarker(text: string, head: ListMarker, place: number): boolean {
+ *  item that ends right there with no space or tab (`itemPlace`): the line's end, right after a
+ *  bare marker or a task's box, `[ ]` or `[x]`. Words typed there would join the marker and make it
+ *  no marker, as `*Zed` is, or join the box and make it no box, as `[x]Zed` is, so each key that
+ *  leaves the caret there writes a space first: Tab and Shift+Tab (`spaceAfterMarker` in
+ *  `textarea-list-tab.ts`) and the newline key, for a box it moves to the new item. */
+export function needsSpaceAt(text: string, head: ListMarker, place: number): boolean {
   const item = placeMarker(text, head, place);
-  return item.empty && item.padding === "" && place === item.end;
+  return item.empty && place === item.end && !/[ \t]/.test(text[place - 1]);
 }
 
 /** Whether the marker line whose marker `head` reads holds nothing after its marker but maybe a

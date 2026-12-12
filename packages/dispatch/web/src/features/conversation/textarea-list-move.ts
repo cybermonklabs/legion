@@ -475,15 +475,18 @@ export function joinEdits(
  *  `start`. The item, and the item it moves by, can be one whose marker follows another's on its
  *  line (`selectionMarker`); Shift+Tab on such an item reads the paragraph, if any, that its line
  *  opens right after (`lineParagraph`), and takes the later items of its list, and the blocks
- *  after that list in its parent's item, into it (`liftItems`). Tab puts an item that lands right
- *  under the paragraph the item before it ends with as the Proof editor writes it there
- *  (`itemOpening`). Where Tab puts the item into an empty item that holds nothing, after blank
- *  lines that end that item in CommonMark, those blank lines go, as the editor stores the item
- *  there (`blanksAfterEmptyItem`), also where the item already stands at that item's content
- *  column. No other line changes: where the text the key writes would read a block outside the
- *  items and blocks it moves otherwise, or would not read those at their new place with their
- *  words (`readsBack`), the key changes nothing, as on the first item of a list. The changes are
- *  made in order of where they start, as a lift can put a blank line before a line. */
+ *  after that list in its parent's item, into it (`liftItems`). Tab puts the item at the content
+ *  column of the item before it (`contentIndent`), one past the marker of an empty item that only
+ *  blanks follow, however many: two spaces under a `-` item and the width of the marker under a
+ *  numbered one. Tab puts an item that lands right under the paragraph the item before it ends
+ *  with as the Proof editor writes it there (`itemOpening`). Where Tab puts the item into an empty
+ *  item that holds nothing, after blank lines that end that item in CommonMark, those blank lines
+ *  go, as the editor stores the item there (`blanksAfterEmptyItem`), also where the item already
+ *  stands at that item's content column. No other line changes: where the text the key writes
+ *  would read a block outside the items and blocks it moves otherwise, or would not read those at
+ *  their new place with their words (`readsBack`), the key changes nothing, as on the first item
+ *  of a list. The changes are made in order of where they start, as a lift can put a blank line
+ *  before a line. */
 export function itemTabEdit(
   text: string,
   start: number,
@@ -498,7 +501,7 @@ export function itemTabEdit(
   if (otherItem === undefined) return unchanged;
   const other = selectionMarker(text, otherItem, quotes);
   if (other === undefined) return unchanged;
-  const by = outdent ? other.indent - current.indent : other.indent + other.width - current.indent;
+  const by = outdent ? other.indent - current.indent : contentIndent(other) - current.indent;
   // Tab into an empty item takes out the blank lines that end that item before `found.item`.
   const blanks =
     outdent || otherItem.children.length > 0 ? undefined : blanksAfterEmptyItem(text, other, start);

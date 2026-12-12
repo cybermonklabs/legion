@@ -40,8 +40,8 @@ body: |-
   holds the sublist as in a document; after a task, the new item's line, with its empty box, goes
   before the blank line instead, and the new task holds the sublist.
   A task's new empty box keeps a blank line before a later paragraph, so words typed after it
-  stay in a separate paragraph. The newline key adds a space after a bare task box, so typed
-  words belong to the task. One undo
+  stay in a separate paragraph. The newline key, Tab and Shift+Tab add a space after a bare task
+  box where they leave the cursor, so typed words belong to the task. One undo
   restores the text before the key, including words just typed. The newline key is Shift+Enter in
   the agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
@@ -107,7 +107,9 @@ body: |-
   start with; where the key moves nothing, the caret stays where it was. An end of a selection
   there moves the same way. In an empty item with no task box, a caret or end of a selection in
   the spaces after its marker goes one column past the marker, so words typed there keep the
-  items under it. A pasted or dropped tab after an empty item's marker stays, with the caret
+  items under it, and Tab nests an item under such an empty item at that column, two spaces in
+  under a `-` and the marker's width in under a number, however many spaces or tabs follow the
+  marker. A pasted or dropped tab after an empty item's marker stays, with the caret
   after it; words typed there start where the tab ends, so an item under the empty item can
   become its sibling, while a document keeps it under the words.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key

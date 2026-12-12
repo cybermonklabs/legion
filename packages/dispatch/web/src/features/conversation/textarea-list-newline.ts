@@ -37,6 +37,7 @@ import {
   markerLine,
   markerLineBox,
   markerWidth,
+  needsSpaceAt,
   type NewlineEdit,
   nextMarker,
   openingWords,
@@ -1110,10 +1111,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       const line = blankMarkerLine ? newMarker : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
       // A blank marker line's box with no blank after it, `[ ]` or `[x]` at the line's end, gets a
-      // space after it on the new item's line, as a bare marker gets one: GFM reads words typed
-      // right after the box as more words, as in `[x]Zed`, and words after a space as the task's,
-      // as the editor holds them.
-      const spaced = blankMarkerLine && box?.length === 3;
+      // space after it on the new item's line, as Tab and Shift+Tab write one (`needsSpaceAt`): GFM
+      // reads words typed right after the box as more words, as in `[x]Zed`, and words after a
+      // space as the task's, as the editor holds them.
+      const spaced = blankMarkerLine && box !== undefined && needsSpaceAt(text, head, head.end);
       if (spaced) edits.push({ end: head.end, start: head.end, text: " " });
       // A task's new box keeps an empty first paragraph. Where its marker goes after the blank
       // lines, keep a blank line after the box too, so words typed there cannot join the later
