@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -258,6 +259,35 @@ func TestRankRevisionsFollowInputChanges(t *testing.T) {
 		values ('REV-1', 'REV', 1, 'one', '{"kind":"user","id":"alice"}', 'a', 2, 'todo'),
 		       ('REV-2', 'REV', 2, 'two', '{"kind":"user","id":"alice"}', 'b', 1, 'todo'),
 		       ('REV-3', 'REV', 3, 'three', '{"kind":"user","id":"alice"}', 'c', 0, 'todo')`)
+	// PostgreSQL resolves the production queries' actual base-column dependencies. The map gives
+	// each input the mutation cases below that must advance its revision; the other columns are
+	// identifiers, visibility or the metadata that implements the revision check itself.
+	inputCases := map[string][]string{
+		"issues.rank": {"board rank"}, "issues.priority": {"own priority"},
+		"issues.status": {"status"}, "issues.parent_key": {"parent"},
+		"issue_links.issue_key":          {"add blocked_by", "remove blocked_by"},
+		"issue_links.target_key":         {"add blocked_by", "remove blocked_by"},
+		"issue_links.kind":               {"add blocked_by", "remove blocked_by"},
+		"project_rank_orders.rank_order": {"project setting"},
+	}
+	other := map[string]bool{
+		"issues.key": true, "issues.project_key": true, "issues.last_seq": true, "issues.rank_revision": true,
+		"projects.key": true, "projects.visibility": true, "projects.last_seq": true,
+		"project_rank_orders.project_key":             true,
+		"delivery_rank_project_revisions.project_key": true, "delivery_rank_project_revisions.revision": true,
+	}
+	dependencies := rankQueryColumns(t, db)
+	for _, column := range dependencies {
+		if _, covered := inputCases[column]; !covered && !other[column] {
+			t.Errorf("rank SQL reads unclassified column %s", column)
+		}
+	}
+	for column := range inputCases {
+		if !slices.Contains(dependencies, column) {
+			t.Errorf("rank SQL no longer reads the input %s", column)
+		}
+	}
+	ran := make(map[string]bool)
 	read := func() ReadSet {
 		t.Helper()
 		loaded, err := Load(t.Context(), snapshot(t, db), "REV", nil, []string{"REV-1", "REV-2", "REV-3"}, nil, nil)
@@ -268,7 +298,7 @@ func TestRankRevisionsFollowInputChanges(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, statement, issue, project string
-		advances bool
+		advances                        bool
 	}{
 		{"board rank", `update issues set rank = 'z' where key = 'REV-1'`, "REV-1", "", true},
 		{"own priority", `update issues set priority = 3 where key = 'REV-1'`, "REV-1", "", true},
@@ -281,6 +311,7 @@ func TestRankRevisionsFollowInputChanges(t *testing.T) {
 		{"claim", `update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = 'REV-1'`, "REV-1", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ran[tc.name] = true
 			before := read()
 			seed(t, db, tc.statement)
 			after := read()
@@ -295,4 +326,58 @@ func TestRankRevisionsFollowInputChanges(t *testing.T) {
 			}
 		})
 	}
+	for column, cases := range inputCases {
+		for _, name := range cases {
+			if !ran[name] {
+				t.Errorf("rank input %s has no executed revision test %q", column, name)
+			}
+		}
+	}
+}
+
+// rankQueryColumns asks PostgreSQL which table columns the actual rank queries depend on.
+func rankQueryColumns(t *testing.T, db *store.Store) []string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	replace := strings.NewReplacer("$1", "array['REV-1']", "$2", "32")
+	for _, view := range []struct{ name, columns, query string }{
+		{"rank_input_inventory", "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r", rankInputs},
+		{"rank_closure_inventory", "a", closureQuery},
+	} {
+		statement := "create temporary view " + view.name + " (" + view.columns + ") as " + replace.Replace(view.query)
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("create inventory of %s: %v", view.name, err)
+		}
+	}
+	rows, err := tx.Query(ctx, `select distinct c.relname || '.' || a.attname
+		from pg_class v join pg_rewrite r on r.ev_class = v.oid
+		join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refobjsubid > 0
+		join pg_class c on c.oid = d.refobjid
+		join pg_attribute a on a.attrelid = c.oid and a.attnum = d.refobjsubid
+		where v.oid in ('pg_temp.rank_input_inventory'::regclass, 'pg_temp.rank_closure_inventory'::regclass)
+		order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var column string
+		if err := rows.Scan(&column); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) == 0 {
+		t.Fatal("PostgreSQL returned no rank query column dependencies")
+	}
+	return columns
 }

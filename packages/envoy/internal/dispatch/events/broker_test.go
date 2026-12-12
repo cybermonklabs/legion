@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -928,5 +929,55 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
 		}
+	}
+}
+
+// The stored and returned issue events carry the revision left by their transaction.
+func TestIssueEventsCarryTheRankRevision(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedEventOwners(t, db)
+	broker := NewBroker()
+	for _, tc := range []struct {
+		name, update string
+		want int64
+	}{
+		{"title", `update issues set title = 'renamed' where key = 'PP-1'`, 0},
+		{"rank", `update issues set rank = 'A' where key = 'PP-1'`, 1},
+		{"title again", `update issues set title = 'renamed again' where key = 'PP-1'`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if _, err := tx.Exec(ctx, tc.update); err != nil {
+				t.Fatal(err)
+			}
+			event, err := broker.Append(ctx, tx, model.Event{
+				IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, ok := event.Payload.(model.IssueEventPayload)
+			if !ok || payload.RankRevision == nil || *payload.RankRevision != tc.want {
+				t.Fatalf("returned payload = %#v, want revision %d", event.Payload, tc.want)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var stored struct { RankRevision *int64 `json:"rank_revision"` }
+			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != tc.want {
+				t.Fatalf("stored payload = %s (%v), want revision %d", raw, err, tc.want)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
