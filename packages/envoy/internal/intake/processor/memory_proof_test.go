@@ -154,6 +154,11 @@ type memoryProofReading struct {
 	Armed         []string
 	Churn         []memoryProofChurn
 	RefreshStages []memoryProofRefreshStage
+	// Running says whether a processor runs in the child as it replies, on every reply.
+	Running bool
+	// Cost, on the replies to "await-indexed" and "await-scan-end", is what the held leader reads
+	// of the processor bootProduction started cost since its boot or the last such reply.
+	Cost *memoryProofCostReading
 }
 
 type memoryProofChurn struct {
@@ -422,11 +427,10 @@ func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
 	}
 }
 
+// memoryProofChild is the measured child as the driver runs it: its process, with each command's
+// reply due by an end and its stop bounded (memoryProofProcess), and its stderr as the driver keeps it.
 type memoryProofChild struct {
-	cmd *exec.Cmd
-	in  *json.Encoder
-	out *json.Decoder
-	w   io.WriteCloser
+	*memoryProofProcess
 	log memoryProofLog
 	// rig and phase are what diagnose reads outside the measured child: the
 	// shape's stores, and the deliveries the running phase sends or holds.
@@ -575,33 +579,19 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string, refresh
 		}
 	}))
 	t.Cleanup(wire.Close)
-	// The child lives until the cleanup below has closed its stdin and waited for it to exit.
-	// t.Context ends before every cleanup runs, so a child under it is killed before that wait;
-	// testwait.Context's cancel is a cleanup registered here, before the wait's, so it runs after
+	// The child lives until the cleanup below has stopped it (memoryProofProcess.stop). t.Context
+	// ends before every cleanup runs, so a child under it is killed before that stop;
+	// testwait.Context's cancel is a cleanup registered here, before the stop's, so it runs after
 	// it, and its give-up deadline still kills a child that outlives the test binary's bound.
 	life := testwait.Context(t)
-	c.cmd = exec.CommandContext(life, memoryProofCopy(t))
-	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_NATS="+rig.URL, "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL, fmt.Sprintf("GOMAXPROCS=%d", memoryProofCPUs))
-	var err error
-	c.w, err = c.cmd.StdinPipe()
+	cmd := exec.CommandContext(life, memoryProofCopy(t))
+	cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_NATS="+rig.URL, "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL, fmt.Sprintf("GOMAXPROCS=%d", memoryProofCPUs))
+	process, err := newMemoryProofProcess(life, cmd, &c.log, testwait.CleanupShare)
 	require.NoError(t, err)
-	out, err := c.cmd.StdoutPipe()
-	require.NoError(t, err)
-	c.cmd.Stderr = &c.log
-	c.in, c.out = json.NewEncoder(c.w), json.NewDecoder(out)
-	require.NoError(t, memoryProofStartOnProcessorCPUs(c.cmd))
+	c.memoryProofProcess = process
+	require.NoError(t, memoryProofStartOnProcessorCPUs(cmd))
 	t.Cleanup(func() {
-		_ = c.w.Close()
-		exited := make(chan error, 1)
-		go func() { exited <- c.cmd.Wait() }()
-		err, ok := testwait.Within(exited, testwait.CleanupShare)
-		switch {
-		case !ok:
-			_ = c.cmd.Process.Kill()
-			t.Errorf("memory proof child: still running %s after its stdin closed, so killed (%v); %s", testwait.CleanupShare, <-exited, c.log.String())
-		case err != nil && life.Err() != nil:
-			t.Errorf("memory proof child: ended by the test's give-up deadline: %v; %s", err, c.log.String())
-		case err != nil:
+		if err := c.stop(false); err != nil {
 			t.Errorf("memory proof child: %v; %s", err, c.log.String())
 		}
 	})
@@ -639,11 +629,24 @@ func memoryProofStartOnProcessorCPUs(cmd *exec.Cmd) error {
 	return started
 }
 
+// ask sends command to the child and returns its reply, due by the moment the test's waits give
+// up (testwait.GiveUpAt): a long command, a full population's drain among them, keeps the test's
+// whole bound.
 func (c *memoryProofChild) ask(t *testing.T, command memoryProofCommand) memoryProofReading {
 	t.Helper()
-	require.NoError(t, c.in.Encode(command), "%s", c.log.String())
+	end, _ := testwait.GiveUpAt(t)
+	return c.askBy(t, command, end)
+}
+
+// askBy is ask with the reply due by end, or with no end when end is zero. A reply that does not
+// come by then fails t, and the child, whose protocol it leaves out of step, is killed and joined
+// with a bounded wait (memoryProofProcess.exchange). Only a failure reads the child's stderr.
+func (c *memoryProofChild) askBy(t *testing.T, command memoryProofCommand, end time.Time) memoryProofReading {
+	t.Helper()
 	var read memoryProofReading
-	require.NoError(t, c.out.Decode(&read), "%s", c.log.String())
+	if err := c.request(command.Op, command, &read, end, &c.log); err != nil {
+		t.Fatalf("memory proof child: %v", err)
+	}
 	if read.Error != "" {
 		t.Errorf("helper operation %s: %s", command.Op, read.Error)
 	}
@@ -728,12 +731,18 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 				memoryProofRefusedRetries(t, rig, child)
 			})
 			child.ask(t, memoryProofCommand{Op: "stop"})
-			t.Run("all due together", func(t *testing.T) {
+			allDue := t.Run("all due together", func(t *testing.T) {
 				child.watch(t)
 				memoryProofAllDue(t, rig, child)
 			})
 			maximum = memoryProofLarger(maximum, child.ask(t, memoryProofCommand{Op: "status"}))
 			child.ask(t, memoryProofCommand{Op: "stop"})
+			if !allDue {
+				// A passing all-due pass publishes every record and leaves the bucket empty; a failed
+				// one leaves the rest of the fill, which the churn's scans would read as records it
+				// never wrote and report as a lost survivor.
+				memoryProofPurgeHeld(t, rig)
+			}
 			t.Run("failed-scan churn", func(t *testing.T) {
 				child.watch(t)
 				churn := memoryProofFailedScanChurn(t, rig, child)
@@ -871,6 +880,12 @@ func memoryProofRecord(route delivery.Route, id, event string, body []byte, due 
 	return held.Record{Delivery: d, Reason: held.ReasonRefused, NextTry: due}
 }
 
+// memoryProofFill writes records of shape to the held bucket, ids 0 on, until the bucket refuses
+// one as full, and returns how many it stored. It writes one record at a time: the refusal must
+// come at the first record past the byte limit, so the stored records are exactly ids 0 to
+// count-1, the set memoryProofHeadKeys, memoryProofScanKeys and the subtests' purges by id derive
+// their keys from. Writes in flight together reach the server in no fixed order, so at the limit a
+// later id could be stored and an earlier one refused.
 func memoryProofFill(t *testing.T, rig *proctest.Rig, shape string) int {
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
@@ -1106,14 +1121,67 @@ type memoryProofComponent struct {
 	// times that processor's periodic scans (memoryProofScanWatch).
 	own  *bus.Client
 	scan *memoryProofScanWatch
+	// cost attributes the leader reads of a processor bootProduction started (memoryProofScanCost),
+	// and costMark is the cost reading the next "await-indexed" or "await-scan-end" reply counts from.
+	cost     *memoryProofScanCost
+	costMark memoryProofCostReading
+	// restoreHooks takes the running processor's held store off the read hook it was booted with,
+	// once its run, and every scan of it, has joined (shutdown).
+	restoreHooks func()
+}
+
+// memoryProofScanCostOpen is how many leader reads a scan cost times at once, far above the held
+// store's concurrent leader reads: its refresh workers, its tries and the admission slots.
+const memoryProofScanCostOpen = 1024
+
+// memoryProofCPUStatPath is the cgroup v2 cpu.stat of the container the child runs in.
+const memoryProofCPUStatPath = "/sys/fs/cgroup/cpu.stat"
+
+// memoryProofCostReading is what held leader reads cost over a span: their count and time
+// (memoryProofScanCost), the child's user and system CPU time (getrusage), and the cpu.stat counters
+// of its cgroup, which it shares with the driver and NATS. Cgroup is absent where no cgroup v2
+// cpu.stat is mounted (gVisor, cgroup v1), and CgroupError names a cpu.stat that could not be read.
+type memoryProofCostReading struct {
+	Reads        memoryProofScanCostReading
+	User, System time.Duration
+	Cgroup       map[string]uint64 `json:",omitempty"`
+	CgroupError  string            `json:",omitempty"`
+}
+
+// memoryProofCostNow is cost's counts with the child's CPU time and its cgroup's counters now.
+func memoryProofCostNow(cost *memoryProofScanCost) memoryProofCostReading {
+	r := memoryProofCostReading{Reads: cost.snapshot()}
+	var usage syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) == nil {
+		r.User, r.System = time.Duration(usage.Utime.Nano()), time.Duration(usage.Stime.Nano())
+	}
+	var err error
+	if r.Cgroup, err = memoryProofReadCPUStat(memoryProofCPUStatPath); err != nil {
+		r.CgroupError = err.Error()
+	}
+	return r
+}
+
+// costSinceMark is what the leader reads of the processor bootProduction started cost since
+// costMark, and moves costMark to now; nil when no such processor runs.
+func (c *memoryProofComponent) costSinceMark() *memoryProofCostReading {
+	if c.cost == nil {
+		return nil
+	}
+	now := memoryProofCostNow(c.cost)
+	since := memoryProofCostReading{Reads: now.Reads.since(c.costMark.Reads), User: now.User - c.costMark.User, System: now.System - c.costMark.System}
+	since.Cgroup, since.CgroupError = memoryProofCPUStatDelta(c.costMark.Cgroup, now.Cgroup), now.CgroupError
+	c.costMark = now
+	return &since
 }
 
 // bootProduction starts a processor as production runs its held timer: on the real clock,
 // through a client of its own straight to NATS with the production bucket read bound, with no
 // admission pause, materialization barrier, refresh gate or publisher barrier. It has the proof's
 // hook list and no service client or grant of a deployed processor. Its held store's leader reads
-// are counted (memoryProofLeaderReads) and timed at the two keys of scanKeys, "first,last"
-// (memoryProofScanWatch), and nothing else of it is observed.
+// are counted (memoryProofLeaderReads), timed at the two keys of scanKeys, "first,last"
+// (memoryProofScanWatch), and attributed from its boot on (memoryProofScanCost); nothing else of it
+// is observed.
 func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys string) error {
 	if c.p != nil {
 		return errors.New("processor already running")
@@ -1129,6 +1197,8 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 	}
 	c.clock, c.refreshClock, c.refresh = nil, nil, nil
 	c.registry = metrics.New()
+	cost := newMemoryProofScanCost(memoryProofScanCostOpen)
+	mark := memoryProofCostNow(cost)
 	p, err := processor.New(processor.Config{Bus: client, Publisher: ghrename.Publishing(client, ghrename.Renames{}, logger), Hooks: proctest.HookList(), Holder: "memory-proof-production", Clock: clock.Real(), Logger: logger, Metrics: c.registry})
 	if err != nil {
 		client.Close()
@@ -1136,10 +1206,11 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 	}
 	c.p, c.own = p, client
 	reads, scan := &memoryProofLeaderReads{}, &memoryProofScanWatch{first: first, last: last}
-	c.leaderReads, c.scan = reads, scan
-	memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, key, point string, encoded uint64) {
+	c.leaderReads, c.scan, c.cost, c.costMark = reads, scan, cost, mark
+	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 		scan.observe(key, point)
+		cost.observe(key, point, encoded, time.Now())
 	})
 	return c.start(ctx)
 }
@@ -1428,8 +1499,10 @@ func memoryProofRunHelper(role string) error {
 			err = c.bootProduction(context.Background(), cmd.Point)
 		case "await-indexed":
 			read, err = c.awaitIndexed(context.Background(), cmd.Count)
+			read.Cost = c.costSinceMark()
 		case "await-scan-end":
 			read, err = c.awaitScanEnd(context.Background())
+			read.Cost = c.costSinceMark()
 		case "refresh-start":
 			if c.p == nil {
 				err = errors.New("refresh occupancy needs a running processor")
@@ -1471,6 +1544,7 @@ func memoryProofRunHelper(role string) error {
 		memoryProofMemory(&read)
 		c.peak = memoryProofLarger(c.peak, read)
 		read = memoryProofLarger(read, c.peak)
+		read.Running = c.p != nil
 		if err := encoder.Encode(read); err != nil {
 			return err
 		}
@@ -1635,14 +1709,14 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 	}
 	logger := logging.NewWithWriter("memory-proof", memoryProofStderr)
 	c.registry = metrics.New()
-	var err error
-	c.p, err = processor.New(processor.Config{Bus: c.client, Publisher: memoryProofPublisher{c, ghrename.Publishing(c.client, ghrename.Renames{}, logger)}, Hooks: proctest.HookList(), Holder: "memory-proof", Clock: c.refreshClock, Logger: logger, Metrics: c.registry})
+	p, err := processor.New(processor.Config{Bus: c.client, Publisher: memoryProofPublisher{c, ghrename.Publishing(c.client, ghrename.Renames{}, logger)}, Hooks: proctest.HookList(), Holder: "memory-proof", Clock: c.refreshClock, Logger: logger, Metrics: c.registry})
 	if err != nil {
 		return err
 	}
+	c.p = p
 	reads := &memoryProofLeaderReads{}
 	c.leaderReads = reads
-	memoryProofAccess.ReadHooks(processor.HeldStoreForTest(c.p), func(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
+	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(c.p), func(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 		c.orderMu.Lock()
 		barriers := c.refresh
@@ -1669,12 +1743,14 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 	})
 	c.admin = admin.NewServer("127.0.0.1:0", c.p)
 	if err := c.admin.Open(); err != nil {
-		return err
+		return errors.Join(err, c.shutdown())
 	}
 	return c.start(ctx)
 }
 
-// start runs the processor c holds until shutdown, and returns once it has started.
+// start runs the processor c holds until shutdown, and returns once it has started. A processor
+// that ends before it starts, or a ctx that ends first, is shut down here with what its boot opened,
+// so a failed boot leaves nothing running and no processor for the next boot to refuse.
 func (c *memoryProofComponent) start(ctx context.Context) error {
 	running, stop := context.WithCancel(ctx)
 	c.stop, c.done = stop, make(chan error, 1)
@@ -1683,29 +1759,41 @@ func (c *memoryProofComponent) start(ctx context.Context) error {
 	case <-c.p.Started():
 		return nil
 	case err := <-c.done:
-		c.stop = nil
-		return fmt.Errorf("processor before start: %v", err)
+		stop()
+		c.stop, c.done = nil, nil
+		return errors.Join(fmt.Errorf("processor before start: %v", err), c.shutdown())
 	case <-ctx.Done():
-		return ctx.Err()
+		return errors.Join(ctx.Err(), c.shutdown())
 	}
 }
 
+// shutdown stops the processor c holds and frees what its boot opened, whatever of it fails: it
+// releases the refresh barriers and the wire's held requests, cancels the processor's run and
+// joins it, takes its held store off the read hook, stops its admin server within
+// bus.RequestTimeout and closes the client a production boot opened. It returns every failure
+// joined, and nil at once when no processor is held.
 func (c *memoryProofComponent) shutdown() error {
-	if c.stop == nil {
+	if c.p == nil {
 		return nil
 	}
-	if c.refresh != nil {
-		c.refresh.open("response")
-		c.refresh.open("decoded")
-		if err := memoryProofWire(context.Background(), "release", false); err != nil {
-			return err
+	var err error
+	if c.stop != nil {
+		if c.refresh != nil {
+			c.refresh.open("response")
+			c.refresh.open("decoded")
+			err = memoryProofWire(context.Background(), "release", false)
 		}
+		c.stop()
+		err = errors.Join(err, <-c.done)
+		c.stop, c.done = nil, nil
 	}
-	c.stop()
-	err := <-c.done
-	c.stop = nil
+	if c.restoreHooks != nil {
+		c.restoreHooks()
+	}
 	if c.admin != nil {
-		err = errors.Join(err, c.admin.Stop(context.Background()))
+		stopping, cancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
+		err = errors.Join(err, c.admin.Stop(stopping))
+		cancel()
 	}
 	if c.clock != nil {
 		c.keepClock(c.clock)
@@ -1715,7 +1803,7 @@ func (c *memoryProofComponent) shutdown() error {
 	if c.own != nil {
 		c.own.Close()
 	}
-	c.p, c.admin, c.own, c.scan = nil, nil, nil, nil
+	c.p, c.admin, c.own, c.scan, c.cost, c.restoreHooks = nil, nil, nil, nil, nil, nil
 	return err
 }
 
@@ -2107,8 +2195,9 @@ const (
 
 // memoryProofUntil waits until read holds and returns what it read then. Once
 // memoryProofWaitBound has passed it fails t with what it waited for, the last
-// value read and child.diagnose.
-func memoryProofUntil[T any](t *testing.T, child *memoryProofChild, what string, read func() (T, bool)) T {
+// value read and child.diagnose. read takes the wait's end, the bound of a
+// command it sends the child.
+func memoryProofUntil[T any](t *testing.T, child *memoryProofChild, what string, read func(end time.Time) (T, bool)) T {
 	t.Helper()
 	began := time.Now()
 	end := began.Add(memoryProofWaitBound)
@@ -2116,7 +2205,7 @@ func memoryProofUntil[T any](t *testing.T, child *memoryProofChild, what string,
 		end = giveUp
 	}
 	for {
-		value, holds := read()
+		value, holds := read(end)
 		if holds {
 			return value
 		}
@@ -2127,10 +2216,13 @@ func memoryProofUntil[T any](t *testing.T, child *memoryProofChild, what string,
 	}
 }
 
+// memoryProofAwait polls the child's status until ok holds (memoryProofUntil). Each status reply
+// is due by the wait's end, and testwait.CleanupShare past it for a poll that began just before
+// that end: a status a running child does not answer by then fails the wait as a hung child.
 func memoryProofAwait(t *testing.T, child *memoryProofChild, what string, ok func(memoryProofReading) bool) memoryProofReading {
 	t.Helper()
-	return memoryProofUntil(t, child, what, func() (memoryProofReading, bool) {
-		read := child.ask(t, memoryProofCommand{Op: "status"})
+	return memoryProofUntil(t, child, what, func(end time.Time) (memoryProofReading, bool) {
+		read := child.askBy(t, memoryProofCommand{Op: "status"}, end.Add(testwait.CleanupShare))
 		return read, ok(read)
 	})
 }
@@ -2143,17 +2235,24 @@ type memoryProofHeldKey struct {
 }
 
 // diagnose is what a wait that gave up reports beside its last reading: the
-// child's detailed status (memoryProofComponent.status), then the driver's
-// own reading of the stores outside the measured child: each route durable's
-// and the pending durable's state, each intake stream's size and limits, the
-// held bucket's live keys by route, and each held record of the running
-// phase's deliveries (memoryProofChild.phase) with its tries and its next
-// try on the child's clock.
+// child's detailed status (memoryProofComponent.status), due within
+// testwait.CleanupShare, then the driver's own reading of the stores outside
+// the measured child: each route durable's and the pending durable's state,
+// each intake stream's size and limits, the held bucket's live keys by route,
+// and each held record of the running phase's deliveries
+// (memoryProofChild.phase) with its tries and its next try on the child's
+// clock. A status the child does not give is reported in its place; the
+// child's stderr is its watch's to print.
 func (c *memoryProofChild) diagnose(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	status := c.ask(t, memoryProofCommand{Op: "status", Point: "detail"})
-	fmt.Fprintf(&b, "child status: %s", memoryProofJSON(status))
+	var status, reply memoryProofReading
+	if err := c.exchange(memoryProofCommand{Op: "status", Point: "detail"}, &reply, time.Now().Add(testwait.CleanupShare)); err != nil {
+		fmt.Fprintf(&b, "child status: none: %v", err)
+	} else {
+		status = reply
+		fmt.Fprintf(&b, "child status: %s", memoryProofJSON(status))
+	}
 	for _, durable := range []struct{ stream, name string }{
 		{bus.IntakeDeliveriesStream, delivery.Durable(delivery.GitHub)},
 		{bus.IntakeDeliveriesStream, delivery.Durable(delivery.Slack)},
@@ -2242,10 +2341,11 @@ func memoryProofLiveKeys(t *testing.T, kv nats.KeyValue) string {
 // just before that last key, and moves the next try of the stored record whose key sorts second
 // last to now: the scan that passed them misses both, and only a later scan finds them. The timer
 // reads the set of held records again at least once a minute, so that such a record is in its
-// queue within one minute of its due time (dispatch://INFRA-8421/spec): each must be started, and
-// leave the bucket with its successful publication, within that minute while the workers are
-// free. It also logs the boot, the startup scan, and the periodic scan's span from its first key
-// to its last.
+// queue within one minute of its due time: each must be started, and leave the bucket with its
+// successful publication, within that minute while the workers are free. It also logs the boot,
+// the startup scan, and the periodic scan's span from its first key to its last, and what the
+// leader reads of each cost: their count, wire and decode time, and the CPU time spent
+// (memoryProofCostReading).
 func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofChild, population int) {
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
@@ -2263,12 +2363,14 @@ func memoryProofPeerWrites(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	indexed := child.ask(t, memoryProofCommand{Op: "await-indexed", Count: stored})
 	t.Logf("production boot: %s until the processor started, %s more until its startup scan indexed %d records; on %d CPUs (GOMAXPROCS %d), child CPU %s",
 		boot, indexed.Waited, indexed.Count, indexed.CPUs, indexed.Processors, indexed.CPU-started.CPU)
+	t.Logf("production startup cost, from the boot to the startup scan's last indexed record: %s", memoryProofJSON(indexed.Cost))
 	if indexed.Error != "" {
 		return
 	}
 	scan := child.ask(t, memoryProofCommand{Op: "await-scan-end"})
 	t.Logf("production periodic scan: read the GitHub route's last key %s after the startup scan ended, %s after the same scan read its first key; child CPU %s since the startup scan ended",
 		scan.Waited, scan.ScanSpan, scan.CPU-indexed.CPU)
+	t.Logf("production serving scan cost, from the startup scan's end to the periodic scan's read of its last key: %s", memoryProofJSON(scan.Cost))
 	if scan.Error != "" {
 		return
 	}
@@ -2350,18 +2452,30 @@ func memoryProofPurgePhase(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	}
 }
 
+// memoryProofPurgeHeld empties the held bucket's stream, for a failed all-due pass that left the
+// fill's records stored. A purge of the whole stream writes no marker.
+func memoryProofPurgeHeld(t *testing.T, rig *proctest.Rig) {
+	t.Helper()
+	stream := "KV_" + bus.IntakeHeldBucket
+	info, err := rig.JS.StreamInfo(stream)
+	require.NoError(t, err)
+	require.NoError(t, rig.JS.PurgeStream(stream))
+	t.Logf("purged the %d held records (%d B) the failed all-due pass left", info.State.Msgs, info.State.Bytes)
+}
+
 // memoryProofRoomBytes is the room the all-due and churn subtests make in the full bucket before
 // they write: what the occupancy reserves, more than the largest record a rewrite replaces (a
 // refused retry's inline record) and more than a churn's live records and purge markers.
 const memoryProofRoomBytes = 16 << 20
 
 // memoryProofRoom removes the fill's oldest GitHub records until the held bucket's stream holds
-// need bytes under its limit, and logs what it removed. A clustered stream that discards new
-// messages refuses each write that would take its stored bytes, in-flight writes included, past
-// its limit, even a rewrite of a key that frees as much as it adds (nats-server's
-// checkMsgHeadersPreClusteredProposal), so each write of a subtest needs its own size free. A
-// purge of the stream filtered to the GitHub keys and bounded by sequence writes no marker, so
-// each removal frees the whole record; no processor runs between subtests to miss it.
+// need bytes under its limit, and logs what it removed. The rig runs one server, not a cluster, and
+// the bucket keeps one message a key: its file store refuses, for a stream that discards new
+// messages, each write that would take its stored bytes past its limit, unless the write replaces
+// a key's message with one no larger (nats-server fileStore.StoreMsg, filestore.go). So a new key,
+// a purge marker or a record rewritten larger needs its own size free. A purge of the stream
+// filtered to the GitHub keys and bounded by sequence writes no marker, so each removal frees the
+// whole record; no processor runs between subtests to miss it.
 func memoryProofRoom(t *testing.T, rig *proctest.Rig, need uint64) {
 	t.Helper()
 	stream := "KV_" + bus.IntakeHeldBucket
@@ -2517,7 +2631,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 				require.ErrorIs(t, err, nats.ErrKeyNotFound, "each maximum-size oldest-due record and every remaining retry must progress")
 			}
 		}
-		memoryProofUntil(t, child, "pending-CI durable contains failed-lane copies", func() (int, bool) {
+		memoryProofUntil(t, child, "pending-CI durable contains failed-lane copies", func(time.Time) (int, bool) {
 			info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
 			require.NoError(t, err)
 			n := info.NumAckPending + int(info.NumPending)
@@ -2525,7 +2639,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 		})
 		repair()
 		child.ask(t, memoryProofCommand{Op: "advance", Count: int(pending.ProbeInterval/time.Second) + 1})
-		memoryProofUntil(t, child, "pending-CI recovers and drains without stopping either route", func() (int, bool) {
+		memoryProofUntil(t, child, "pending-CI recovers and drains without stopping either route", func(time.Time) (int, bool) {
 			info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
 			require.NoError(t, err)
 			n := info.NumAckPending + int(info.NumPending)
@@ -2540,8 +2654,18 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 	}
 }
 
+// memoryProofAllDue makes every record the bucket still holds due at once, then has the child drain
+// them in one pass of the held timer (memoryProofComponent.allDue). The driver rewrites each record
+// with only its next try changed, through a plain put: an update fenced on the record's revision
+// stores that fence as a header with the record, and on the full bucket a stored message larger
+// than the one it replaces is refused (memoryProofRoom). A put without that fence is safe here
+// alone, since this preparation is the bucket's one writer: no processor runs in the child, which
+// its stop's reply confirms, and the stream's last sequence moving by exactly the driver's puts
+// confirms no other write came between.
 func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild) {
 	t.Helper()
+	stopped := child.ask(t, memoryProofCommand{Op: "stop"})
+	require.False(t, stopped.Running, "no processor may run while the driver rewrites the held records")
 	memoryProofRoom(t, rig, memoryProofRoomBytes)
 	client, err := bus.Connect([]string{rig.URL}, bus.WithName("memory proof external all-due generator"), bus.WithStreamMessageReads())
 	require.NoError(t, err)
@@ -2553,6 +2677,7 @@ func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild)
 	count := 0
 	updated := map[delivery.Route]int{}
 	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var rewritten bytes.Buffer
 	for _, route := range delivery.Routes() {
 		require.NoError(t, kv.VisitStoredKeys(t.Context(), string(route)+".>", state.LastSeq, func(key string) error {
 			entry, err := kv.GetFromLeader(t.Context(), key)
@@ -2564,17 +2689,27 @@ func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild)
 			}
 			var record held.Record
 			if err := gob.NewDecoder(bytes.NewReader(entry.Value())).Decode(&record); err != nil {
-				return err
+				return fmt.Errorf("decode held record %s: %w", key, err)
 			}
 			record.NextTry = due
-			_, err = kv.Legacy().Update(key, memoryProofEncode(t, record), entry.Revision())
-			if err == nil {
-				count++
-				updated[route]++
+			rewritten.Reset()
+			if err := gob.NewEncoder(&rewritten).Encode(record); err != nil {
+				return fmt.Errorf("encode held record %s: %w", key, err)
 			}
-			return err
+			if rewritten.Len() > len(entry.Value()) {
+				return fmt.Errorf("held record %s encodes to %d B once due, more than the %d B it replaces", key, rewritten.Len(), len(entry.Value()))
+			}
+			if _, err := kv.Put(key, rewritten.Bytes()); err != nil {
+				return fmt.Errorf("rewrite held record %s: %w", key, err)
+			}
+			count++
+			updated[route]++
+			return nil
 		}))
 	}
+	after, err := kv.ReadStreamState(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, state.LastSeq+uint64(count), after.LastSeq, "the held stream took a write besides the driver's %d rewrites (by route %v) while no processor ran", count, updated)
 	require.Positive(t, count, "all-due case must cover the remaining full population")
 	read := child.ask(t, memoryProofCommand{Op: "all-due", Count: count})
 	// The pass's own reading names a failure's cause: the records its scan
@@ -2890,7 +3025,7 @@ func memoryProofRefusedRetries(t *testing.T, rig *proctest.Rig, child *memoryPro
 	child.ask(t, memoryProofCommand{Op: "open-network"})
 	child.ask(t, memoryProofCommand{Op: "resume"})
 	for key, original := range want {
-		memoryProofUntil(t, child, "refused retry durably updated "+key, func() (int, bool) {
+		memoryProofUntil(t, child, "refused retry durably updated "+key, func(time.Time) (int, bool) {
 			entry, err := kv.Get(key)
 			require.NoError(t, err)
 			var got held.Record
@@ -2903,16 +3038,15 @@ func memoryProofRefusedRetries(t *testing.T, rig *proctest.Rig, child *memoryPro
 	child.ask(t, memoryProofCommand{Op: "stop"})
 }
 
-// The fold's CI-state cache is an accounting term of its own. Counting each
-// observation keeps 2,500 MiB of identical-head CI writes out of this case.
-type memoryProofCI struct{ observed atomic.Int64 }
+// The fold's CI-state cache is an accounting term of its own. Answering each
+// observation new without storing it keeps 2,500 MiB of identical-head CI
+// writes out of this case.
+type memoryProofCI struct{}
 
-func (c *memoryProofCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	c.observed.Add(1)
+func (memoryProofCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	return cistore.DecisionNew, nil
 }
-func (c *memoryProofCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	c.observed.Add(1)
+func (memoryProofCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	return cistore.DecisionNew, nil
 }
 
