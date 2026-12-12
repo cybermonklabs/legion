@@ -680,7 +680,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
-// normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
+// normalizer, packages/envoy/internal/normalize/normalize.go): GitHub's reason for the removal is
 // not one of them. On an issue's branch the event is the pull request and the head it left the
 // queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is

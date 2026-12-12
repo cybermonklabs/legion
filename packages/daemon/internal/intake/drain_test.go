@@ -364,7 +364,7 @@ func drainReviewID(i int) int64    { return int64(7000 + i) }
 const drainSubjectPrefix = "notifications.github.acme.widgets"
 
 // drainWebhookEnvelope is the envelope Envoy's listener publishes for one GitHub webhook delivery
-// (Envoy's contracts.GithubEnvelope): its payload is the normalizer's map of strings.
+// (Envoy's normalize.GithubEnvelope): its payload is the normalizer's map of strings.
 func drainWebhookEnvelope(delivery, subject, summary string, payload map[string]string) drainEvent {
 	return drainEvent{subject: subject, id: "github." + delivery, data: drainJSON(map[string]any{
 		"event_id": delivery + "-event", "source": "github", "source_event_id": delivery, "topic": subject,

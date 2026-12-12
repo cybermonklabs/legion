@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The run these tests read: attempt 1 of run 7001 of acme/widgets, project CIRS's default
@@ -289,18 +289,18 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 	t.Helper()
 	g := &ciResultsGitHub{
 		run: map[string]any{
-			"id": ciResultsRunID, "run_attempt": 1, "path": contracts.CIResultsPushPath, "event": "push",
+			"id": ciResultsRunID, "run_attempt": 1, "path": normalize.CIResultsPushPath, "event": "push",
 			"status": "completed", "conclusion": "failure", "head_branch": "topic", "head_sha": ciResultsHead,
 			"created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:20:00Z",
 			"repository": map[string]any{"full_name": deliveryRepo},
 			"referenced_workflows": []map[string]any{
-				{"path": deliveryRepo + "/" + contracts.CIResultsPath + "@main", "ref": "refs/heads/main", "sha": ciResultsMain},
+				{"path": deliveryRepo + "/" + normalize.CIResultsPath + "@main", "ref": "refs/heads/main", "sha": ciResultsMain},
 			},
 		},
 		files: map[string]map[string]string{ciResultsHead: ciResultsSpecFiles},
 		workflows: map[string]map[string]string{
-			ciResultsMain: {contracts.CIResultsPath: ciResultsWorkflow},
-			ciResultsHead: {contracts.CIResultsPath: ciResultsWorkflow, contracts.CIResultsPushPath: ciResultsCaller(ciResultsCall)},
+			ciResultsMain: {normalize.CIResultsPath: ciResultsWorkflow},
+			ciResultsHead: {normalize.CIResultsPath: ciResultsWorkflow, normalize.CIResultsPushPath: ciResultsCaller(ciResultsCall)},
 		},
 		downloads: map[int64]string{},
 	}
@@ -431,7 +431,7 @@ func (g *ciResultsGitHub) uploadNamed(t *testing.T, id int64, name, report strin
 // scheduled makes the run a scheduled run of ci-results.yaml at main, which calls no workflow, and
 // its job's check run go-checks, as GitHub names a job of the run's own file.
 func (g *ciResultsGitHub) scheduled() {
-	g.run["path"], g.run["event"], g.run["head_branch"], g.run["referenced_workflows"] = contracts.CIResultsPath, "schedule", "main", []any{}
+	g.run["path"], g.run["event"], g.run["head_branch"], g.run["referenced_workflows"] = normalize.CIResultsPath, "schedule", "main", []any{}
 	g.jobs[0]["name"] = "go-checks"
 }
 
@@ -447,7 +447,7 @@ func (g *ciResultsGitHub) modelsJob(t *testing.T, report string) {
 	files["widgets.yaml"] += ciResultsModelsCheck("the-lock-agrees", "lockAgrees", "the lock agrees with its code") +
 		ciResultsModelsCheck("the-lock-excludes", "mutex", "one client at most holds the lock")
 	g.files[ciResultsHead] = files
-	g.workflows[ciResultsMain][contracts.CIResultsPath] += "  formal-models:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: models run --depth ci --enforce-limit --report report.jsonl -- fixture\n"
+	g.workflows[ciResultsMain][normalize.CIResultsPath] += "  formal-models:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: models run --depth ci --enforce-limit --report report.jsonl -- fixture\n"
 	g.addJob("ci-results / formal-models", ciResultsModelsCheckRun, "success")
 	g.upload(t, ciResultsModelsArtifact, "formal-models", report)
 }
@@ -566,11 +566,11 @@ func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
 	for _, result := range results {
 		predicate := result.Attestation.Predicate
 		wantRun := model.SpecCheckRun{
-			Repository: deliveryRepo, WorkflowRef: deliveryRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", Ref: "refs/heads/topic",
+			Repository: deliveryRepo, WorkflowRef: deliveryRepo + "/" + normalize.CIResultsPath + "@refs/heads/main", Ref: "refs/heads/topic",
 			EventName: "push", RunID: strconv.Itoa(ciResultsRunID), Attempt: 1, CheckRunID: strconv.Itoa(ciResultsCheckRun),
 		}
 		wantRecorder := model.SpecCheckRecorder{
-			Session: specresults.ReadSession, Principal: "workflow-results:" + deliveryRepo + "/" + contracts.CIResultsPath,
+			Session: specresults.ReadSession, Principal: "workflow-results:" + deliveryRepo + "/" + normalize.CIResultsPath,
 			Read: model.SpecCheckRead{Repository: deliveryRepo, RunID: strconv.Itoa(ciResultsRunID), Attempt: 1},
 		}
 		subject := result.Attestation.Subject
@@ -585,8 +585,8 @@ func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
 	}
 	stored, found := rig.recorded(t)
 	if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject ||
-		stored.WorkflowPath != contracts.CIResultsPushPath || stored.Event != "push" || stored.HeadSHA != ciResultsHead {
-		t.Fatalf("the record of the read = %+v, %v; want recorded with 2 results, of %s on push at %s", stored, found, contracts.CIResultsPushPath, ciResultsHead)
+		stored.WorkflowPath != normalize.CIResultsPushPath || stored.Event != "push" || stored.HeadSHA != ciResultsHead {
+		t.Fatalf("the record of the read = %+v, %v; want recorded with 2 results, of %s on push at %s", stored, found, normalize.CIResultsPushPath, ciResultsHead)
 	}
 }
 
@@ -644,14 +644,14 @@ func TestAScheduledRunOnMainGivesDefaultBranchResults(t *testing.T) {
 	}
 	for _, result := range results {
 		run := result.Attestation.Predicate.Run
-		if run.EventName != "schedule" || run.Ref != "refs/heads/main" || run.WorkflowRef != deliveryRepo+"/"+contracts.CIResultsPath+"@refs/heads/main" ||
+		if run.EventName != "schedule" || run.Ref != "refs/heads/main" || run.WorkflowRef != deliveryRepo+"/"+normalize.CIResultsPath+"@refs/heads/main" ||
 			result.Attestation.Predicate.Job != "go-checks" {
 			t.Errorf("%s: run = %+v, job %q; want the event schedule at refs/heads/main and the job go-checks",
 				result.Attestation.Predicate.Check, run, result.Attestation.Predicate.Job)
 		}
 	}
-	if stored, _ := rig.recorded(t); stored.WorkflowPath != contracts.CIResultsPath || stored.Event != "schedule" {
-		t.Fatalf("the record of the read = %+v, want a read of %s on schedule", stored, contracts.CIResultsPath)
+	if stored, _ := rig.recorded(t); stored.WorkflowPath != normalize.CIResultsPath || stored.Event != "schedule" {
+		t.Fatalf("the record of the read = %+v, want a read of %s on schedule", stored, normalize.CIResultsPath)
 	}
 }
 
@@ -773,7 +773,7 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 			g.run["path"] = ".github/workflows/ci.yaml"
 		}, "RUN_NOT_THE_PAIRS", `".github/workflows/ci.yaml" on the event "push"`},
 		{"a push run of ci-results.yaml itself", func(_ *testing.T, g *ciResultsGitHub) {
-			g.run["path"] = contracts.CIResultsPath
+			g.run["path"] = normalize.CIResultsPath
 		}, "RUN_NOT_THE_PAIRS", `".github/workflows/ci-results.yaml" on the event "push" at the branch "topic"`},
 		{"a scheduled run on another branch", func(_ *testing.T, g *ciResultsGitHub) {
 			g.scheduled()
@@ -785,20 +785,20 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 		}, "RUN_NOT_THE_PAIRS", `".github/workflows/nightly.yaml" on the event "schedule" at the branch "main"`},
 		{"referenced workflows at another ref", func(_ *testing.T, g *ciResultsGitHub) {
 			g.run["referenced_workflows"] = []map[string]any{
-				{"path": deliveryRepo + "/" + contracts.CIResultsPath + "@topic", "ref": "refs/heads/topic", "sha": ciResultsMain},
+				{"path": deliveryRepo + "/" + normalize.CIResultsPath + "@topic", "ref": "refs/heads/topic", "sha": ciResultsMain},
 			}
 		}, "CALL_NOT_MAINS", `"acme/widgets/.github/workflows/ci-results.yaml@topic" at the ref "refs/heads/topic"`},
 		{"a caller with a second job", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
+			g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
 		}, "CALLER_SHAPE_REFUSED", `holds 2 jobs ("ci-results", "lint")`},
 		{"a caller with another uses:", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "@main", "@topic", 1))
+			g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "@main", "@topic", 1))
 		}, "CALLER_SHAPE_REFUSED", `whose uses is "acme/widgets/.github/workflows/ci-results.yaml@topic"`},
 		{"a caller that grants another permission", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "contents: read", "contents: write", 1))
+			g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "contents: read", "contents: write", 1))
 		}, "CALLER_SHAPE_REFUSED", "whose permissions are not exactly {contents: read}"},
 		{"a caller with depth: fast", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "    with:\n      depth: fast\n")
+			g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "    with:\n      depth: fast\n")
 		}, "CALLER_SHAPE_REFUSED", `whose with.depth is "fast". Dispatch requires one job with permissions: {contents: read}, uses: acme/widgets/.github/workflows/ci-results.yaml@main and optionally with: {depth: ci | deep}`},
 		{"spec files the graph logic refuses", func(_ *testing.T, g *ciResultsGitHub) {
 			g.files[ciResultsHead] = map[string]string{"broken.yaml": "---\ntype: check\nid: broken\n"}
@@ -882,7 +882,7 @@ func TestCIResultsReadChecksCallerDepth(t *testing.T) {
 			t.Parallel()
 			rig := newCIResultsRig(t)
 			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(row.job)
+				g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(row.job)
 			})
 			read := rig.read(t)
 			results := rig.results(t)
@@ -1021,7 +1021,7 @@ func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T
 			t.Parallel()
 			rig := newCIResultsRig(t)
 			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
+				g.workflows[ciResultsHead][normalize.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
 			})
 			rig.reader.ignoreCallerShape = !held
 			read := rig.read(t)

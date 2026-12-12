@@ -62,7 +62,7 @@ func (rig *copiesRig) claimReplacing(t *testing.T, sessionID, role, replaced, in
 }
 
 // sendDirect stores on sessionID's own subject a message to sessionID itself, in the shape the send
-// route and Dispatch's queueing of a person's message store one (contracts.AgentSendEnvelope: the
+// route and Dispatch's queueing of a person's message store one (normalize.AgentSendEnvelope: the
 // session's own topic, an agent-send dedupe key), from source, with text as its summary, and
 // returns its event id.
 func (rig *copiesRig) sendDirect(t *testing.T, sessionID, source, text string) string {

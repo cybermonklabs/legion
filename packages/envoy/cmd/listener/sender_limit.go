@@ -107,7 +107,7 @@ func describeSenderLimit(l *senderLimit) string {
 // a message under a Legion daemon's own broker token (daemonCaller): the same notices, whose sender
 // the token would otherwise name, and which the operator's limit on each agent session would
 // otherwise hold back, the daemon's whole outbox counted as one session's sends. The other is a
-// message whose source is not agent (contracts.MessageEnvelope writes agent for an absent one),
+// message whose source is not agent (normalize.MessageEnvelope writes agent for an absent one),
 // whatever credential the request presented: a secrets-broker token names the sender and does not
 // make the message count. Such a message is another system's delivery, Dispatch's or Envoy's own
 // among them, or a request its caller wrote itself. The Envoy tools send the source agent and give

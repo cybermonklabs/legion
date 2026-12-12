@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -478,7 +478,7 @@ type DispatchArgs struct {
 	// verdict App id: aws:WebhookListener's verdictAppId, or its reviewerAppId where verdictAppId
 	// is not given, which the listener reads in its place. It is optional, rendered only when
 	// given, and only with the App above, whose key alone runs that pass; refused blank, and
-	// refused when it is not a GitHub App id (contracts.IsGithubAppID).
+	// refused when it is not a GitHub App id (normalize.IsGithubAppID).
 	VerdictAppId *string `pulumi:"verdictAppId,optional"`
 	// MergeGroupCancels, cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and
 	// cancelAppPrivateKeySecretKey turn on Dispatch's merge-group cancel. Each entry of
@@ -2554,7 +2554,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
 		case strings.TrimSpace(*args.VerdictAppId) == "":
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
+		case !normalize.IsGithubAppID(*args.VerdictAppId):
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
 		}
 	}

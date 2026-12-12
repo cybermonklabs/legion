@@ -7,7 +7,7 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 ## Components
 
-- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
+- `cmd/listener` with `internal/{webhook,normalize,bus,store,session,kvwatch,routing}`:
   the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
 
 - `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` first.

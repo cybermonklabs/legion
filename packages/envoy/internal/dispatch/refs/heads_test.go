@@ -56,7 +56,7 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 // reference. A head of stored text a reader draws with its references is cut by heads.go
 // (FirstLine, itemExcerpt, BlockExcerpt), which cut where no reference crosses the cut. Every
 // other call of the plain cuts under internal/dispatch - text.HeadRunes, text.HeadWords and
-// contracts.OneLineSummary - is listed here, by its file and function, with the reason no reader
+// normalize.OneLineSummary - is listed here, by its file and function, with the reason no reader
 // draws its head with references. A new call is refused until it is one or the other, so a head
 // a reader draws is never cut by the plain rule unnoticed; a listed call that is gone is refused
 // too, so the list stays the inventory it says it is. The read is of each file's syntax tree, so
@@ -81,7 +81,7 @@ func TestEveryHeadCutOfDispatchTextIsListed(t *testing.T) {
 	}
 	plain := map[string]map[string]bool{
 		"text":      {"HeadRunes": true, "HeadWords": true},
-		"contracts": {"OneLineSummary": true},
+		"normalize": {"OneLineSummary": true},
 	}
 	// names is the name of every cut in plain, which a file must hold to be parsed.
 	var names [][]byte

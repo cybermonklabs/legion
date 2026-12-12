@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -197,8 +198,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 		t.Fatalf("the catalogue holds %d actions, want the %d tool specs that write", len(actions), len(goingToolRoutes))
 	}
 
-	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
-	for _, spec := range contracts.DispatchTools {
+	specs := make(map[string]toolspec.DispatchTool, len(toolspec.DispatchTools))
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = spec
 	}
 	mutating := mutatingRoutes(routes, apiV1)
@@ -281,7 +282,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
 	t.Parallel()
 	specs := map[string]bool{}
-	for _, spec := range contracts.DispatchTools {
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = true
 	}
 	description := goingCatalogueDescription()
@@ -665,7 +666,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 				continue
 			}
 			want := ""
-			for _, tool := range contracts.DispatchTools {
+			for _, tool := range toolspec.DispatchTools {
 				if tool.Name == action.Action {
 					want = tool.Description
 				}

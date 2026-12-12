@@ -1931,7 +1931,7 @@ const outputs = [
     language: "go",
   },
   ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
   })),
@@ -1979,7 +1979,7 @@ const outputs = [
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
-const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 // The web image starts without Go output directories.
 // Check mode must remain read-only.
 if (!process.argv.includes("--check")) {
@@ -1989,7 +1989,7 @@ const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
 const toolRoot = process.env.GEN_GO_CHECK_ROOT
-  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/contracts")
+  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/dispatch/toolspec")
   : toolDirectory;
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
   if (expectedTools.has(resolve(toolDirectory, name))) continue;

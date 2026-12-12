@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // Publisher publishes a rendered summary envelope. *bus.Client satisfies this.
@@ -883,7 +884,7 @@ func settledPayloadSummary(sum Summary) string {
 	if sum.SupersededSettlement == "true" {
 		summary += " (re-settled)"
 	}
-	return contracts.OneLineSummary(summary)
+	return normalize.OneLineSummary(summary)
 }
 
 func sha7(sha string) string {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Include the controller startup integration test in the package typecheck, using Bun's promise
+  resolver return type for its RPC response map.
+time: 2026-12-08T12:00:11Z
+custom:
+  Issue: INFRA-8482

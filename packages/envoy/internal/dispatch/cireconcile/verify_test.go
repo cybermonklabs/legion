@@ -15,8 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -29,7 +29,7 @@ type endingRecorder struct {
 	check string
 }
 
-func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObservation) error {
+func (r endingRecorder) Record(ctx context.Context, observation normalize.CIObservation) error {
 	if observation.CheckName == r.check {
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
@@ -67,7 +67,7 @@ func runAt(pull fakePull, id int64, name, status, conclusion, observedAt string)
 }
 
 // requests is every verify request the bucket holds, as the verify loop lists them (listing).
-func (h *harness) requests() []contracts.CIVerifyRequest {
+func (h *harness) requests() []normalize.CIVerifyRequest {
 	h.t.Helper()
 	got := h.listing()
 	if got.Err != nil {
@@ -78,7 +78,7 @@ func (h *harness) requests() []contracts.CIVerifyRequest {
 
 // waitForRequest waits until the bucket holds a verify request of the harness's head past after,
 // the revision of an earlier one (zero for any), and answers it.
-func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
+func (h *harness) waitForRequest(after uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
 	return h.waitForRequestOf(headSHA, after)
 }
@@ -86,13 +86,13 @@ func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
 // waitForRequestOf is waitForRequest for the head at sha. The listener writes a request from its
 // summary loop, which runs on ciClock, so each try that finds none moves that clock on to the next
 // moment the loop arms within a debounce and a tick (drivenUntil), as settlement does.
-func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyRequest {
+func (h *harness) waitForRequestOf(sha string, after uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
 	if err != nil {
 		h.t.Fatalf("list the verify requests: %v", err)
 	}
-	return drivenUntil(h, "a verify request past the head's previous revision", func() (contracts.CIVerifyRequest, bool) {
+	return drivenUntil(h, "a verify request past the head's previous revision", func() (normalize.CIVerifyRequest, bool) {
 		requests, err := writer.VerifyRequests(h.ctx)
 		if err != nil {
 			h.t.Fatalf("list the verify requests: %v", err)
@@ -102,7 +102,7 @@ func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyR
 				return request, true
 			}
 		}
-		return contracts.CIVerifyRequest{}, false
+		return normalize.CIVerifyRequest{}, false
 	})
 }
 
@@ -197,7 +197,7 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 			if state, _, _ := h.record(); state.VerifiedRev != 0 {
 				t.Fatalf("the record's VerifiedRev is %d after a read that did not complete, want 0", state.VerifiedRev)
 			}
-			if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+			if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 				t.Fatalf("the request at revision %d is gone after a read that did not complete", request.Revision)
 			}
 		})
@@ -298,7 +298,7 @@ func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after the write of the read failed, want 0", state.VerifiedRev)
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone after the write of the read failed", request.Revision)
 	}
 
@@ -350,7 +350,7 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 	if lines := h.lines(verifyGaveUp); len(lines) != 0 {
 		t.Fatalf("the verify loop gave up %d times on failures a later read may mend", len(lines))
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone while GitHub failed every read", request.Revision)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
@@ -410,7 +410,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	if lines := h.lines(verifyGaveUp); len(lines) != 1 {
 		t.Fatalf("a read GitHub answered 404 logged %d give-ups, want 1", len(lines))
 	}
-	if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is still held after a failure no read mends", request.Revision)
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
@@ -430,7 +430,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 		// (cistore.VerifyWatch), so the pass is run once a listing holds the request.
 		h.waitForRequest(rewritten - 1)
 		h.verifyPass()
-		if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
+		if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
 			t.Fatalf("the request of the given-up episode written again at revision %d is still held at %v", rewritten, clock.Sub(start))
 		}
 	}
@@ -480,7 +480,7 @@ func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T)
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after a listing that did not end, want 0", state.VerifiedRev)
 	}
-	if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is still held after a failure no read mends", request.Revision)
 	}
 }
@@ -612,7 +612,7 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("the record's VerifiedRev is %d after a rate-limited read, want 0", state.VerifiedRev)
 	}
-	if !slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
+	if !slices.ContainsFunc(h.requests(), func(listed normalize.CIVerifyRequest) bool { return listed.Revision == request.Revision }) {
 		t.Fatalf("the request at revision %d is gone after a rate-limited read", request.Revision)
 	}
 	if failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]; failed.failures != 0 || h.logged("ci verify did not answer a verify request") {
@@ -685,7 +685,7 @@ func (h *harness) writeReadRequest(pull fakePull) {
 }
 
 // readRequests is every read request the bucket holds, as the verify loop lists them.
-func (h *harness) readRequests() []contracts.CIReadRequest {
+func (h *harness) readRequests() []normalize.CIReadRequest {
 	h.t.Helper()
 	writer, err := h.reconciler.Open()
 	if err != nil {
@@ -793,7 +793,7 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 	// listener's next request.
 	type answer struct {
 		Settled bool
-		Request contracts.CIVerifyRequest
+		Request normalize.CIVerifyRequest
 	}
 	request := h.waitForRequest(0)
 	writer, err := h.reconciler.Open()

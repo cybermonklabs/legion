@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
@@ -44,8 +44,8 @@ func githubSenderField(payload map[string]any, field string) string {
 
 // CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
 type CIRecorder interface {
-	Record(context.Context, contracts.CIObservation) error
-	RecordSuite(context.Context, contracts.CIObservation) error
+	Record(context.Context, normalize.CIObservation) error
+	RecordSuite(context.Context, normalize.CIObservation) error
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -94,10 +94,10 @@ var (
 // GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
 // bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
 // `architect` run is recorded only from that App, no `legion-verdict` run is recorded from any App
-// (contracts.ReviewerVerdictDecision), and that App's own check suites are left out
-// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite is left
+// (normalize.ReviewerVerdictDecision), and that App's own check suites are left out
+// (normalize.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite is left
 // out by that setting. Whatever verdictAppID holds, the CI record takes only a check suite whose
-// App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
+// App can hold a head, GitHub Actions' or one naming no App (normalize.GithubSuiteCanHold). That
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
@@ -163,7 +163,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
-		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+		if obs := normalize.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
@@ -172,14 +172,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					}
 					continue
 				}
-				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
-				case contracts.VerdictNoVerdictApp:
+				switch normalize.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
+				case normalize.VerdictNoVerdictApp:
 					log.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
 					continue
-				case contracts.VerdictUntrusted:
+				case normalize.VerdictUntrusted:
 					log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
 					continue
-				case contracts.VerdictAppsOwnRun:
+				case normalize.VerdictAppsOwnRun:
 					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 					continue
 				}
@@ -196,7 +196,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 			Event:    event,
 			Delivery: delivery,
 			Body:     payload,
@@ -229,7 +229,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		// Only a comment or a review that mentions the trigger is published more than once for
-		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
+		// its mention (normalize.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))

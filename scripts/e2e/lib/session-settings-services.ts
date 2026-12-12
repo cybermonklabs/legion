@@ -173,7 +173,7 @@ export class Services {
    *  listener names, so it must refuse the frame sent with that token: 403 whose `expected` is
    *  `["source"]`, or the run fails. The same frame is then published on the session's agent
    *  subject by a bare bus client, in the envelope the send route would have stored for it
-   *  (contracts.AgentSendEnvelope). Answers the refusal's text. */
+   *  (normalize.AgentSendEnvelope). Answers the refusal's text. */
   async forgeDispatchFrame(
     session: string,
     messageId: string,

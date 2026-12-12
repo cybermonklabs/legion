@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,7 +26,7 @@ import (
 // verifyHead is the head every test below writes (record_runs_test.go's) as the verify calls name
 // it, and verifyRecordKey its record's key.
 var (
-	verifyHead      = contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
+	verifyHead      = normalize.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	verifyRecordKey = Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 )
 
@@ -312,7 +312,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			writer := dispatchWriter(t, conn)
 			mergeWindow := recordRunsCheck("merge-window", 2, "completed", tc.mergeWindow, "2026-11-22T00:06:00Z")
 			mergeWindow.AppID = "5341305"
-			for _, run := range []contracts.CIObservation{
+			for _, run := range []normalize.CIObservation{
 				recordRunsCheck("changes", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 				mergeWindow,
 			} {
@@ -816,7 +816,7 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 	}
 	var err error
 	drive(t, writerClock, steps, start, func() {
-		_, err = writer.RecordRuns(ctx, []contracts.CIObservation{
+		_, err = writer.RecordRuns(ctx, []normalize.CIObservation{
 			recordRunsCheck("ci-ok", 7, "queued", "", "2026-11-22T00:07:00Z"),
 			recordRunsCheck("lint", 11, "completed", "success", "2026-11-22T00:07:30Z"),
 		})

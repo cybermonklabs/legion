@@ -15,9 +15,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -207,7 +207,7 @@ func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *w
 
 // record records one observation of a head as the webhook handler does, a check when CheckName is
 // set and a suite otherwise, failing once testwait's wait gives up rather than hanging (recordFor).
-func record(s *Store, observation contracts.CIObservation) error {
+func record(s *Store, observation normalize.CIObservation) error {
 	key := Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
 	if observation.CheckName == "" {
 		return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", observation.SuiteID, observation.Status, key), func() error {
@@ -223,16 +223,16 @@ type head struct{ owner, repo, number, sha string }
 
 func (h head) key() string { return Key(h.owner, h.repo, h.number, h.sha) }
 
-func (h head) check(name string, runID uint64, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
+func (h head) check(name string, runID uint64, status, conclusion, observedAt string) normalize.CIObservation {
+	return normalize.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		CheckName: name, CheckRunID: runID, URL: fmt.Sprintf("https://example-host/runs/%d", runID),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt,
 	}
 }
 
-func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
+func (h head) suite(id, status, conclusion, observedAt string) normalize.CIObservation {
+	return normalize.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt,
 	}
@@ -449,14 +449,14 @@ func checkCall(s *Store, h head, base uint64) func(i int) error {
 }
 
 // burstCheck is the i-th completed check of a check_run burst on h.
-func burstCheck(h head, i int) contracts.CIObservation {
+func burstCheck(h head, i int) normalize.CIObservation {
 	return h.check(fmt.Sprintf("unit-tests (shard %d, ubuntu-latest)", i), uint64(50_000_000_000+i), "completed", "success", "2026-09-24T01:29:00Z")
 }
 
 // recordAsOneBatch records observations[0] while its write is held, queues observations[1:] behind
 // it in that order, and then lets the write through, so observations[1:] are written as one batch
 // in arrival order. observations[0] must change the record, or there is no write to hold.
-func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contracts.CIObservation) []error {
+func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []normalize.CIObservation) []error {
 	t.Helper()
 	key := Key(observations[0].Owner, observations[0].Repo, observations[0].Number, observations[0].SHA)
 	entered, release := kv.holdNextWrite()
@@ -544,8 +544,8 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 	onStandingFake(s)
 	serial := head{"example-org", "example-repo", "41", "1111111111111111111111111111111111111111"}
 	batched := head{"example-org", "example-repo", "42", "2222222222222222222222222222222222222222"}
-	waves := func(h head) [][]contracts.CIObservation {
-		return [][]contracts.CIObservation{
+	waves := func(h head) [][]normalize.CIObservation {
+		return [][]normalize.CIObservation{
 			{
 				h.check("build", 100, "in_progress", "", "2026-09-24T01:00:00Z"),
 				h.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),
@@ -597,7 +597,7 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 
 	// A wave of exact duplicates changes neither record, so it writes nothing and settles nothing.
 	writesBefore := len(kv.states(serial.key())) + len(kv.states(batched.key()))
-	duplicates := []contracts.CIObservation{
+	duplicates := []normalize.CIObservation{
 		serial.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),
 		serial.check("lint", 110, "completed", "success", "2026-09-24T02:03:00Z"),
 		batched.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),

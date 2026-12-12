@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The commits these tests name: a merge commit of each pull request and its final head, 40 hex
@@ -137,7 +137,7 @@ func pullRequestWebhook(issue, action string, number int, head, base, mergeCommi
 // the intake decodes it from the envelope it publishes.
 func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	t.Helper()
-	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+	envelope := normalize.GithubEnvelope(normalize.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
 	})
 	var payload map[string]string

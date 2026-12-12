@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -423,7 +424,7 @@ func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 }
 
 // TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload proves the guard
-// checks the envelope's effective payload (contracts.MessageEnvelope), not only
+// checks the envelope's effective payload (normalize.MessageEnvelope), not only
 // the optional HTTP payload field. A long structured message becomes the
 // receiver's payload, whatever its source: the send is an agent's, which takes no
 // principal, so the refusal is the guard's alone.
@@ -441,7 +442,7 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read targeted delivery fixture: %v", err)
 	}
-	if string(frame) == contracts.OneLineSummary(string(frame)) {
+	if string(frame) == normalize.OneLineSummary(string(frame)) {
 		t.Fatal("targeted delivery fixture must derive an effective payload from message")
 	}
 
@@ -2460,7 +2461,7 @@ func TestSubscribeHandlerWarnsWhenAPullRequestSubscriptionCarriesOnlyItsLifecycl
 }
 
 // A GitHub topic writes each dot in a repository's name as `_`, and the token after the name is
-// one of contracts.GithubTopicKinds, so a subscription whose token there is not a kind or a
+// one of normalize.GithubTopicKinds, so a subscription whose token there is not a kind or a
 // wildcard would receive nothing, and the listener warns. When a kind follows the extra tokens,
 // or the name holds an empty token, the topic spells a dotted name with its dot, and the warning
 // names the spelling Envoy publishes. Otherwise the token is a mistyped kind, and the warning names
@@ -2476,7 +2477,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		t.Helper()
 		return subscribeWarnings(t, state, topic)
 	}
-	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
+	for _, kind := range append(append([]string{}, normalize.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
 		if kind != ">" {
 			topic += ".>"
@@ -2495,7 +2496,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}
 	}
-	kinds := strings.Join(contracts.GithubTopicKinds, ", ")
+	kinds := strings.Join(normalize.GithubTopicKinds, ", ")
 	for _, tc := range []struct{ topic, token, repository string }{
 		{"notifications.github.acme.widgets.checks.>", "checks", "acme/widgets"},
 		{"notifications.github.acme.widgets.pull_request.>", "pull_request", "acme/widgets"},

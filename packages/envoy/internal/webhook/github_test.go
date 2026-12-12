@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -681,7 +682,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		if err := json.Unmarshal(push(branch), &body); err != nil {
 			t.Fatal(err)
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 			Event: "push", Delivery: guid, Body: body, EventID: "event-" + guid, TraceID: "trace-" + guid,
 		}, "@legion")
 		if len(items) != 1 || !contracts.DedupeKeyNamesTheUpstreamEvent(items[0]) {
@@ -971,7 +972,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 		if len(rec.suiteCalls) != 1 {
 			t.Fatalf("suite recorder calls = %d, want 1", len(rec.suiteCalls))
 		}
-		if got := rec.suiteCalls[0]; got != (contracts.CIObservation{
+		if got := rec.suiteCalls[0]; got != (normalize.CIObservation{
 			Owner:      "example-org",
 			Repo:       "example-repo",
 			Number:     "42",
@@ -1024,7 +1025,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 }
 
 // The listener records a check suite only when its App can hold a head
-// (contracts.GithubSuiteCanHold): GitHub Actions' or one naming no App. It reads the App from the
+// (normalize.GithubSuiteCanHold): GitHub Actions' or one naming no App. It reads the App from the
 // signed body (check_suite.app.id), never from the delivery's target headers, which the signature
 // does not cover. So one signed suite of App 900 is left out whichever webhook delivers it: App
 // 900's, App 901's, a repository's or one with no target headers. The same copies of an Actions

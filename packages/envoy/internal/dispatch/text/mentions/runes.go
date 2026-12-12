@@ -27,7 +27,7 @@ const longestWholeReferenceRunes = 1024
 // candidate's first line, an excerpt), where text.HeadRunes would leave half of one - `CORE-12` of
 // `CORE-1234`, a working link to another issue, or `[@Planner](dispatch://agent/` drawn raw. A
 // value at or under the limit is returned unchanged. One over it is cut to its first limit runes
-// less the ellipsis's and the ellipsis is appended: `…` for a line, as contracts.OneLineSummary
+// less the ellipsis's and the ellipsis is appended: `…` for a line, as normalize.OneLineSummary
 // marks its cut, and "" for an excerpt, which marks none.
 //
 // It reads value's first limit and longestWholeReferenceRunes runes, no more, so a cut costs the

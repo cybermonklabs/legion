@@ -394,7 +394,7 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 
 // TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject holds the edge's frame rule to where a
 // role message's topic is (roleFrameVerdict, roleMarkOnAgentSubject): a role-marked send's topic
-// is an agent subject, the target session's own (contracts.AgentSendEnvelope) or, for a kept or
+// is an agent subject, the target session's own (normalize.AgentSendEnvelope) or, for a kept or
 // taken copy, the previous holder's, and a lane forward's is its lane. A frame on the session's
 // own agent subject whose role mark names the token's role but whose topic is another project's
 // event, a GitHub event, an agent subject of another project or the wildcard project, or no topic

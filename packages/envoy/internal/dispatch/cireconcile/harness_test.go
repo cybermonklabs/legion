@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -769,7 +770,7 @@ func (h *harness) approvalRecord() cistore.State {
 	return cistore.State{
 		Checks: map[string]cistore.Check{},
 		Suites: map[string]cistore.Suite{
-			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
+			"900": {ID: "900", AppID: normalize.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
 		},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	}

@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The CI-results runs these tests list: scheduled runs of ci-results.yaml on main of the harness's
@@ -150,7 +150,7 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		var listed []map[string]any
-		if r.PathValue("file") == contracts.CIResultsPath {
+		if r.PathValue("file") == normalize.CIResultsPath {
 			asked := createdWindow(t, r.URL.Query().Get("created"))
 			g.asked = append(g.asked, asked)
 			for _, id := range slices.Backward(slices.Sorted(maps.Keys(g.runs))) {
@@ -225,11 +225,11 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		h.github.encode(w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("path") != contracts.CIResultsPath || r.URL.Query().Get("ref") != runsHead {
+		if r.PathValue("path") != normalize.CIResultsPath || r.URL.Query().Get("ref") != runsHead {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
-		h.github.encode(w, map[string]any{"type": "file", "path": contracts.CIResultsPath, "size": len(runsWorkflow), "encoding": "base64",
+		h.github.encode(w, map[string]any{"type": "file", "path": normalize.CIResultsPath, "size": len(runsWorkflow), "encoding": "base64",
 			"content": base64.StdEncoding.EncodeToString([]byte(runsWorkflow))})
 	})
 	h.reconciler.CIResults = delivery.NewCIResults(h.pool, h.reconciler.GitHub, refs.Renames{})
@@ -249,7 +249,7 @@ func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 	defer g.mu.Unlock()
 	at := created.UTC().Format(time.RFC3339)
 	g.runs[id] = map[string]any{
-		"id": id, "run_attempt": 1, "path": contracts.CIResultsPath, "event": "schedule", "status": status, "conclusion": "success",
+		"id": id, "run_attempt": 1, "path": normalize.CIResultsPath, "event": "schedule", "status": status, "conclusion": "success",
 		"head_branch": "main", "head_sha": runsHead, "created_at": at, "updated_at": at,
 		"repository": map[string]any{"full_name": gitHubRepository}, "referenced_workflows": []any{},
 	}
@@ -355,7 +355,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	runs.addAt(8003, "in_progress", start.Add(-time.Hour))
 	if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
 		RunKey: specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1}, Project: "CIR1",
-		WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: runsHead,
+		WorkflowPath: normalize.CIResultsPath, Event: "schedule", HeadSHA: runsHead,
 	}, "RUN_NOT_THE_PAIRS", "an earlier read refused it"); err != nil {
 		t.Fatalf("record the read of run 8002: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 // way the line says the pass was rate limited.
 func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	t.Parallel()
-	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
+	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + normalize.CIResultsPushPath + "/runs"
 	for _, row := range []struct {
 		name, limited string
 		counts        [6]int
@@ -447,7 +447,7 @@ func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 // pass names at WARN, after which it still lists the other workflow's runs.
 func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	t.Parallel()
-	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
+	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + normalize.CIResultsPushPath + "/runs"
 	const warning = "ci reconcile listed no CI-results runs of a workflow"
 	for _, row := range []struct {
 		status int

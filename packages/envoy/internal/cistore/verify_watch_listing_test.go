@@ -8,7 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +38,7 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 	stored := verifyRequestStored(t, kv, st)
 	now := stored
 	requests.now = func() time.Time { return now }
-	list := func() []contracts.CIVerifyRequest {
+	list := func() []normalize.CIVerifyRequest {
 		t.Helper()
 		listed, err := requests.list(testwait.Context(t), kv)
 		if err != nil {

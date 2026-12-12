@@ -209,7 +209,7 @@ const dispatchPostEventIDPrefix = "dispatch-post:"
 // it builds for a role publish that delivers post (listenerwire.PublishRequest.DispatchPost, which
 // the route takes from Dispatch's own verified principal alone): dispatch-post:<kind>:<id>. No
 // other writer of that route produces it - every other envelope the route builds carries a new id
-// of 32 hex digits (contracts.MessageEnvelope, internal/id) - and Dispatch's outbox writes its
+// of 32 hex digits (normalize.MessageEnvelope, internal/id) - and Dispatch's outbox writes its
 // event's decimal id there. So a kept copy that carries it under the route's key is a delivery of
 // Dispatch's the route kept (KeptCopyDispatchDelivery), and the expiry notice of that copy
 // (KeptCopyExpiry) names the post by it, which Dispatch's outbox reads back

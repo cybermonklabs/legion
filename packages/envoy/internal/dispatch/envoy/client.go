@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -1057,13 +1058,13 @@ func unavailableGetStatus(response *http.Response, route string) error {
 const sendSource = "dispatch"
 
 // EnvelopeMessage is the message the listener's send route stores for input
-// (contracts.AgentSendEnvelope): from Dispatch, with the frame as its payload whole, an empty one
+// (normalize.AgentSendEnvelope): from Dispatch, with the frame as its payload whole, an empty one
 // included, and the delivery's urgency and expects_reply. Send writes its body from it, and
 // Dispatch's own queued copy of a send for a session no store of the listener's holds is built
 // from it, so the copy carries what the send would have.
-func (input SendInput) EnvelopeMessage() contracts.Message {
+func (input SendInput) EnvelopeMessage() normalize.Message {
 	payload := string(input.Payload)
-	return contracts.Message{
+	return normalize.Message{
 		Source:       sendSource,
 		Text:         input.Message,
 		Payload:      &payload,

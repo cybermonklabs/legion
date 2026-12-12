@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -135,11 +136,11 @@ func (r refusingRecorder) refuse(kind string) error {
 	return nil
 }
 
-func (r refusingRecorder) Record(context.Context, contracts.CIObservation) error {
+func (r refusingRecorder) Record(context.Context, normalize.CIObservation) error {
 	return r.refuse("check")
 }
 
-func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) error {
+func (r refusingRecorder) RecordSuite(context.Context, normalize.CIObservation) error {
 	return r.refuse("suite")
 }
 

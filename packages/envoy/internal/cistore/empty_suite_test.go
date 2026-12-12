@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -18,7 +19,7 @@ import (
 var emptySuiteApps = []string{"5789269", "5341243", "5447700"}
 
 // actionsApp is GitHub Actions' public App id, written out rather than read from
-// contracts.GithubActionsAppID, so a change of the constant fails the test instead of moving with
+// normalize.GithubActionsAppID, so a change of the constant fails the test instead of moving with
 // it.
 const actionsApp = "15368"
 
@@ -28,8 +29,8 @@ const actionsApp = "15368"
 // A recorded run that is not finished holds it, whichever App's suite stands beside it. The store
 // stands on a fake (newHeldRigOnFake): the record's last event and both passes are moments of it.
 func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
-	if contracts.GithubActionsAppID != actionsApp {
-		t.Fatalf("contracts.GithubActionsAppID is %q, want GitHub Actions' App id %q", contracts.GithubActionsAppID, actionsApp)
+	if normalize.GithubActionsAppID != actionsApp {
+		t.Fatalf("normalize.GithubActionsAppID is %q, want GitHub Actions' App id %q", normalize.GithubActionsAppID, actionsApp)
 	}
 	queued := func(id, app string) Suite {
 		return Suite{ID: id, AppID: app, Status: "queued", ObservedAt: "2026-11-22T01:00:00Z"}
@@ -211,7 +212,7 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 			"test":  {Name: "test", CheckRunID: 802, URL: "https://example-host/runs/802", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: normalize.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

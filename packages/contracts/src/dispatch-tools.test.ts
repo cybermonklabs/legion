@@ -2366,7 +2366,7 @@ const generatedTools = dispatchToolSpecs
     readFileSync(
       resolve(
         import.meta.dir,
-        `../../envoy/internal/contracts/dispatch_tool_${spec.name}_generated.go`
+        `../../envoy/internal/dispatch/toolspec/dispatch_tool_${spec.name}_generated.go`
       ),
       "utf8"
     )

@@ -50,7 +50,7 @@
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
 // that head up until the pull request's next event.
 //
-// An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
+// An object read from GitHub maps through normalize.GithubCIObservation, the mapping the webhook's
 // own body goes through, so a read over a run the listener already recorded changes nothing,
 // except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
 // the record without re-arming the head or changing its quiet period. Reads write with a cistore
@@ -59,7 +59,7 @@
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
-// contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
+// normalize.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
 // head's statuses costs that head its statuses alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
@@ -77,7 +77,7 @@
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
+// (normalize.CIResultsPath, normalize.CIResultsPushPath) created since the listing's watermark,
 // which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
 // each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
 // fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
@@ -181,7 +181,7 @@ type Reconciler struct {
 	// suites are excluded. When empty, no such runs count and no suite is
 	// excluded by this field. A legion-verdict run never counts. Set or empty,
 	// a read records only completed suites whose App can hold a head
-	// (contracts.GithubSuiteCanHold).
+	// (normalize.GithubSuiteCanHold).
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

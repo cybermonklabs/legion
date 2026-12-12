@@ -16,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
-// path with action whose run_attempt is attempt, as contracts.GithubEnvelopes writes one: every
+// path with action whose run_attempt is attempt, as normalize.GithubEnvelopes writes one: every
 // member a string.
 func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string {
 	t.Helper()
@@ -72,8 +73,8 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 		name, path string
 		change     func(*ciResultsGitHub)
 	}{
-		{name: "a push run of ci-results-push.yaml", path: contracts.CIResultsPushPath, change: func(*ciResultsGitHub) {}},
-		{name: "a scheduled run of ci-results.yaml", path: contracts.CIResultsPath, change: (*ciResultsGitHub).scheduled},
+		{name: "a push run of ci-results-push.yaml", path: normalize.CIResultsPushPath, change: func(*ciResultsGitHub) {}},
+		{name: "a scheduled run of ci-results.yaml", path: normalize.CIResultsPath, change: (*ciResultsGitHub).scheduled},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := ciResultsIntakePool(t)
@@ -142,8 +143,8 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
 			awaitBoundDurable(t, natsClient)
 
-			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
-			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
+			topic := ciResultsSubject(normalize.CIResultsPushPath, "completed")
+			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, normalize.CIResultsPushPath, "completed", row.attempt))
 			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, row.waits) {
 				t.Fatalf("%s waited %v before asking GitHub again, want %v", row.name, spans, row.waits)
 			}
@@ -209,9 +210,9 @@ func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, repo, path, action string }{
 		{name: "another workflow path", repo: deliveryRepo, path: ".github/workflows/ci.yaml", action: "completed"},
-		{name: "another repository", repo: "acme/gadgets", path: contracts.CIResultsPushPath, action: "completed"},
-		{name: "a requested run", repo: deliveryRepo, path: contracts.CIResultsPushPath, action: "requested"},
-		{name: "an in_progress run", repo: deliveryRepo, path: contracts.CIResultsPath, action: "in_progress"},
+		{name: "another repository", repo: "acme/gadgets", path: normalize.CIResultsPushPath, action: "completed"},
+		{name: "a requested run", repo: deliveryRepo, path: normalize.CIResultsPushPath, action: "requested"},
+		{name: "an in_progress run", repo: deliveryRepo, path: normalize.CIResultsPath, action: "in_progress"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -242,7 +243,7 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	seedProjectRepository(t, t.Context(), pool, "CIRT", "CI results too", deliveryRepo)
 	github := newCIResultsGitHub(t)
 	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
-	if handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")}); handled || err != nil {
+	if handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, normalize.CIResultsPushPath, "completed", "1")}); handled || err != nil {
 		t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
 	}
 	stored, found := storedReadOf(t, pool, deliveryRepo)

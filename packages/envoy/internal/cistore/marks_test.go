@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -50,8 +50,8 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 		t.Fatalf("open the writer: %v", err)
 	}
 	const owner, repo = "example-org", "example-repo"
-	run := func(number, sha, status, conclusion, observedAt string) contracts.CIObservation {
-		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+	run := func(number, sha, status, conclusion, observedAt string) normalize.CIObservation {
+		return normalize.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
 			CheckRunID: 7, Status: status, Conclusion: conclusion, ObservedAt: observedAt}
 	}
 	marksPast := func(why string, cursor cistore.MarksCursor) cistore.Marks {
@@ -74,7 +74,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	if webhook.Newest.Before(written) || webhook.Newest.After(time.Now()) {
 		t.Fatalf("the webhook's mark is at %s, want it at the write, from %s on", webhook.Newest, written)
 	}
-	if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{run("61", shaA, "completed", "success", "2026-12-01T03:30:00Z")}); err != nil {
+	if _, err := writer.RecordRuns(ctx, []normalize.CIObservation{run("61", shaA, "completed", "success", "2026-12-01T03:30:00Z")}); err != nil {
 		t.Fatalf("Dispatch's read of the run's end: %v", err)
 	}
 	read := marksPast("after Dispatch's read", webhook.Cursor)
@@ -98,7 +98,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	if old.Newest.UnixMilli() != lastEvent {
 		t.Fatalf("the record marked with no time reads as marked at %s, want its last event at %s", old.Newest, time.UnixMilli(lastEvent))
 	}
-	if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "62", SHA: shaB, CheckName: "build",
+	if _, err := writer.RecordRuns(ctx, []normalize.CIObservation{{Owner: owner, Repo: repo, Number: "62", SHA: shaB, CheckName: "build",
 		CheckRunID: 8, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T03:30:00Z"}}); err != nil {
 		t.Fatalf("Dispatch's read of the predated record's run: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-	if err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "63", SHA: "5e1d000000000000000000000000000000000063",
+	if err := store.Record(ctx, normalize.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "63", SHA: "5e1d000000000000000000000000000000000063",
 		CheckName: "build", CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T03:01:00Z"}); err != nil {
 		t.Fatalf("the webhook's record of a first head: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *
 		t.Fatalf("the first read is %+v (%v), want a cursor at a revision", first, err)
 	}
 	written := time.Now().Truncate(time.Millisecond)
-	if err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "64", SHA: "5e1d000000000000000000000000000000000064",
+	if err := store.Record(ctx, normalize.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "64", SHA: "5e1d000000000000000000000000000000000064",
 		CheckName: "build", CheckRunID: 10, Status: "in_progress", ObservedAt: "2026-12-01T03:02:00Z"}); err != nil {
 		t.Fatalf("the webhook's record of a second head: %v", err)
 	}

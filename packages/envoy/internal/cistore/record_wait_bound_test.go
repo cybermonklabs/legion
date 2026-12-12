@@ -13,9 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,7 +29,7 @@ import (
 // arms a different deadline. Each fails the armed-duration assertion while the request is held.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	ciHead := normalize.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	streamInfo := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
 	kvSubject := func(key string) string { return "$KV." + bus.CIStateBucket + "." + key }
 
@@ -225,7 +225,7 @@ func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: normalize.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

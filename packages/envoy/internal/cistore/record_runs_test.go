@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,8 +25,8 @@ const (
 )
 
 // recordRunsCheck is one check run of recordRunsHead.
-func recordRunsCheck(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
+func recordRunsCheck(name string, id uint64, status, conclusion, observedAt string) normalize.CIObservation {
+	return normalize.CIObservation{
 		Owner:      recordRunsOwner,
 		Repo:       recordRunsRepo,
 		Number:     recordRunsNumber,
@@ -64,7 +64,7 @@ func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
-	for _, seed := range []contracts.CIObservation{
+	for _, seed := range []normalize.CIObservation{
 		recordRunsCheck("build", 7, "completed", "success", "2026-11-22T00:05:00Z"),
 		recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:05:00Z"),
 	} {
@@ -74,7 +74,7 @@ func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 	}
 	_, before := recordRunsStored(t, s)
 
-	stale := []contracts.CIObservation{
+	stale := []normalize.CIObservation{
 		recordRunsCheck("build", 7, "queued", "", "2026-11-22T00:04:00Z"),
 		recordRunsCheck("ci-ok", 5, "queued", "", "2026-11-22T00:01:00Z"),
 	}
@@ -118,7 +118,7 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	}
 	// Job names at the envelope text cap, in a character that costs six bytes in the record, twice
 	// over: about 16 of them fill the record's bound, and 200 pass it.
-	runs := make([]contracts.CIObservation, 0, 200)
+	runs := make([]normalize.CIObservation, 0, 200)
 	for i := range 200 {
 		name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
 		runs = append(runs, recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:06:00Z"))
@@ -166,7 +166,7 @@ func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
 	other := recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:05:00Z")
 	other.SHA = "0123456789abcdef0123456789abcdef01234567"
 
-	changed, err := s.recordRuns(context.Background(), []contracts.CIObservation{
+	changed, err := s.recordRuns(context.Background(), []normalize.CIObservation{
 		recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 		other,
 	})

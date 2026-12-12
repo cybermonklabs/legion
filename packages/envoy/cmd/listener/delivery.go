@@ -1153,7 +1153,7 @@ const (
 // cannot be read, or the message it is given -- and then the attempt cache, which the fan-out
 // alone reads as a refusal. A copy the session already took is refused by the dedupe cache, and
 // one already on its way to it by the attempt cache; both are keyed on the envelope's dedupe key,
-// so one upstream event published on several of a session's topics (contracts/normalize.go)
+// so one upstream event published on several of a session's topics (normalize/normalize.go)
 // reaches it once.
 //
 // The refusals are ranked, each outranking the ones below it. The dedupe cache's outranks every

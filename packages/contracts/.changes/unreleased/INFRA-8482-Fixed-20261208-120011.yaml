@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Typecheck the Go generator and its tests, including the tool-schema recording adapter.
+  Record literal schema values with the existing Go field kinds and preserve nullability and
+  field modifiers without changing the current generated output.
+time: 2026-12-08T12:00:11Z
+custom:
+  Issue: INFRA-8482

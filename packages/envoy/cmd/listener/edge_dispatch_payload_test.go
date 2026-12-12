@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const (
@@ -107,7 +108,7 @@ func routed(t *testing.T, event model.Event, destination, dedupeKey string) []by
 }
 
 // sent is the API's send of a targeted frame to the session (comment_delivery.go and
-// message_delivery.go, through the listener's send route: contracts.AgentSendEnvelope of the
+// message_delivery.go, through the listener's send route: normalize.AgentSendEnvelope of the
 // message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
@@ -115,7 +116,7 @@ func sent(t *testing.T, event model.Event, delivery map[string]any, key, role st
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{event, delivery})
-	item := contracts.AgentSendEnvelope(payloadSession, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
+	item := normalize.AgentSendEnvelope(payloadSession, key, normalize.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
 	item.Role = role
 	return []byte(payloadJSON(t, item))
 }
@@ -139,7 +140,7 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 // message and a role forward - on the session's own agent subject or on the role's lane, under a
 // topic that names the session or the lane and no project. Each kind is built here as Dispatch
 // builds it, from Dispatch's own model types (the outbox's envelope with its topic set to the
-// destination, or the API's send through contracts.AgentSendEnvelope, with the event it carries),
+// destination, or the API's send through normalize.AgentSendEnvelope, with the event it carries),
 // once with another project's event, which is withheld, and once with the token's project's,
 // which passes. The mention and targeted-message frames carry an issue's event with an empty
 // project, as Dispatch sends them, so their project is the one the issue key names. A payload the

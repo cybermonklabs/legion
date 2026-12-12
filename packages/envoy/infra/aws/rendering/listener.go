@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const (
@@ -96,7 +96,7 @@ func (e ListenerEnv) Check() error {
 		if !set(e.VerdictAppId) {
 			return core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
 		}
-		if !contracts.IsGithubAppID(*e.VerdictAppId) {
+		if !normalize.IsGithubAppID(*e.VerdictAppId) {
 			return core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *e.VerdictAppId)
 		}
 	}

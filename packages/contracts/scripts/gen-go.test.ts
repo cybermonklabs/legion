@@ -8,10 +8,10 @@ const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generate
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
 const dispatchToolsOutput = [
   ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
-    resolve(import.meta.dir, "../../envoy/internal/contracts")
+    resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec")
   ),
   "dispatch_tools_head_generated.go",
-].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"

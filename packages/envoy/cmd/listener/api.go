@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -578,10 +579,10 @@ func optionalString(value *string) string {
 }
 
 // listenerMessage is what the request's sender wrote, as the envelope builders take it
-// (contracts.MessageEnvelope, contracts.AgentSendEnvelope), its expects_reply the value
+// (normalize.MessageEnvelope, normalize.AgentSendEnvelope), its expects_reply the value
 // validateMessageBody parsed from the same bytes.
-func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.ExpectsReply) contracts.Message {
-	return contracts.Message{
+func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.ExpectsReply) normalize.Message {
+	return normalize.Message{
 		Source:        body.Source,
 		SourceSession: body.SourceSession,
 		Text:          body.Message,
@@ -1065,7 +1066,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
-		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
+		item := normalize.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
 		if err := item.Validate(); err != nil {
@@ -1770,7 +1771,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		case request.IdempotencyKey != "":
 			dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
 		}
-		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
+		item := normalize.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
 		if request.DispatchPost != nil {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
@@ -3307,7 +3308,7 @@ func streamInfoWithin(ctx context.Context, inspector streamInfoLookup, streamNam
 }
 
 // githubRepositoryTopic is a GitHub topic read as Envoy publishes it. Its repository name runs from
-// the token after the owner to the first token that is one of contracts.GithubTopicKinds or a
+// the token after the owner to the first token that is one of normalize.GithubTopicKinds or a
 // wildcard, and Envoy writes each dot in a name as `_`, so a name the topic spreads over several
 // tokens receives nothing.
 type githubRepositoryTopic struct {
@@ -3339,7 +3340,7 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		return githubRepositoryTopic{}, false
 	}
 	end := 2
-	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !slices.Contains(contracts.GithubTopicKinds, parts[end]) {
+	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !slices.Contains(normalize.GithubTopicKinds, parts[end]) {
 		end++
 	}
 	repo := strings.Join(parts[1:end], "_")
@@ -3351,7 +3352,7 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		name:        parts[1:end],
 		repo:        repo,
 		spelled:     githubTopicPrefix + strings.Join(append([]string{parts[0], repo}, parts[end:]...), "."),
-		kindFollows: end < len(parts) && slices.Contains(contracts.GithubTopicKinds, parts[end]),
+		kindFollows: end < len(parts) && slices.Contains(normalize.GithubTopicKinds, parts[end]),
 		rest:        parts[end:],
 	}, true
 }
@@ -3411,7 +3412,7 @@ func (g githubRepositoryTopic) warning(topic string) string {
 		return fmt.Sprintf(`%s spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to %s`, topic, g.spelled)
 	default:
 		return fmt.Sprintf(`%s: %q after %s/%s is not a GitHub topic kind (%s), and a dot in a repository name is written "_"`,
-			topic, g.name[1], g.owner, g.name[0], strings.Join(contracts.GithubTopicKinds, ", "))
+			topic, g.name[1], g.owner, g.name[0], strings.Join(normalize.GithubTopicKinds, ", "))
 	}
 }
 

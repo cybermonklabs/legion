@@ -152,11 +152,11 @@ func TestLoadWebhookConfig(t *testing.T) {
 }
 
 // ENVOY_VERDICT_APP_ID is a GitHub App's id, which GitHub's JSON gives as a whole number above 0
-// and the listener compares as written (contracts.ReviewerVerdictDecision,
-// contracts.VerdictAppsOwnSuite): any other non-blank value would match no App, so the listener
+// and the listener compares as written (normalize.ReviewerVerdictDecision,
+// normalize.VerdictAppsOwnSuite): any other non-blank value would match no App, so the listener
 // refuses to start and names the variable. Unset or blank reads ENVOY_REVIEWER_APP_ID in its place
 // (envconf.Renamed), and the value is trimmed. The setting keeps this rule beside the one that
-// leaves out every suite whose App cannot hold a head (contracts.GithubSuiteCanHold), which needs
+// leaves out every suite whose App cannot hold a head (normalize.GithubSuiteCanHold), which needs
 // no setting.
 func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	for _, tc := range []struct {

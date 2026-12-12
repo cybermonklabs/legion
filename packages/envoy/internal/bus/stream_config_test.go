@@ -525,11 +525,11 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// Dispatch's start (startup.Subject); a copy for one session goes to that session's agent
 		// subject, and an issue-less message has no owner and is not published (outbox publish).
 		"notifications.dispatch.>",
-		// A repository's GitHub webhook events (internal/webhook github, contracts.GithubEnvelopes)
+		// A repository's GitHub webhook events (internal/webhook github, normalize.GithubEnvelopes)
 		// and the CI settlements derived from them (internal/cistore).
 		"notifications.github.>",
 		// A Slack channel's or thread's messages and app mentions (internal/webhook slack,
-		// contracts.SlackEnvelopes).
+		// normalize.SlackEnvelopes).
 		"notifications.slack.>",
 		// A Ghost Wispr recording's events, under its recording id, not an agent session's
 		// (the recorder's publishes through the listener's publish route, source ghostwispr).

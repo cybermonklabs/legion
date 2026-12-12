@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // pacedBound gives the pass a fake clock that its own pace moves: each pause the pass leaves
@@ -53,7 +53,7 @@ func (h *harness) readByAnEarlierProcess(runs ...int64) {
 		if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
 			RunKey:       specresults.RunKey{Repository: rowRepository, RunID: id, Attempt: 1},
 			Project:      "CIR1",
-			WorkflowPath: contracts.CIResultsPath,
+			WorkflowPath: normalize.CIResultsPath,
 			Event:        "schedule",
 			HeadSHA:      runsHead,
 		}, "READ_BEFORE", "a process before this one read the run"); err != nil {

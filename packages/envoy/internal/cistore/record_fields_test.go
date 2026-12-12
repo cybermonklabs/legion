@@ -10,8 +10,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -117,7 +117,7 @@ func TestEachPairOfReleasesSettlesAHeadOnOneAnswer(t *testing.T) {
 					requests := &recordFieldsRequests{KeyValue: s.watcher.KV().Legacy()}
 					useKV(t, s, requests)
 					writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
-					listenerStep := func(run contracts.CIObservation) {
+					listenerStep := func(run normalize.CIObservation) {
 						t.Helper()
 						if err := s.Record(t.Context(), run); err != nil {
 							t.Fatalf("record %s: %v", run.CheckName, err)
@@ -135,7 +135,7 @@ func TestEachPairOfReleasesSettlesAHeadOnOneAnswer(t *testing.T) {
 							waitRecordFieldsRevision(t, s, revision)
 						}
 					}
-					readRuns := func(runs []contracts.CIObservation) {
+					readRuns := func(runs []normalize.CIObservation) {
 						t.Helper()
 						if _, err := writer.RecordRuns(t.Context(), runs); err != nil {
 							t.Fatalf("Dispatch records the runs: %v", err)
@@ -150,7 +150,7 @@ func TestEachPairOfReleasesSettlesAHeadOnOneAnswer(t *testing.T) {
 						}
 						afterWriter()
 					}
-					runs := []contracts.CIObservation{
+					runs := []normalize.CIObservation{
 						recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 						recordRunsCheck("test", 2, "completed", "success", "2026-11-22T00:05:00Z"),
 					}
@@ -406,7 +406,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	before, revision := recordRunsStored(t, s)
 	fake.Advance(time.Minute)
 	run.AppID = "15368"
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+	if changed, err := writer.RecordRuns(t.Context(), []normalize.CIObservation{run}); err != nil || !changed {
 		t.Fatalf("restore the App: changed %v, %v", changed, err)
 	}
 	after, written := recordRunsStored(t, s)
@@ -466,7 +466,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a runs App alone":
 					run.AppID = "15368"
 				}
-				if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+				if changed, err := writer.RecordRuns(t.Context(), []normalize.CIObservation{run}); err != nil || !changed {
 					t.Fatalf("record the run: changed %v, %v", changed, err)
 				}
 			case "a suite in a new state", "a suite newer in the same state", "a suite listing alone":
@@ -537,7 +537,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 			entered, release := kv.holdNextWrite()
 			batch := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 				if i == 0 {
-					_, err := s.recordRuns(t.Context(), []contracts.CIObservation{run})
+					_, err := s.recordRuns(t.Context(), []normalize.CIObservation{run})
 					return err
 				}
 				conclusion := []string{"failure", "success"}[i-1]
