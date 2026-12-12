@@ -366,7 +366,7 @@ func (u *ssaSourceUses) unread(relation *tableRelation, reader *ssaValueReader) 
 						continue
 					}
 					expression := u.callArgument(call, source, i)
-					if expression != nil && !u.read[expression] && u.types[expression].Value == nil && reader.observed[argument] {
+					if expression != nil && !u.read[expression] && u.types[expression].Value == nil && reader.observed[relation][argument] {
 						unread[expression] = true
 					}
 				}
