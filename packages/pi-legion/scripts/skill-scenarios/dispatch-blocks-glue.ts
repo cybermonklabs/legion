@@ -39,7 +39,7 @@ type GoCode = { readonly text: string; readonly code: string };
 /** The lines of a package's files (goSources) that declare one name a glue reads. */
 type Declared = (files: readonly GoCode[]) => GoCode[];
 
-/** The Go package of an envoy module a glue reads and adds its form to. */
+/** The Go packages of an envoy module a glue reads. Its form is placed in one of them. */
 type GluePackage = "api" | "docs" | "pmdoc";
 
 /** What a glue's refusal names (Glue `refusal`): the package it read, the names it reads, the text
@@ -52,15 +52,15 @@ type Held = {
 };
 
 /**
- * A glue whose form the declarations of one package of a commit choose (chosenForm): the package
- * it reads (`reads`) and where in it its form goes (`placed`); each name of a declaration its
+ * A glue whose form a commit's declarations choose (chosenForm): the packages
+ * it reads (`reads`) and where its form goes (`placed`); each name of a declaration its
  * forms are chosen by, with the lines that declare it (`declarations`); each form, by the name
  * it is known by, with its source and the signature of each of those declarations a package it is
  * for declares (`declares`), the others being ones such a package declares none of; and the words
  * of its refusal of a package no one form fits, after the module and the commit (`refusal`).
  */
 type Glue = {
-  readonly reads: GluePackage;
+  readonly reads: GluePackage | readonly GluePackage[];
   readonly placed: string;
   readonly declarations: Readonly<Record<string, Declared>>;
   readonly forms: Readonly<
@@ -97,6 +97,12 @@ function declaredFunction(name: string): Declared {
       "gm"
     )
   );
+}
+
+/** A declaration in `pkg` alone, for a glue that reads more than one package. */
+function declaredIn(pkg: GluePackage, declaration: Declared): Declared {
+  const named = new RegExp(`^package\\s+${pkg}\\b`, "m");
+  return (files) => declaration(files.filter(({ code }) => named.test(code)));
 }
 
 /** The declaration of the member `field` of the struct type `owner`, found by its line inside
@@ -146,7 +152,9 @@ function chosenForm<G extends Glue>(
   if (fits.length === 1) return fits[0][0] as keyof G["forms"] & string;
   throw new NoGlueForm(
     `dispatch-blocks.go does not build against ${module} at ${commit}: ${table.refusal({
-      directory: path.join(module, "internal", "dispatch", table.reads),
+      directory: (typeof table.reads === "string" ? [table.reads] : table.reads)
+        .map((pkg) => path.join(module, "internal", "dispatch", pkg))
+        .join(" and "),
       names: held.map(({ name }) => name),
       lines: held.flatMap(({ lines }) => lines.map(({ text }) => text)),
       code,
@@ -309,11 +317,12 @@ export function uploadPreconditionGlue(declares: ParserDeclarations): UploadPrec
  *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
  *  which dispatch-blocks.go's `version-blocks` calls), by how a commit's docs package declares
  *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it as
- *  `declared`'s signature reads, its source holds that call alone; for one that declares it as
+ *  `declared`'s signature reads, its source calls it and stamps its base rendering; for one as
  *  `stamped`'s signature reads, taking the version's renderer stamp and answering its rendering's
- *  grammar too, its source holds that call alone with no stamp; for one that declares none, whose
- *  route reads no `blocks` and answers the version as it answers it without one, its source reads
- *  nothing and says so. */
+ *  grammar too, its source passes the held stamp and stamps the rendering in that grammar; for
+ *  one that declares none, whose route reads no `blocks`, its source reads nothing and says so.
+ *  The declaring form renders the base grammar and takes its build's stamp from the renderer
+ *  stamp glue, including none for a build that stamps no versions. */
 export const VERSION_BLOCKS_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
@@ -350,6 +359,52 @@ export function versionBlocksGlue(
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): VersionBlocksGlue {
   return formSource(VERSION_BLOCKS_GLUE, module, commit, docs);
+}
+
+/** The stamp a build gives a version storing a text, and its own version-blocks rendering:
+ *  the math form calls RendererVersionFor with the build's writer grammar (WritesMath of the
+ *  tree only while RendererVersion is below MathRendererVersion); the base form uses its
+ *  pmdoc.RendererVersion; the unstamped form, for a build declaring neither, gives none.
+ *  The declarations are scoped to docs and pmdoc, never inferred from a commit's date. */
+export const RENDERER_STAMP_GLUE = {
+  reads: ["docs", "pmdoc"],
+  placed: "internal/dispatch/docs/skill_scenarios_renderer_stamp.go",
+  declarations: {
+    "docs.RendererVersionFor": declaredIn("docs", declaredFunction("RendererVersionFor")),
+    "pmdoc.RendererVersion": declaredIn("pmdoc", linesOf(/^const RendererVersion\b.*$/gm)),
+    "pmdoc.MathRendererVersion": declaredIn("pmdoc", linesOf(/^const MathRendererVersion\b.*$/gm)),
+    "pmdoc.WritesMath": declaredIn("pmdoc", declaredFunction("WritesMath")),
+  },
+  forms: {
+    math: {
+      source: "dispatch-blocks-docs-with-math-renderer-stamp.go",
+      declares: {
+        "docs.RendererVersionFor": /^func RendererVersionFor\(\w+ bool\) int\s*\{/,
+        "pmdoc.RendererVersion": /^const RendererVersion = \S/,
+        "pmdoc.MathRendererVersion": /^const MathRendererVersion = \S/,
+        "pmdoc.WritesMath": /^func WritesMath\(\w+ \*Node\) bool\s*\{/,
+      },
+    },
+    base: {
+      source: "dispatch-blocks-docs-with-base-renderer-stamp.go",
+      declares: { "pmdoc.RendererVersion": /^const RendererVersion = \S/ },
+    },
+    unstamped: {
+      source: "dispatch-blocks-docs-without-renderer-stamp.go",
+      declares: {},
+    },
+  },
+  refusal: namedRefusal("renderer-stamp glue"),
+} as const satisfies Glue;
+
+/** The renderer-stamp glue's form, selected from both packages' non-test declarations. */
+export function rendererStampGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module)),
+  pmdoc: readonly GoCode[] = goSources(pmdocPackage(module))
+): SourceOf<typeof RENDERER_STAMP_GLUE> {
+  return formSource(RENDERER_STAMP_GLUE, module, commit, [...docs, ...pmdoc]);
 }
 
 /** Each line of a docs package's code that declares one of the ask-state glue's names, in the
@@ -832,6 +887,7 @@ export function coverageGlue(
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   VERSION_BLOCKS_GLUE,
+  RENDERER_STAMP_GLUE,
   ASK_GLUE,
   WRITTEN_ASK_GLUE,
   LAYOUT_GLUE,
@@ -852,6 +908,7 @@ export type ParserBuildForms = {
   glue: ParserGlue;
   docsGlue: ParserDocsGlue;
   versionBlocksGlue: VersionBlocksGlue;
+  rendererStampGlue: SourceOf<typeof RENDERER_STAMP_GLUE>;
   roleNameGlue: RoleNameGlue;
   uploadPreconditionGlue: UploadPreconditionGlue;
   askGlue: AskGlue;
@@ -897,6 +954,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       glue: glueForm(module, commit, code.api),
       docsGlue: docsGlueForm(module, commit, code.docs),
       versionBlocksGlue: versionBlocksGlue(module, commit, code.docs),
+      rendererStampGlue: rendererStampGlue(module, commit, code.docs, code.pmdoc),
       roleNameGlue: roleNameGlue(declares),
       uploadPreconditionGlue: uploadPreconditionGlue(declares),
       askGlue: askGlue(module, commit, code.docs),
@@ -928,6 +986,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),
     placed(DOCS_GLUE_PLACED, DOCS_GLUE_SOURCES[forms.docsGlue].source),
     placed(VERSION_BLOCKS_GLUE.placed, forms.versionBlocksGlue),
+    placed(RENDERER_STAMP_GLUE.placed, forms.rendererStampGlue),
     placed(ROLE_NAME_GLUE_PLACED, forms.roleNameGlue),
     placed(UPLOAD_PRECONDITION_GLUE_PLACED, forms.uploadPreconditionGlue),
     placed(ASK_GLUE.placed, forms.askGlue),

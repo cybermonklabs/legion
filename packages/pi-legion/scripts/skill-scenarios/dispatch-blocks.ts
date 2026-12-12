@@ -12,9 +12,10 @@
  * the checkout's declaration of artifactUploadInput's precondition chooses,
  * UPLOAD_PRECONDITION_GLUE_SOURCES; the document-text glue the checkout's declaration of
  * documentTextRefusal chooses, DOCUMENT_TEXT_GLUE; the ask-state glue the checkout's declarations
- * of where it keeps an ask's state choose, ASK_GLUE; and the other declared glues listed in
- * CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps Dispatch keeps
- * internal.
+ * of where it keeps an ask's state choose, ASK_GLUE; the renderer-stamp glue that follows docs'
+ * RendererVersionFor and pmdoc's renderer declarations, RENDERER_STAMP_GLUE; and the other declared
+ * glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps
+ * Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
@@ -186,9 +187,11 @@ export type CapturedAsk = z.infer<typeof CapturedAsk>;
  *  textAnswer: every captured entry, by its block id, whether or not the text still holds the
  *  block, so a block a later write brings back gets its state back as Dispatch gives it), the
  *  text route's asks member where the build's text route answers one (`textAsks`: one entry per
- *  ask block, in document order) and the text route's rendering where it differs. */
+ *  ask block, in document order), the text route's rendering where it differs, and the stamp the
+ *  build gives a version storing this text (`rendererVersion`), null for a build that stamps none. */
 const ParsedText = z.strictObject({
   markdown: z.string(),
+  rendererVersion: z.number().int().nullable(),
   ids: z.array(z.string()),
   blocks: z.array(ParsedBlock),
   pointers: z.array(ParsedPointer),
@@ -301,12 +304,14 @@ const RoundTripped = z.strictObject({ response: RoundTripAnswer });
 
 /** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version beside its
  *  row (dispatch-blocks.go `version-blocks`): the rendering of the version's text the answer
- *  carries, whose bytes the blocks' ranges index, and the version's typed blocks as Dispatch's
+ *  carries and its renderer stamp (null for a build that stamps none), which names its grammar,
+ *  and the version's typed blocks whose ranges index those bytes, as Dispatch's
  *  encoding of model.ArtifactBlock lists them, each with its id, its type and its range, and every
  *  other member it gives (its token, its references, its attributes) kept as given. */
 const VersionRead = z.strictObject({
   version: z.strictObject({
     markdown: z.string(),
+    rendererVersion: z.number().int().nullable(),
     blocks: z.array(
       z.looseObject({
         id: z.string(),
@@ -917,13 +922,15 @@ export class DispatchParser {
   }
 
   /** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version that
-   *  stores `markdown`, as the build's own route reads that text (dispatch-blocks.go
-   *  `version-blocks`): the rendering the answer carries and the version's typed blocks
-   *  (VersionBlocksRead), or Dispatch's refusal of the text; undefined where the build's route reads
-   *  no `blocks`, a commit whose docs package declares no VersionBlocks
-   *  (VERSION_BLOCKS_GLUE), which answers the version as it answers it without one. */
-  versionBlocks(markdown: string): VersionBlocksRead | ParserRefusal | undefined {
-    const answer = this.#call("version-blocks", { markdown });
+   *  stores `markdown`, stamped `rendererVersion` (null for none), as the build's route reads it
+   *  (dispatch-blocks.go `version-blocks`): the rendering, its own renderer stamp and typed blocks
+   *  (VersionBlocksRead), or Dispatch's refusal of the text; undefined where the build's route
+   *  reads no `blocks` (VERSION_BLOCKS_GLUE), which answers as without them. */
+  versionBlocks(
+    markdown: string,
+    rendererVersion: number | null = null
+  ): VersionBlocksRead | ParserRefusal | undefined {
+    const answer = this.#call("version-blocks", { markdown, rendererVersion });
     const refused = Refused.safeParse(answer);
     if (refused.success) return refused.data.refusal;
     const read = VersionRead.safeParse(answer);

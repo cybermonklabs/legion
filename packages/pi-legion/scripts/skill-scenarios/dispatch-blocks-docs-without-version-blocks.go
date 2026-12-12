@@ -13,7 +13,7 @@ package docs
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
 // SkillScenariosVersionBlocks answers read false: this commit's version route reads no
-// ?blocks=true, so it lists no blocks and answers stored as it stores it.
-func SkillScenariosVersionBlocks(stored string) (string, []model.ArtifactBlock, bool, error) {
-	return stored, nil, false, nil
+// ?blocks=true, so it lists no blocks or rendering stamp and answers stored as it stores it.
+func SkillScenariosVersionBlocks(stored string, _ *int) (string, []model.ArtifactBlock, *int, bool, error) {
+	return stored, nil, nil, false, nil
 }

@@ -47,8 +47,10 @@ import {
   layoutGlue,
   parserDeclarations,
   READ_BACK_GLUE,
+  RENDERER_STAMP_GLUE,
   ROLE_NAME_GLUE_SOURCES,
   readBackGlue,
+  rendererStampGlue,
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
@@ -1009,10 +1011,34 @@ function versionBlocksProbeModule(
     '\tID string `json:"id"`',
     "}",
   ]);
+  write("internal/dispatch/pmdoc/pmdoc.go", [
+    "package pmdoc",
+    "",
+    "type Node struct{}",
+    "const RendererVersion = 7",
+    ...(declares === "stamped"
+      ? ["const MathRendererVersion = 100", "func WritesMath(tree *Node) bool { return false }"]
+      : []),
+  ]);
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
     ...(declares ? ["", `import "${DISPATCH}/model"`, "", ...VERSION_BLOCKS_BODIES[declares]] : []),
   ]);
+  if (declares === "stamped")
+    write("internal/dispatch/docs/render_stamp.go", [
+      "package docs",
+      "",
+      `import "${DISPATCH}/pmdoc"`,
+      "",
+      "func RendererVersionFor(math bool) int {",
+      "\tif math { return pmdoc.MathRendererVersion }",
+      "\treturn pmdoc.RendererVersion",
+      "}",
+    ]);
+  writeFileSync(
+    path.join(module, RENDERER_STAMP_GLUE.placed),
+    readFileSync(path.join(import.meta.dir, rendererStampGlue(module, "f".repeat(40))))
+  );
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
     readFileSync(path.join(import.meta.dir, form ?? versionBlocksGlue(module, "f".repeat(40))))
@@ -1023,28 +1049,42 @@ function versionBlocksProbeModule(
     `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
-    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
-    "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
+    "\tanswers := [][]any{}",
+    "\tstamp := 100",
+    "\tfor _, storedStamp := range []*int{nil, &stamp} {",
+    '\t\tmarkdown, blocks, renderer, read, err := docs.SkillScenariosVersionBlocks("stored", storedStamp)',
+    "\t\tanswers = append(answers, []any{markdown, blocks, renderer, read, err})",
+    "\t}",
+    "\t_ = json.NewEncoder(os.Stdout).Encode(answers)",
     "}",
   ]);
   return module;
 }
 
-// Each selected form builds; each declaring form cannot build without VersionBlocks as it
-// declares it, the stamped form calls it with no stamp, and the undeclared form reads no blocks.
+// Each selected form builds; the stamped form forwards the held stamp and uses the returned
+// grammar for its rendering's stamp, while the declared form stamps its base rendering.
+// The undeclared form reads no blocks; neither declaring form builds without its own signature.
 test("the version-blocks glue's selected forms build, and each declaring form requires VersionBlocks as it declares it", () => {
   const called = runProbe(versionBlocksProbeModule("declared"));
   expect(called.exitCode, called.stderr).toBe(0);
-  expect(JSON.parse(called.stdout)[2]).toBe(true);
-  expect(JSON.parse(called.stdout)[0]).toStartWith("rendered ");
+  expect(JSON.parse(called.stdout)).toEqual([
+    ["rendered stored", [{ id: "stored" }], 7, true, null],
+    ["rendered stored", [{ id: "stored" }], 7, true, null],
+  ]);
 
   const stamped = runProbe(versionBlocksProbeModule("stamped"));
   expect(stamped.exitCode, stamped.stderr).toBe(0);
-  expect(JSON.parse(stamped.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+  expect(JSON.parse(stamped.stdout)).toEqual([
+    ["rendered stored", [{ id: "stored" }], 7, true, null],
+    ["rendered stored", [{ id: "stored" }], 100, true, null],
+  ]);
 
   const none = runProbe(versionBlocksProbeModule());
   expect(none.exitCode, none.stderr).toBe(0);
-  expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
+  expect(JSON.parse(none.stdout)).toEqual([
+    ["stored", null, null, false, null],
+    ["stored", null, null, false, null],
+  ]);
 
   const mismatched = runProbe(
     versionBlocksProbeModule(undefined, VERSION_BLOCKS_GLUE.forms.declared.source)
@@ -1148,6 +1188,127 @@ function probedModule(
   );
   return module;
 }
+
+/** A planted renderer's declarations and a probe of both stamp-glue calls. The math writer
+ *  panics at a renderer above the boundary if the glue walks the tree instead of short-circuiting. */
+function rendererStampModule(form: keyof typeof RENDERER_STAMP_GLUE.forms, version = 7): string {
+  return plantedModule({
+    "internal/dispatch/pmdoc/render.go": [
+      "package pmdoc",
+      ...(form === "unstamped" ? [] : [`const RendererVersion = ${version}`]),
+      ...(form === "math"
+        ? [
+            "const MathRendererVersion = 100",
+            "func WritesMath(tree *Node) bool {",
+            '\tif RendererVersion >= MathRendererVersion { panic("unnecessary grammar walk") }',
+            '\treturn tree.Type == "math"',
+            "}",
+          ]
+        : []),
+    ],
+    "internal/dispatch/docs/render_stamp.go": [
+      "package docs",
+      ...(form === "math"
+        ? [
+            "",
+            `import "${DISPATCH}/pmdoc"`,
+            "",
+            "func RendererVersionFor(math bool) int {",
+            "\tif math && pmdoc.RendererVersion < pmdoc.MathRendererVersion {",
+            "\t\treturn pmdoc.MathRendererVersion",
+            "\t}",
+            "\treturn pmdoc.RendererVersion",
+            "}",
+          ]
+        : []),
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import "${DISPATCH}/pmdoc"`,
+      "",
+      "func Probe() []*int {",
+      "\treturn []*int{",
+      '\t\tSkillScenariosRendererVersion(&pmdoc.Node{Type: "paragraph"}),',
+      '\t\tSkillScenariosRendererVersion(&pmdoc.Node{Type: "math"}),',
+      "\t\tSkillScenariosRenderingVersion(false),",
+      "\t\tSkillScenariosRenderingVersion(true),",
+      "\t}",
+      "}",
+    ],
+  });
+}
+
+// A stamp is the served build's number, not a constant of the rig or a blanket null.
+for (const [form, version, expected] of [
+  ["math", 7, [7, 100, 7, 100]],
+  ["math", 107, [107, 107, 107, 107]],
+  ["base", 17, [17, 17, 17, 17]],
+  ["unstamped", 7, [null, null, null, null]],
+] as const) {
+  test(`the ${form} renderer-stamp glue answers the build's stamp at renderer ${version}`, () => {
+    const module = rendererStampModule(form, version);
+    const source = rendererStampGlue(module, "8".repeat(40));
+    expect(source).toBe(RENDERER_STAMP_GLUE.forms[form].source);
+    const called = runProbe(probedModule(module, [[RENDERER_STAMP_GLUE.placed, source]], "docs"));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(expected);
+  });
+}
+
+// Names in comments, literals, tests or the wrong package are not declarations of this API.
+// Partial, duplicate and unknown signatures refuse rather than silently dropping a stamp.
+test("the renderer-stamp glue scopes declarations and refuses unsupported or mixed writers", () => {
+  const commit = "9".repeat(40);
+  const { math, base, unstamped } = RENDERER_STAMP_GLUE.forms;
+  expect(rendererStampGlue(ENVOY_MODULE, commit)).toBe(math.source);
+  const none = rendererStampModule("unstamped");
+  writeFileSync(
+    path.join(none, "internal/dispatch/docs/example.go"),
+    "package docs\n// func RendererVersionFor(math bool) int {}\nconst RendererVersion = 99\nconst example = `\nfunc RendererVersionFor(math bool) int {}\n`\n"
+  );
+  writeFileSync(
+    path.join(none, "internal/dispatch/pmdoc/render_test.go"),
+    "package pmdoc\nconst RendererVersion = 99\n"
+  );
+  expect(rendererStampGlue(none, commit)).toBe(unstamped.source);
+
+  const plain = rendererStampModule("base");
+  expect(rendererStampGlue(plain, commit)).toBe(base.source);
+  writeFileSync(
+    path.join(plain, "internal/dispatch/docs/unknown.go"),
+    'package docs\nfunc RendererVersionFor(math bool) string { return "" }\n'
+  );
+  expect(() => rendererStampGlue(plain, commit)).toThrow(
+    /no one form of its renderer-stamp glue matches.*func RendererVersionFor\(math bool\) string/
+  );
+
+  const duplicate = rendererStampModule("base");
+  writeFileSync(
+    path.join(duplicate, "internal/dispatch/pmdoc/duplicate.go"),
+    "package pmdoc\nconst RendererVersion = 19\n"
+  );
+  expect(() => rendererStampGlue(duplicate, commit)).toThrow(
+    /no one form of its renderer-stamp glue matches/
+  );
+  const partial = rendererStampModule("math");
+  writeFileSync(
+    path.join(partial, "internal/dispatch/pmdoc/render.go"),
+    "package pmdoc\nconst RendererVersion = 7\n"
+  );
+  expect(() => rendererStampGlue(partial, commit)).toThrow(
+    /no one form of its renderer-stamp glue matches/
+  );
+  const mismatched = runProbe(
+    probedModule(
+      rendererStampModule("unstamped"),
+      [[RENDERER_STAMP_GLUE.placed, base.source]],
+      "docs"
+    )
+  );
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: pmdoc.RendererVersion");
+});
 
 /** The docs package's functions the written-ask glue reads, each as a commit declares it, each
  *  answering an error that names it and what it was given. */

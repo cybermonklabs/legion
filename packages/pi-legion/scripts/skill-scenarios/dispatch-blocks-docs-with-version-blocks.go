@@ -6,17 +6,17 @@
 // serveArtifactVersion). dispatch-blocks-glue.ts versionBlocksGlue reads that declaration in the
 // checkout the program is built in, and dispatch-blocks.ts buildDispatchBlocks adds this form to
 // the docs package (`go build -overlay`); dispatch-blocks-docs-with-stamped-version-blocks.go and
-// dispatch-blocks-docs-without-version-blocks.go are the other forms. It holds the call of
-// Dispatch's own function alone.
+// dispatch-blocks-docs-without-version-blocks.go are the other forms. Its rendering is in the
+// base grammar, stamped by the renderer-stamp glue as this build stamps its own output.
 
 package docs
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
 // SkillScenariosVersionBlocks is what the version route reads of stored, a version's markdown,
-// for ?blocks=true: VersionBlocks' rendering of it and its typed blocks, or VersionBlocks'
-// refusal, with read true, since this commit's route reads the parameter.
-func SkillScenariosVersionBlocks(stored string) (markdown string, blocks []model.ArtifactBlock, read bool, err error) {
+// for ?blocks=true: VersionBlocks' rendering, its typed blocks and this build's renderer stamp,
+// or VersionBlocks' refusal, with read true, since this commit's route reads the parameter.
+func SkillScenariosVersionBlocks(stored string, _ *int) (markdown string, blocks []model.ArtifactBlock, renderer *int, read bool, err error) {
 	markdown, blocks, err = VersionBlocks(stored)
-	return markdown, blocks, true, err
+	return markdown, blocks, SkillScenariosRenderingVersion(false), true, err
 }

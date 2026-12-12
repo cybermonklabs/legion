@@ -12,7 +12,8 @@
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
-// declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts;
+// declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts, including the renderer
+// stamp glue whose forms follow docs' RendererVersionFor and pmdoc's renderer declarations;
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
 // form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
@@ -51,7 +52,8 @@
 // A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
 // blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
 // the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
-// for a table, the blocks it holds, and the block pointers pmdoc.CheckBlockPointers checks
+// for a table, the blocks it holds, the renderer stamp a version storing that text takes
+// (rendererVersion), and the block pointers pmdoc.CheckBlockPointers checks
 // (pointersOf); or `{refusal}`, the status and the body Dispatch's route answers
 // (api.SkillScenariosRefusal).
 //
@@ -95,12 +97,11 @@
 //	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
-//	version-blocks {schema, markdown}: GET /api/v1/artifacts/{id}/versions/{number}?blocks=true of
-//	         a version that stores markdown, read as that route reads the version's own text
-//	         (docs.SkillScenariosVersionBlocks, the version-blocks glue's form): `{version}`, the
-//	         rendering the answer carries and the version's typed blocks as the route lists them,
-//	         `[]` where it holds none; `{refusal}`; or `{}` where the checkout's route reads no
-//	         `blocks` parameter
+//	version-blocks {schema, markdown, rendererVersion}: GET /api/v1/artifacts/{id}/versions/{number}?blocks=true
+//	         of a version that stores markdown, stamped rendererVersion or unstamped where null,
+//	         read through docs.SkillScenariosVersionBlocks: `{version}`, the rendering and its
+//	         renderer stamp and typed blocks, `[]` where it holds none; `{refusal}`; or `{}`
+//	         where the checkout's route reads no `blocks` parameter
 //	event-query {schema, query}: GET /api/v1/issues/{key}/events' read of query, its raw query
 //	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
 //	ask-state {schema, query}: GET /api/v1/issues/{key}/asks' read of the state it lists by from
@@ -170,6 +171,7 @@ type declarations struct {
 type request struct {
 	Schema      json.RawMessage           `json:"schema"`
 	Markdown    string                    `json:"markdown"`
+	Renderer    *int                      `json:"rendererVersion"`
 	IDs         []string                  `json:"ids"`
 	Listed      []listedBlock             `json:"listed"`
 	Asks        []docs.SkillScenariosAsk  `json:"asks"`
@@ -231,9 +233,11 @@ type block struct {
 
 // text is a text a command leaves (heldText, textAnswer): Asks are the ask entries the next write
 // over it carries, and TextAsks the text route's asks member, where the checkout's route answers
-// one.
+// one. Renderer is the stamp this build gives a version storing the rendered tree's text,
+// nil for a build that stamps no versions.
 type text struct {
 	Markdown string                   `json:"markdown"`
+	Renderer *int                     `json:"rendererVersion"`
 	IDs      []string                 `json:"ids"`
 	Blocks   []block                  `json:"blocks"`
 	Pointers []pointer                `json:"pointers"`
@@ -287,10 +291,11 @@ type anchorAnswer struct {
 }
 
 // versionRead is what GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a
-// version beside its row: the rendering of its text the answer carries, which the blocks' ranges
-// index, and its typed blocks, [] where it holds none.
+// version beside its row: the rendering of its text, that rendering's renderer stamp, which is
+// nil where the build stamps none, and its typed blocks whose ranges index it, [] where none.
 type versionRead struct {
 	Markdown string                `json:"markdown"`
+	Renderer *int                  `json:"rendererVersion"`
 	Blocks   []model.ArtifactBlock `json:"blocks"`
 }
 
@@ -426,7 +431,7 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rendering, before it writes onto each what the document's rows say of it
 // (docs.SkillScenariosBlocks), its block pointers (pointersOf), and the text route's rendering
 // where it differs from that one, with its blocks placed in it (Read,
-// docs.SkillScenariosServedBlocks).
+// docs.SkillScenariosServedBlocks), and the stamp a version storing that text takes.
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
@@ -439,6 +444,7 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	}
 	held := &text{
 		Markdown: markdown, IDs: ids, Blocks: renderedBlocks(markdown, listed), Pointers: pointersOf(tree),
+		Renderer: docs.SkillScenariosRendererVersion(tree),
 	}
 	served, blocks, changed, err := docs.SkillScenariosServedBlocks(tree)
 	if err != nil {
@@ -742,11 +748,11 @@ func roundTrip(req request) (answer, error) {
 }
 
 // versionBlocks is the version route's answer of ?blocks=true for a version that stores
-// req.Markdown, through the version-blocks glue's form: the rendering and the typed blocks, the
-// empty list where it lists none, as the route answers them; VersionBlocks' refusal, which the
-// route writes through writeHandlerError; or nothing where the checkout's route reads no blocks.
+// req.Markdown stamped req.Renderer, through the version-blocks glue's form: the rendering,
+// its stamp and typed blocks, [] where none, as the route answers them; VersionBlocks' refusal,
+// which the route writes through writeHandlerError; or nothing where the route reads no blocks.
 func versionBlocks(req request) (answer, error) {
-	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
+	markdown, listed, renderer, read, err := docs.SkillScenariosVersionBlocks(req.Markdown, req.Renderer)
 	if err != nil {
 		return refused(err), nil
 	}
@@ -756,7 +762,7 @@ func versionBlocks(req request) (answer, error) {
 	if listed == nil {
 		listed = []model.ArtifactBlock{}
 	}
-	return answer{Version: &versionRead{Markdown: markdown, Blocks: listed}}, nil
+	return answer{Version: &versionRead{Markdown: markdown, Blocks: listed, Renderer: renderer}}, nil
 }
 
 func checkRule(_ request) (answer, error) {
