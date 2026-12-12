@@ -642,7 +642,7 @@ def own_if(job_id, job):
     if not condition:
         return False
     if job_id in holds:
-        if holds[job_id] is None:
+        if not isinstance(holds[job_id], dict):
             guard = "github.event_name != 'pull_request'"
             terms = top_level_conjuncts(condition)
             if terms is None or terms.count(guard) != 1:
@@ -655,7 +655,7 @@ def own_if(job_id, job):
             if unresolved:
                 raise ValueError(f"{caller}/{job_id}: unresolved matrix")
             axis = next(iter(matrix))
-            admitted = [row[axis] for row in rows if row[axis] not in holds[job_id]]
+            admitted = [row[axis] for row in rows if str(row[axis]) not in holds[job_id]]
             fallback = json.dumps({caller: {job_id: admitted}}, separators=(",", ":"))
             projection = ("fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs"
                           f" || '{fallback}')['{caller}']['{job_id}'] != null")
