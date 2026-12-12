@@ -24,6 +24,7 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
+import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
@@ -327,100 +328,113 @@ export function PendingWritesIndicator(): ReactNode {
         </p>
       )}
       {named.length === 0 ? null : (
-        <ul className={`max-h-48 space-y-1 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}>
-          {named.map((row) => {
-            const uploaded = uploadedPercent(row);
-            const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const checking = checkingEdit(row);
-            const notHeld =
-              checking !== undefined &&
-              row.status === "refused" &&
-              row.refusal instanceof KeptEditNotHeldError;
-            const draft = checking?.draft.draft.body ?? writeDraft(row);
-            return (
-              <li
-                className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-                data-pending-write={row.id}
-                key={row.id}
-              >
-                {row.status === "refused" ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {checking !== undefined
-                        ? notHeld
-                          ? KEPT_EDIT_WORDS.notHeldInPending
-                          : checkFailure(row.refusal)
-                        : conflict === undefined
-                          ? refusedLine(row, row.refusal)
-                          : `${conflict}: ${row.label}`}
-                    </span>
-                    {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined && !notHeld ? (
+        // A box that scrolls is a Tab stop of its own in Firefox, so it is a region with a name,
+        // not a stop that reads as nothing: a row of an upload in progress or of a write held for
+        // a sign-out holds no control, and a list of only those has no other stop to scroll it
+        // from. Its name is not the panel's, "Pending changes", so the two regions read apart.
+        <section
+          aria-label="Each pending change"
+          className={`max-h-48 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}
+        >
+          <ul className="space-y-1">
+            {named.map((row) => {
+              const uploaded = uploadedPercent(row);
+              const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
+              const checking = checkingEdit(row);
+              const notHeld =
+                checking !== undefined &&
+                row.status === "refused" &&
+                row.refusal instanceof KeptEditNotHeldError;
+              const draft = checking?.draft.draft.body ?? writeDraft(row);
+              return (
+                <li
+                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+                  data-pending-write={row.id}
+                  key={row.id}
+                >
+                  {row.status === "refused" ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${dangerText}`}>
+                        {checking !== undefined
+                          ? notHeld
+                            ? KEPT_EDIT_WORDS.notHeldInPending
+                            : checkFailure(row.refusal)
+                          : conflict === undefined
+                            ? refusedLine(row, row.refusal)
+                            : `${conflict}: ${row.label}`}
+                      </span>
+                      {draft === undefined ? null : <DraftToCopy text={draft} />}
+                      {conflict === undefined && !notHeld ? (
+                        <button
+                          className={secondaryButtonCompact}
+                          onClick={() => writes.retry(row.id)}
+                          type="button"
+                        >
+                          {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
+                        </button>
+                      ) : null}
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => writes.retry(row.id)}
-                        type="button"
-                      >
-                        {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                      </button>
-                    ) : null}
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
-                      {DISCARD_LABEL}
-                    </button>
-                  </>
-                ) : checking !== undefined ? (
-                  <OutLine
-                    onStop={() => writes.stop(row.id)}
-                    row={row}
-                    text={
-                      row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow
-                    }
-                  />
-                ) : heldForSignOut(row) ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {row.label} — Waiting for a sign-out in another tab
-                    </span>
-                    {waitingToSend(row) ? (
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
+                        onClick={() => discardWrite(writes, row)}
                         type="button"
                       >
                         {DISCARD_LABEL}
                       </button>
-                    ) : null}
-                  </>
-                ) : waitingToSend(row) ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {row.label} — Waiting to send
-                    </span>
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
-                      {DISCARD_LABEL}
-                    </button>
-                  </>
-                ) : (
-                  <OutLine
-                    onStop={() => writes.stop(row.id)}
-                    row={row}
-                    text={
-                      uploaded === undefined ? row.label : `${row.label} — Uploading… ${uploaded}%`
-                    }
-                  />
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                    </>
+                  ) : checking !== undefined ? (
+                    <OutLine
+                      onStop={() => writes.stop(row.id)}
+                      row={row}
+                      text={
+                        row.status === "late"
+                          ? KEPT_EDIT_WORDS.checking
+                          : KEPT_EDIT_WORDS.checkingNow
+                      }
+                    />
+                  ) : heldForSignOut(row) ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+                        {row.label} — Waiting for a sign-out in another tab
+                      </span>
+                      {waitingToSend(row) ? (
+                        <button
+                          className={secondaryButtonCompact}
+                          onClick={() => discardWrite(writes, row)}
+                          type="button"
+                        >
+                          {DISCARD_LABEL}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : waitingToSend(row) ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+                        {row.label} — Waiting to send
+                      </span>
+                      <button
+                        className={secondaryButtonCompact}
+                        onClick={() => discardWrite(writes, row)}
+                        type="button"
+                      >
+                        {DISCARD_LABEL}
+                      </button>
+                    </>
+                  ) : (
+                    <OutLine
+                      onStop={() => writes.stop(row.id)}
+                      row={row}
+                      text={
+                        uploaded === undefined
+                          ? row.label
+                          : `${row.label} — Uploading… ${uploaded}%`
+                      }
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
     </section>
   );

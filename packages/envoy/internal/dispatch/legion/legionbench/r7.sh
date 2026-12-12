@@ -64,7 +64,7 @@ trap cleanup EXIT
 "$PGBIN/pg_ctl" --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --options "-p $port -k $work/sock \
   -c listen_addresses=127.0.0.1 -c max_connections=400 -c shared_buffers=${R7_SHARED_BUFFERS:-2GB} \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c wal_level=minimal -c max_wal_senders=0 \
-  -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off" start
+  -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c pg_textsearch.compress_segments=off" start
 admin_url="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 url="postgres://postgres@127.0.0.1:$port/r7?sslmode=disable"
 psql "$admin_url" -Atc 'select version()'

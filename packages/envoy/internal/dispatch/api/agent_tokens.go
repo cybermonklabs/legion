@@ -105,7 +105,7 @@ func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.Agent
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
-	// caller's own set but p0 (callerScopes), which is why the field is a pointer: an empty array
+	// caller's mintable set but p0 (callerScopes), which is why the field is a pointer: an empty array
 	// is a token that holds nothing, and that is a different request from one that asks for the
 	// default. A token holds p0 only where its body names it and its maker holds it. A set that
 	// holds read is a read-only token's: read alone, or read beside person, never beside approve
@@ -263,13 +263,12 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, token)
 }
 
-// tokenWords is every word a personal token's scopes may hold: the scopes a credential acts under
-// (model.Scopes: person, approve and p0), and read (model.ScopeRead), which marks a token that may
-// only read.
-var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
+// tokenWords is the set the personal token APIs accept. It stays separate from model.Scopes so
+// readers can retain issue-create before a later release lets these APIs grant it.
+var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeRead}
 
 // tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
-// names none, the set the caller's own credential holds but p0 (callerScopes). It writes its own
+// names none, the caller's default mintable set (callerScopes). It writes its own
 // refusal and answers false for a set the token may not hold (400 TOKEN_SCOPES_INPUT) and for one
 // the caller does not hold itself (403 OAUTH_SCOPE_REQUIRED): a credential gives a token only what
 // it holds, or a token narrowed to one scope would mint itself a wide one. So a credential without
@@ -319,35 +318,36 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	return scopes, true
 }
 
-// withoutP0 is scopes less p0, which a person gives a token only by naming it: the set a mint that
-// names no scopes gives. It answers scopes itself where it holds no p0, so only a set holding p0
-// allocates.
-func withoutP0(scopes []string) []string {
-	if !slices.Contains(scopes, model.ScopeP0) {
+// defaultTokenScopes is the mintable scopes less p0, which a person gives a token only by naming
+// it. issue-create is read before the token APIs can grant it, even from a credential that holds
+// it. A set holding neither excluded scope is shared without a copy.
+func defaultTokenScopes(scopes []string) []string {
+	if !slices.Contains(scopes, model.ScopeP0) && !slices.Contains(scopes, model.ScopeIssueCreate) {
 		return scopes
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeP0 })
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
+		return scope == model.ScopeP0 || scope == model.ScopeIssueCreate
+	})
 }
 
-// mintDefaultScopes is the set a mint that names no scopes gives when a browser makes it: every
-// scope a person's own credential holds (model.Scopes) but p0. Every such mint shares this one
-// slice, so none allocates; nothing writes it.
-var mintDefaultScopes = withoutP0(model.Scopes)
+// mintDefaultScopes is the set a mint that names no scopes gives when a browser makes it:
+// person and approve. Every such mint shares this one slice, so none allocates; nothing writes it.
+var mintDefaultScopes = defaultTokenScopes(model.Scopes)
 
-// callerScopes is the set a mint that names no scopes gives: every scope the caller's own
-// credential holds but p0. That is the scopes actingPerson copied onto Act for a token that acted
-// for its person, less p0, and mintDefaultScopes for a browser, whose cookie names no agent
-// because the person themselves acted.
+// callerScopes is the default mintable set the caller holds. A browser shares mintDefaultScopes;
+// a token uses the scopes actingPerson recorded on Act, without p0 or the reader-only issue-create.
 func callerScopes(actor model.Actor) []string {
 	if actor.Act == nil {
 		return mintDefaultScopes
 	}
-	return withoutP0(actor.Act.Scopes)
+	return defaultTokenScopes(actor.Act.Scopes)
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did.
+// revoked, so a repeat answers 204 as the first did. Once the statement commits, the token's next
+// request is refused 401 TOKEN_REVOKED, since personalTokenActor reads the token's row on each
+// request.
 func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

@@ -97,6 +97,9 @@ type doneByChecksOptions struct {
 	// Dispatch's (scratchDispatch.base), such as a proxy's in front of it; nil is the scratch
 	// Dispatch's own address.
 	dispatchURL func(scratch string) string
+	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
+	// issue and GitHub setup. It runs before any daemon can process the operation under test.
+	beforeBoot func(*doneByChecksRig, []madeIssue)
 }
 
 // doneByChecksIssueSpec is one issue a run makes, in Dispatch and in the daemon's store: its title,
@@ -140,8 +143,8 @@ func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
 // events on, and makes each issue of options with its documents (makeIssue). It seeds the daemon's
 // store with each as its options say (seedIssue), opens each one's pull request on GitHub and
 // publishes GitHub's opened of it, merges the one its spec names merged (mergedBeforeTheBoot),
-// boots the daemon, registers each tree's architect and registers the project's controller
-// (registerController).
+// runs options.beforeBoot when set, boots the daemon, registers each tree's architect and
+// registers the project's controller (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -200,6 +203,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		if issue.mergedAs != "" {
 			r.mergedBeforeTheBoot(issue)
 		}
+	}
+	if options.beforeBoot != nil {
+		options.beforeBoot(r, made)
 	}
 	r.boot()
 	for _, issue := range made {
@@ -1472,6 +1478,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
+	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
 	if options.checkRunsAndTimeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
@@ -1725,6 +1732,20 @@ func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
 	}}
 }
 
+// tree is GET /repos/{repo}/git/trees/{sha}: an empty tree for a commit the stand-in holds, so a
+// read of the controller's repository skills there finds none, or GitHub's 404 for any other sha.
+func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	g.mu.Lock()
+	_, held := g.parents[sha]
+	g.mu.Unlock()
+	if !held {
+		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
+}
+
 func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	runs := g.runs[r.PathValue("sha")]
@@ -1850,4 +1871,84 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 	}
 	g.setRef(branch, after, "updateRefs", "daemon")
 	return ""
+}
+
+// seedProductionRepair records an admitted repair left by an earlier daemon, before this rig
+// boots: a production failure of the predecessor, carried by change 2, and a waiting default task.
+// The gate awaits registration, so admission starts no step until the test registers it.
+// The predecessor's merged row is cleared as StartNextChange clears it, but its merge stays.
+// Dispatch learns that merge before boot, while the daemon has no consumer.
+func (r *doneByChecksRig) seedProductionRepair() record.Defect {
+	t := r.t
+	t.Helper()
+	r.publishPull(doneByChecksPull, "closed")
+	r.awaitAnswer("the predecessor merge before boot", func(answer doneByChecksAnswer) error {
+		for _, basis := range answer.ComparedWith {
+			if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) &&
+				basis.MergeCommit == doneByChecksMergeCommit {
+				return nil
+			}
+		}
+		return fmt.Errorf("compared_with names no entry of branch main at merge_commit %s", doneByChecksMergeCommit)
+	})
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pull, _ := r.standIn.pullRequest(doneByChecksPull)
+	merge := record.Merge{Repo: liveRepo, Number: doneByChecksPull, Head: stepRecordsHead,
+		SHA: doneByChecksMergeCommit, Base: "main", MergedAt: pull.mergedAt.UTC()}
+	issue := r.issueRow(r.key)
+	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
+	issue.CloseWaitSince = &merge.MergedAt
+	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: merge.MergedAt})
+	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
+		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {
+			return err
+		}
+		if err = r.records.PutNextChangeStart(ctx, tx, r.key, merge); err != nil {
+			return err
+		}
+		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
+		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
+			State: record.TaskWaiting, StepsByDefault: true}
+		defaults := (config.Project{}).RunsByDefault()
+		steps := make([]record.PlanStep, len(defaults))
+		for at, step := range defaults {
+			steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
+				Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
+		}
+		if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		failure.ID, err = r.records.PutDefect(ctx, tx, failure)
+		if err != nil {
+			return err
+		}
+		return r.records.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: r.key, Project: r.cfg.Project, Tree: r.key,
+			Repo: liveRepo, Number: merge.Number, MergeSHA: merge.SHA, Role: claim.RoleTester, Generation: 1, OpenedGeneration: 1,
+			OpenedAt: now.Add(-time.Minute), BoundAt: now.Add(time.Hour), ClosedAt: &now, Outcome: record.CheckDefect, Looks: 1})
+	}); err != nil {
+		t.Fatalf("seed the production repair of %s: %v", r.key, err)
+	}
+	// The preceding run's tester can record independent Verification results, but has no open
+	// production look and cannot answer the production failure by recording such a result.
+	tester := r.token(claim.RoleTester)
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: tester, Project: r.project, Tree: r.key, Issue: r.key,
+		Role: claim.RoleTester, Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, tester)
+	return failure
 }

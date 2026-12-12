@@ -373,6 +373,20 @@ func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []is
 	}
 }
 
+// requireStoredRoleHolderTimes fails unless stored has exactly want's roles, each with recorded_at
+// equal to that role's wanted time, regardless of row order.
+func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want map[string]time.Time, state string) {
+	t.Helper()
+	matches := len(stored) == len(want)
+	for role, recordedAt := range want {
+		index := slices.IndexFunc(stored, func(holder storedRoleHolder) bool { return holder.Role == role })
+		matches = matches && index >= 0 && stored[index].RecordedAt.Equal(recordedAt)
+	}
+	if !matches {
+		t.Errorf("the stored legacy fold %s is %+v, want recorded_at by role %v", state, stored, want)
+	}
+}
+
 // TestOnlyTheDaemonsSessionPublishesRoleHolders: with DISPATCH_LEGION_STATUS_SCOPE on, only a
 // daemon's own broker token, which holds legion-status, publishes the role holders of an issue,
 // and each pair it stores is marked. That is the token of the issue's own daemon, which proves
