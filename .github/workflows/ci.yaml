@@ -297,6 +297,8 @@ jobs:
       # The runner is discarded after the job, so testcontainers' reaper has nothing to clean up.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
+      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
+      MIGRATION_BASE: ${{ inputs.migration-base }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -450,6 +452,8 @@ jobs:
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
+      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
+      MIGRATION_BASE: ${{ inputs.migration-base }}
       # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
@@ -588,6 +592,8 @@ jobs:
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
+      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
+      MIGRATION_BASE: ${{ inputs.migration-base }}
     steps:
       - *checkout
       - *selection
