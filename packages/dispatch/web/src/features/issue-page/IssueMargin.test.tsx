@@ -1029,10 +1029,15 @@ function ShellDetails({ children }: { children: ReactNode }): ReactNode {
 }
 
 /** Records each committed opening stage after the panel and history have sent their reads. */
-function OpeningStage({ record }: { record: (content: boolean, parts: boolean) => void }): null {
-  const content = useDetailsDrawn("content");
+function OpeningStage({
+  record,
+}: {
+  record: (rows: boolean, history: boolean, parts: boolean) => void;
+}): null {
+  const rows = useDetailsDrawn("rows");
+  const history = useDetailsDrawn("history");
   const parts = useDetailsDrawn("parts");
-  useEffect(() => record(content, parts), [content, parts, record]);
+  useEffect(() => record(rows, history, parts), [history, parts, record, rows]);
   return null;
 }
 
@@ -1040,7 +1045,7 @@ function OpeningStage({ record }: { record: (content: boolean, parts: boolean) =
  *  (`ShellDetails`), beside the Details control of the header's first row (`IssueIdentityRow`),
  *  whose press opens Details as the reader's own. */
 function renderBesideControl(
-  record: (content: boolean, parts: boolean) => void,
+  record: (rows: boolean, history: boolean, parts: boolean) => void,
   {
     beside,
     container,
@@ -1075,9 +1080,9 @@ function renderBesideControl(
   );
 }
 
-// A press paints the busy history without reads. The post-ack task starts every read, and their
-// answers draw rows and the whole history together before the remaining parts.
-test("a press starts reads after ack and commits rows and history together over their settled answers", async () => {
+// A press paints the busy history without reads in its event. The prepared read task starts
+// every request; independent rows and history commits consume their own answers before parts.
+test("a press starts reads outside its event and paints rows and history in separate commits", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1105,6 +1110,9 @@ test("a press starts reads after ack and commits rows and history together over 
   const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
   const steps = api.listSteps as unknown as Mock<typeof api.listSteps>;
   const handoffs = api.listHandoffs as unknown as Mock<typeof api.listHandoffs>;
+  // The opening's log answer, held until the rows' commit is asserted: steps and handoffs answer
+  // in fewer microtasks than GitHub's JSON does, so an unheld history could commit before rows.
+  const log = Promise.withResolvers<DispatchEvent[]>();
   // Every read the opening makes, as many times as each was sent since `from`.
   const sent = (from: { events: number; handoffs: number; steps: number }) => ({
     blocks: blocksReads(getReferences, reference),
@@ -1131,22 +1139,24 @@ test("a press starts reads after ack and commits rows and history together over 
   };
   const stages: {
     busy: string | null;
-    content: boolean;
+    history: boolean;
     links: number;
     parts: boolean;
     reads: typeof once;
+    rows: boolean;
     staging: string | null;
   }[] = [];
   let firstDeferredTask: typeof stages | undefined;
   let notifications: HeldNotifications | undefined;
-  const view = renderBesideControl((content, parts) => {
-    if (!content) return;
+  const view = renderBesideControl((rows, history, parts) => {
+    if (!rows && !history) return;
     stages.push({
       busy: screen.getByTestId("issue-history").getAttribute("aria-busy"),
-      content,
+      history,
       links: pullRequests().length,
       parts,
       reads: sent(from),
+      rows,
       staging:
         screen
           .getByTestId("issue-history")
@@ -1175,6 +1185,7 @@ test("a press starts reads after ack and commits rows and history together over 
       steps: 0,
       titles: 0,
     });
+    events.mockReturnValueOnce(log.promise);
 
     // No frame and no task has come since the press: what has run is its own task.
     act(() => control.click());
@@ -1212,28 +1223,32 @@ test("a press starts reads after ack and commits rows and history together over 
     await waitFor(() => expect(stages.length).toBeGreaterThan(0));
     expect(
       stages[0],
-      "content did not draw rows and history together over each opening read sent once"
+      "rows did not draw their answers without drawing history in the same commit"
     ).toEqual({
-      busy: null,
-      content: true,
+      busy: "true",
+      history: false,
       links: 1,
       parts: false,
       reads: once,
-      staging: "content",
+      rows: true,
+      staging: "rows",
     });
     await waitFor(() =>
       expect(
-        firstDeferredTask?.map(({ content }) => content),
-        "the first content task did not draw its stage"
-      ).toEqual([true])
+        firstDeferredTask?.map(({ rows, history }) => ({ history, rows })),
+        "the first section task also drew history"
+      ).toEqual([{ history: false, rows: true }])
     );
+    // The history's held log answers only now, so the history commits after the rows' commit.
+    await act(async () => log.resolve([]));
     await waitFor(() =>
       expect(
-        stages.map(({ content, parts, staging }) => ({ content, parts, staging })),
-        "the opening did not draw content before the remaining parts"
+        stages.map(({ history, parts, rows, staging }) => ({ history, parts, rows, staging })),
+        "the opening did not paint each section before the remaining parts"
       ).toEqual([
-        { content: true, parts: false, staging: "content" },
-        { content: true, parts: true, staging: null },
+        { history: false, parts: false, rows: true, staging: "rows" },
+        { history: true, parts: false, rows: true, staging: "rows history" },
+        { history: true, parts: true, rows: true, staging: null },
       ])
     );
 
@@ -1397,6 +1412,68 @@ test.each(["log", "handoffs"] as const)(
     }
   }
 );
+
+test("History draws its whole first page while Development and Blocks are unanswered", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: [],
+    external_links: [{ kind: "github_pr", url: "https://github.com/acme/web/pull/7" }],
+  });
+  const events = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  events.mockResolvedValue(
+    Array.from(
+      { length: 11 },
+      (_, index): DispatchEvent => ({
+        actor: { id: "alice", kind: "user" },
+        created_at: "2026-11-05T01:00:00Z",
+        id: index + 1,
+        issue_key: issue.key,
+        notify: false,
+        payload: {
+          claim: null,
+          key: issue.key,
+          reason: "claimed",
+          repo: null,
+          resolved_repo: null,
+          status: issue.status,
+        },
+        seq: index + 1,
+        type: "issue.claimed",
+      })
+    )
+  );
+  const github = Promise.withResolvers<Response>();
+  const blocks = Promise.withResolvers<GraphReferences>();
+  const reference = buildDispatchReference({ key: issue.key, kind: "issue" });
+  const githubRest = spyOn(api, "githubRest").mockReturnValue(github.promise);
+  const references = spyOn(api, "getReferences").mockReturnValue(blocks.promise);
+  const stages: { history: boolean; parts: boolean; rows: boolean }[] = [];
+  const view = renderBesideControl((rows, history, parts) => {
+    if (rows || history) stages.push({ history, parts, rows });
+  });
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    act(() => screen.getByTestId("issue-details-control").click());
+    await waitFor(() =>
+      expect(screen.getByTestId("issue-history").querySelectorAll("[data-event-seq]")).toHaveLength(
+        11
+      )
+    );
+    expect(stages[0], "History waited for Development or shared its commit").toEqual({
+      history: true,
+      parts: false,
+      rows: false,
+    });
+    expect(githubRest).toHaveBeenCalledTimes(1);
+    expect(blocksReads(references, reference)).toBe(1);
+  } finally {
+    view.unmount();
+    references.mockRestore();
+    githubRest.mockRestore();
+    restore();
+  }
+});
 
 // The layout fixture gives skipped lower sections a smaller intrinsic height than their drawn
 // height. A landing made during a press must use the latter, before the history records it as
@@ -5769,7 +5846,7 @@ function AddInPanel({ hold }: { hold: PressHold }): ReactNode {
 
 /** The panel of `AddInPanel`, drawn again as Details draws its rows. */
 function RowsPanel(): ReactNode {
-  const rows = useDetailsDrawn("content");
+  const rows = useDetailsDrawn("rows");
   const panel = useRef<HTMLDivElement>(null);
   return (
     <div data-rows={rows ? "drawn" : "waiting"} data-testid="add-panel" ref={panel}>
@@ -5812,6 +5889,9 @@ test("Add reads no control in the commit that draws a press's rows, nor as a his
         visibility,
         "the commit that drew the press's rows read the controls Add reaches"
       ).not.toHaveBeenCalled();
+      await frames.run();
+      await tick(0);
+      expect(visibility, "the history commit read the controls Add reaches").not.toHaveBeenCalled();
       await frames.run();
       await tick(0);
       expect(visibility, "the parts commit read the controls Add reaches").not.toHaveBeenCalled();

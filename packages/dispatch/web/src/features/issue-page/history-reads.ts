@@ -189,7 +189,7 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     for (const listener of listeners) listener();
   };
   // Later answers keep TanStack's notification scheduling. Only the promises registered for
-  // a press's first content commit publish in their own answer microtasks below.
+  // a press's first history commit publish in their own answer microtasks below.
   const notified = notifyManager.batchCalls(publish);
   const configure = () => {
     log.setOptions({ ...options.log, enabled: active });
@@ -229,15 +229,19 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
       configure();
     }
     if (starting && holdRead !== undefined) {
-      // refetch with cancelRefetch:false joins each observer's existing read, including the
-      // catch-up's initial runs read. Its promise ends after the query has stored its answer.
-      const hold = (read: Promise<unknown>) => holdRead(read.then(publish, publish));
-      if (log.getCurrentResult().isFetching) hold(log.refetch({ cancelRefetch: false }));
-      if (unreadBoundary.getCurrentResult().isFetching) {
-        hold(unreadBoundary.refetch({ cancelRefetch: false }));
+      // Join the query's existing promise directly. Observer.refetch also rebuilds options,
+      // updates results and chains a second observer fetch, none of which starts another read.
+      const cache = queryClient.getQueryCache();
+      for (const queryKey of [
+        options.log.queryKey,
+        options.runs.queryKey,
+        options.handoffs.queryKey,
+      ]) {
+        const query = cache.find({ exact: true, queryKey });
+        if (query?.state.fetchStatus !== "idle" && query?.promise !== undefined) {
+          holdRead(query.promise.then(publish, publish));
+        }
       }
-      if (runs.getCurrentResult().isFetching) hold(runs.refetch({ cancelRefetch: false }));
-      if (handoffs.getCurrentResult().isFetching) hold(handoffs.refetch({ cancelRefetch: false }));
     }
   };
   return {

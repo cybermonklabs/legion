@@ -79,10 +79,10 @@ export function IssuePins({
   issueKey: string;
 }): ReactNode {
   const queryClient = useQueryClient();
-  // The content commit reads the history log's optimistic result before TanStack's notification
-  // task. While shut or acknowledging a press, no pin starts a history or outline read.
-  const content = useDetailsDrawn("content");
-  const active = useMarginDrawerControls() === undefined || content;
+  // The history commit reads the log's optimistic result before TanStack's notification task.
+  // While shut or acknowledging a press, no pin starts a history or outline read.
+  const history = useDetailsDrawn("history");
+  const active = useMarginDrawerControls() === undefined || history;
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
   const reading = active && pins.length > 0;

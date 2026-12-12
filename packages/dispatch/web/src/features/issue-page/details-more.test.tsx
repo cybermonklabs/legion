@@ -4644,9 +4644,9 @@ test("a pre-mounted shut history keeps every content query disabled and sends no
   }
 });
 
-// A press paints the pre-mounted busy history before reads start. The post-ack task starts
-// reads, whose answers draw the whole first page in the shared content commit.
-test("a press starts history reads after ack and reveals entries on their answers; an address draws at once", async () => {
+// The queued read task needs no render. Answers may arrive before ack, but only the independent
+// history stage after that paint reveals the whole first page.
+test("a press queues history reads but reveals entries only after ack; an address draws at once", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
   const hold: ControlHold = {};
   const history = () => screen.getByTestId("issue-history");
@@ -4669,16 +4669,23 @@ test("a press starts history reads after ack and reveals entries on their answer
       "true"
     );
     expect(history().textContent).toContain(ANSWER_LINES.loading_history);
-    expect(getIssueEvents, "the press read the log before ack").not.toHaveBeenCalled();
+    expect(getIssueEvents, "the press read the log inside its event").not.toHaveBeenCalled();
+    await waitInAct(0);
+    expect(getIssueEvents, "the queued task did not start the log").toHaveBeenCalledTimes(1);
+    expectHistoryWaiting();
     await frames.run();
     expect(history().getAttribute("aria-busy"), "the history mounted inside the frame").toBe(
       "true"
     );
-    expect(getIssueEvents, "the frame read the log before painting ack").not.toHaveBeenCalled();
+    expect(getIssueEvents, "the ack frame sent the log again").toHaveBeenCalledTimes(1);
+    await waitInAct(0);
+    expectHistoryWaiting();
+    await frames.run();
+    expectHistoryWaiting();
     await waitInAct(0);
     expect(
       history().getAttribute("aria-busy"),
-      "the answered reads did not reveal content in the post-ack task"
+      "the answered reads did not reveal history in its own post-ack stage"
     ).toBeNull();
     expect(history(), "revealing content replaced the pre-mounted section").toBe(section);
     await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
@@ -4803,10 +4810,10 @@ test.each(["before entries mount", "after entries mount"] as const)(
       const frames = framesByHand();
       try {
         act(() => screen.getByTestId("issue-details-control").click());
-        expect(steps, "the press read steps before ack").not.toHaveBeenCalled();
+        expect(steps, "the press read steps inside its event").not.toHaveBeenCalled();
         await frames.run();
         await tick(0);
-        expect(steps, "the post-ack task did not start steps").toHaveBeenCalledTimes(1);
+        expect(steps, "the queued read task did not start steps").toHaveBeenCalledTimes(1);
         if (when === "after entries mount") {
           await act(async () => log.resolve([claim(1)]));
           await tick(1_000, 20);
@@ -4871,10 +4878,10 @@ test("a press reads the current log after it expires while Details is closed, in
   });
 });
 
-// Every first-page entry shares the content deadline: neither eleven native-fixture entries
+// Every first-page entry shares the history deadline: neither eleven native-fixture entries
 // nor a full page may be split into separate frames.
 test.each([11, PAGE_SIZE + 5])(
-  "a press draws all %s first-page entries in one content commit",
+  "a press draws all %s first-page entries in one history commit",
   async (count) => {
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(
       Array.from({ length: count }, (_, index) => claim(count - index))
@@ -4900,7 +4907,7 @@ test.each([11, PAGE_SIZE + 5])(
       const expected = Math.min(count, PAGE_SIZE);
       await waitFor(() => expect(historyEntries()).toHaveLength(expected));
       const drawn = draws.filter((draw) => draw.entries > 0);
-      expect(drawn[0]?.entries, "the first content commit split the history").toBe(expected);
+      expect(drawn[0]?.entries, "the first history commit split the entries").toBe(expected);
       expect(historyEntries(), "the history did not draw its whole first page").toHaveLength(
         expected
       );

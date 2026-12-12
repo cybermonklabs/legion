@@ -328,10 +328,10 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * it and Details shut holds none.
  *
  * HistoryEntries and its disabled hooks stay mounted while Details is shut. A press first draws
- * their busy place, then starts the history's reads in the task after that frame. Those reads
- * hold the shared content commit, which draws Development, Pinned and the whole first page
- * together. The remaining parts and Legion block draw after the content frame. An address that
- * takes over a staged press completes every stage before its history landing may settle.
+ * their busy place and queues the prepared reads without a component update. History's promises
+ * hold only its own stage, which draws Pinned and the whole first page independently of
+ * Development. After both sections paint, the remaining parts and Legion block draw. An address
+ * that takes over a staged press completes every stage before its history landing may settle.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const location = useLocation();
@@ -480,7 +480,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const open = current === undefined || current.open;
     const ready = current?.pressed !== true || current.readsReady === true;
     const active = current?.open === true || (current === undefined && opensHistory);
-    reads.setActive(active && ready, open, current?.holdRead);
+    reads.setActive(
+      active && ready,
+      open,
+      current?.holdRead === undefined ? undefined : (read) => current.holdRead?.("history", read)
+    );
   });
   // The handoffs folded during this issue's visit, shared with the handoff address's opener.
   // A handoff's page address opens its fields once for each following.
@@ -564,7 +568,7 @@ function DrawnHistory({
   visitMark: RefObject<{ readonly issue: string; readonly seq: number } | undefined>;
 }): ReactNode {
   const drawer = useMarginDrawer();
-  const historyDrawn = useDetailsDrawn("content");
+  const historyDrawn = useDetailsDrawn("history");
   // Where the margin is a column there is no staged opening, and the Legion block keeps its
   // drawer-only rule. A landing waits until intrinsic placeholders are gone from the commit.
   const partsDrawn = useDetailsDrawn("parts");

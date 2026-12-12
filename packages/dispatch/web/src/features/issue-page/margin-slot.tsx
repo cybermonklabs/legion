@@ -71,10 +71,10 @@ export interface MarginDrawer {
    *  unset, for an open by anything else - an address, a key or a control that opens Details at a
    *  place in it, a landing - which looks for that place as Details draws. */
   readonly pressed?: boolean;
-  /** Whether opening reads may start: after the acknowledgment frame for a press. */
+  /** Whether the opening's prepared readers may start, without revealing their sections. */
   readonly readsReady?: boolean;
-  /** Holds the content commit until this opening read settles, subject to the opening's bounds. */
-  readonly holdRead?: (read: Promise<unknown>) => void;
+  /** Holds only this section's commit until its opening read settles, within its bounds. */
+  readonly holdRead?: (section: DetailsReadSection, read: Promise<unknown>) => void;
   /** Opens or shuts it for `cause`; `press` stages an opening from the Details toggle. */
   readonly setOpen: (open: boolean, cause: MarginDrawerCause, press?: boolean) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
@@ -131,39 +131,53 @@ export interface MarginDrawerPage {
 }
 
 /**
- * A press first paints the open drawer and the history's busy place without starting reads.
- * The task after that frame starts the prepared readers (`useDetailsReadEffect`). Their own
- * promises hold the content commit until they settle, without waiting for query notification
- * timers. The first answer allows at most 40 ms for its siblings; no answer allows 120 ms.
- * Cached openings draw content in that same post-ack task.
+ * A press paints the open drawer and the history's busy place first. Its read task is queued
+ * before notifying React, rather than behind the acknowledgment's passive effects. Only read
+ * starters are notified in that task; no drawer component needs to render to send a request.
  *
- * - `content`: reveals Development and Pinned and draws the history's whole first page.
- * - `parts`: after the content frame, reveals the other sections and mounts the Legion block.
+ * After `afterComponents` acknowledges that first paint, independent promise groups reveal:
+ * - `rows`: Development and Blocks, without waiting for History.
+ * - `history`: Pinned and the whole first page, without waiting for Development.
+ * - `parts`: the other sections and Legion, after both preceding sections have painted.
  *
- * An address, key or landing draws both stages immediately, including when it takes over a
- * press's unfinished opening.
+ * Each group allows 80 ms after its first answer, or 120 ms without one. Sections commit in
+ * separate painted frames even when both groups are already ready. An address, key or landing
+ * draws every stage immediately, including when it takes over a press's unfinished opening.
  */
-export const DETAILS_STAGES = ["content", "parts"] as const;
+export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
 /** One of `DETAILS_STAGES`. */
 export type DetailsStage = (typeof DETAILS_STAGES)[number];
 
-/** Details open: the issue it is open for, whether the reader's press opened it
- *  (`MarginDrawer.pressed`), and how many of `DETAILS_STAGES` it has drawn, every one of them
- *  where no press opened it. */
+/** The independently answered sections of a press's opening. */
+export type DetailsReadSection = Exclude<DetailsStage, "parts">;
+
+/** Details open for an issue, with independent section readiness and a final whole-panel stage. */
 interface DetailsOpening {
   readonly drawn: number;
+  readonly history: boolean;
+  readonly identity: object;
   readonly issue: string;
   readonly press: boolean;
   readonly readsReady: boolean;
+  readonly rows: boolean;
 }
 
-/** The reads registered in the post-ack task, owned by that opening alone. */
-interface DetailsOpeningReads {
-  readonly opening: DetailsOpening;
+/** One section's promises and bounds, owned by a single opening. */
+interface DetailsSectionReads {
   pending: number;
+  ready: boolean;
   first: number | undefined;
   late: number | undefined;
+}
+
+/** Read readiness is independent of React's snapshot and of the acknowledgment paint. */
+interface DetailsOpeningReads {
+  ackPainted: boolean;
+  painting: boolean;
+  readonly opening: DetailsOpening;
+  readonly rows: DetailsSectionReads;
+  readonly history: DetailsSectionReads;
 }
 
 /** What a `DetailsHold` holds: Details' opening, undefined while it is shut, and what the new
@@ -181,13 +195,15 @@ interface DetailsHeld {
  * nor the new page's root and its slots. Whether it is open is held for the issue it was opened
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
- * load does. A press's opening draws `DETAILS_STAGES` in order after the acknowledgment frame
- * (`afterComponents`), one commit per task. A shut, navigation, or a non-press opening that
- * takes over an unfinished press cancels the next stage.
+ * load does. A press's sections draw independently after the acknowledgment frame, with a paint
+ * between commits (`afterComponents`). A shut, navigation, or non-press opening that takes over
+ * an unfinished press cancels its read task, bounds and next stage.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
   readonly #listeners = new Set<() => void>();
+  readonly #readListeners = new Set<() => void>();
+  #readTask: number | undefined;
   /** Ends the wait for the next stage of a press's opening, while one is out. */
   #stopStage: (() => void) | undefined;
   #openingReads: DetailsOpeningReads | undefined;
@@ -198,6 +214,14 @@ export class DetailsHold {
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
+    };
+  };
+
+  /** Read starters alone observe read readiness; sending requests redraws no drawer component. */
+  readonly subscribeReads = (listener: () => void): (() => void) => {
+    this.#readListeners.add(listener);
+    return () => {
+      this.#readListeners.delete(listener);
     };
   };
 
@@ -255,18 +279,41 @@ export class DetailsHold {
     }
     const opening: DetailsOpening = {
       drawn: press ? 0 : DETAILS_STAGES.length,
+      history: !press,
+      identity: {},
       issue,
       press,
       readsReady: !press,
+      rows: !press,
     };
-    this.#set({ ...this.#held, opening });
-    if (press && this.#held.opening === opening) {
+    if (press) {
+      const section = (): DetailsSectionReads => ({
+        first: undefined,
+        late: undefined,
+        pending: 0,
+        ready: false,
+      });
+      const batch: DetailsOpeningReads = {
+        ackPainted: false,
+        history: section(),
+        opening,
+        painting: false,
+        rows: section(),
+      };
+      this.#openingReads = batch;
+      // Register before React can post its passive-effect task. Leaving the timer callback
+      // clears act-read-attribution's activeTimer, including for the initial steps GET.
+      this.#readTask = window.setTimeout(() => {
+        queueMicrotask(() => this.#startReads(opening, batch));
+      }, 0);
       this.#stopStage = afterComponents(() => {
-        // Leave the timer callback before starting reads, but not its task. The read-attribution
-        // tracker reserves timer-started steps GETs for catch-up; this initial read is the press's.
-        queueMicrotask(() => this.#startReads(opening));
+        if (this.#openingReads !== batch) return;
+        this.#stopStage = undefined;
+        batch.ackPainted = true;
+        this.#drawReady(batch);
       });
     }
+    this.#set({ ...this.#held, opening });
   }
 
   /** Sets what the new page's root hands Details, or with `undefined` takes it away. */
@@ -281,63 +328,96 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Registers a read only while its opening still owns the pending content commit. */
-  holdRead(opening: DetailsOpening, read: Promise<unknown>): void {
+  /** Registers a promise only with the section and opening that still own its commit. */
+  holdRead(opening: DetailsOpening, section: DetailsReadSection, read: Promise<unknown>): void {
     const batch = this.#openingReads;
-    if (batch === undefined || batch.opening !== opening) return;
-    batch.pending += 1;
+    if (batch === undefined || batch.opening.identity !== opening.identity) return;
+    const group = batch[section];
+    if (group.ready) return;
+    group.pending += 1;
     const settled = () => {
-      if (this.#openingReads !== batch) return;
-      batch.pending -= 1;
-      if (batch.pending === 0) {
-        this.#drawStages(opening);
-      } else if (batch.first === undefined) {
-        batch.first = window.setTimeout(() => this.#drawStages(opening), 40);
+      if (this.#openingReads !== batch || group.ready) return;
+      group.pending -= 1;
+      if (group.pending === 0) {
+        this.#ready(batch, section);
+      } else if (group.first === undefined) {
+        group.first = window.setTimeout(() => this.#ready(batch, section), 80);
       }
     };
     void read.then(settled, settled);
   }
 
-  #startReads(from: DetailsOpening): void {
-    if (this.#held.opening !== from) return;
-    this.#stopStage = undefined;
-    const opening = { ...from, readsReady: true };
-    const batch: DetailsOpeningReads = {
-      first: undefined,
-      late: undefined,
-      opening,
-      pending: 0,
-    };
-    this.#openingReads = batch;
-    this.#set({ ...this.#held, opening });
-    if (this.#held.opening !== opening) return;
-    if (batch.pending === 0) this.#drawStages(opening);
-    else batch.late = window.setTimeout(() => this.#drawStages(opening), 120);
+  #startReads(from: DetailsOpening, batch: DetailsOpeningReads): void {
+    if (this.#held.opening !== from || this.#openingReads !== batch) return;
+    this.#readTask = undefined;
+    // No React store notification: readsReady changes only the prepared read starters.
+    this.#held = { ...this.#held, opening: { ...from, readsReady: true } };
+    for (const listener of [...this.#readListeners]) listener();
+    if (this.#openingReads !== batch) return;
+    for (const section of ["rows", "history"] as const) {
+      const group = batch[section];
+      if (group.pending === 0) group.ready = true;
+      else group.late = window.setTimeout(() => this.#ready(batch, section), 120);
+    }
+    this.#drawReady(batch);
+  }
+
+  #ready(batch: DetailsOpeningReads, section: DetailsReadSection): void {
+    if (this.#openingReads !== batch) return;
+    const group = batch[section];
+    window.clearTimeout(group.first);
+    window.clearTimeout(group.late);
+    group.ready = true;
+    this.#drawReady(batch);
   }
 
   #cancelReads(): void {
+    window.clearTimeout(this.#readTask);
+    this.#readTask = undefined;
     const batch = this.#openingReads;
     if (batch === undefined) return;
-    window.clearTimeout(batch.first);
-    window.clearTimeout(batch.late);
+    for (const group of [batch.rows, batch.history]) {
+      window.clearTimeout(group.first);
+      window.clearTimeout(group.late);
+    }
     this.#openingReads = undefined;
   }
 
-  /** Commits one stage, then waits for its painted frame before the next. A close, navigation or
-   *  non-press takeover cancels that wait; the identity check also rejects a stale callback. */
-  #drawStages(from: DetailsOpening): void {
-    if (this.#held.opening !== from) return;
-    this.#stopStage = undefined;
-    this.#cancelReads();
-    const opening: DetailsOpening = { ...from, drawn: from.drawn + 1 };
+  /** Each section paints alone, including when both answers arrived before the ack paint. */
+  #drawReady(batch: DetailsOpeningReads): void {
+    const from = this.#held.opening;
+    if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
+    const section =
+      !from.rows && batch.rows.ready
+        ? "rows"
+        : !from.history && batch.history.ready
+          ? "history"
+          : undefined;
+    if (section === undefined && (!from.rows || !from.history)) return;
+    const opening: DetailsOpening = {
+      ...from,
+      ...(section === undefined ? {} : { [section]: true }),
+      drawn: from.drawn + 1,
+    };
+    batch.painting = true;
     flushSync(() => this.#set({ ...this.#held, opening }));
-    if (this.#held.opening !== opening || opening.drawn >= DETAILS_STAGES.length) return;
-    this.#stopStage = afterComponents(() => this.#drawStages(opening));
+    if (this.#openingReads !== batch) return;
+    if (section === undefined) {
+      this.#cancelReads();
+      return;
+    }
+    this.#stopStage = afterComponents(() => {
+      if (this.#openingReads !== batch) return;
+      this.#stopStage = undefined;
+      batch.painting = false;
+      this.#drawReady(batch);
+    });
   }
 
   #set(held: DetailsHeld): void {
     this.#held = held;
     for (const listener of [...this.#listeners]) listener();
+    for (const listener of [...this.#readListeners]) listener();
   }
 }
 
@@ -361,9 +441,10 @@ interface DrawerSource {
   readonly controls: MarginDrawerControls;
   /** The drawer as it stands: the same object for as long as nothing it holds changes. */
   readonly drawer: () => MarginDrawer;
-  /** How many of `DETAILS_STAGES` Details has drawn, -1 while it is shut. */
-  readonly drawn: () => number;
+  /** The number drawn (-1 while shut), or whether the named independent stage is drawn (0/1). */
+  readonly drawn: (stage?: DetailsStage) => number;
   readonly subscribe: (listener: () => void) => () => void;
+  readonly subscribeReads?: (listener: () => void) => () => void;
 }
 
 /** What a reader of a drawer that never changes, or of none, subscribes to: nothing. */
@@ -408,7 +489,10 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
       ) {
         last = {
           closedByReader,
-          holdRead: opening === undefined ? undefined : (read) => hold.holdRead(opening, read),
+          holdRead:
+            opening === undefined
+              ? undefined
+              : (section, read) => hold.holdRead(opening, section, read),
           open,
           page,
           pressed,
@@ -419,11 +503,14 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
       }
       return last;
     },
-    drawn: () => {
+    drawn: (stage) => {
       const opening = hold.held().opening;
-      return opening !== undefined && opening.issue === issue ? opening.drawn : -1;
+      if (opening === undefined || opening.issue !== issue) return -1;
+      if (stage === undefined) return opening.drawn;
+      return Number(stage === "parts" ? opening.drawn === DETAILS_STAGES.length : opening[stage]);
     },
     subscribe: hold.subscribe,
+    subscribeReads: hold.subscribeReads,
   };
 }
 
@@ -546,7 +633,7 @@ export function useDetailsReadEffect(
   const source = useContext(DrawerSourceContext);
   useLayoutEffect(() => {
     const update = () => changed(source?.drawer(), source?.drawn() ?? -1);
-    const stop = source?.subscribe(update);
+    const stop = (source?.subscribeReads ?? source?.subscribe)?.(update);
     update();
     return stop;
   }, [changed, source]);
@@ -561,8 +648,10 @@ export function useDetailsReadEffect(
  */
 export function useDetailsDrawn(stage: DetailsStage): boolean {
   const source = useContext(DrawerSourceContext);
-  const at = DETAILS_STAGES.indexOf(stage);
-  return useSyncExternalStore(source?.subscribe ?? noChanges, () => (source?.drawn() ?? -1) > at);
+  return useSyncExternalStore(
+    source?.subscribe ?? noChanges,
+    () => (source?.drawn(stage) ?? -1) > 0
+  );
 }
 
 /** Whether Details stands drawn whole: open with every one of `DETAILS_STAGES` drawn, or no

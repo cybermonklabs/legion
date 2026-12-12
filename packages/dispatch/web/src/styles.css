@@ -1350,11 +1350,13 @@ html:has([data-issue-page])
 }
 
 /* Details' acknowledgment keeps the header, section headings and history's busy place visible.
-   The empty staging mark hides Development's rows box without changing its DOM; "content" reveals
-   it and Pinned. The other marked parts stay at their intrinsic sizes until the final stage
-   removes the mark. Add sits in Development's heading, outside its contained rows box.
-   An address, key or landing opens every stage at once and measures the actual geometry. */
-[data-details-staging=""] [data-margin-section="development"] > div {
+   Development's rows and Pinned reveal independently when their own reads settle. Other marked
+   parts stay at their intrinsic sizes until the final stage removes the mark. Add sits in
+   Development's heading, outside its contained rows box. An address, key or landing opens every
+   stage at once and measures the actual geometry. */
+[data-details-staging]:not([data-details-staging~="rows"])
+  [data-margin-section="development"]
+  > div {
   content-visibility: hidden;
   contain-intrinsic-block-size: auto 720px;
 }
@@ -1372,11 +1374,11 @@ html:has([data-issue-page])
   contain-intrinsic-block-size: auto 120px;
 }
 
-[data-details-staging=""] [data-details-part="pins"] {
+[data-details-staging]:not([data-details-staging~="history"]) [data-details-part="pins"] {
   contain-intrinsic-block-size: auto 80px;
 }
 
-[data-details-staging="content"] [data-details-part="pins"] {
+[data-details-staging~="history"] [data-details-part="pins"] {
   content-visibility: visible;
 }
 

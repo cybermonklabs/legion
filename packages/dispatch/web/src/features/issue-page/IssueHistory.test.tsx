@@ -321,7 +321,7 @@ function SlicedHistory(
   );
 }
 
-test("the busy history keeps its mounted observers and reveals entries over their answers", async () => {
+test("the busy history keeps its observers and reveals its whole first page in one commit", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const runs = Promise.withResolvers<IssueSteps>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
@@ -367,7 +367,8 @@ test("the busy history keeps its mounted observers and reveals entries over thei
     expect(stepsRead()).toHaveBeenCalledTimes(1);
     expect(handoffsRead()).toHaveBeenCalledTimes(1);
     const busyCommits = commits.length;
-    await act(async () => log.resolve([claim(2), claim(1)]));
+    const events = Array.from({ length: 11 }, (_, index) => claim(11 - index));
+    await act(async () => log.resolve(events));
     expect(commits, "the log answer redrew the busy place").toHaveLength(busyCommits);
     await act(async () => runs.resolve({ issue: KEY, tasks: [] }));
     expect(commits, "the runs answer redrew the busy place").toHaveLength(busyCommits);
@@ -383,7 +384,10 @@ test("the busy history keeps its mounted observers and reveals entries over thei
     );
 
     view.rerender(draw(false));
-    await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(11));
+    expect(drawnEntries().map((entry) => entry.getAttribute("data-event-seq"))).toEqual(
+      events.map((event) => String(event.seq))
+    );
     expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
     expect(screen.getByTestId("issue-history")).toBe(waiting);
     expect(

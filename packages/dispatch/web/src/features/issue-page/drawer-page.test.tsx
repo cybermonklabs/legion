@@ -153,7 +153,7 @@ test("an open or a close of Details draws neither the shell's frame, nor the pag
   }
 });
 
-test("a press commits one Details stage per painted frame and the task after it", async () => {
+test("a cached press commits rows, history and parts in separate post-paint tasks", async () => {
   await onFakeClock(async () => {
     const hold = new DetailsHold();
     const frames = framesByHand();
@@ -196,7 +196,7 @@ test("a press commits one Details stage per painted frame and the task after it"
 });
 
 test.each(["close", "navigation", "takeover"] as const)(
-  "a %s between Details stages cancels the pending parts task",
+  "a %s between Details stages cancels the pending section task",
   async (how) => {
     await onFakeClock(async () => {
       const hold = new DetailsHold();

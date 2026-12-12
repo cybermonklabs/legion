@@ -14,6 +14,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -41,7 +42,7 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
-import { GitHubLink, sendGitHubLinkReads } from "../issue/GitHubLink";
+import { GitHubLink, githubLinkQuery, sendGitHubLinkReads } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
   COMPONENT_CHIP,
@@ -206,10 +207,23 @@ function waitingKeys(answer: GraphReferences | undefined): string[] {
   );
 }
 
+/** Builds an opening query without fetching, retaining its observer options' original key type. */
+function prepareQuery<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(
+  client: QueryClient,
+  options: UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>
+): void {
+  client
+    .getQueryCache()
+    .build<TQueryFnData, TError, TQueryFnData, TQueryKey>(
+      client,
+      client.defaultQueryOptions(options)
+    );
+}
+
 /**
- * Sends Development and References reads in the first task after a press's acknowledgment frame,
- * beside the history's reads (`DetailsHistory`). Their promises hold the shared content commit,
- * so the rows draw settled answers without a query-notification timer.
+ * Sends the prepared Development and References reads in the press's own queued task, beside
+ * History's reads (`DetailsHistory`). Only Development's promises hold the rows commit, so
+ * neither History nor a folded References section delays Development and Blocks.
  * Each read uses its row's key and options and is
  * sent only where the row would read it: in an open Development, the blocker titles, what waits
  * on the issue and GitHub for each drawn link; in an open References, Referenced by's list if it
@@ -242,6 +256,25 @@ function PanelOpeningReads({
   referencedBy: boolean;
 }): null {
   const queryClient = useQueryClient();
+  const prepared = useMemo(() => {
+    const titles = issueTitlesQuery(blockers);
+    const waiting = waitingOnQuery(issueReference);
+    const references = { ...referencesQuery(issueReference), ...EVENT_FRESH };
+    return { references, titles, waiting };
+  }, [blockers, issueReference]);
+  useLayoutEffect(() => {
+    // Query creation schedules GC and wraps its queryFn. Prepare that work while shut, but
+    // send nothing until the press's read task. Cache expiry still uses the normal policy.
+    if (development) {
+      if (blockers.length > 0) prepareQuery(queryClient, prepared.titles);
+      prepareQuery(queryClient, prepared.waiting);
+      for (const link of links) {
+        const query = githubLinkQuery(link);
+        if (query.enabled) prepareQuery(queryClient, query);
+      }
+    }
+    if (referencedBy) prepareQuery(queryClient, prepared.references);
+  }, [blockers.length, development, links, prepared, queryClient, referencedBy]);
   const lifetime = useRef({ issueReference, open: false, visit: 0 });
   useLayoutEffect(
     () => () => {
@@ -268,13 +301,14 @@ function PanelOpeningReads({
       openingReads.add(hash);
       return true;
     };
+    const holdRows = (read: Promise<unknown>) => drawer.holdRead?.("rows", read);
     if (development) {
-      const titles = issueTitlesQuery(blockers);
+      const titles = prepared.titles;
       if (blockers.length > 0 && claim(titles.queryKey)) {
         const read = queryClient.prefetchQuery(titles);
-        drawer.holdRead?.(read);
+        holdRows(read);
       }
-      const waiting = waitingOnQuery(issueReference);
+      const waiting = prepared.waiting;
       if (claim(waiting.queryKey)) {
         const read = queryClient.fetchQuery(waiting).then(
           (answer) => {
@@ -282,21 +316,19 @@ function PanelOpeningReads({
             const names = issueTitlesQuery(keys);
             if (keys.length > 0 && claim(names.queryKey)) {
               const read = queryClient.prefetchQuery(names);
-              drawer.holdRead?.(read);
+              holdRows(read);
             }
           },
           () => undefined
         );
-        drawer.holdRead?.(read);
+        holdRows(read);
       }
       for (const link of links) {
-        sendGitHubLinkReads(queryClient, link, claim, drawer.holdRead);
+        sendGitHubLinkReads(queryClient, link, claim, holdRows);
       }
     }
-    const references = { ...referencesQuery(issueReference), ...EVENT_FRESH };
-    if (referencedBy && claim(references.queryKey)) {
-      const read = queryClient.prefetchQuery(references);
-      drawer.holdRead?.(read);
+    if (referencedBy && claim(prepared.references.queryKey)) {
+      void queryClient.prefetchQuery(prepared.references);
     }
   });
   return null;
@@ -331,8 +363,8 @@ function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
 
 /**
  * The panel's existing box, marked while Details is shut or a press's opening still has a stage
- * to draw. The browser skips Development's rows until the content stage, then keeps only the
- * other marked parts hidden (`styles.css`). The mark goes in the mutation commit that draws Details
+ * to draw. Development's rows and Pinned reveal independently (`styles.css`). The mark goes in
+ * the mutation commit that draws Details
  * whole, before layout effects measure a part. The children keep their identities.
  */
 function PanelStaging({
@@ -343,12 +375,17 @@ function PanelStaging({
   panel: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const staging = !useDetailsWhole();
-  const content = useDetailsDrawn("content");
+  const rows = useDetailsDrawn("rows");
+  const history = useDetailsDrawn("history");
   return (
     <div
       className="flex min-w-0 flex-col gap-3"
       ref={panel}
-      {...{ [DETAILS_STAGING_ATTRIBUTE]: staging ? (content ? "content" : "") : undefined }}
+      {...{
+        [DETAILS_STAGING_ATTRIBUTE]: staging
+          ? [rows ? "rows" : "", history ? "history" : ""].filter(Boolean).join(" ")
+          : undefined,
+      }}
     >
       {children}
     </div>
@@ -361,7 +398,7 @@ function PanelStaging({
  * or the section unmounts these readers; a closed stage builds none of their elements.
  */
 function PanelRows({ children, open }: { children: () => ReactNode; open: boolean }): ReactNode {
-  const drawn = useDetailsDrawn("content");
+  const drawn = useDetailsDrawn("rows");
   return drawn && open ? children() : null;
 }
 
@@ -378,9 +415,9 @@ function PanelRows({ children, open }: { children: () => ReactNode; open: boolea
  * answers (`useTitlesRetry`); a changed set or an answer without that press hands nothing on.
  */
 function BlocksRow({ issueReference }: { issueReference: string }): ReactNode {
-  // Refresh the disabled observer's optimistic result in the content commit, not TanStack's
+  // Refresh the disabled observer's optimistic result in the rows commit, not TanStack's
   // later notification task. The row itself stays mounted through closes and section folds.
-  useDetailsDrawn("content");
+  useDetailsDrawn("rows");
   const queryClient = useQueryClient();
   const blockingRead = waitingOnQuery(issueReference);
   const blocking = useQuery({ ...blockingRead, enabled: false });

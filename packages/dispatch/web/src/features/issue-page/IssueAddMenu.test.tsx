@@ -24,10 +24,10 @@ const DETAILS = { ...issue, parent: "CORE-2", route: "role:controller" };
 function Panel(): ReactNode {
   const panel = useRef<HTMLDivElement>(null);
   const open = useMarginDrawerOpen();
-  const content = useDetailsDrawn("content");
+  const rows = useDetailsDrawn("rows");
   const whole = useDetailsWhole();
   return (
-    <div data-details-staging={open && !whole ? (content ? "content" : "") : undefined} ref={panel}>
+    <div data-details-staging={open && !whole ? (rows ? "rows" : "") : undefined} ref={panel}>
       <button aria-label={addPriorityControlName(issue.key)} type="button">
         Add a priority
       </button>

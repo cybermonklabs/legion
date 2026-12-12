@@ -1,5 +1,5 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -251,7 +251,7 @@ test("activating an expired history publishes its fetching log without an idle i
 });
 
 // Ordinary history updates keep TanStack's notification task. A press's opening registers its
-// own promises separately, so its content commit need not wait for that scheduler.
+// own promises separately, so its history commit need not wait for that scheduler.
 test("the history's answers publish in TanStack's notification task, once for answers told together", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
@@ -300,11 +300,12 @@ test("the history's answers publish in TanStack's notification task, once for an
   }
 });
 
-test("registered opening reads publish settled answers before query notifications", async () => {
+test("registered opening reads join existing promises without observer refetches", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
   const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
   const listHandoffs = spyOn(api, "listHandoffs").mockReturnValue(handoffs.promise);
+  const refetch = spyOn(QueryObserver.prototype, "refetch");
   const client = appClient();
   const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
   const view = renderHook(() => useHistoryReads(issue, 0), {
@@ -320,6 +321,7 @@ test("registered opening reads publish settled answers before query notification
     expect(listHandoffs).not.toHaveBeenCalled();
     act(() => owner.setActive(true, false, (read) => opening.push(read)));
     expect(opening).toHaveLength(2);
+    expect(refetch, "registering readiness repeated observer fetch setup").not.toHaveBeenCalled();
     await act(async () => {
       log.resolve([]);
       handoffs.resolve([]);
@@ -343,5 +345,6 @@ test("registered opening reads publish settled answers before query notification
     client.clear();
     getIssueEvents.mockRestore();
     listHandoffs.mockRestore();
+    refetch.mockRestore();
   }
 });

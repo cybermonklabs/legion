@@ -159,13 +159,13 @@ interface IssueHistoryProps {
    *  it is. */
   open: boolean;
   /** Whether an explicitly sliced list draws its first entries across tasks (`useHistoryPaint`).
-   *  Details' press opening draws its whole first page in the shared content commit instead. */
+   *  Details' press opening draws its whole first page in its independent history commit. */
   sliced?: boolean;
   state: UserState | undefined;
   /** The reader's read mark for this visit (`DetailsHistory`), where the line that says what is
    *  new is drawn. */
   visitMark: number;
-  /** The busy place while shut or before the press's content commit. Hooks stay mounted, with
+  /** The busy place while shut or before the press's history commit. Hooks stay mounted, with
    *  their reads disabled, so revealing entries creates no new observers. */
   waiting?: boolean;
 }
@@ -420,7 +420,7 @@ function HistoryEntries({
   // Whether a press waits for the pages its next entries are read from.
   const pressWaits = asked && !stopped;
   // Explicitly sliced callers draw across tasks. Details' opening leaves slicing off so every
-  // first-page entry shares the content commit and the same answer-to-rows deadline.
+  // first-page entry shares the history commit and the same answer-to-rows deadline.
   const paint = useHistoryPaint(
     drawn.days,
     listDrawn,
