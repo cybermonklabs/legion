@@ -315,6 +315,7 @@ describe("what reaches a Legion controller", () => {
         "ask.answered",
         {
           id: "ask-2",
+          opened_event_id: 7,
           answer: { id: "answer-2", text: "Option one; the controller orders ACME-7 first." },
           named_targets: named,
         },
