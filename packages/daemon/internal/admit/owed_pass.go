@@ -116,7 +116,7 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 
 // beginPass begins the pass of the fact or listing being applied, once for that operation. It pays
 // the owed count standing when it begins.
-func (a *Admission) beginPass() *passRun {
+func (a *operation) beginPass() *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
@@ -143,7 +143,7 @@ func (a *Admission) beginPass() *passRun {
 // the moment its ApplyFact returned is no bound on its end. This runs no pass for it either, pays
 // nothing, judges nothing and writes no line, and its commit reports that pass with this fact's
 // start as its end (bounded), from which the timer waits the rest.
-func (a *Admission) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
+func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
 	a.mu.Lock()
 	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
@@ -185,7 +185,7 @@ func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, n
 // the existing row due at the first event's original due time; otherwise the pass consumes it.
 // Defensively, a publishable todo already pending also supersedes the held intent. Rollback
 // restores the held row, and no commit hook can later remove a newer event's wake.
-func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	if a.fact.pass == nil {
 		return nil
 	}
@@ -225,7 +225,7 @@ func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // (store.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
 // fact's pass records it on its open transaction's outcome, and not at all where its savepoint
 // rolls back.
-func (a *Admission) endFact(ctx context.Context) {
+func (a *operation) endFact(ctx context.Context) {
 	if a.fact.owes {
 		wrote := a.fact.wrote
 		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })

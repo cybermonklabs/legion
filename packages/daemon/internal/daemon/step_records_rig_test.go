@@ -1816,7 +1816,7 @@ func (c *stepClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
+		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
 	}
 }
 
