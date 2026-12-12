@@ -32,8 +32,10 @@
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
-#      `org-<digits>@<host>:<path>`, maps its id and takes `example.invalid` for its host; and
-#      a login before `.git` in a clone URL is rewritten as the login's word;
+#      `org-<digits>@<host>:<path>`, maps its id and takes `example.invalid` for its host;
+#      a login before `.git` in a clone URL is rewritten as the login's word; and a login named
+#      `git`, in either letter case, leaves the `git@` user of a `git@<host>:<path>` address as
+#      it is, in a text, a URL's query and a query key, while its other words still map;
 #   7. ids in strings: field ids and recognized path, query and address forms share fixed
 #      values, whole node ids map, and issue, pull, milestone and attempt URL numbers, avatar
 #      versions, ports, SPDX license URL versions, head SHAs, compare SHA references and diff
@@ -594,6 +596,53 @@ scrub login-named-git
 judge "$([ "$(cat "$WORK/login-named-git.exit")" = 0 ] && cmp -s "$WORK/login-named-git.out" "$WORK/login-named-git.expected" && echo 0 || echo 1)" \
   "6: a login named git leaves the git@ of a git address and of an ssh:// URL as it is, and maps everywhere else" \
   "$(seen login-named-git); diff: $(diff "$WORK/login-named-git.expected" "$WORK/login-named-git.out" | tr '\n' '|')"
+# A git address's `git@` is the protocol's user, not a login's word: a login named `Git` leaves
+# it as `git` does, and a login named `git` still maps in a mention, a `full_name` and a clone
+# path while a git address in a URL's query or query key keeps its `git@`.
+jq -c '.sender.login = "Git"' "$WORK/login-named-git.in" >"$WORK/login-named-git-upper.in"
+scrub login-named-git-upper
+judge "$([ "$(cat "$WORK/login-named-git-upper.exit")" = 0 ] && cmp -s "$WORK/login-named-git-upper.out" "$WORK/login-named-git.expected" && echo 0 || echo 1)" \
+  "6: a login named Git leaves the git@ of a git address and of an ssh:// URL as it is, and maps everywhere else" \
+  "$(seen login-named-git-upper); diff: $(diff "$WORK/login-named-git.expected" "$WORK/login-named-git-upper.out" | tr '\n' '|')"
+printf '%s\n' '{"sender":{"login":"git","id":3},"repository":{"full_name":"git/git","ssh_url":"git@github.com:git/git.git"},"t":"thanks @git, see https://github.com/x?u=git@github.com:o/r"}' >"$WORK/login-named-git-words.in"
+cat >"$WORK/login-named-git-words.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1",
+    "id": 1000001
+  },
+  "repository": {
+    "full_name": "scrubbed-login-1/scrubbed-login-1",
+    "ssh_url": "git@example.invalid:scrubbed-login-1/scrubbed-login-1.git"
+  },
+  "t": "thanks @scrubbed-login-1, see https://example.invalid/x?u=git@example.invalid:o/r"
+}
+EOF
+scrub login-named-git-words
+judge "$([ "$(cat "$WORK/login-named-git-words.exit")" = 0 ] && cmp -s "$WORK/login-named-git-words.out" "$WORK/login-named-git-words.expected" && echo 0 || echo 1)" \
+  "6: a login named git still maps in a mention, a full_name and a clone path, and leaves the git@ of a git address in a URL's query" \
+  "$(seen login-named-git-words); diff: $(diff "$WORK/login-named-git-words.expected" "$WORK/login-named-git-words.out" | tr '\n' '|')"
+jq -c '.sender.login = "Git"' "$WORK/login-named-git-words.in" >"$WORK/login-named-git-words-upper.in"
+scrub login-named-git-words-upper
+judge "$([ "$(cat "$WORK/login-named-git-words-upper.exit")" = 0 ] && cmp -s "$WORK/login-named-git-words-upper.out" "$WORK/login-named-git-words.expected" && echo 0 || echo 1)" \
+  "6: a login named Git still maps in a mention, a full_name and a clone path, and leaves the git@ of a git address in a URL's query" \
+  "$(seen login-named-git-words-upper); diff: $(diff "$WORK/login-named-git-words.expected" "$WORK/login-named-git-words-upper.out" | tr '\n' '|')"
+# A query key before a numeric value is written as the login's words are, and keeps a git
+# address's `git@` too.
+printf '%s\n' '{"sender":{"login":"git","id":5},"t":"https://github.com/x?git@github.com:o/r=5"}' >"$WORK/login-named-git-key.in"
+cat >"$WORK/login-named-git-key.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1",
+    "id": 1000001
+  },
+  "t": "https://example.invalid/x?git@example.invalid:o/r=1000001"
+}
+EOF
+scrub login-named-git-key
+judge "$([ "$(cat "$WORK/login-named-git-key.exit")" = 0 ] && cmp -s "$WORK/login-named-git-key.out" "$WORK/login-named-git-key.expected" && echo 0 || echo 1)" \
+  "6: a login named git leaves the git@ of a git address in a URL's query key as it is" \
+  "$(seen login-named-git-key); diff: $(diff "$WORK/login-named-git-key.expected" "$WORK/login-named-git-key.out" | tr '\n' '|')"
 
 echo "scrub-github-fixture.test.sh: 7, ids in strings and numbers that stay" >&2
 cat >"$WORK/string-ids.in" <<'EOF'
