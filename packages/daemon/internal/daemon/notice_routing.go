@@ -53,6 +53,15 @@ type markedNotice struct {
 	Key    string             `json:"key"`
 }
 
+// markControllerNotice is notice, the controller notice of outbox row row, marked as the outbox
+// publishes it (markedNotice): its origin, its class (record.ControllerNoticeClass) and the row's
+// outbox key. The skill-scenario rig's launch marks its controller notices with it too
+// (rig_launch_test.go), so the notice the rig publishes is the one the outbox would.
+func markControllerNotice(notice record.Notice, row int64) markedNotice {
+	class, _ := record.ControllerNoticeClass(notice.Kind)
+	return markedNotice{Notice: notice, Origin: noticeOrigin, Class: class, Key: record.OutboxKey(row)}
+}
+
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
 // one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,

@@ -3022,14 +3022,15 @@ interface RecordsController {
  * Starts the controller the daemon launches, as the open-records case above does, on a real
  * Dispatch (`startCasesDispatch`, in `directories`, on a database of its own, the stand-in its
  * Envoy listener) whose project holds no record yet, and answers its start turn. `register`
- * answers the controller's registrations in place of the fixture. `dispatchURL` makes the URL the
- * controller is given as DISPATCH_URL from the stack's own, which it is given otherwise.
+ * answers the controller's registrations in place of the fixture. With `refuse`, the controller
+ * reaches Dispatch through a proxy (`serveDispatchProxy`) that answers each request `refuse`
+ * answers with that answer; without it, it reaches the stack itself.
  */
 async function startRecordsController(
   directories: DispatchCliDirectories,
   options: {
     readonly register?: NonNullable<StandinHooks["register"]>;
-    readonly dispatchURL?: (stack: string) => Promise<string>;
+    readonly refuse?: (request: globalThis.Request, url: URL) => Response | undefined;
   } = {}
 ): Promise<RecordsController> {
   let stack: DispatchStack | undefined;
@@ -3068,9 +3069,9 @@ async function startRecordsController(
         return {
           LEGION_ROLE_PROFILE: "rebuilt",
           DISPATCH_URL:
-            options.dispatchURL === undefined
+            options.refuse === undefined
               ? running().url
-              : await options.dispatchURL(running().url),
+              : serveDispatchProxy(running().url, options.refuse),
           DISPATCH_TOKEN: running().token,
         };
       },
@@ -3219,7 +3220,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
 
 /**
  * Serves a proxy of the real Dispatch at `upstream` for the controller to reach as its
- * DISPATCH_URL, and answers the proxy's URL: a request `refusal` answers gets that answer, and
+ * DISPATCH_URL, and answers the proxy's URL: a request `refuse` answers gets that answer, and
  * every other request goes on to Dispatch, whose answer comes back as Dispatch sent it. Its bytes
  * are passed on undecoded (`decompress: false`, as `@legion/envoy-client`'s Dispatch proxy
  * fetches): Dispatch gzips a JSON answer of 1 KiB or more for a caller that takes gzip
@@ -3229,7 +3230,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
  */
 function serveDispatchProxy(
   upstream: string,
-  refusal: (request: globalThis.Request, url: URL) => Response | undefined
+  refuse: (request: globalThis.Request, url: URL) => Response | undefined
 ): string {
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
@@ -3237,7 +3238,7 @@ function serveDispatchProxy(
     fetch(request) {
       const url = new URL(request.url);
       return (
-        refusal(request, url) ??
+        refuse(request, url) ??
         fetch(new Request(new URL(url.pathname + url.search, upstream), request), {
           decompress: false,
         })
@@ -3262,17 +3263,16 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const { session, live, listener, controller, taken } = await startRecordsController(
       outageDirectories,
       {
-        dispatchURL: async (upstream) =>
-          serveDispatchProxy(upstream, (request, url) => {
-            if (unavailable && request.method === "GET" && url.pathname === threadPath) {
-              refusedCalls += 1;
-              return Response.json(
-                { code: "UNAVAILABLE", message: "Dispatch restarting" },
-                { status: 503 }
-              );
-            }
-            return undefined;
-          }),
+        refuse: (request, url) => {
+          if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+            refusedCalls += 1;
+            return Response.json(
+              { code: "UNAVAILABLE", message: "Dispatch restarting" },
+              { status: 503 }
+            );
+          }
+          return undefined;
+        },
       }
     );
     listener.hold(controller);
@@ -3316,22 +3316,21 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const { session, live, controller, taken } = await startRecordsController(
       refusedReadDirectories,
       {
-        dispatchURL: async (upstream) =>
-          serveDispatchProxy(upstream, (request, url) => {
-            if (
-              refusing &&
-              request.method === "GET" &&
-              url.pathname === "/api/v1/issues" &&
-              url.searchParams.get("label") === REQUEST_LABEL
-            ) {
-              refusedReads += 1;
-              return Response.json(
-                { code: "FORBIDDEN", error: "The issue list is closed to this token" },
-                { status: 403 }
-              );
-            }
-            return undefined;
-          }),
+        refuse: (request, url) => {
+          if (
+            refusing &&
+            request.method === "GET" &&
+            url.pathname === "/api/v1/issues" &&
+            url.searchParams.get("label") === REQUEST_LABEL
+          ) {
+            refusedReads += 1;
+            return Response.json(
+              { code: "FORBIDDEN", error: "The issue list is closed to this token" },
+              { status: 403 }
+            );
+          }
+          return undefined;
+        },
       }
     );
     const start = session.turns[taken - 1];

@@ -168,11 +168,9 @@ test("a controller's first ready publishes the launch's controller notice as its
       [...CONTROLLER_ARGS, "--launch-answer", answer, "--envoy", listener.url, tokenFile],
       async (standin) => {
         const claim = await registerController(standin);
-        const readBack = async (key: string, grantId?: string) => {
-          const response = await post(standin, "/legion/v1/controller/notice", {
-            grantId: grantId ?? (await grant(standin, claim)),
-            key,
-          });
+        const granted = await grant(standin, claim);
+        const readBack = async (key: string, grantId = granted) => {
+          const response = await post(standin, "/legion/v1/controller/notice", { grantId, key });
           return { status: response.status, body: await response.json() };
         };
         const notFound = await readBack(tick.key);

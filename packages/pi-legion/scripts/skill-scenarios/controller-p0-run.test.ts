@@ -157,7 +157,7 @@ interface TranscriptEntry {
 }
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+  "controller-p0 T36: the label's controller receives the tick published at its ready, runs one turn and exits idle",
   () => {
     const work = path.join(workRoot, "kept-tick");
     try {

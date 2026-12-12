@@ -3527,8 +3527,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	topic := notify.RoleTopicPrefix + string(role)
-	key := record.OutboxKey(row.ID)
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
+	marked := markControllerNotice(record.Notice(payload), row.ID)
 	encoded, err := json.Marshal(marked)
 	if err != nil {
 		return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
@@ -3536,7 +3535,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, marked.Key)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

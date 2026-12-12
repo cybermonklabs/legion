@@ -14,6 +14,7 @@
  */
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { LegionControllerNoticeResponse } from "@legion/contracts/legion-api";
 import { z } from "zod";
 import { LaunchRoles } from "./deployment-roles";
 import { parsedJson } from "./json-text";
@@ -619,7 +620,7 @@ export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()),
   published: z.array(
-    z.union([LaunchPublish, LaunchPublish.extend({ issue: nonEmpty, notice: jsonObject })])
+    z.union([LaunchPublish, LaunchPublish.extend(LegionControllerNoticeResponse.shape)])
   ),
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;

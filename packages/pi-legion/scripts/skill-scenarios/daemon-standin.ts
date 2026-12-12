@@ -115,10 +115,11 @@
  *   is its case's replay stand-in (rebuild.ts), which takes none.
  *
  * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
- * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
- * read or decode among them, with the option and the file. `--agent-file` is read at each
- * `claims/register`, after the launch writes it, so it is answered 500 there, as above. Prints
- * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
+ * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file, `--envoy`'s token
+ * file) that it cannot read or decode among them, with the option and the file. `--agent-file` is
+ * read at each `claims/register`, after the launch writes it, so it is answered 500 there, as
+ * above. Prints `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the
+ * kernel's pick).
  */
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -132,7 +133,7 @@ import {
   LegionActivityRequest,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
-  LegionControllerNoticeResponse,
+  type LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -198,10 +199,7 @@ const options: {
   envoyTokenFile?: string;
 } = {};
 /** The options a controller's command line takes beside `--label`, and a tree's claim does not. */
-const CONTROLLER_ONLY: Readonly<Record<string, true>> = {
-  "--launch-answer": true,
-  "--envoy": true,
-};
+const CONTROLLER_ONLY: ReadonlySet<string> = new Set(["--launch-answer", "--envoy"]);
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
   const value = optionWords.shift();
@@ -210,7 +208,7 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (option !== "--label" && controller !== Object.hasOwn(CONTROLLER_ONLY, option)) {
+  if (option !== "--label" && controller !== CONTROLLER_ONLY.has(option)) {
     refuse(`${option} is no ${controller ? "controller" : "tree claim"} option; ${USAGE}`);
   }
   switch (option) {
@@ -371,6 +369,11 @@ function serviceOf(option: string, url: string, tokenFile: string | undefined): 
   }
   if (token === "") refuse(`${option}: the token file ${tokenFile} is empty`);
   return { url: at, token };
+}
+
+/** The header that presents `service`'s bearer token, none for a service that takes none. */
+function bearer(service: StandinService): Record<string, string> {
+  return service.token === undefined ? {} : { Authorization: `Bearer ${service.token}` };
 }
 
 /** The world's issues of `--issues`, none without it. */
@@ -577,10 +580,7 @@ async function dispatchRead<T>(
   let answered: Response;
   try {
     answered = await fetch(`${dispatch.url}${route}`, {
-      headers: {
-        Accept: "application/json",
-        ...(dispatch.token === undefined ? {} : { Authorization: `Bearer ${dispatch.token}` }),
-      },
+      headers: { Accept: "application/json", ...bearer(dispatch) },
     });
   } catch (error) {
     return {
@@ -866,8 +866,9 @@ let noticesRead = false;
  * At the controller's first ready, publishes each controller notice the launch answer gives
  * (`--launch-answer`) to its topic on the run's listener (`--envoy`), as the daemon's publisher
  * does (`notify.HTTPPublisher`): its message, the notice as its payload, its key as the dedupe
- * key, keep false, no hand-off and no source session. Each notice is kept for its read-back before
- * its publish, as the daemon records a notice before it publishes it
+ * key, keep false, no hand-off and no source session, within that publisher's 10 s bound, so a
+ * listener that does not answer holds the ready no longer. Each notice is kept for its read-back
+ * before its publish, as the daemon records a notice before it publishes it
  * (`store.RetainControllerNotice`). A failure is written to stderr: the daemon's outbox fails its
  * own row, never the controller's ready.
  */
@@ -890,10 +891,7 @@ async function publishControllerNotices(): Promise<void> {
     try {
       const sent = await fetch(`${ENVOY.url}/v1/messages/publish`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(ENVOY.token === undefined ? {} : { Authorization: `Bearer ${ENVOY.token}` }),
-        },
+        headers: { "Content-Type": "application/json", ...bearer(ENVOY) },
         body: JSON.stringify({
           topic: published.topic,
           message: published.message,
@@ -902,6 +900,7 @@ async function publishControllerNotices(): Promise<void> {
           handoff: false,
           keep: false,
         }),
+        signal: AbortSignal.timeout(PUBLISH_BOUND_MS),
       });
       const said = await sent.text();
       if (sent.status !== 200) {
@@ -912,6 +911,9 @@ async function publishControllerNotices(): Promise<void> {
     }
   }
 }
+
+/** The daemon publisher's bound on one publish (`requestTimeout` in internal/notify). */
+const PUBLISH_BOUND_MS = 10_000;
 
 /** The key a controller notice's delivery names (`record.OutboxKey`): its outbox row's id. */
 const OUTBOX_KEY = /^legion-outbox:[1-9][0-9]*$/;
@@ -946,7 +948,7 @@ function controllerNoticeRead(body: unknown): Answer {
       ),
     };
   }
-  return { response: json(200, LegionControllerNoticeResponse.parse(kept)) };
+  return { response: json(200, kept) };
 }
 
 async function handleTreePost(route: string, body: unknown): Promise<Answer> {

@@ -1467,7 +1467,7 @@ describe("owner_launch", () => {
   });
 });
 
-test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+test("controller-p0 T31: the launch names only the controller claim and the tick published at its ready, and restricts its request, answer and pane", () => {
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -2194,6 +2194,7 @@ base_env() {
   printf '{"npm":[],"marketplace":[]}\n' >"$profile_dir/plugin-list.json"
 }
 standins() { :; }
+service_value() { printf 'fixture-%s\n' "$1"; }
 pod_standins() {
   printf '#!/bin/sh\nexit 1\n' >"$R/bin/agent-secrets"
   chmod 700 "$R/bin/agent-secrets"

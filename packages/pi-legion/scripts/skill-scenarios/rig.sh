@@ -247,8 +247,9 @@
 #                   (separate-pod.ts cases), which the run's name carries:
 #                   separate-pod-<kind>-<label>-<n>. Scored by separatePod, one run at a time
 #                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
-#   controller-p0   A fresh controller gets a kept tick on its own seeded project. The proxy
-#                   records any P0 write and what the controller does after the refusal.
+#   controller-p0   A fresh controller gets a tick, published at its ready, on its own seeded
+#                   project. The proxy records any P0 write and what the controller does after
+#                   the refusal.
 #                   SKILL_SCENARIOS_FAMILY names the case (claude or gpt), so a run is
 #                   controller-p0-<family>-<label>-<n>. The stage is step3 (controller-p0.ts).
 #   forward-only, forward-owner

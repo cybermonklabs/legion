@@ -190,6 +190,8 @@ func TestRigLaunch(t *testing.T) {
 		}{
 			{"tree with tick", tree.Claim, controller.Notices[0], "tick"},
 			{"controller with catch-up", controller.Claim, tree.Notices[0], "catch-up"},
+			{"controller with an alert", controller.Claim, rigLaunchNotice{Issue: "RIG", Kind: "worker-stalled", Row: 19,
+				Payload: json.RawMessage(`{"kind":"worker-stalled"}`)}, "alert"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				req := tree
@@ -438,17 +440,23 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 	}
 	role := claim.Role(req.Claim.Role)
 	for _, queued := range req.Notices {
-		controller, architect := rigNoticeAudience(record.NoticeKind(queued.Kind))
+		kind := record.NoticeKind(queued.Kind)
+		controller, architect := rigNoticeAudience(kind)
 		if (role == claim.RoleController && !controller) || (role != claim.RoleController && !architect) {
 			return rigLaunchRequest{}, fmt.Errorf("notice row %d: %s is not a notice for the %s", queued.Row, queued.Kind, role)
+		}
+		if class, _ := record.ControllerNoticeClass(kind); role == claim.RoleController && class == record.ClassAlert {
+			return rigLaunchRequest{}, fmt.Errorf("notice row %d: %s is an alert, which outbox.controllerNotice sends to the alert route and never to the controller", queued.Row, queued.Kind)
 		}
 	}
 	return req, nil
 }
 
-// The kinds outbox.controllerNotice sends, including those that can also go to an architect.
-// The controller row codec also accepts tree-only kinds, so decoding the row cannot check its
-// audience. The architect row codec still validates the rest of the tree's kinds.
+// rigNoticeAudience is whether a notice of kind goes to the controller and whether to an architect:
+// a controller row carries each kind controller is true for, the alerts among them, which
+// decodeRigLaunchRequest refuses for the controller since outbox.controllerNotice sends them to
+// the alert route. The controller row codec also accepts tree-only kinds, so decoding the row
+// cannot check its audience. The architect row codec still validates the rest of the tree's kinds.
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
 	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
@@ -485,13 +493,13 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     using the row's role-specific payload and key. The rig asks the listener to keep the notice
 //     because the launch comes after the publish;
 //   - a controller's notice made as outbox.controllerNotice makes it, marked with its origin,
-//     class and key (markedNotice), and answered with its row's issue rather than published. That
-//     executor publishes it only once the registered controller holds its role live
-//     (controllerHolds), and names no source session; the listener keeps such a publish for no
-//     one, and the controller's plugin drops a message that names one as another session's. The
-//     rig's daemon stand-in publishes it at the controller's ready, which the controller reports
-//     once it holds its role, and answers the controller's read-back of it. An alert never reaches
-//     the controller: that executor sends it to the alert route.
+//     class and key (markControllerNotice), and answered with its row's issue rather than
+//     published. That executor publishes it only once the registered controller holds its role
+//     live (controllerHolds), and names no source session; the listener keeps such a publish for
+//     no one, and the controller's plugin drops a message that names one as another session's.
+//     The rig's daemon stand-in publishes it at the controller's ready, which the controller
+//     reports once it holds its role, and answers the controller's read-back of it.
+//     decodeRigLaunchRequest has refused an alert, which never reaches the controller.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -620,11 +628,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(published.Kind, queued.Issue)
 		if role == claim.RoleController {
-			class, _ := record.ControllerNoticeClass(published.Kind)
-			if class == record.ClassAlert {
-				t.Fatalf("notice row %d: a %s notice is an alert, which goes to the alert route and never to the controller", queued.Row, published.Kind)
-			}
-			marked, err := json.Marshal(markedNotice{Notice: published, Origin: noticeOrigin, Class: class, Key: key})
+			marked, err := json.Marshal(markControllerNotice(published, queued.Row))
 			if err != nil {
 				t.Fatalf("encode notice row %d: %v", queued.Row, err)
 			}
@@ -706,9 +710,6 @@ type launchListenerPublish struct {
 	Keep     bool
 	OptedOut bool
 	Bearer   string
-	Message  string
-	Key      string
-	Payload  string
 }
 
 func newLaunchListener(t *testing.T) *launchListener {
@@ -720,14 +721,9 @@ func newLaunchListener(t *testing.T) *launchListener {
 			http.Error(w, "not a publish", http.StatusBadRequest)
 			return
 		}
-		var payload string
-		if body.Payload != nil {
-			payload = *body.Payload
-		}
 		l.mu.Lock()
 		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
-			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization"),
-			Message: body.Message, Key: body.DedupeKey, Payload: payload})
+			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization")})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))
