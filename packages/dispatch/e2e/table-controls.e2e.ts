@@ -61,14 +61,13 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
+import { PIPELINE_AT, TIMELINE_FIXTURE_QUERY } from "./delivery-fixture";
 import {
   FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
   seedMeasuresFixture,
   seedPipelineFixture,
   seedSessionGroupsFixture,
-  TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
@@ -153,7 +152,6 @@ import {
   REMOVE_CHIP,
   resetScroll,
   SURFACE_CONTROLS,
-  SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
   topOf,
@@ -168,6 +166,7 @@ import {
   seedRealStackSurfaces,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
+import { SURFACE_SESSION } from "./table-controls-texts";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 

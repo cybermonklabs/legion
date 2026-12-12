@@ -10,7 +10,7 @@
   ],
   "options": {
     "doNotFollow": { "path": "node_modules" },
-    "exclude": { "path": "(^|/)(upstream|fixtures|__fixtures__|testdata|__recordings__)/" },
+    "exclude": { "path": "(^|/)(upstream|fixtures|__fixtures__|testdata)/" },
     "tsPreCompilationDeps": true,
     "tsConfig": { "fileName": "packages/dispatch/tsconfig.json" }
   }

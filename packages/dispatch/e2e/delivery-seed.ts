@@ -1,32 +1,69 @@
 // The delivery pages' e2e fixture, written directly in Postgres: the timeline, the measures and
 // the Pipeline page read only stored facts, so these are the rows intake and reconcile would have
 // written, without a live GitHub App. One module so the timeline rows, the measures rows, the
-// Pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
-// throughout (AGENTS.md: "This repository is public").
+// Pipeline rows and the docs screenshots read the same data; the timeline's and the Pipeline's
+// facts are `e2e/delivery-fixture.ts`'s, which the stubbed layer's builders read too.
+// acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
+import {
+  DELIVERY_SETTINGS,
+  type DeliveryPull,
+  PIPELINE_JOB_NAMES,
+  PIPELINE_PULLS,
+  PIPELINE_ROUTE_DEPLOY,
+  PIPELINE_RUNS,
+  type PipelineRun,
+  PULL_AUTHOR,
+  PULL_REPO,
+  pullUrl,
+  type RouteDeploy,
+  routeDeployADayBefore,
+  runUrl,
+  SEED_ACTOR,
+  seededRunSha,
+  TIMELINE_ISSUE,
+  TIMELINE_PULLS,
+  TIMELINE_ROUTE_DEPLOY,
+  TIMELINE_RUNS,
+  type TimelineJob,
+  type TimelineRun,
+} from "./delivery-fixture";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 
-const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
+const textArray = (values: readonly string[]): string =>
+  values.length === 0 ? "ARRAY[]::text[]" : `ARRAY[${values.map(sqlLiteral).join(", ")}]`;
+const ACTOR = sqlLiteral(JSON.stringify(SEED_ACTOR));
 
+const S = DELIVERY_SETTINGS;
 const SETTINGS = `INSERT INTO delivery_settings (
      singleton, deploy_repo, deploy_workflow_path, production_job_names,
      pr_checks_workflow_path, population_authors, excluded_repos, updated_by
    ) VALUES (
-     true, 'acme/widgets', '.github/workflows/deploy.yml', ARRAY['widgets-release / widgets-release'],
-     '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
+     true, ${sqlLiteral(S.deploy_repo)}, ${sqlLiteral(S.deploy_workflow_path)}, ${textArray(S.production_job_names)},
+     ${sqlLiteral(S.pr_checks_workflow_path)}, ${textArray(S.population_authors)}, ${textArray(S.excluded_repos)}, ${ACTOR}
    )`;
 
-/** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
- *  (run 501 of the timeline and of the measures) gives two shas. */
-const RUN_SHA_PREFIX = { live: "d", measures: "b", pipeline: "c", timeline: "a" } as const;
+/** The head of an insert of population pull requests, which `pullRow` rows follow. */
+const PULLS_INSERT = `INSERT INTO delivery_pull_requests (
+       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+     ) VALUES
+`;
 
-/** The head sha of a seeded run: its fixture's hex digit, then its run id in hex, padded with
- *  zeros to 40 lower-case hex digits in all. A whole commit sha, because the delivery reconcile
- *  records each production deploy's run under its head sha, and the `deploys` table takes only
- *  40 lower-case hex there (`deploys_commit_sha_check`): a short sha such as `deadbeef` failed
- *  every reconcile pass that ran during a row. One run, one sha, shared with no other run. */
-export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number): string {
-  return RUN_SHA_PREFIX[fixture] + runId.toString(16).padStart(39, "0");
-}
+/** A population pull request as one VALUES row, first written by no session. */
+const pullRow = (pull: DeliveryPull): string =>
+  `       (${sqlLiteral(PULL_REPO)}, ${pull.number}, ${sqlLiteral(pull.title)}, ${sqlLiteral(pullUrl(pull.number))}, ${sqlLiteral(PULL_AUTHOR)},
+        ${sqlLiteral(pull.created_at)}, ${sqlLiteral(pull.merged_at)}, ${pull.additions}, ${pull.deletions}, ${pull.rework}, ${pull.issue_key === null ? "null" : sqlLiteral(pull.issue_key)}, ARRAY[]::text[], false)`;
+
+const orNull = (value: string | null): string => (value === null ? "null" : sqlLiteral(value));
+
+/** A timeline deploy run as one VALUES row: a push on main. */
+const timelineRunRow = (run: TimelineRun): string =>
+  `       (${sqlLiteral(PULL_REPO)}, ${run.id}, 'deploy', ${sqlLiteral(seededRunSha("timeline", run.id))}, ${sqlLiteral(run.head_commit_at)},
+        ${sqlLiteral(run.started_at)}, ${sqlLiteral(run.started_at)}, ${sqlLiteral(run.completed_at)}, ${sqlLiteral(run.conclusion)}, ${sqlLiteral(runUrl(run.id))}, 'main', 'push')`;
+
+/** A timeline run's job as one VALUES row. */
+const timelineJobRow = (run: TimelineRun, job: TimelineJob): string =>
+  `       (${sqlLiteral(PULL_REPO)}, ${run.id}, ${sqlLiteral(job.name)}, ${orNull(job.started_at)}, ${orNull(job.completed_at)}, ${sqlLiteral(job.conclusion)})`;
 
 /** Each production apply of the deploy repository's runs on main as the deploy the delivery
  *  timeline records of it, and each merged pull request of the deploy repository attributed to the
@@ -46,7 +83,7 @@ const SHIP_AS_A_LINEAR_HISTORY = [
   `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
    SELECT lower(s.deploy_repo), 'delivery', r.head_sha,
      job.completed_at, 'delivery_run', r.run_id, r.url,
-     ${SEED_ACTOR}, job.completed_at, job.completed_at
+     ${ACTOR}, job.completed_at, job.completed_at
    FROM delivery_runs r
    CROSS JOIN delivery_settings s
    CROSS JOIN LATERAL (
@@ -87,70 +124,39 @@ export async function shipAsALinearHistory(): Promise<void> {
   await sql(...SHIP_AS_A_LINEAR_HISTORY);
 }
 
-/** A deploy of the deploy repository from the route (`POST /api/v2/deploys`) a day before
- *  `firstMerge`, the seed's first merge, which ships nothing: a pull request merged before its
- *  repository's first recorded deploy, of any source, reads deployed all the same but counts no
- *  lead time to production (delivery.PullRequestDeploy.LeadTimed), so a seed whose lead times a
- *  page reads records one before its first merge, as the Go fixtures' recordDeployBefore
- *  (api/delivery_deployed_test.go) does. A route's row has no run, so neither
- *  SHIP_AS_A_LINEAR_HISTORY's attribution nor the timeline's deploys, which are runs, read it.
- *  Its program is not the timeline's `delivery`; it is recorded when it deployed, before every
- *  merge, so no pull request's attribution can take it; and it is written fanned out, so the
- *  fan-out worker owes no deploy.recorded events for it, as for SHIP_AS_A_LINEAR_HISTORY's rows.
- *  Its commit is `commit` in hexadecimal, padded with zeros to 40 (deploys_commit_sha_check), as
- *  the Go fixture writes its own; each seed gives its own commit and time, since review-seed.ts
- *  and the docs harness seed two of these fixtures into one database. */
-function routeDeployADayBefore(firstMerge: string, commit: number): string {
-  const deployedAt = new Date(Date.parse(firstMerge) - 24 * 60 * 60_000).toISOString();
-  return `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
-   VALUES ('acme/widgets', 'widgets', '${commit.toString(16).padStart(40, "0")}', '${deployedAt}', 'route',
-     '${deployedAt}', ${SEED_ACTOR}, '${deployedAt}')`;
-}
+/** A deploy from the route (`routeDeployADayBefore`) as the route's row of it: a deploy of the
+ *  deploy repository with no run, so SHIP_AS_A_LINEAR_HISTORY's attribution does not read it;
+ *  recorded when it deployed; and written fanned out, so the fan-out worker owes no
+ *  deploy.recorded events for it, as for SHIP_AS_A_LINEAR_HISTORY's rows. */
+const routeDeployInsert = (deploy: RouteDeploy): string =>
+  `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
+   VALUES (${sqlLiteral(S.deploy_repo)}, ${sqlLiteral(deploy.program)}, ${sqlLiteral(deploy.commit_sha)}, ${sqlLiteral(deploy.deployed_at)}, 'route',
+     ${sqlLiteral(deploy.deployed_at)}, ${ACTOR}, ${sqlLiteral(deploy.deployed_at)})`;
 
-/** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
- *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
- *  the deploy run with its jobs, a failed run (501), and a deploy from the route the day before
- *  #1's merge (routeDeployADayBefore). */
+/** The slice 1 timeline's fixture, in 2024-06-01 (`TIMELINE_PULLS`, `TIMELINE_RUNS`): two
+ *  population pull requests (#1 shipped by deploy run 500 and attributed to ACME-1, a P0 issue; #2
+ *  waiting, a rework, with no issue), the deploy run with its jobs, a failed run (501), and a
+ *  deploy from the route the day before #1's merge (`TIMELINE_ROUTE_DEPLOY`). */
 export async function seedDeliveryFixture(): Promise<void> {
+  const I = TIMELINE_ISSUE;
   await sql(
     SETTINGS,
     // Every project names a default assignee, so the column takes none of these rows without
     // one; alice is the person every row of this fixture is read as.
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
-     VALUES ('ACME-1', 'ACME', 1, 'Ship the widgets', 'todo', 0, ${SEED_ACTOR}, 'U')`,
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
-        '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, 'ACME-1', ARRAY[]::text[], false),
-       ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
-        '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`,
+     VALUES (${sqlLiteral(I.key)}, ${sqlLiteral(I.project)}, ${I.number}, ${sqlLiteral(I.title)}, ${sqlLiteral(I.status)}, ${I.priority}, ${ACTOR}, ${sqlLiteral(I.rank)})`,
+    `${PULLS_INSERT}${TIMELINE_PULLS.map(pullRow).join(",\n")}`,
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-       ('acme/widgets', 500, 'deploy', '${seededRunSha("timeline", 500)}', '2024-06-01T01:00:00Z',
-        '2024-06-01T01:30:00Z', '2024-06-01T01:30:00Z', '2024-06-01T01:40:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/500', 'main', 'push'),
-       ('acme/widgets', 501, 'deploy', '${seededRunSha("timeline", 501)}', '2024-06-01T03:00:00Z',
-        '2024-06-01T12:00:00Z', '2024-06-01T12:00:00Z', '2024-06-01T12:20:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push')`,
+${TIMELINE_RUNS.map(timelineRunRow).join(",\n")}`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
-       ('acme/widgets', 500, 'build', '2024-06-01T01:30:00Z', '2024-06-01T01:32:00Z', 'success'),
-       ('acme/widgets', 500, 'widgets-release / widgets-release', '2024-06-01T01:32:00Z', '2024-06-01T01:40:00Z', 'success'),
-       ('acme/widgets', 501, 'build', '2024-06-01T12:00:00Z', '2024-06-01T12:05:00Z', 'success'),
-       ('acme/widgets', 501, 'integration tests', '2024-06-01T12:05:00Z', '2024-06-01T12:20:00Z', 'failure'),
-       ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`,
-    routeDeployADayBefore("2024-06-01T01:00:00Z", 0xea),
+${TIMELINE_RUNS.flatMap((run) => run.jobs.map((job) => timelineJobRow(run, job))).join(",\n")}`,
+    routeDeployInsert(TIMELINE_ROUTE_DEPLOY),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
-
-/** The window `/delivery` is opened on to see `seedDeliveryFixture()`'s rows, as a query string
- *  without the leading "?": it spans the day that fixture writes its pull requests and runs in.
- *  It is read from here by `e2e/delivery.e2e.ts` and by `e2e/review-seed.ts`, which hands it to
- *  the review layers, rather than written out in each, because a window that no longer spans the
- *  rows fails nothing: `/delivery` still draws its heading, so a readiness locator passes and the
- *  baseline silently becomes an empty chart. */
-export const TIMELINE_FIXTURE_QUERY = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 /** The session-groups fixture, relative to now so the window control's presets see it: two
  *  population pull requests merged in the last seven days, first written by sessions
@@ -162,7 +168,7 @@ export async function seedSessionGroupsFixture(): Promise<void> {
     SETTINGS,
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
-     VALUES ('ACME-7', 'ACME', 7, 'Group the planners', 'todo', 1, ${SEED_ACTOR}, 'U')`,
+     VALUES ('ACME-7', 'ACME', 7, 'Group the planners', 'todo', 1, ${ACTOR}, 'U')`,
     `INSERT INTO delivery_pull_requests (
        repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
      ) VALUES
@@ -199,10 +205,10 @@ export async function seedMeasuresFixture(): Promise<void> {
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, route, claimed_by, claimed_at, created_by, rank) VALUES
        ('ACME-100', 'ACME', 100, 'Build timeline UI', 'in_progress', 1, null,
-        '{"kind":"session","id":"01a1-e2e-session"}', now(), ${SEED_ACTOR}, 'U100'),
-       ('ACME-101', 'ACME', 101, 'DORA metrics module', 'in_progress', 2, 'role:e2e', null, null, ${SEED_ACTOR}, 'U101'),
-       ('ACME-102', 'ACME', 102, 'Collector schema', 'done', 1, null, null, null, ${SEED_ACTOR}, 'U102'),
-       ('ACME-103', 'ACME', 103, 'Production deploy gate flakes', 'triage', 0, null, null, null, ${SEED_ACTOR}, 'U103')`,
+        '{"kind":"session","id":"01a1-e2e-session"}', now(), ${ACTOR}, 'U100'),
+       ('ACME-101', 'ACME', 101, 'DORA metrics module', 'in_progress', 2, 'role:e2e', null, null, ${ACTOR}, 'U101'),
+       ('ACME-102', 'ACME', 102, 'Collector schema', 'done', 1, null, null, null, ${ACTOR}, 'U102'),
+       ('ACME-103', 'ACME', 103, 'Production deploy gate flakes', 'triage', 0, null, null, null, ${ACTOR}, 'U103')`,
     `INSERT INTO delivery_pull_requests (
        repo, number, title, url, author, created_at, merged_at, first_commit_at,
        additions, deletions, rework, issue_key, sessions, partial
@@ -262,165 +268,44 @@ export async function seedMeasuresFixture(): Promise<void> {
        ('acme/widgets', 505, 'widgets-release / widgets-release', '2026-09-17T08:00:00Z', 'success'),
        ('acme/widgets', 506, 'integration-test', '2026-09-11T09:00:00Z', 'failure'),
        ('acme/widgets', 507, 'widgets-release / widgets-release', '2026-09-14T09:00:00Z', 'failure')`,
-    routeDeployADayBefore("2026-09-05T12:00:00Z", 0xeb),
+    routeDeployInsert(routeDeployADayBefore(Date.parse("2026-09-05T12:00:00Z"), 0xeb)),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
 
-/** The Pipeline page's pinned "today" (`?at=`): the e2e rows and the docs screenshot show the
- *  seven days ending on its day, 2026-09-26 to 2026-10-02. */
-export const PIPELINE_AT = "2026-10-02T12:00:00Z";
-
-/** A time on 2026-09-<day> (a day past 30 rolls into October), as the prototype's
- *  collector/tests/test_pipeline.py `_ts` writes it. */
-function fixtureTime(day: number, hour: number, minute = 0): string {
-  return new Date(Date.UTC(2026, 8, day, hour, 0, 0) + minute * 60_000).toISOString();
-}
-
-interface PipelineJob {
-  name: string;
-  minutes: number;
-  conclusion: string | null;
-}
-
-/** One stored run and its jobs as VALUES rows: each job starts at `jobStart` and lasts its
- *  minutes; a null conclusion is a job still running. */
-function pipelineRun(run: {
-  id: number;
-  kind: "pr_checks" | "deploy";
-  started: string;
-  completed: string;
-  conclusion: string;
-  branch: string | null;
-  event: string;
-  jobStart: string;
-  jobs: PipelineJob[];
-}): { run: string; jobs: string[] } {
-  const quote = (value: string | null) => (value === null ? "null" : `'${value}'`);
+/** One stored Pipeline run and its jobs as VALUES rows: each job starts at `jobStart` and lasts
+ *  its minutes; a null conclusion is a job still running. */
+function pipelineRun(run: PipelineRun): { run: string; jobs: string[] } {
   const prNumber = run.kind === "pr_checks" ? "7" : "null";
   const started = Date.parse(run.jobStart);
   return {
-    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
+    run: `(${sqlLiteral(PULL_REPO)}, ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', '${runUrl(run.id)}', ${orNull(run.branch)}, '${run.event}')`,
     jobs: run.jobs.map(
       (job) =>
-        `('acme/widgets', ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${quote(job.conclusion)})`
+        `(${sqlLiteral(PULL_REPO)}, ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${orNull(job.conclusion)})`
     ),
   };
 }
 
-/** The Pipeline page's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
- *  code, with placeholder job names (the API test `api/delivery_pipeline_test.go` seeds the same
- *  rows), dated so `?at=PIPELINE_AT` shows them, and the three job names set on the stored
- *  settings row. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
- *  yesterday, a success and a failure before the 24 hours) and 50 build / unit results to rank
- *  among the slowest jobs, every one a `pull_request` run, plus a `merge_group` run no card
- *  counts. Deploys (run ids 601-606, clear of the measures fixture's 501-508, so the docs harness
- *  seeds both): four push runs on main naming the three settings' jobs, plus a workflow_dispatch
- *  run and a push on feature/x no card counts. The settings name `staging-e2e / run`,
- *  `staging-release / apply` and the roll-up `checks-complete`. Two pull requests merged today:
- *  one shipped by run 601 (created 08:00, after its 07:10 merge), one still waiting; and a deploy
- *  from the route the day before that 07:10 merge (routeDeployADayBefore), so the one shipped
- *  counts its merge-to-production time. */
+const N = PIPELINE_JOB_NAMES;
+
+/** The Pipeline page's rows (`PIPELINE_RUNS`, `PIPELINE_PULLS`), dated so `?at=PIPELINE_AT`
+ *  shows them, the three job names set on the stored settings row, and a deploy from the route
+ *  the day before #11's 07:10 merge (`PIPELINE_ROUTE_DEPLOY`), so the one shipped counts its
+ *  merge-to-production time. */
 export async function seedPipelineRows(): Promise<void> {
-  const job = (name: string, minutes: number, conclusion: string | null = "success") => ({
-    conclusion,
-    minutes,
-    name,
-  });
-  const check = (
-    id: number,
-    day: number,
-    hour: number,
-    minutes: number,
-    conclusion: string,
-    jobs: PipelineJob[],
-    event = "pull_request"
-  ) =>
-    pipelineRun({
-      branch: null,
-      completed: fixtureTime(day, hour, minutes),
-      conclusion,
-      event,
-      id,
-      jobStart: fixtureTime(day, hour),
-      jobs,
-      kind: "pr_checks",
-      started: fixtureTime(day, hour),
-    });
-  const deploy = (id: number, branch: string, event: string, jobs: PipelineJob[]) =>
-    pipelineRun({
-      branch,
-      completed: fixtureTime(32, 12),
-      conclusion: "success",
-      event,
-      id,
-      jobStart: fixtureTime(32, 9),
-      jobs: [job("staging-e2e / inventory", 0, "skipped"), ...jobs],
-      kind: "deploy",
-      started: fixtureTime(32, 8),
-    });
-  const runs = [
-    check(1, 32, 8, 30, "failure", [
-      job("build / unit", 29, "failure"),
-      job("checks-complete", 0.5, "failure"),
-      job("lint", 5),
-    ]),
-    check(2, 32, 10, 30, "failure", [
-      job("build / unit", 29, "failure"),
-      job("lint", 5, "failure"),
-    ]),
-    check(3, 31, 13, 30, "success", [
-      job("build / unit", 29),
-      job("lint", 5),
-      job("docs", 0, "skipped"),
-    ]),
-    check(4, 31, 6, 30, "failure", [job("typecheck", 4, "failure")]),
-    check(5, 32, 11, 10, "cancelled", [job("build / unit", 9, "failure")]),
-    ...Array.from({ length: 50 }, (_, i) =>
-      check(100 + i, 27 + (i % 5), 8, 95, "success", [job("build / unit", 90 + i)])
-    ),
-    check(900, 32, 9, 20, "success", [job("build / unit", 19)], "merge_group"),
-    deploy(601, "main", "push", [
-      job("staging-release / apply", 7),
-      job("staging-e2e / run", 40),
-      job("widgets-release / widgets-release", 9),
-    ]),
-    deploy(602, "main", "push", [
-      job("staging-release / apply", 8),
-      job("staging-e2e / run", 70, "failure"),
-      job("widgets-release / widgets-release", 0, "skipped"),
-    ]),
-    deploy(603, "main", "push", [
-      job("staging-release / apply", 9),
-      job("staging-e2e / run", 3, "cancelled"),
-    ]),
-    deploy(604, "main", "push", [job("staging-release / apply", 0, null)]),
-    deploy(605, "main", "workflow_dispatch", [
-      job("staging-release / apply", 99, "failure"),
-      job("staging-e2e / run", 99, "failure"),
-    ]),
-    deploy(606, "feature/x", "push", [
-      job("staging-e2e / run", 30),
-      job("widgets-release / widgets-release", 9),
-    ]),
-  ];
+  const runs = PIPELINE_RUNS.map(pipelineRun);
   await sql(
-    `UPDATE delivery_settings SET staging_e2e_job_name = 'staging-e2e / run',
-       staging_apply_job_name = 'staging-release / apply', pr_checks_rollup_job_name = 'checks-complete'
+    `UPDATE delivery_settings SET staging_e2e_job_name = ${sqlLiteral(N.staging_e2e_job_name)},
+       staging_apply_job_name = ${sqlLiteral(N.staging_apply_job_name)}, pr_checks_rollup_job_name = ${sqlLiteral(N.pr_checks_rollup_job_name)}
      WHERE singleton`,
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/widgets', 11, 'feat: a piped widget', 'https://github.com/acme/widgets/pull/11', 'octocat',
-        '${fixtureTime(32, 7)}', '${fixtureTime(32, 7, 10)}', 3, 1, false, null, ARRAY[]::text[], false),
-       ('acme/widgets', 12, 'feat: a waiting widget', 'https://github.com/acme/widgets/pull/12', 'octocat',
-        '${fixtureTime(32, 9)}', '${fixtureTime(32, 10)}', 2, 0, false, null, ARRAY[]::text[], false)`,
+    `${PULLS_INSERT}${PIPELINE_PULLS.map(pullRow).join(",\n")}`,
     `INSERT INTO delivery_runs (
        repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES ${runs.map((r) => r.run).join(",\n")}`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
        ${runs.flatMap((r) => r.jobs).join(",\n")}`,
-    routeDeployADayBefore(fixtureTime(32, 7, 10), 0xec),
+    routeDeployInsert(PIPELINE_ROUTE_DEPLOY),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }

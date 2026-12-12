@@ -32,10 +32,11 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { conversationFilter, holdFirstRequest } from "./editor";
+import { conversationFilter } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { openIssueDetails } from "./issue-details";
+import { navigateInApp } from "./navigate";
 import { expectNoneOf } from "./none-of";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

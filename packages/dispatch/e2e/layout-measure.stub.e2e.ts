@@ -1,18 +1,19 @@
 /** @stack stub
  *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
- *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
- *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
- *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
- *  and must report nothing; and the judgement is held to failing every breach, its required groups
- *  and its floor. An instrument whose clean reading has never been seen to fail
- *  proves nothing, and these are the failures it is seen to report: each part below fails one of
- *  these rows when it is broken. */
+ *  `page.setContent`, or a document a route of the row answers, so the rows need no server and no
+ *  seed. The one API answer a row reads, the settle row's empty Inbox, is a builder's, so the rows
+ *  run against typed answers from the builders in `e2e/stub/answers/` on every pull request
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Each defect the layout rule names
+ *  is drawn once and must be reported, by kind and by the locator a failing row prints; each case
+ *  the rule allows is drawn beside the others and must report nothing; and the judgement is held
+ *  to failing every breach, its required groups and its floor. An instrument whose clean reading
+ *  has never been seen to fail proves nothing, and these are the failures it is seen to report:
+ *  each part below fails one of these rows when it is broken. */
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { expect, type Page, type Route } from "@playwright/test";
+import { expect, type Page, type Request, type Route } from "@playwright/test";
 
 import {
   expectDrawnInPinnedFaces,
@@ -28,8 +29,9 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
+// No row takes a `scene`: the state is nothing seeded, and only the settle row is served an
+// answer (`e2e/stub/answers/rows/layout-measure.ts`).
+const test = stubbed();
 
 /** Words enough to run past any box below. */
 const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
@@ -737,7 +739,9 @@ const HOLD_MS = 1000;
 // it would never settle. The replaced document here leaves two such reads: one sent before its
 // successor's navigation request, and one sent after it and before the successor commits. The
 // shown document's own read is held first, with no mark on the page; then, with no read in
-// flight, the page's one element carries the mark. The wait must hold through each.
+// flight, the page's one element carries the mark. The wait must hold through each. The fixture
+// holds every one of these reads (`e2e/stub/answers/rows/layout-measure.ts`): the shown
+// document's until the row releases it, and the replaced document's for the whole row.
 //
 // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
@@ -748,6 +752,7 @@ const HOLD_MS = 1000;
 // given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
 // SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s.
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr", async ({
+  answers,
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -762,9 +767,9 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     if (documents === 1) await route.fulfill({ body: html("before"), contentType: "text/html" });
     else successor.resolve(route);
   });
-  const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
-    reads.push(route);
+  const reads: Request[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(`${origin}/api/v1/inbox?`)) reads.push(request);
   });
 
   const requests = await trackDocumentRequests(page);
@@ -789,10 +794,10 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   // nothing and failed by nothing, and the second was sent after the successor's own request.
   const listed = await page.requests();
   for (const read of [before, after]) {
-    expect(listed.includes(read.request())).toBe(true);
-    expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
+    expect(listed.includes(read)).toBe(true);
+    expect([read.existingResponse(), read.failure()]).toEqual([null, null]);
   }
-  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
+  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after));
 
   const drawn = { ready: (current: Page) => [current.getByRole("main")] };
 
@@ -801,7 +806,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     // Held long enough that a wait which ignored the read would settle well before it is answered.
     await page.waitForTimeout(HOLD_MS);
     answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
+    await answers.release("layout-measure-shown-inbox");
   })();
   await waitForRouteSettled(page, drawn, requests);
   const settledOnRead = Date.now();

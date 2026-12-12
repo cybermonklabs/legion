@@ -1,8 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The web app's display-tree fixture check, which envoy-go-build runs (pmdoc_web_fixture_test).
+# The web and stubbed builders' display-tree fixture checks, which envoy-go-build runs
+# (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
+    "TestStubDisplayTrees",
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
 ]
@@ -230,6 +232,7 @@ go_test(
         "span_escape_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
+        "stub_trees_test.go",
         "sublist_opening_with_a_block_test.go",
         "table_test.go",
         "tasks_test.go",
@@ -296,8 +299,9 @@ go_test(
     ],
 )
 
-# envoy-go-build's check that the committed web display fixture is what this build makes: it reads
-# the web app's fixture and the corpus it renders (this package's own files).
+# envoy-go-build's checks that the committed web display fixture and stubbed builders' display
+# trees are what this build makes: they read the fixtures, the stub text registry and this
+# package's own corpus.
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -307,7 +311,11 @@ go_test_part(
         anchored(WEB_FIXTURE),
         "--check",
     ],
-    data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    data = [
+        "//packages/dispatch:e2e/stub/answers/texts.json",
+        "//packages/dispatch:e2e/stub/answers/trees.json",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+    ],
 )
 
 # envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
@@ -426,10 +434,11 @@ filegroup(
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
-# The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, and the display corpus
+# The files the Bun tests and browser rows of //packages/dispatch read by relative path or import,
+# named in their data: the block schema the web app imports, the fixture table, the display corpus
 # e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
-# harness lane's Playwright listing loads them.
+# harness lane's Playwright listing loads them, and the corpus documents
+# e2e/__tests__/stub-doc-frames.test.ts and e2e/artifacts.e2e.ts read.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -437,6 +446,10 @@ filegroup(
         "schema/**",
         "testdata/corpus-display/**",
     ]) + [
+        "testdata/corpus/empty.md",
+        "testdata/corpus/marks-on-images.md",
+        "testdata/corpus/paragraphs.md",
+        "testdata/corpus/table.md",
         "testdata/fixtures.json",
         "testdata/span-escape.json",
     ],

@@ -13,6 +13,7 @@ import {
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { pendingWrites } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -29,7 +30,6 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
-import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

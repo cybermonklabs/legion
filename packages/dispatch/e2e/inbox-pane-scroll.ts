@@ -38,13 +38,6 @@ export const session = {
 /** The one project every row of this file seeds into. */
 const PROJECT = { key: "SCROLL", name: "Scroll rollout" };
 
-/** The address the Inbox writes for a selected row: the item, then the assignee filter cleared,
- *  so a project document's question - which nobody holds - is listed beside the rest. A thread
- *  row's item carries a colon, which the Inbox's own address escapes. */
-export function inboxAt(item: string): string {
-  return `/?item=${encodeURIComponent(item)}&assignee=everyone`;
-}
-
 // ---------------------------------------------------------------------------
 // The documents these rows open.
 // ---------------------------------------------------------------------------

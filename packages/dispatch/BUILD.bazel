@@ -114,7 +114,7 @@ bun_test(
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
 # manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
-# stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
+# stub-answers-inventory.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
@@ -454,6 +454,24 @@ step_test(
     ],
 )
 
+# The stub-values job (the full and pull-request lanes): the typed builders' value check
+# against the real Dispatch server on the harness's Postgres in Docker, without a browser.
+step_test(
+    name = "e2e_stub_values",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "run",
+        "e2e:stub:values",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Selects CI's ask-card unit; the job executes the suite natively.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
@@ -590,6 +608,17 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/proof-editor:__pkg__",
     ],
+)
+
+# The stub-tree check of //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
+# reads the stub text registry and compares the builders' committed display trees.
+# keep
+exports_files(
+    [
+        "e2e/stub/answers/texts.json",
+        "e2e/stub/answers/trees.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
 # Files the Dispatch API's tests read from the checkout (//packages/envoy/internal/dispatch/api):

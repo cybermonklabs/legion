@@ -5,13 +5,8 @@
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createArtifactComment, createIssue, createProject, createProjectDocument } from "./api";
 import { literal } from "./dashboard-support";
-import {
-  asSession,
-  openThread,
-  seedAskThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { openThread } from "./inbox-read-marks";
+import { asSession, seedAskThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { conversationTurn } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";

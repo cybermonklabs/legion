@@ -52,13 +52,14 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { inboxAt } from "./inbox-pane-scroll";
-import { holdReadMarks, replyRowId } from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { inboxAt } from "./inbox-reading-pane-texts";
+import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
+import { navigateInApp } from "./navigate";
 import { isPhone } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 

@@ -6,10 +6,10 @@ import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listMyReplies } from "./api";
 import { literal, waitingOf } from "./dashboard-support";
 import { inboxRow, selectRow } from "./inbox-pane";
+import { openThread } from "./inbox-read-marks";
 import {
   asSession,
   OTHER_SESSION,
-  openThread,
   replyRowId,
   seedCommentThread,
   THREAD_SESSION,

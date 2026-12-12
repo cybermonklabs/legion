@@ -2,35 +2,26 @@
  *  A decision block (`:::ask`) written into a comment's body, drawn as the decision card in the
  *  Conversation: the header naming it a decision, the urgency pill, the options as the card's
  *  rows, the source list folded away, the urgency accent and the line saying the question is
- *  text. Every assertion reads what the read-only engine draws from one fixed comment body, so
- *  the row runs against a recording rather than against a harness
+ *  text. Every assertion reads what the read-only engine draws from one fixed comment body, whose
+ *  text and tree a builder states from `texts.json`, so the row runs against typed answers from
+ *  the builders in `e2e/stub/answers/` rather than against a harness
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rest of
  *  `text-typed-blocks.e2e.ts` stayed where it is: those rows assert inside the live
  *  document editor.
  *
  *  A decision block is no shape the API takes in a body - the server refuses such a body with
- *  400 DECISION_BLOCK_IN_BODY - so the seeding writes the comment straight into `comments`
- *  (`e2e/decision-bodies.ts`), as the row did before the move. That seeding runs in record mode
- *  alone, and replay reads the comment's id from the scene recorded beside the HAR.
+ *  400 DECISION_BLOCK_IN_BODY - so the row's state writes the comment straight into `comments`
+ *  (`e2e/decision-bodies.ts`), as the row did before the move; the value test makes that state
+ *  on the real server, and the row reads the comment's id from the state's scene
+ *  (`states/text-typed-blocks.ts`).
  */
 import { expect } from "@playwright/test";
 
-import { createIssue, createProject } from "./api";
-import { expectTextOnlyDecisions, seedDecisionBody } from "./decision-bodies";
+import { expectTextOnlyDecisions } from "./decision-bodies";
+import type { TextTypedBlocksScene } from "./stub/answers/states/text-typed-blocks";
 import { stubbed } from "./stub/stub-test";
 
-const author = { id: "e2e-text-blocks-agent", kind: "session" as const };
-
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Decision in a comment" });
-  const comment = await seedDecisionBody({
-    author,
-    body: ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n',
-    issueKey: issue.key,
-  });
-  return { comment, issue: issue.key };
-});
+const test = stubbed<TextTypedBlocksScene>();
 
 test("a comment's ask block shows the decision card @pr", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}/conversation`);

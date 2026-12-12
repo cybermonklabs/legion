@@ -20,10 +20,10 @@ import {
   putAgentState,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
+import { holdReadMarks } from "./inbox-read-marks";
 import {
   agentRowId,
   asSession,
-  holdReadMarks,
   replyRowId,
   seedAgentThread,
   sessionActor,

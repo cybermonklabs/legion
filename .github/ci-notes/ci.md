@@ -1062,7 +1062,7 @@ Each modelled lane's targets declare the inputs its Playwright projects read, an
 targets name the same `:e2e_data`.
 `dispatch_browser_pr` is true when the plan selects any unit of the `dispatch-browser-pr` caller,
 and the native ask-card unit, whose target is `//packages/dispatch:e2e_ask_card`, is one of them.
-Its modelled shard and embedder jobs still read their own unit selection.
+Its modelled shard, embedder and stub-values jobs still read their own unit selection.
 On a pull request, `.github/ci/pull-request-held-back.json` holds back `dispatch-browser`'s full
 `shard` producer while preserving fast siblings and `dispatch-browser-pr`'s PR lane.
 In the merge queue, `dispatch-browser` runs the full lane and `dispatch-browser-pr` is skipped.
@@ -2190,8 +2190,8 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
+`-alone` projects a machine each, the two-process job, the fake-embedder and stub-values jobs that
+run on the pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
 containerised visual review, and the merge job that joins the shard and alone reports into one
 and posts its caller's ci-ok report, and beside it the pull-request lane's merge job for the
 reference rows. Two jobs of this file call it.
@@ -2234,19 +2234,22 @@ Each job of dispatch-browser.yaml carries its own limit.
 
 The same rule as the docs job's: a caller that declares no `permissions:` hands the
 called workflow the default GITHUB_TOKEN permissions rather than this file's block, so
-dispatch-browser and dispatch-browser-pr each declare the same three.
+dispatch-browser and dispatch-browser-pr each declare the same four, the `bazel-cache` block.
 `contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
-merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
-that job's last step, the ci-ok report.
+merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, `checks: write`
+that job's last step, the ci-ok report, and `id-token: write` the Bazel jobs' sign-in to the
+remote cache's role (.github/ci-notes/ci-caches.md#the-remote-cache).
 
 ## What the lane input reads
 
 `.github/workflows/dispatch-browser.yaml#lane`, which each of its two callers here passes as a
-literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
-the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
+literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub, stub-phone and
+stub-layout over the `@pr` rows and then, in the same legs, Chromium over the reference rows'
+spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
 dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
 and the visual review over every row.
+The embedder and stub-values jobs run on both lanes when their own Bazel units are selected.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a pull request or on scheduled main, and dispatch-browser wherever its `dispatch_browser` output is true.
 On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
@@ -3861,7 +3864,7 @@ name.
 
 ## A cache restore comes before every step that can write a path it names
 
-The embedder and ask-card jobs restore `go-envoy` and save no Go cache.
+The embedder, ask-card and stub-values jobs restore `go-envoy` and save no Go cache.
 `run-server.sh` builds the Dispatch server, which that family's saving jobs do not.
 
 In a job that restores a cache entry (actions/cache/restore, or the restore half of actions/cache),
@@ -3871,8 +3874,8 @@ a script that runs one, or a test that starts one. A lookup (`lookup-only: true`
 and is not held to it.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
-and release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml and release.yaml, and those of
+the architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and four setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.

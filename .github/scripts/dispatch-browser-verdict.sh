@@ -6,24 +6,25 @@
 # Who runs it, and what it takes:
 #
 #   .github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>
-#       <shard> <alone> <multiprocess> <visual>
+#       <shard> <alone> <multiprocess> <visual> <stub-values>
 #
-# The six are the results of six of the eight jobs the merge job needs, in that order:
+# The seven are the results of seven of the nine jobs the merge job needs, in that order:
 # `${{ needs.binaries.result }}`, `${{ needs.dashboard.result }}`, `${{ needs.shard.result }}`,
-# `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}` and
-# `${{ needs.visual.result }}`. The other two, embedder and ask-card, are not passed: neither
-# uploads a blob report, a failure of either fails the ci.yaml job that calls this workflow,
-# whose result ci-ok reads, and reading three names it. Each result is `success`, `skipped`,
-# `failure` or `cancelled`, and `failure` and `cancelled` are what this script fails on, by job
-# name.
+# `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`, `${{ needs.visual.result }}`
+# and `${{ needs.stub-values.result }}`. The other two, embedder and ask-card, are not passed:
+# neither uploads a blob report, a failure of either fails the ci.yaml job that calls this
+# workflow, whose result ci-ok reads, and reading three names it. Each result is `success`,
+# `skipped`, `failure` or `cancelled`, and `failure` and `cancelled` are what this script fails
+# on, by job name.
 #
 # The dashboard result is read apart, and `success` is the only one it admits, an empty argument
-# included. The jobs that run rows serve what that job built, and it carries no `if:`, so it runs
-# in every call of this workflow and on every lane: a `skipped` there is a producer that did not
-# run, which leaves every one of those jobs skipped as well, and the five results below read a
-# lane that ran nothing exactly as they read a lane whose jobs the lane's own `if:` held back.
-# The lanes keep that reading: the alone, two-process and visual jobs skip by their own `if:` on
-# the lanes that do not run them.
+# included. The jobs that run rows serve what that job built, and its `if:` admits every unit
+# whose job needs that build, so it runs in every call in which this script runs: a `skipped`
+# there is a producer that did not run, which leaves every one of those jobs skipped as well,
+# and the six results below read a lane that ran nothing exactly as they read a lane whose jobs
+# the lane's own `if:` held back.
+# The alone, two-process and visual jobs skip on the lanes that do not run them; modelled jobs
+# also skip when their Bazel unit was not selected.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
@@ -35,15 +36,15 @@
 # The runner sets $RUNNER_TEMP for every step.
 #
 # Run from anywhere, with $RUNNER_TEMP set:
-#   .github/scripts/dispatch-browser-verdict.sh success success success skipped skipped success
-# CI runs it in dispatch-browser.yaml's merge job (and, with --no-reading-three, its
-# merge-references job, which runs no reading three).
+#   .github/scripts/dispatch-browser-verdict.sh success success success skipped skipped success success
+# CI runs it in dispatch-browser.yaml's merge jobs; --no-reading-three omits a reference to
+# reading three from a failed-row message when that reading did not run.
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-verdict.sh takes the results of the six jobs it reports on:" \
+  echo "::error::dispatch-browser-verdict.sh takes the results of the seven jobs it reports on:" \
     ".github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>" \
-    "<shard> <alone> <multiprocess> <visual>. It was given: $*"
+    "<shard> <alone> <multiprocess> <visual> <stub-values>. It was given: $*"
   exit 1
 }
 
@@ -52,7 +53,7 @@ if [ "${1:-}" = "--no-reading-three" ]; then
   reading_three=false
   shift
 fi
-[ "$#" -eq 6 ] || usage "$@"
+[ "$#" -eq 7 ] || usage "$@"
 failed=0
 case "$2" in
   success) ;;
@@ -64,7 +65,8 @@ case "$2" in
 esac
 for pair in "binaries:$1" \
   "shard:$3" "alone:$4" \
-  "multiprocess:$5" "visual:$6"; do
+  "multiprocess:$5" "visual:$6" \
+  "stub-values:$7"; do
   case "${pair#*:}" in
     success | skipped) ;;
     *)

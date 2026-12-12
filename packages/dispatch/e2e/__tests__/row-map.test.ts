@@ -9,7 +9,6 @@
  *  The test fails on each refusal of the tool. Among the refusals are:
  *
  *  - A note for a row that does not exist.
- *  - A recording that no row owns.
  *  - A missing, empty, repeated or disagreeing `@stack` declaration.
  *  - Real-stack rows in a file that does not declare `@stack real`.
  *  - An `@stack real` declaration for a file that the listed projects should run but do not.
@@ -167,7 +166,7 @@ test("the walk reports every faulty spec and the fault in file order", () => {
         expect.stringMatching(/doubled\.e2e\.ts:.*more than one @stack/),
         expect.stringMatching(/empty-choice\.e2e\.ts:.*choice real or stub/),
         expect.stringMatching(/empty-text\.e2e\.ts:.*no text.*server behaviour/),
-        expect.stringMatching(/empty-text\.stub\.e2e\.ts:.*no text.*recording or a builder/),
+        expect.stringMatching(/empty-text\.stub\.e2e\.ts:.*no text.*builder can answer/),
         expect.stringMatching(/missing-header\.e2e\.ts:.*\/\*\*.*first byte/),
         expect.stringMatching(/missing-tag\.e2e\.ts:.*no @stack tag/),
         expect.stringMatching(/unknown-choice\.e2e\.ts:.*choice real or stub/),

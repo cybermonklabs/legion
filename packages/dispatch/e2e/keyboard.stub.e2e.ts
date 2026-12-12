@@ -2,28 +2,35 @@
  *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
- *  Each reads what the browser does over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  The row that creates an issue and the one that moves a card between statuses stayed in
- *  `keyboard.e2e.ts`: both are writes read back from the server.
+ *  Each reads what the browser does over fixed answers - an empty Agents page, two questions and
+ *  the issue they are on, six cards - each a builder's, so each runs against typed answers from
+ *  the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The row that creates an issue
+ *  and the one that moves a card between statuses stayed in `keyboard.e2e.ts`: both are writes
+ *  read back from the server.
  */
 import { expect } from "@playwright/test";
 
 import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
-import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
+import { openBoard, openInbox } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import type {
+  KeyboardAsksScene,
+  KeyboardBoardScene,
+  KeyboardChordScene,
+} from "./stub/answers/states/keyboard";
 import { stubbed } from "./stub/stub-test";
 
 /** Nothing seeded: the two chord rows need a page with the keymap bound, which the Agents page
  *  is with no session listed, and the addresses the chords move between. */
-const chordTest = stubbed(async () => ({ agents: "/agents", inbox: "/" }));
+const chordTest = stubbed<KeyboardChordScene>();
 
 /** Two questions on one issue, each with three options. */
-const inboxTest = stubbed(seedInbox);
+const inboxTest = stubbed<KeyboardAsksScene>();
 
 /** Six cards across three statuses. */
-const boardTest = stubbed(seedBoard);
+const boardTest = stubbed<KeyboardBoardScene>();
 
 chordTest(
   "g then i goes to the Inbox, showing the pending chord until it completes @pr",

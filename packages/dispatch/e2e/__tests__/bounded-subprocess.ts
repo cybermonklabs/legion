@@ -57,8 +57,8 @@
  * of its kind, and that is what a reader of a new run checks.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
- *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
- *   probes, and the harness and import children, read 7.39 s or less; so do the driver of
+ *   cost. The other short commands, the two `bun --eval` probes, and the harness and import
+ *   children, read 7.39 s or less; so do the driver of
  *   `replace-blocks-guard.test.ts` and its psql and tail, at most 3.59 s (in the check at
  *   dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
  * - `listing`, against 113.61 s, one of four listings started at once, in a whole-lane run under
@@ -1009,12 +1009,11 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Ten files of this directory run children that are
- *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
- *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
- *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
+ *  This never throws for an exit status. Nine files of this directory run children that are
+ *  meant to exit non-zero and read the code - `delivery-live-probe.test.ts`,
+ *  `harness-signin.test.ts`, `harness-stacks.test.ts`, `outside-agent-acceptance.test.ts`,
+ *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
+ *  `real-broker-selection.test.ts`, `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
  *  builds its message from `named`.

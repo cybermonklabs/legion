@@ -655,15 +655,14 @@ def save_families(steps: list, where: str) -> tuple:
 
 
 def restores_of(documents: dict) -> dict:
-    """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
-    document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
-    dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
-    embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
-    is every restore of ci.yaml's run;
-    paired against ci.yaml alone, a save that only a called workflow restores would read as a fill
-    nobody wants. Given the rest of the directory, it is the restores of the release builds and
-    the other workflows. The set holds each file once however many of ci.yaml's jobs name it, so
-    each restore is taken once."""
+    """Every restore of the given workflows, as family -> [(where it is, its with:)].
+    workflow_documents loads ci.yaml and each local workflow one of its jobs calls. For example,
+    dispatch-browser.yaml's binaries job restores go-browser-binaries, and its stub-values job
+    restores go-envoy. Together, those documents cover every restore of ci.yaml's run.
+    Paired against ci.yaml alone, a save that only a called workflow restores would read as a
+    fill with no reader. Given the rest of the directory, it is the restores of the release
+    builds and the other workflows. The set holds each file once however many of ci.yaml's jobs
+    name it, so each restore is taken once."""
     restores = defaultdict(list)
     for path, job_id, job in cache_jobs(documents):
         for family, given in job_cache_steps(job, "restore"):
@@ -1071,14 +1070,14 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     them and the entry it reads is the same one; each refusal names the file the restore is in.
 
     The key and the paths are held for every other workflow of the directory too: a release
-    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
-    and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
-    the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
-    another workflow restores is still a fill ci.yaml does not read. A family a composite action
-    restores for a job of ci.yaml's run counts as read there. Each call of such an action, in
-    ci.yaml's run or in another workflow, is held to the fill workflows' saves of the family by its
-    own key and paths, as its inputs make them (action_restores, check_action_restores).
+    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra) and the fill
+    workflows' own restores read the entries they fill, and a restore there that drifts from the
+    save misses as silently as one of ci.yaml's. Only the existence check above stays ci.yaml's:
+    a fill is for ci.yaml's run, so a family only another workflow restores is still a fill
+    ci.yaml does not read. A family a composite action restores for a job of ci.yaml's run counts
+    as read there. Each call of such an action, in ci.yaml's run or in another workflow, is held to
+    the fill workflows' saves of the family by its own key and paths, as its inputs make them
+    (action_restores, check_action_restores).
 
     A family a job without a `container:` saves and a job with one restores (container_restores:
     its own restore, or a composite action's it uses, in any workflow of the directory) names no

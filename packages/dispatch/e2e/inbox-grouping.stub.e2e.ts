@@ -1,20 +1,13 @@
 /** @stack stub
  *  How the Inbox bands its rows by priority and by whose turn it is, and that the bands leave one
- *  flat keyboard list: what the page arranges out of one fixed answer, so it runs against a
- *  recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  flat keyboard list: what the page arranges out of one fixed answer, the Inbox's rows, which a
+ *  builder states, so it runs against typed answers from the builders in `e2e/stub/answers/`
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect, type Page } from "@playwright/test";
 
-import {
-  createArtifactAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  createProjectDocument,
-  patchIssue,
-} from "./api";
 import { inboxList, selectedRow } from "./inbox-pane";
+import type { InboxGroupingScene } from "./stub/answers/states/inbox-grouping";
 import { stubbed } from "./stub/stub-test";
 
 /**
@@ -23,52 +16,17 @@ import { stubbed } from "./stub/stub-test";
  * **Group by**, priority by default and the turn bands under **Waiting on**, and whichever is
  * chosen the rows stay one flat list the keyboard walks top to bottom.
  *
- * The row reads the bands and the walk the page draws over one list, so it runs against a
- * recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ * The row reads the bands and the walk the page draws over one list, so it runs against typed
+ * answers rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
  * layer").
  */
-
-const session = {
-  actor: { id: "e2e-inbox-grouping", kind: "session" as const },
-  as: "agent" as const,
-};
 
 /**
  * Rows across three priority bands and both turn bands: a P0 issue's ask, three on a P2 issue
  * of which one has been handed back to its session, and a document's ask, which has no issue
- * and so no priority at all.
+ * and so no priority at all (`states/inbox-grouping.ts`).
  */
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const urgent = await createIssue({ project: "CORE", title: "Urgent issue" });
-  await patchIssue(urgent.key, { priority: 0 });
-  const steady = await createIssue({ project: "CORE", title: "Steady issue" });
-  await patchIssue(steady.key, { priority: 2 });
-
-  const urgentAsk = await createAsk(urgent.key, { question: "Urgent ask" }, session);
-  const steadyFirst = await createAsk(steady.key, { question: "Steady first" }, session);
-  const steadySecond = await createAsk(steady.key, { question: "Steady second" }, session);
-  const handed = await createAsk(steady.key, { question: "Handed back" }, session);
-  // Alice asks for clarification instead of answering, which hands this one to its session:
-  // the row the **Waiting on** grouping puts in a band of its own.
-  await createComment(steady.key, { ask_id: handed.id, body: "Which widths matter?" });
-
-  const document = await createProjectDocument("CORE", {
-    content: "# Banded document\n",
-    name: "Banded document",
-  });
-  const documentAsk = await createArtifactAsk(
-    document.artifact.id,
-    { question: "Document ask" },
-    session
-  );
-
-  return {
-    handed: handed.id,
-    rows: [urgentAsk.id, steadyFirst.id, steadySecond.id, handed.id, documentAsk.id],
-    unbanded: documentAsk.id,
-  };
-});
+const test = stubbed<InboxGroupingScene>();
 
 /** Every band heading the list is drawing, top to bottom, with its count. */
 async function bandHeadings(page: Page): Promise<string[]> {

@@ -3,54 +3,31 @@
  *  focus it hands back, the touch targets and the width a phone gives its rows, the lines it
  *  writes when it has nothing to list, and the group each owner row names.
  *
- *  Each reads what the browser does, so each runs against a recording rather than against a
- *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows whose claim is
- *  what the index found - the grouped hits, their marks, an ask hit's answer, and the two routes
- *  a hit opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the
- *  desktop and the phone configurations at once.
+ *  Each reads what the browser does, so a builder can state every answer it reads and each runs
+ *  against typed answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows whose claim is what the
+ *  index found - the grouped hits, their marks, an ask hit's answer, and the two routes a hit
+ *  opens - stayed in `search.e2e.ts`, with the keyboard-hints row, which is read in the desktop
+ *  and the phone configurations at once.
  */
 import { expect } from "@playwright/test";
 
-import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import { openSearchFromRail, searchTerm } from "./search";
+import type { SearchGroupScene, SearchPhoneScene, SearchScene } from "./stub/answers/states/search";
 import { stubbed } from "./stub/stub-test";
 
 /** The file's own three issues - a document, a comment and a message - with the three hits the
  *  term finds among them - the issue whose spec holds the term, that document, and the comment
  *  - and a word that is in none of them. */
-const test = stubbed(async () => ({
-  ...(await seedSearchFixture()),
-  hits: 3,
-  missing: "zzqqxx",
-}));
+const test = stubbed<SearchScene>();
 
 /** The same, with an answered ask whose answer runs past its three-line clamp, so the overflow
  *  check covers the ask hit's status line and answer text as well. */
-const phoneTest = stubbed(async () => {
-  const fixture = await seedSearchFixture();
-  const ask = await createAsk(
-    fixture.firstIssueKey,
-    {
-      options: [{ label: "On the chart table" }, { label: "In the captain's cabin" }],
-      question: "Where does the astrolabe live between voyages?",
-    },
-    searchSession
-  );
-  await answerAsk(ask.id, {
-    expected_edited_at: null,
-    selected: ["On the chart table"],
-    text: "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
-  });
-  return fixture;
-});
+const phoneTest = stubbed<SearchPhoneScene>();
 
 /** One issue, whose row names the group its hits sit in. */
-const groupTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Conversation view" });
-  return { issue: issue.key };
-});
+const groupTest = stubbed<SearchGroupScene>();
 
 test("the rail Search control opens the palette and Escape returns focus to it @pr", async ({
   page,

@@ -1,6 +1,7 @@
 /** The drawer the Inbox opens as, and the question it is read over. Shared by
- *  `inbox-drawer.e2e.ts` and the rows of that family which run against a recording
- *  (`inbox-drawer.stub.e2e.ts`). */
+ *  `inbox-drawer.e2e.ts` and the stubbed rows of that family (`inbox-drawer.stub.e2e.ts`), which
+ *  answer from typed builders: their state makes the writes `seedAsk` makes
+ *  (`e2e/stub/answers/states/inbox-drawer.ts`). */
 import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";

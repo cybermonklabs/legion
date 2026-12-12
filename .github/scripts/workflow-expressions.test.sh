@@ -708,6 +708,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("pull-request", None, set()),
             ("pull-request", "ask-card", {"dashboard", "ask-card"}),
             ("pull-request", "embedder", {"dashboard", "embedder"}),
+            ("pull-request", "stub-values", {"dashboard", "stub-values"}),
             ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
             ("full", "visual", {"dashboard", "visual"}),
@@ -715,6 +716,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("full", "embedder", {"dashboard", "embedder"}),
+            ("full", "stub-values", {"dashboard", "stub-values"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
@@ -722,8 +724,8 @@ class BrowserProducerAdmission(unittest.TestCase):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "stub-values", "merge"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "stub-values", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 

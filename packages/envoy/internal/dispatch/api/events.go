@@ -452,7 +452,13 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 // one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
 // past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
 // waits and their bound run on the server's poll clock (Deps.PollClock).
+//
+// The fault test hook's event-head point (faultAt) stands in for a failed read here, which whoami
+// answers as it answers every one.
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
+	if err := s.faultAt(faultEventHead); err != nil {
+		return 0, err
+	}
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err

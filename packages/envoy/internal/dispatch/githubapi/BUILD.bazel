@@ -41,8 +41,8 @@ go_test(
     ],
 )
 
-# The GitHub proxy's contract e2e/__tests__/stub-recordings.test.ts of //packages/dispatch holds
-# every committed GitHub entry to.
+# The GitHub proxy's contract, read by e2e/__tests__/stub-answers-inventory.test.ts of
+# //packages/dispatch to check every stubbed GitHub entry's path and query.
 # keep
 filegroup(
     name = "reads_dispatch",

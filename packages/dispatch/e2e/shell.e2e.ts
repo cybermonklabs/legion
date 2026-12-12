@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
-import { holdFirstRequest } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -14,14 +14,10 @@ import { asUser } from "./users";
  * sidebar's own scroll and the gutter a route with no margin takes - is in
  * `shell.stub.e2e.ts`.
  *
- * Three of the reasons recur. A row whose failing asset must be answered 404 stays: the stubbed
- * layer's file server answers an unknown path with `index.html` (e2e/stub/static-server.ts,
- * the SPA fallback), so a script of a build the server never had loads as HTML there instead of
- * failing, and the recovery the row is about never starts. A row that fulfils `whoami` itself
- * and then wants the real answer stays: the recording holds the refusals the row made as well
- * as the answer, and `routeFromHAR` serves the first entry that matches a URL, so the refusal is
- * what every later ask is given. And a row whose claim is the server's own stays, as it always
- * did.
+ * A row that fulfils `whoami` itself and then wants the real answer stays: a stubbed spec file
+ * fulfils no `/auth/whoami` request itself, since every answer of the stubbed layer comes from
+ * the fixture's builders (row 1 of `e2e/__tests__/stub-answers-inventory.test.ts`). A row whose
+ * claim is the server's own stays on the real stack too.
  */
 
 interface NavigationEventTrace {
@@ -397,7 +393,7 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
-// It is no stubbed row: the editor draws from the Yjs socket, which no recording answers.
+// It is no stubbed row: the editor draws from the real collaborative Yjs socket on the real stack.
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {

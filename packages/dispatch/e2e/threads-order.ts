@@ -1,13 +1,15 @@
 /** One thread order everywhere (INFRA-450): the three threads the rows are read over, the parts
  *  of a collapsing thread, and the control that picks the order. Shared by
- *  `threads-order.e2e.ts` and the rows of that family which run against a recording
- *  (`threads-order.stub.e2e.ts`).
+ *  `threads-order.e2e.ts` and the rows of that family which run against the builders' answers
+ *  (`threads-order.stub.e2e.ts`, whose states write these threads again in
+ *  `e2e/stub/answers/states/threads-order.ts`).
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -126,7 +128,7 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 export async function readThrough(issueKey: string, root: string, through: number): Promise<void> {
   const replies = (await listComments(issueKey))
     .filter((comment) => comment.reply_to === root)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(root, replies[through - 1]?.created_at ?? "");
 }
 
@@ -142,7 +144,7 @@ export async function readAskThrough(
   through: number
 ): Promise<void> {
   const replies = (await listComments(issueKey)).sort((left, right) =>
-    left.created_at < right.created_at ? -1 : 1
+    compareTimestamps(left.created_at, right.created_at)
   );
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }

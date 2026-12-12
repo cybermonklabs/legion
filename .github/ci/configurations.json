@@ -456,6 +456,39 @@
       ]
     },
     {
+      "name": "dispatch-browser-stub-values",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_output=all",
+        "--test_env=HOME",
+        "--test_env=DISPATCH_E2E_PG_IMAGE",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
+        "--test_env=DISPATCH_E2E_STUB_CAPTURES",
+        "--test_env=GITHUB_WORKSPACE",
+        "--test_env=RUNNER_TEMP",
+        "--test_env=LC_ALL",
+        "--test_env=LANG"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "stub-values",
+        "matrix": [{}],
+        "deadline_minutes": 13,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/stub-values",
+          "patterns": [
+            "//.github/ci/jobs:dispatch-browser_steps",
+            "//packages/dispatch:e2e_stub_values"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-browser-visual",
       "architecture": "x86-64",
       "execution": "bazel",
@@ -613,6 +646,40 @@
             "//packages/dispatch:e2e_pull_request_shard_4",
             "//packages/dispatch:e2e_pull_request_shard_5",
             "//packages/dispatch:e2e_pull_request_shard_6"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dispatch-browser-pr-stub-values",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_output=all",
+        "--test_env=HOME",
+        "--test_env=DISPATCH_E2E_PG_IMAGE",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
+        "--test_env=DISPATCH_E2E_STUB_CAPTURES",
+        "--test_env=GITHUB_WORKSPACE",
+        "--test_env=RUNNER_TEMP",
+        "--test_env=LC_ALL",
+        "--test_env=LANG"
+      ],
+      "profile": "pull-request",
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "stub-values",
+        "matrix": [{}],
+        "deadline_minutes": 13,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser-pr/stub-values",
+          "patterns": [
+            "//.github/ci/jobs:dispatch-browser-pr_steps",
+            "//packages/dispatch:e2e_stub_values"
           ]
         }
       ]

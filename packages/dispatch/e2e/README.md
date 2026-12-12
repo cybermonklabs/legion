@@ -476,6 +476,7 @@ The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.
 `e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
 Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
 `bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
+Only the CLI reads that frozen inventory file; the module imported by the rows parses supplied text and reads no file.
 A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
 
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
@@ -580,7 +581,7 @@ no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`comma
 playwright` in this package exits 1), and `build:contracts` because a fresh checkout has no
 `@legion/contracts` build for the configuration to load - the same build `bun run e2e:deployed`
 runs before its own Playwright command. The stubbed layer is left out of a deployed run because
-it replays a recording
+it answers from builders
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
 well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the comment above
@@ -687,7 +688,7 @@ Their activation is scoped to the Playwright command and preserves caller Node o
 The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
 Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
 A config-only import or an unrelated preloaded Node/Bun process creates no timing directory, handoff, exit handler or output.
-The config import is a late fallback for a Playwright command without the preload, such as the nightly re-record invocation `DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone` in `.github/workflows/dispatch-browser-nightly.yaml`.
+The config import is a late fallback for a Playwright command without the preload.
 Late records explicitly report the unobserved earlier config graph and complete `loadTestFile` call counts; the reader refuses them.
 
 The source boundaries are Playwright 1.64.1's `configLoader.loadConfigFromFile` (driver) or `deserializeConfig` (worker), and every `testLoader.loadTestFile` call, from entry through awaited settlement.
@@ -846,10 +847,10 @@ ports, the missing `DISPATCH_E2E_REUSE_SERVERS`, a `--workers` that disagreed wi
 of harnesses the wrapper had started and a worker count it had started none for - were all
 about a harness that had to be up before Playwright started, which is no longer how a run
 works.
-What this run wants of the stubbed layer, read once (e2e/stub/selection.ts): whether it is
-recording, whether it holds a stubbed row at all - which is what decides the static file
+What this run wants of the stubbed layer, read once (e2e/stub/selection.ts): whether it holds a
+stubbed row at all - which is what decides the static file
 server (`webServer` in `e2e/playwright.config.ts`) - and whether it is the stubbed layer alone, which is what tells `globalSetup` to
-start nothing. That module says why each question is asked and why the third travels to the
+start nothing. That module says why each question is asked and why the second travels to the
 workers in an environment variable.
 
 `clockFile`:
@@ -1536,7 +1537,7 @@ would say the same thing on every file and in the name of each the route and the
 are what a reader is looking for.
 
 `stubProjects`:
-The stubbed layer: a real browser against a recording of the API (e2e/stub/).
+The stubbed layer: a real browser whose API answers come from typed builders (e2e/stub/answers/).
 It is declared unconditionally, like `visualProjects` in `e2e/playwright.config.ts` (the paragraph of `visualProjects`) and for the same reason: the guard
 that finds a row running twice in one configuration lists `e2e/playwright.config.ts` in a subprocess whose
 environment is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`
@@ -1545,25 +1546,10 @@ would be invisible to it.
 Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
-`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
-project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
-rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
-`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
-Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
-the project takes the harness's base URL, the static server is not started, and each row writes
-what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
-no server, no database and no fake: its answers come from a committed file, so a row that
-fails once and passes once is not a flake to be retried past but a defect of the recording,
-the page or the row, and the lane should say so. A recording run does reach the real
-harness, and it takes no retry either, deliberately: it is the run that writes what every
-later replay reads, so a row that only passed on a second attempt would commit whatever
-that attempt happened to fetch. And the dead-recording guard
-(`deadRecordingGuard`, e2e/stub/stub-test.ts) would otherwise be retried away: measured in
-this issue's pod, Playwright re-runs a row that called `test.skip` without running its
-fixtures at all, so the guard's refusal is raised on the first attempt and never on the
-retry, and the run reports the row flaky and exits 0.
+Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project that names neither selector from picking these rows up.
+A project's `testIgnore` replaces this one's, so an array without `stubSpecs` lets these rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for `stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
+`retries: 0` on all three, for a reason of this layer's own.
+A stubbed row reaches no server, no database and no fake: its answers come from its builders, so a row that fails once and passes once is not a flake to be retried past but a defect of a builder, the page or the row, and the lane should say so.
 
 `stub-phone`:
 The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
@@ -1590,8 +1576,8 @@ four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and 
 its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
 of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
 project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
-and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
-recording's directory is named for its project (e2e/stub/recordings.ts).
+and no row skips.
+Each layout row takes its scene and API answers from its typed state and inventory entries (`e2e/stub/answers/`), just as the other stubbed rows do.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
@@ -1673,7 +1659,7 @@ says which runs those are and why the question has to be asked at all).
 `reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
 port safe. The port has to be fixed because Playwright polls a URL before the command it
 starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
+run this one's rows against that one's `web/dist`, silently, since the probe only asks
 for a document every build serves. Refusing instead makes the collision a message:
 Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
 run off it.
@@ -1685,7 +1671,7 @@ scripts are.
 
 `projects`:
 A deployed run (`PLAYWRIGHT_BASE_URL`, `bun run e2e:deployed`) gets no stub project at
-all: the stubbed layer replays a recording against a build this checkout made, so against
+all: the stubbed layer answers from builders against a build this checkout made, so against
 a deployed server it would prove nothing about either, and `e2e:deployed` names no project
 and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStubRow`
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves

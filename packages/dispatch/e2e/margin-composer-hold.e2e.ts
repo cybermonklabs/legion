@@ -9,15 +9,9 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { navigateInApp } from "./navigate";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import {
-  answeredPost,
-  holdPosts,
-  navigateInApp,
-  refusePosts,
-  WRITE_REFUSED,
-  WRITE_REFUSED_TEXT,
-} from "./sends";
+import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 

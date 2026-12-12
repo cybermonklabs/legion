@@ -17,13 +17,13 @@
  *  @stack real anchors settled by the server, live document edits by a second writer */
 
 import { createIssue, createProject, editArtifact, listComments } from "./api";
+import { documentTransport } from "./document-transport";
 import {
   actionBar,
   barAction,
   composer,
   connectedDot,
   documentEditor,
-  documentTransport,
   expectMark,
   markSpan,
   openSpec,

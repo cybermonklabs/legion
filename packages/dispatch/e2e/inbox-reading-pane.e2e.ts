@@ -18,12 +18,14 @@ import {
   unsnoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { documentEditor } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { handTo } from "./hand-on";
+import { holdFirstRequest } from "./hold-first-request";
 import {
   askControls,
+  expectTwoColumns,
   headControls,
   inboxList,
   inboxPane,
@@ -34,15 +36,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import {
-  ADDED_WORD,
-  ANCHORED_QUESTION,
   CHANGE_CLASSES,
-  CHANGED_BLOCKS,
-  DECISION_BLOCK,
-  DECISION_QUESTION,
-  expectTwoColumns,
-  INBOX,
-  inboxAt,
   OPEN_BEFORE_HEADING,
   OPEN_PROJECT,
   OPEN_RUNBOOK_HEADING,
@@ -50,16 +44,26 @@ import {
   OPEN_TALK_DECISION,
   OPEN_TALK_HEADING,
   paneOffsets,
+  seedInbox,
+  seedOpenPage,
+} from "./inbox-reading-pane";
+import {
+  ADDED_WORD,
+  ANCHORED_QUESTION,
+  CHANGED_BLOCKS,
+  DECISION_BLOCK,
+  DECISION_QUESTION,
+  INBOX,
+  inboxAt,
   REMOVED_WORD,
   RETIRED_BLOCK,
   SCOPE_ANCHOR,
-  seedInbox,
-  seedOpenPage,
   session,
   WINDOW_ANCHOR,
-} from "./inbox-reading-pane";
+} from "./inbox-reading-pane-texts";
 import { onBody } from "./keyboard-issue";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -75,7 +79,6 @@ import {
   expectRunsPast,
   walkTabStops,
 } from "./scroll-box-stops";
-import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";

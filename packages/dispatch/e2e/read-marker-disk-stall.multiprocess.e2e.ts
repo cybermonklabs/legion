@@ -2,7 +2,7 @@
  *  the next row's reset must empty the table while the disk stays silent */
 import { existsSync } from "node:fs";
 
-import { createIssue, createProject } from "./api";
+import { createIssue, createProject, editArtifact, getArtifact } from "./api";
 import {
   diskStallDir,
   diskStallVariable,
@@ -10,7 +10,8 @@ import {
   stallEnvironment,
   stallServer,
 } from "./disk-stall";
-import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
+import { connectedDot, documentEditor } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { sql } from "./psql";
 import { resetDatabase } from "./seed";
 import { expect, test } from "./test";
@@ -113,11 +114,25 @@ test("a read marker whose page closed while the database's disk did not answer h
     await expect(documentEditor(page)).toContainText("Read while the disk is silent.");
     expect((await firstMark).status()).toBe(200);
 
-    // The open after it marks it again, and that mark is held at the page until the document has
-    // opened, its room is connected and every statement of the stack has finished, so it is the
-    // one write in flight when the disk stops answering. It moves the row the first one wrote,
-    // which is the write that run's reset found holding `user_document_reads`. The page's GET of
-    // the same path, its read of the mark, is not held.
+    // The Spec tab marks a version read only while the reader's stored read version is not the
+    // one it shows (`useSpecMarks`, web/src/features/doc/spec-marks.ts), so the second open shows
+    // a newer version of the spec. The page leaves the spec while that version is written: a page
+    // that showed the spec would mark the new version at once, before the hold below is in place.
+    await page.goto("about:blank");
+    await editArtifact(
+      issue.primary_artifact_id,
+      { ops: [{ op: "replace", find: "Disk stall", with: "Disk stall, read again" }] },
+      { as: "agent" }
+    );
+    await expect
+      .poll(async () => ((await getArtifact(issue.primary_artifact_id)).versions ?? []).length)
+      .toBe(2);
+
+    // The open after it marks the new version read, and that mark is held at the page until the
+    // document has opened, its room is connected and every statement of the stack has finished,
+    // so it is the one write in flight when the disk stops answering. It moves the row the first
+    // one wrote, which is the write that run's reset found holding `user_document_reads`. The
+    // page's GET of the same path, its read of the mark, is not held.
     const mark = await holdFirstRequest(page, readMarkPath, { method: "PUT" });
     let arrived = false;
     void mark.held.then(() => {
@@ -130,7 +145,7 @@ test("a read marker whose page closed while the database's disk did not answer h
         answer = response.status();
       })
       .catch(() => undefined);
-    await page.reload();
+    await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText("Read while the disk is silent.");
     await expect(connectedDot(page)).toHaveText("connected");
     await expect.poll(() => arrived, { message: "the page sent its second read mark" }).toBe(true);

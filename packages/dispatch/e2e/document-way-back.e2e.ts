@@ -12,13 +12,14 @@ import {
   listIssueArtifacts,
   releaseClaim,
 } from "./api";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { documentEditor } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { holdFirstRequest } from "./hold-first-request";
 import { onBody } from "./keyboard-issue";
+import { navigateInApp } from "./navigate";
 import { safariPress } from "./safari-press";
 import { resetDatabase } from "./seed";
-import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

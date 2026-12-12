@@ -1,0 +1,101 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/layout-rule/issue-spec-breaks-no-layout-rule-from-360-to-1920-px-pr.sockets.json",
+        "command": "bun run e2e:stub:record -- layout-rule.stub"
+      },
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/layout-rule/issue-spec-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+        "command": "bun run e2e:stub:record -- layout-rule.stub"
+      }
+    ],
+    "taken": "One document socket connection (/ws/doc/<artifact>) with its /blocks and /text answers."
+  },
+  "documents": [
+    {
+      "artifactId": "119b302d-a9ef-4e07-b189-588c3c9f0bc7",
+      "path": "/ws/doc/119b302d-a9ef-4e07-b189-588c3c9f0bc7",
+      "blocks": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/119b302d-a9ef-4e07-b189-588c3c9f0bc7/blocks"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "[{\"id\":\"de88b4ee-5b73-4db3-af8b-58c5b1760b98\",\"type\":\"heading\",\"from\":0,\"to\":24,\"token\":\"sha256:b99bf8ef8bf8fedbe003ca5bf9603f27de8be5ad51caf9469a17e0b1d20082e9\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"39760195-719d-4a51-8227-83ba37941e60\",\"type\":\"paragraph\",\"from\":26,\"to\":76,\"token\":\"sha256:b81098b4bcabc878bd4824eb451d4facf80977851f63271fe2573e651790c8fa\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"12a68dd7-fed7-4761-a698-4450e0370b36\",\"type\":\"ask\",\"from\":78,\"to\":295,\"token\":\"sha256:782bfd0e7c4e3c7ca7b2ed5f03ac7017ba99011f30e83df4ab01eb65c63b44cf\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"urgency\",\"value\":\"high\",\"kind\":\"enum\"},{\"name\":\"multiple\",\"value\":\"false\",\"kind\":\"bool\"},{\"name\":\"state\",\"value\":\"open\",\"kind\":\"enum\"}],\"embedding\":\"none\"},{\"id\":\"a88c2b3d-dcdf-4340-96a4-24bc8d0becf3\",\"type\":\"paragraph\",\"from\":169,\"to\":188,\"token\":\"sha256:c6379ebc2b18f312043c9fdcce88c296e89c1abd1af6c40757402b22eb0ea131\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"b28116d5-a32a-4ccf-9e22-7723dc1e415a\",\"type\":\"bullet_list\",\"from\":190,\"to\":291,\"token\":\"sha256:3b1b7ffa727f7efb7654905b714e93d11aa06337bfd928d33316a933ec5e747c\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"332ff34d-050f-4b39-a78c-d02ccad2b2b0\",\"type\":\"paragraph\",\"from\":192,\"to\":251,\"token\":\"sha256:cfd800baf8c5fcc5fb010cf5d7e63a0513d26bb5b89a3a5b3de8502251d2b172\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"af34a588-3680-4efa-84ef-80f52f49d228\",\"type\":\"paragraph\",\"from\":254,\"to\":291,\"token\":\"sha256:d11fceb4f027486bf2c4a56de7455b1900c136f810c374136f0b0d90246e123d\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"}]\n"
+        }
+      },
+      "text": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/119b302d-a9ef-4e07-b189-588c3c9f0bc7/text"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "{\"markdown\":\"# Local testing workflow\\n\\nOne command, a seeded corpus, a signed-in browser.\\n\\n:::ask{#12a68dd7-fed7-4761-a698-4450e0370b36 urgency=\\\"high\\\" multiple=\\\"false\\\" state=\\\"open\\\"}\\nWhich sign-in path?\\n\\n- Cookie: the production identity, issued by the sign-in pool\\n- Header: a test/local harness identity\\n:::\\n\",\"markdown_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"heading\",\"content\":[{\"type\":\"text\",\"text\":\"Local testing workflow\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"One command, a seeded corpus, a signed-in browser.\"}]},{\"type\":\"ask\",\"attrs\":{\"blockId\":\"12a68dd7-fed7-4761-a698-4450e0370b36\",\"multiple\":false,\"state\":\"open\",\"urgency\":\"high\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Which sign-in path?\"}]},{\"type\":\"bullet_list\",\"content\":[{\"type\":\"list_item\",\"attrs\":{\"spread\":false},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Cookie: the production identity, issued by the sign-in pool\"}]}]},{\"type\":\"list_item\",\"attrs\":{\"spread\":false},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Header: a test/local harness identity\"}]}]}]}]}]},\"token\":\"sha256:9a314e8d09cb8282e1c172d4b94c6a2915bdcb697cf4c433d4f12cbb3ca341bd\",\"unsettled\":false,\"version\":1}\n"
+        }
+      },
+      "frames": [
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwIAAjEx"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwAAAQA="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwEKAYGZsp0PAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwAACAGvu/yTC94B"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwICCnJlYWQtd3JpdGU="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwABqQkBKK+7/JMLAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwCvu/yTCwAGBACvu/yTCwEWTG9jYWwgdGVzdGluZyB3b3JrZmxvdygAr7v8kwsAB2Jsb2NrSWQBdyRkZTg4YjRlZS01YjczLTRkYjMtYWY4Yi01OGM1YjE3NjBiOTgoAK+7/JMLAAJpZAF3ACgAr7v8kwsABWxldmVsAX0Bh6+7/JMLAAMJcGFyYWdyYXBoBwCvu/yTCxsGBACvu/yTCxwyT25lIGNvbW1hbmQsIGEgc2VlZGVkIGNvcnB1cywgYSBzaWduZWQtaW4gYnJvd3Nlci4oAK+7/JMLGwdibG9ja0lkAXckMzk3NjAxOTUtNzE5ZC00YTUxLTgyMjctODNiYTM3OTQxZTYwh6+7/JMLGwMDYXNrBwCvu/yTC1ADCXBhcmFncmFwaAcAr7v8kwtRBgQAr7v8kwtSE1doaWNoIHNpZ24taW4gcGF0aD8oAK+7/JMLUQdibG9ja0lkAXckYTg4YzJiM2QtZGNkZi00MzQwLTk2YTQtMjRiYzhkMGJlY2Yzh6+7/JMLUQMLYnVsbGV0X2xpc3QHAK+7/JMLZwMJbGlzdF9pdGVtBwCvu/yTC2gDCXBhcmFncmFwaAcAr7v8kwtpBgQAr7v8kwtqO0Nvb2tpZTogdGhlIHByb2R1Y3Rpb24gaWRlbnRpdHksIGlzc3VlZCBieSB0aGUgc2lnbi1pbiBwb29sKACvu/yTC2kHYmxvY2tJZAF3JDMzMmZmMzRkLTA1MGYtNGIzOS1hNzhjLWQwMmNjYWQyYjJiMCgAr7v8kwtoB2Jsb2NrSWQBdyQzZTA3OTg2Yy0wOTQ2LTQ5NjEtOGNiZC1iOGM3NDc3NTQ1YTcoAK+7/JMLaAVsYWJlbAF3A+KAoigAr7v8kwtoCGxpc3RUeXBlAXcGYnVsbGV0KACvu/yTC2gGc3ByZWFkAXmHr7v8kwtoAwlsaXN0X2l0ZW0HAK+7/JMLqwEDCXBhcmFncmFwaAcAr7v8kwusAQYEAK+7/JMLrQElSGVhZGVyOiBhIHRlc3QvbG9jYWwgaGFybmVzcyBpZGVudGl0eSgAr7v8kwusAQdibG9ja0lkAXckYWYzNGE1ODgtMzY4MC00ZWZhLTg0ZWYtODBmNTJmNDlkMjI4KACvu/yTC6sBB2Jsb2NrSWQBdyRlMTNlZGJjMS0zOWQ5LTQxNDYtYjc3ZC01Y2UwMDVjZTM0ODUoAK+7/JMLqwEFbGFiZWwBdwPigKIoAK+7/JMLqwEIbGlzdFR5cGUBdwZidWxsZXQoAK+7/JMLqwEGc3ByZWFkAXkoAK+7/JMLZwdibG9ja0lkAXckYjI4MTE2ZDUtYTMyYS00Y2NmLTllMjItNzcyM2RjMWU0MTVhKACvu/yTC2cGc3ByZWFkAXkoAK+7/JMLUAdibG9ja0lkAXckMTJhNjhkZDctZmVkNy00NzYxLWE2OTgtNDQ1MGUwMzcwYjM2KACvu/yTC1AIbXVsdGlwbGUBeSgAr7v8kwtQBXN0YXRlAXcEb3BlbigAr7v8kwtQB3VyZ2VuY3kBdwRoaWdoAA=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwEKAYGZsp0PAAJ7fQ=="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwABAgAA"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwgB"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwACMQEBgZmynQ8AqK+7/JMLGQF3FmxvY2FsLXRlc3Rpbmctd29ya2Zsb3cBr7v8kwsBGQE="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDExOWIzMDJkLWE5ZWYtNGUwNy1iMTg5LTU4OGMzYzlmMGJjNwgB"
+        }
+      ]
+    }
+  ]
+}

@@ -163,9 +163,9 @@ const NO_MARKS: readonly BlockMark[] = [];
 /**
  * The Spec tab's marks for one visit: it reads the issue's decisions and the person's last read
  * version of the spec, marks each block a stale link names, and - when the person has read a
- * version - each block that changed since it, with the line naming their sections. Then it records
- * `shownVersion` as read. The read version is the one the visit opened on, so the marks stay for
- * the visit after the record moves it.
+ * version - each block that changed since it, with the line naming their sections. When the stored
+ * read version is not `shownVersion`, it records `shownVersion` as read. The read version is the
+ * one the visit opened on, so the marks stay for the visit after the record moves it.
  */
 export function useSpecMarks({
   artifact,
@@ -222,6 +222,7 @@ export function useSpecMarks({
       ? NO_MARKS
       : specBlockMarks(stale, changedIds);
   }, [artifact.ref_key, changed, decisions.data, enabled]);
+  const storedVersion = read.data?.version;
   useSendMarkOnce({
     mark:
       enabled && readAtOpen !== undefined && shownVersion !== undefined
@@ -231,8 +232,10 @@ export function useSpecMarks({
     // version read before (`replaceQueryData`).
     onSuccess: (result) => replaceQueryData(queryClient, readKey, result),
     request: (version) => documentReadRequest(artifact.id, version),
-    shouldSend: true,
+    shouldSend:
+      read.data !== undefined && shownVersion !== undefined && storedVersion !== shownVersion,
     target: `read:document:${artifact.id}`,
+    wake: storedVersion,
   });
   return { changed: enabled ? changed : undefined, marks };
 }

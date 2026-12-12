@@ -71,7 +71,7 @@
         "path": "node_modules"
       },
       "exclude": {
-        "path": "(^|/)(upstream|fixtures|__fixtures__|testdata|__recordings__)/"
+        "path": "(^|/)(upstream|fixtures|__fixtures__|testdata)/"
       },
       "exoticRequireStrings": [],
       "externalModuleResolutionStrategy": "node_modules",

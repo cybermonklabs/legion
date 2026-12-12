@@ -3,89 +3,44 @@
  *  the List does over its bands, what a collapsed band does to it, what `?` says is enabled
  *  where, and which scope the Board registers.
  *
- *  Each runs against a recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that write a priority
- *  or a pin, and the ones that read the issue back to prove no write was made, stayed in
- *  `keyboard-issue.e2e.ts`.
+ *  Each reads what the page draws over fixed answers - a project's issues, an issue and its empty
+ *  spec, each a builder's - so each runs against typed answers from the builders in
+ *  `e2e/stub/answers/` rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer"). The rows that write a priority or a pin, and the ones that read the issue
+ *  back to prove no write was made, stayed in `keyboard-issue.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";
 
-import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
+import type {
+  KeyboardIssueBandsScene,
+  KeyboardIssueBoardScene,
+  KeyboardIssueClosedScene,
+  KeyboardIssueCollapsedScene,
+  KeyboardIssueListScene,
+} from "./stub/answers/states/keyboard-issue";
 import { stubbed } from "./stub/stub-test";
 
 /** Three Todo issues, in the order the list roves over them. */
-const listTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const seed = async (title: string) => {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { status: "todo" });
-    return issue;
-  };
-  const alpha = await seed("Alpha");
-  const bravo = await seed("Bravo");
-  await seed("Charlie");
-  return { alpha: alpha.key, bravo: bravo.key, project: "CORE" };
-});
+const listTest = stubbed<KeyboardIssueListScene>();
 
 /** One issue in each of four bands, so a collapsed one sits between two open ones. */
-const bandsTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const seed = async (title: string, status: "backlog" | "todo" | "in_progress" | "done") => {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { status });
-    return issue;
-  };
-  const alpha = await seed("Alpha", "backlog");
-  const bravo = await seed("Bravo", "todo");
-  const mike = await seed("Mike", "in_progress");
-  const zulu = await seed("Zulu", "done");
-  return {
-    alpha: alpha.key,
-    bravo: bravo.key,
-    mike: mike.key,
-    project: "CORE",
-    zulu: zulu.key,
-  };
-});
+const bandsTest = stubbed<KeyboardIssueBandsScene>();
 
 /** A closed issue, whose header disables most of what the shortcuts reach. */
-const closedTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Closed issue" });
-  await patchIssue(issue.key, { status: "done" });
-  return { issue: issue.key };
-});
+const closedTest = stubbed<KeyboardIssueClosedScene>();
 
 /** Two issues in two bands, both of which the reader collapses. */
-const collapsedTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const keys: Record<string, string> = {};
-  for (const [title, status] of [
-    ["Alpha", "backlog"],
-    ["Bravo", "todo"],
-  ] as const) {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { status });
-    keys[title.toLowerCase()] = issue.key;
-  }
-  return { bravo: keys.bravo ?? "", project: "CORE" };
-});
+const collapsedTest = stubbed<KeyboardIssueCollapsedScene>();
 
 /** One Todo issue, for the Board's own scope. */
-const boardTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Alpha" });
-  await patchIssue(issue.key, { status: "todo" });
-  return { project: "CORE" };
-});
+const boardTest = stubbed<KeyboardIssueBoardScene>();
 
-/** Lets an opened issue page make its own reads before the row goes back: the recording answers
- *  the page with them (its spec and read mark, coverage, decisions, subscribers), and going back
- *  first leaves whichever had not started out of a re-recording, so timing would choose what the
- *  recording holds. The heading says the page has mounted and its reads have begun; network idle
- *  says they, and the read mark they lead to, have finished. */
+/** Lets an opened issue page finish its own reads before the row goes back. The heading says the
+ *  page has mounted and its reads have begun; network idle says they, and the spec's read mark
+ *  they lead to, have finished, so no read of the issue page is still out when the List the row
+ *  goes back to draws again. */
 async function letTheIssuePageLoad(page: Page, title: string): Promise<void> {
   await expect(
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title })

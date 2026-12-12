@@ -84,8 +84,8 @@ architecture and on the Go version the family's own module installs (go-envoy-in
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
 (envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
-and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
-the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
+and envoy-refill, the embedder, ask-card and stub-values jobs of
+.github/workflows/dispatch-browser.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
 (envoy-go, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
@@ -274,7 +274,7 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
-the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
+the browser lane's embedder, ask-card and stub-values jobs, and ci-caches.yaml's
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and

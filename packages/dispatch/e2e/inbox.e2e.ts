@@ -52,8 +52,8 @@ import {
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { setCreatedAt } from "./seed";
-import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";

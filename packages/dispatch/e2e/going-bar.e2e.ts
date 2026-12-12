@@ -1,7 +1,8 @@
 /** @stack real every row types into the bar and reads what the index and the recent-items list
  *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
-import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
+import { documentEditor, placeCaret } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -348,15 +349,15 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
-    // Wait until AuthenticatedApp and ProjectPage have mounted and sent the held sources read,
-    // so the global `/` keymap listener is registered before the bar opens.
-    const heldSources = await sources.held;
+    // The request comes from the authenticated page, so its keymap is ready for `/`.
+    // The page still draws nothing while the request is held.
+    const heldRoute = await sources.held;
     await page.locator("body").focus();
     await openBar(page, ["/"]);
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
-    await heldSources.continue();
+    await heldRoute.continue();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
 
     // The redirect has landed and the bar is still there, and still the same box to type in:

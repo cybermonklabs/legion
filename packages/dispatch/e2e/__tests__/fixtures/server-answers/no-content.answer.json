@@ -1,0 +1,27 @@
+{
+  "header": {
+    "sources": [
+      {
+        "run": "47362278963",
+        "head": "923158b774e60fd75691d6f45772ec91509b6c60",
+        "command": "gh run download 47362278963 -R cybermonklabs/legion -n dispatch-browser-pr-stub-values-captures-1"
+      }
+    ],
+    "taken": "An answer with no body, 204: the value test's proof-only thread read mark of an unread thread (inventory entry proof-thread-read-mark), written raw by the stub-values job."
+  },
+  "answers": [
+    {
+      "run": "47362278963",
+      "request": {
+        "method": "PUT",
+        "url": "/api/v1/me/threads/ad05d9f9-7e81-4df9-bb9a-ea9107da6e79/read"
+      },
+      "response": {
+        "status": 204,
+        "contentType": null,
+        "contentLength": null,
+        "base64": ""
+      }
+    }
+  ]
+}

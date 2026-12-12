@@ -46,8 +46,8 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { hasReadingPane } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";

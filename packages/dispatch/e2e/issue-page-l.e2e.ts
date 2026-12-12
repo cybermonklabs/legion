@@ -28,10 +28,10 @@ import {
   listComments,
   patchIssue,
 } from "./api";
-import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { holdFirstRequest } from "./hold-first-request";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {

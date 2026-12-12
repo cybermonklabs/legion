@@ -3,24 +3,17 @@
  *  corpus and the stress layer of `e2e/layout-seed.ts`, at every width and in every state, by
  *  `checkLayout` (`e2e/layout-check.ts`). A layout reading is what the browser draws from the
  *  page's GET answers and the frames its document and live sockets carry, with no write of the
- *  row's own read back, so each row runs against its recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"): the HAR answers the HTTP reads,
- *  and `e2e/layout-sockets.ts` answers the sockets from the frames the recording run kept.
+ *  row's own read back, and the builders state each of them from what the review corpus and the
+ *  stress layer write (`e2e/stub/answers/rows/layout-rule.ts` lists each route's), so the rows
+ *  need no harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  A row fails on any breach a reading finds, on a group the route must mark and the page does
- *  not, and on a page that drew too little. Each reading prints one `LAYOUT …` line to stdout.
- *  Re-record after a change to the stress layer or to what a page reads:
- *  `bun run e2e:stub:record -- layout-rule.stub`. */
-import { expectTimeout } from "./expect-timeout";
+ *  not, and on a page that drew too little. Each reading prints one `LAYOUT …` line to stdout. */
 import { checkLayout, layoutRowTimeoutMs } from "./layout-check";
-import { layoutRoutes } from "./layout-routes";
-import { seedLayoutStress } from "./layout-seed";
-import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
+import { type LayoutSeed, layoutRoutes } from "./layout-routes";
 import { stubbed } from "./stub/stub-test";
 
-// The seed runs in a recording run alone, against the harness; a replay hands each row the
-// scene that run wrote.
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const test = stubbed<LayoutSeed>();
 
 // The pages format dates and numbers in the browser's language and time zone, so the text widths
 // a reading measures would move with the host's; these pin them, as `going-operators.e2e.ts`
@@ -30,20 +23,9 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 for (const route of layoutRoutes) {
   // SLOW(>=2s): a load of a drawn page at each of five widths, and again for each of its states,
   // each settled and measured.
-  test(`${route.name} breaks no layout rule from 360 to 1920 px @pr`, async ({
-    page,
-    scene,
-  }, testInfo) => {
+  test(`${route.name} breaks no layout rule from 360 to 1920 px @pr`, async ({ page, scene }) => {
     // The budget follows the row's readings (`layoutRowTimeoutMs`): twice a reading's cost on CI.
     test.setTimeout(layoutRowTimeoutMs(route));
-    const keep = await routeLayoutSockets(page, testInfo);
-    await answerIssueReadMarks(page);
-    try {
-      await checkLayout(page, route, scene);
-    } finally {
-      // A recording run keeps what the sockets carried even when the row's own judgement fails,
-      // as its HAR is kept: a recording is made before the judgement that reads it.
-      keep();
-    }
+    await checkLayout(page, route, scene);
   });
 }

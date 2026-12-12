@@ -17,12 +17,12 @@ import {
   patchIssue,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { documentTransport } from "./document-transport";
 import {
   connectedDot,
   countDocumentSockets,
   cursorLabel,
   documentEditor,
-  documentTransport,
   openDocumentSockets,
   openSpecAndAwaitHeadingIds,
   openVersions,

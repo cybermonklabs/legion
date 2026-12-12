@@ -2,12 +2,12 @@
  *  mid-gesture; the title says it: the server narrows */
 import { CONTROL } from "../web/src/components/control-names";
 import { mintAgentToken } from "./api";
+import { TIMELINE_FIXTURE_QUERY } from "./delivery-fixture";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
   seedMeasuresFixture,
   seedSessionGroupsFixture,
-  TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";

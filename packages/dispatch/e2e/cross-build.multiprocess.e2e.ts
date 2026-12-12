@@ -68,12 +68,12 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
-import { navigateInApp } from "./sends";
 import {
   type Browser,
   type BrowserContext,

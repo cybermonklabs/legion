@@ -3,7 +3,7 @@
 # its own run, run when actions/download-artifact's first read of it did not complete within its
 # step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
 # the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# which the shard, alone, two-process, embedder, ask-card, stub-values and visual jobs serve.
 #
 # Who runs it, and what it takes:
 #

@@ -11,6 +11,7 @@ import {
   getAsk,
   listComments,
 } from "./api";
+import { documentTransport } from "./document-transport";
 import {
   actionBar,
   barAction,
@@ -18,7 +19,6 @@ import {
   conversationFilter,
   deleteEditorText,
   documentEditor,
-  documentTransport,
   expectMark,
   marginCard,
   markSpan,
@@ -27,8 +27,8 @@ import {
   setSheet,
 } from "./editor";
 import { commentWithBody } from "./margin-helpers";
+import { navigateInApp } from "./navigate";
 import { setCommentAuthorService } from "./seed";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

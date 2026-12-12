@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { stubProjectNames } from "../configurations";
-import { stubOnlyVariable, stubRecordVariable, stubSelection } from "../stub/selection";
+import { stubOnlyVariable, stubSelection } from "../stub/selection";
 
 /** The selection for `argv`, read with the stub projects the config passes (`stubProjectNames`),
  *  so a project added to the stubbed layer is read here as the config reads it. */
@@ -51,13 +51,6 @@ describe("which runs are the stubbed layer alone", () => {
     ).toBe(true);
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
-  });
-
-  test("a recording run is not, because its rows meet the real harness", () => {
-    const recording = selectionOf(["--project=stub"], { [stubRecordVariable]: "1" });
-    expect(recording.recording).toBe(true);
-    expect(recording.onlyStub).toBe(false);
-    expect(recording.holdsStubRow).toBe(true);
   });
 
   test("the answer is written to the environment, so every worker reads the one reading", () => {

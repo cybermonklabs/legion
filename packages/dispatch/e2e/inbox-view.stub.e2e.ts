@@ -4,45 +4,44 @@
  *  columns are sized.
  *
  *  Every row here reads what the page draws over one answer - boxes, counts, bands, an order
- *  the SPA computes and a width the reader's browser keeps - so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  The row that follows a hundred and twenty threads through a live priority change stayed in
- *  `inbox-view.e2e.ts`.
+ *  the SPA computes and a width the reader's browser keeps - and that answer, the eleven rows of
+ *  `inbox-view.ts#seedEveryField`, is a builder's, so each runs against typed answers from the
+ *  builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The row that follows a hundred
+ *  and twenty threads through a live priority change stayed in `inbox-view.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { control, controlRow } from "./filters";
 import { inboxList, inboxPane } from "./inbox-pane";
+import { replyRowId } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
   chooseView,
   countsOf,
   drawnIds,
+  everyFieldRows,
   INBOX,
-  lastActivity,
   openField,
-  seedEveryField,
   sortedIds,
   valueLabel,
   valuesOf,
 } from "./inbox-view";
+import type { InboxViewScene } from "./stub/answers/states/inbox-view";
 import { stubbed } from "./stub/stub-test";
 import { barDesign, designOf, readBar } from "./table-controls";
 
-/** The eleven rows, and when each was last written in - what `newest` orders by, which the two
- *  reads answer. The map travels as its entries, a scene being JSON. */
-const test = stubbed(async () => {
-  const seeded = await seedEveryField();
-  return { ...seeded, at: [...(await lastActivity())] };
-});
+/** The eleven rows by their ids, and when each was last written in - what `newest` orders by -
+ *  in the same order (`states/inbox-view.ts`). */
+const test = stubbed<InboxViewScene>();
 
 test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More, with New message last @pr", async ({
   page,
   scene,
 }) => {
-  const { rows } = scene;
+  const rows = everyFieldRows(scene.ids);
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
 
@@ -142,8 +141,8 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
 });
 
 test("each of the five fields filters, bands and orders the list @pr", async ({ page, scene }) => {
-  const { rows } = scene;
-  const at = new Map(scene.at);
+  const rows = everyFieldRows(scene.ids);
+  const at = new Map(rows.map((row, index) => [row.id, scene.at[index] ?? ""]));
   await page.goto(INBOX);
   const listed = page.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -231,7 +230,8 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   page,
   scene,
 }) => {
-  const { read, rows } = scene;
+  const rows = everyFieldRows(scene.ids);
+  const read = replyRowId(scene.ids.read.thread);
   await page.goto(INBOX);
   const listed = page.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -271,7 +271,7 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   page,
   scene,
 }) => {
-  const { rows } = scene;
+  const rows = everyFieldRows(scene.ids);
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   const list = inboxList(page);

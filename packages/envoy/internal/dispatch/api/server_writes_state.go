@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
-// warned of a lone carriage return.
+// serverWriteState holds the unguarded-replacement counters, the test seams of writes and reads
+// and the log of callers warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -93,6 +93,11 @@ type serverWriteState struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// faults is each point the fault test hook has set on this process (PUT
+	// /api/v1/_test/faults/{point} and PUT /api/v2/_test/faults/{point}), by faultPoint: a set
+	// point fails the read it names (faultAt). None is set on a server without TestHooksEnabled,
+	// which mounts no hook.
+	faults [faultPointCount]atomic.Bool
 	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
 	// return in a write's identifier, which every route it mounts warns through (routeHandler,
 	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.

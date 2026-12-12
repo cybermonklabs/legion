@@ -106,7 +106,7 @@ const pinnedPages = new WeakSet<Page>();
 async function installLayoutSheet(page: Page): Promise<void> {
   if (pinnedPages.has(page)) return;
   pinnedPages.add(page);
-  await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
+  await page.route(`**${PINNED_FACE_PATH}**/*.ttf`, async (route) => {
     const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
     const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
     if (face === undefined) {
@@ -568,9 +568,10 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   // them (`trackDocumentRequests` says why), from before the first load.
   const requests = await trackDocumentRequests(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
-  // ago") widens its column with the gap between the seed and the read, which moves with the
-  // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
-  // page's timers running while `Date` reads the one moment for the whole row.
+  // ago") widens its column with the gap between the seed and the read, and the seed's
+  // `seededAt` is a fixed moment (`fixed` of `e2e/stub/answers/states/layout-stress.ts`), so on a
+  // running clock that gap would grow with each day after it. `setFixedTime` keeps the page's
+  // timers running while `Date` reads the one moment for the whole row.
   await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
   const address = route.path(seed);
   const minElements = route.minElements?.count;

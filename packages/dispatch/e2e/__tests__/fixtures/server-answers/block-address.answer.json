@@ -1,0 +1,26 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/block-references/a-block-of-another-document-citing-a-block-shows-as-that-document-s-row-linked-to-the-citing-block-pr.har",
+        "command": "bun run e2e:stub:record -- block-references.stub"
+      }
+    ],
+    "taken": "A text and its display tree that hold a block's address, dispatch://CORE-1/artifact/plan-md#b-<block id>, with the block id the server minted."
+  },
+  "answers": [
+    {
+      "recording": "packages/dispatch/e2e/__recordings__/stub/block-references/a-block-of-another-document-citing-a-block-shows-as-that-document-s-row-linked-to-the-citing-block-pr.har",
+      "request": {
+        "method": "GET",
+        "url": "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fartifact%2Fplan-md%23b-e9bc25f9-7540-41c5-ace3-948a1ede85d5"
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "text": "{\"node\":{\"kind\":\"block\",\"id\":\"CORE-1/plan-md#e9bc25f9-7540-41c5-ace3-948a1ede85d5\",\"block_id\":\"e9bc25f9-7540-41c5-ace3-948a1ede85d5\",\"issue_key\":\"CORE-1\",\"project\":\"CORE\",\"ref\":\"dispatch://CORE-1/artifact/plan-md#b-e9bc25f9-7540-41c5-ace3-948a1ede85d5\",\"document\":\"dispatch://CORE-1/artifact/plan-md\",\"changed_version\":1,\"made_by\":[{\"kind\":\"user\",\"id\":\"alice\",\"proven\":true}],\"made_at\":\"2026-11-27T19:25:41.605434Z\",\"changed_by\":[{\"kind\":\"user\",\"id\":\"alice\",\"proven\":true}],\"changed_at\":\"2026-11-27T19:25:41.605434Z\",\"parent\":{\"kind\":\"artifact\",\"id\":\"85c17558-b475-4b85-8913-ff4d7ba390e8\",\"ref\":\"dispatch://CORE-1/artifact/plan-md\"},\"parent_version\":1,\"text\":\"Ship the block graph first.\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Ship the block graph first.\"}]}]}},\"edges\":[{\"kind\":\"mentions\",\"direction\":\"in\",\"node\":{\"kind\":\"block\",\"id\":\"CORE-1/decisions-md#45faa158-1ccc-425d-9c29-923483926f95\",\"block_id\":\"45faa158-1ccc-425d-9c29-923483926f95\",\"issue_key\":\"CORE-1\",\"project\":\"CORE\",\"ref\":\"dispatch://CORE-1/artifact/decisions-md#b-45faa158-1ccc-425d-9c29-923483926f95\",\"document\":\"dispatch://CORE-1/artifact/decisions-md\",\"changed_version\":1,\"made_by\":[{\"kind\":\"user\",\"id\":\"alice\",\"proven\":true}],\"made_at\":\"2026-11-27T19:25:41.645952Z\",\"changed_by\":[{\"kind\":\"user\",\"id\":\"alice\",\"proven\":true}],\"changed_at\":\"2026-11-27T19:25:41.645952Z\",\"parent\":{\"kind\":\"artifact\",\"id\":\"3ac61ba5-4dd9-46a9-82fa-459a82acf314\",\"ref\":\"dispatch://CORE-1/artifact/decisions-md\"},\"parent_version\":1},\"excerpt\":{\"block_id\":\"45faa158-1ccc-425d-9c29-923483926f95\",\"text\":\"Decided: dispatch://CORE-1/artifact/plan-md#b-e9bc25f9-7540-41c5-ace3-948a1ede85d5 holds.\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Decided: dispatch://CORE-1/artifact/plan-md#b-e9bc25f9-7540-41c5-ace3-948a1ede85d5 holds.\"}]}]}},\"created_at\":\"2026-11-27T19:25:41.645952Z\",\"source_seq\":4}]}\n"
+      }
+    }
+  ]
+}

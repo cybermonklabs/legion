@@ -16,19 +16,13 @@ import {
   resolveComment,
   search,
 } from "./api";
-import {
-  barAction,
-  documentEditor,
-  documentTransport,
-  holdFirstRequest,
-  markSpan,
-  pickVersion,
-  selectEditorText,
-} from "./editor";
+import { documentTransport } from "./document-transport";
+import { barAction, documentEditor, markSpan, pickVersion, selectEditorText } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { holdFirstRequest } from "./hold-first-request";
+import { navigateInApp } from "./navigate";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
-import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

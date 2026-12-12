@@ -12,13 +12,14 @@ import {
   getIssueEvents,
   listMyAnswers,
 } from "./api";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { documentEditor } from "./editor";
 import { focusLabel } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { holdFirstRequest } from "./hold-first-request";
 import { onBody } from "./keyboard-issue";
+import { navigateInApp } from "./navigate";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

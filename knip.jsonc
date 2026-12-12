@@ -9,8 +9,7 @@
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
-    "**/__fixtures__/**",
-    "**/__recordings__/**"
+    "**/__fixtures__/**"
   ],
   "workspaces": {
     ".": {

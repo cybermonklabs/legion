@@ -16,7 +16,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { askCard as inboxAskCard, inboxRow } from "./inbox-pane";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";

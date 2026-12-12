@@ -1,6 +1,7 @@
 /** @stack real `sql`-seeded pipeline state the server aggregates */
 import { mintAgentToken } from "./api";
-import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";
+import { PIPELINE_AT } from "./delivery-fixture";
+import { seedPipelineFixture } from "./delivery-seed";
 import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";

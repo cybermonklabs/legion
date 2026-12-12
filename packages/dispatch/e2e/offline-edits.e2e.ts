@@ -1,7 +1,8 @@
 /** @stack real document transport, IndexedDB recovery and read-only admissions */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

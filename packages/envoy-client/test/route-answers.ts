@@ -40,8 +40,8 @@ interface Version {
 }
 
 /** `held`, read by a validator under `id`. The schema is reached by a JSON pointer into the
- *  document, as `stub-recordings.test.ts` of `packages/dispatch` reaches it, so every `$ref`
- *  resolves into the document's components. */
+ *  document, as `stub-answers-inventory.test.ts` of `packages/dispatch` reaches it, so every
+ *  `$ref` resolves into the document's components. */
 function holding(id: string, held: OpenApiDocument): Version {
   const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
   ajv.addSchema({ $id: id, ...held });

@@ -23,21 +23,21 @@ import {
 } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
-import { holdFirstRequest } from "./editor";
 import { describeFocus } from "./focus";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { holdFirstRequest } from "./hold-first-request";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow } from "./inbox-pane";
-import { inboxAt } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { gotoIssue, issuePage, issueRead, openDetails } from "./issue-page";
 import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
 import { stopTrying } from "./pick-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { safariPress } from "./safari-press";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 /**
