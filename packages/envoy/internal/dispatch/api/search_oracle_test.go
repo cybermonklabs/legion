@@ -71,9 +71,22 @@ import (
 // is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// The final three columns match the source-context scanner shape. These oracle reads request
+// no trees, so the full source and authored pieces are null; the start is the frozen window's
+// own PostgreSQL expression, not a current-state lookup.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
-       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+            then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
+       null::text, null::text[]`
+
+// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
+// statements that predate those inputs. The ranking, filters, credential and viewer stay
+// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
+func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
+	return arguments[:len(arguments)-2]
+}
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -2277,7 +2290,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		mainAt4975Arguments(searchQueryArguments(parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
+		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
@@ -2398,9 +2411,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+								arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+									arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
 								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
@@ -2568,10 +2581,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
-					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}

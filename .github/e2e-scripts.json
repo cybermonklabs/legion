@@ -646,6 +646,14 @@
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
     {
+      "script": "dispatch-task-form-rows.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
+    },
+    {
+      "script": "dispatch-witness-classes.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+    },
+    {
       "script": "daemon-go-job.sh",
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },

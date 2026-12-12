@@ -79,6 +79,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
+
+## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
@@ -222,6 +226,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
+
+## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
+
+## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 

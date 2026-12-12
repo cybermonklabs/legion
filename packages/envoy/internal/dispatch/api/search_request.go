@@ -40,8 +40,9 @@ import (
 // keywordsOnly is the request's own ?keywords_only=true: the search runs the
 // keyword statement and makes no embedding call, whatever embedder the deployment configured
 // (runSearch). trees is whether the caller reads display trees (wantsDisplayTrees), which each
-// hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
-// search reads a hit's title and href alone and asks for none.
+// hit's snippet is cut and marked into beside its text (scanSearchRows), and which every statement
+// binds (appendSearchOrigins) so that only a search drawing trees selects the texts its snippets
+// were cut from; the answerer's own search reads a hit's title and href alone and asks for none.
 //
 // who is the credential the search acts for as the record of a write stores it
 // (model.Actor.Recorded), which every statement binds after its own values
@@ -314,24 +315,27 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 // searchQueryArguments binds the keyword statement's parameters (the keyword statement of the
 // present, searchKinds.statements and searchBM25QueryBody, before the bm25 read's answer, and
 // searchAsOfQuery at a cut), in the order searchQueryBody's comment names them: the base eight,
-// then searchQOpener's own from $9, the acting credential at searchSeenParam, and the caller's
-// viewer after it. The meaning statement of the present (searchBM25MeaningPage) takes the same
-// values with the meaning leg's three between them (searchMeaningQueryArguments).
-func searchQueryArguments(parameters searchParameters) []any {
+// then searchQOpener's own from $9, the acting credential at searchSeenParam, the caller's
+// viewer after it, and searchOriginLateral's two (appendSearchOrigins). The meaning statement
+// of the present (searchBM25MeaningPage) takes the same values with the meaning leg's three
+// between them (searchMeaningQueryArguments).
+func searchQueryArguments(ctx context.Context, parameters searchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	arguments = append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	return appendSearchOrigins(ctx, arguments, parameters.trees)
 }
 
 // searchMeaningQueryArguments binds the meaning statement of the present's (searchBM25MeaningPage)
 // and searchAsOfMeaningQuery's: the base eight, the meaning leg's
 // three at $9-$11, the opener's own from $12, then the acting credential at
-// searchMeaningSeenParam and the caller's viewer after it, each appended to the one before it as
-// relatedSearch appends the check's own, so that a parameter added to the base moves the opener's
-// own along with them rather than being bound in their place.
-func searchMeaningQueryArguments(parameters searchParameters, vector []float32, identity string) []any {
+// searchMeaningSeenParam, the caller's viewer after it and searchOriginLateral's two, each
+// appended to the one before it as relatedSearch appends the check's own, so that a parameter
+// added to the base moves the opener's own along with them rather than being bound in their place.
+func searchMeaningQueryArguments(ctx context.Context, parameters searchParameters, vector []float32, identity string) []any {
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	arguments = append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	return appendSearchOrigins(ctx, arguments, parameters.trees)
 }
 
 // searchAppliedFilters is the filters this search narrowed every leg by, which a bar shows as its

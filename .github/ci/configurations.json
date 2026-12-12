@@ -413,6 +413,34 @@
       ]
     },
     {
+      "name": "dispatch-browser-multiprocess-witness",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_env=HOME",
+        "--test_env=DISPATCH_E2E_PG_IMAGE",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
+        "--test_env=GITHUB_WORKSPACE",
+        "--test_env=RUNNER_TEMP",
+        "--test_env=LC_ALL",
+        "--test_env=LANG"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "multiprocess-witness",
+        "matrix": [{}],
+        "deadline_minutes": 37,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/multiprocess-witness",
+          "patterns": ["//packages/dispatch:e2e_multiprocess_witness"]
+        }
+      ]
+    },
+    {
       "name": "dispatch-browser-shard",
       "architecture": "x86-64",
       "execution": "bazel",

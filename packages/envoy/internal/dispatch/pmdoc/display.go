@@ -159,6 +159,12 @@ type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.
 	spans(body int, spans []textRange)
+	// parsed is a tree displayRoot read, root, from body, which starts at offset in the body: the
+	// whole body, or one of its spans read on its own (displayBlockByBlock). It is handed before
+	// displayChildren draws and converts that tree, so a visitor may take inline nodes out of it
+	// there, as the read that leaves task-form comments out of a cut's tree does (hidingRead);
+	// every other visitor leaves it as it is.
+	parsed(root ast.Node, body []byte, offset int)
 	// drawn is a tree displayChildren drew and took, root, read from body, which starts at offset
 	// in the body: the whole body, or one of its spans read on its own (displayBlockByBlock).
 	drawn(root ast.Node, body []byte, offset int)
@@ -170,9 +176,10 @@ type displayVisitor interface {
 // unvisitedDisplay is the visitor of a display read whose places nothing reads.
 type unvisitedDisplay struct{}
 
-func (unvisitedDisplay) spans(int, []textRange)      {}
-func (unvisitedDisplay) drawn(ast.Node, []byte, int) {}
-func (unvisitedDisplay) literal()                    {}
+func (unvisitedDisplay) spans(int, []textRange)       {}
+func (unvisitedDisplay) parsed(ast.Node, []byte, int) {}
+func (unvisitedDisplay) drawn(ast.Node, []byte, int)  {}
+func (unvisitedDisplay) literal()                     {}
 
 // displayReader is blockReader with the two directive readings the browser's read-only engine
 // has. Its typed-block parser opens every `:::name[label]{attributes}` container the browser's
@@ -219,6 +226,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	}
 	spans := displaySpans(body, root)
 	visit.spans(rest, spans)
+	visit.parsed(root, body, 0)
 	children, err := displayChildren(body, root, context, mode)
 	if err == nil {
 		visit.drawn(root, body, 0)
@@ -333,6 +341,7 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 // body (displayDocument).
 func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
+		visit.parsed(root, part, offset)
 		if children, err := displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children

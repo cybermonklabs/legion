@@ -857,12 +857,12 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
 // arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
 // ranks by meaning alone. viewer is what the check's caller may read now (relatedInput.viewer),
-// which the statement binds last, as q.viewer.
+// which the statement binds after the acting credential, as q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
-// is the one whose kinds CTE filters them (relatedStatement.excluding) and they are its last
-// parameter but the two below, which is why that filter reads $11 of the keyword statement and
-// $14 of the meaning one; with none, the statement is the one without the filter.
+// is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
+// lexemes' weights, which is why that filter reads $11 of the keyword statement and $14 of the
+// meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
@@ -886,13 +886,16 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
-	// The acting credential, and then the caller's viewer, last of the parameters each statement
-	// declares. The check runs off the write that triggered it, on a context of its own and with no
+	// The acting credential, and then the caller's viewer, follow every parameter of the check's
+	// own. The check runs off the write that triggered it, on a context of its own and with no
 	// credential of that writer's to hand, so it reads as one that proves no author
 	// (graphstore.ProvesAuthor): a node reserved for its author is suggested to nobody, which is
 	// the answer that can mislead no reader. The viewer was read from the caller's credential
 	// before the check began, so the check offers no item of a project the caller may not read.
+	// searchOriginLateral's two come last, as a search of the present that draws no tree binds
+	// them: the check draws no tree, so its statements select no snippet's source.
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
+	args = appendSearchOrigins(ctx, args, false)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

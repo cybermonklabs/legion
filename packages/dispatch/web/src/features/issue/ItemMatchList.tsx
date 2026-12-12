@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { IDCandidate } from "../../api/types";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -13,6 +12,7 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
 import { postDeletion } from "../refs/post-marks";
 import { parseDispatchReference, referenceHref, shortForm } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { ItemRoute } from "./useItemLanding";
 
@@ -120,6 +120,8 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
             candidate.first_line || candidate.id
           ) : (
             <PlainText
+              // api/id_prefix.go reads refs.FirstLine, with no whole-text comment ordinals.
+              taskComments={EMPTY_CUT}
               markdown={candidate.first_line}
               source={textSourceOf(
                 textSourceKind(candidate.kind),

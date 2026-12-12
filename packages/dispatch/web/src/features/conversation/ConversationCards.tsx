@@ -2,7 +2,6 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import type {
@@ -45,6 +44,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
@@ -226,6 +226,7 @@ function ConversationReply({
           }
         >
           <PostBody
+            taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
             source={textSourceOf("message", reply.id, issueKey)}
@@ -408,6 +409,7 @@ function MessageTurnText({
     >
       {item.kind === "message" ? (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}
@@ -416,6 +418,7 @@ function MessageTurnText({
         />
       ) : (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}

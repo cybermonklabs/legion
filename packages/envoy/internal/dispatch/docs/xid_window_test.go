@@ -491,9 +491,11 @@ func TestXidWindowEditNoticeSweep(t *testing.T) {
 }
 
 // The task-progress reconciliation counts the tasks of each issue whose recorded count is not of
-// its spec's latest version, one batch of issues per transaction, holding their rows: twenty issues
-// with large specs, as a deploy whose overlap wrote versions through code that records no count
-// leaves them.
+// its spec's latest version: twenty issues with large specs, as a deploy whose overlap wrote
+// versions through code that records no count leaves them. A batch reads the specs in a
+// transaction of its own that writes nothing, counts them with none open, and then writes every
+// count and its stamp in one statement of a second transaction, after the owner locks, which then
+// reads whether drift remains and commits: that statement, the read and the commit are the window.
 func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
@@ -520,8 +522,8 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	if drifted != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %d issues still have no count of their spec's latest version", drifted)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(issues+1,
-		"one task-count update per issue of the batch and its COMMIT"))
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(3,
+		"the one statement that writes the batch's counts and their stamps, the remaining-drift read and its COMMIT"))
 }
 
 // The block-index tick's window arm gives windows to the owners whose blocks carry none: a

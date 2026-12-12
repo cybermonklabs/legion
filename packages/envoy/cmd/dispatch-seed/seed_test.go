@@ -90,7 +90,7 @@ const pairScale = 0.0025
 // wrote there. It is small enough to keep each such test short, and large enough that every table,
 // graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
 // them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
-// test counts.
+// test counts, including the task progress counts.
 const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
@@ -125,6 +125,25 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
+	})
+	t.Run("every seeded issue's task count is stamped with its latest version and this build's rule", func(t *testing.T) {
+		if !firstRun.taskProgressRules {
+			t.Fatal("the run found no issue_task_progress_rules in the schema the head migrated")
+		}
+		var issues, drifted, stamped int
+		if err := first.Pool.QueryRow(context.Background(), `
+			select (select count(*) from issues),
+			       (select count(*) from issues i where `+docs.TaskProgressDrift+`),
+			       (select count(*) from issue_task_progress_rules where rule = $1)
+		`, docs.TaskProgressRule).Scan(&issues, &drifted, &stamped); err != nil {
+			t.Fatalf("count the seeded issues' task count drift: %v", err)
+		}
+		// A server's reconciliation would count each drifted issue again, rewriting the rows a
+		// measurement reads.
+		if drifted != 0 || stamped != issues {
+			t.Errorf("%d of %d seeded issues' task counts are drift and %d are stamped by %q, want none drift and every one stamped",
+				drifted, issues, stamped, docs.TaskProgressRule)
+		}
 	})
 	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
 		assertSearchTableHoldsEveryItem(t, first)
@@ -631,6 +650,53 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	// record did not reach.
 	if behind != 0 {
 		t.Errorf("%d documents holding a mention have no reference_excerpt_freshness row at their latest version, want 0", behind)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
+// TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable seeds a database whose schema has no
+// issue_task_progress_rules, the schema of a release before 20261209152803, which the measurement
+// protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table once
+// (seedRun.taskProgressRules), finds none, and records each primary document's count with the
+// statement of the releases before it (recordTaskProgressBeforeRules): the count the server's
+// reader takes of the document's latest version, written to the three count columns alone at that
+// version, so a server of that release counts no seeded issue again; and the run ends owing
+// nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
+// migration made from a database migrated to the head, since a test process has no checkout of
+// that release to migrate from: the one table, which no trigger, view or function names.
+//
+// Negative control: with writeDocument recording through docs.RecordTaskProgressMarkdown whatever
+// the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
+func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop what 20261209152803 made: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, database)
+	if runs[0].taskProgressRules {
+		t.Fatal("the run found issue_task_progress_rules in a schema that holds none")
+	}
+	// The drift of that release: a count that does not name its spec's latest version, which a
+	// server of that release would count again (its docs.TaskProgressDrift, the version test
+	// alone, since that schema holds no stamp).
+	var issues, behind int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from issues),
+		       (select count(*) from issues i
+		         where i.tasks_version is distinct from (
+		           select coalesce(max(v.number), 0)
+		           from artifacts a join artifact_versions v on v.artifact_id = a.id
+		           where a.issue_key = i.key and a.is_primary))
+	`).Scan(&issues, &behind); err != nil {
+		t.Fatalf("count the seeded issues and the counts behind their spec's latest version: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the task progress rules table")
+	}
+	if behind != 0 {
+		t.Errorf("%d of %d seeded issues hold no count of their spec's latest version, want 0", behind, issues)
 	}
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }

@@ -8,6 +8,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
 import { PAGE_QUOTE } from "./reply-quote-page";
@@ -119,6 +120,8 @@ export function ReplyQuote({
       </span>
     ) : author === undefined || quotedText !== "" ? (
       <MarkdownPreview
+        // api/display_trees.go newReplyBlockRead carries a passage excerpt; the parent body is whole.
+        taskComments={passage ? EMPTY_CUT : WHOLE_TEXT}
         className="min-w-0"
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}

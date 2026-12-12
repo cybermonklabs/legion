@@ -36,7 +36,7 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 }
 
 // edgeSummary is one edge as <direction> <kind> <node kind>:<node id>[@<block id>][^<parent kind>:<parent id>].
-func edgeSummary(edge model.GraphEdge) string {
+func edgeSummary(edge Edge) string {
 	summary := edge.Direction + " " + edge.Kind + " " + edge.Node.Kind + ":" + edge.Node.ID
 	if edge.Block != nil {
 		summary += "@" + edge.Block.BlockID

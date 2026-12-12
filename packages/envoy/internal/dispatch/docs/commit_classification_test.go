@@ -1786,6 +1786,41 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
+		{name: "SeedStoredVersionForTest", exercises: []string{"Service.seedLiveTree"}, run: func(t *testing.T) classifiedRow {
+			// The hook writes a tree only into a live tree that holds nothing: the room holds the one
+			// empty paragraph a document with no content holds (pmdoc.EmptyDocument), with a block id
+			// none of the seeded tree's blocks carries, so each id the note names is one block's.
+			empty := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("blk-empty")}}}}
+			room := newClassifiedRoom(t, empty)
+			room.load(t)
+			// The hook takes the tree as a document's whole state in one Yjs V1 update.
+			seeded := identifiedFixture(t, classifiedProse)
+			ids := topBlockIDs(seeded)
+			update, err := encodeDocumentTree(seeded)
+			if err != nil {
+				t.Fatalf("encode the seeded tree: %v", err)
+			}
+			from, touchesFrom := room.marks(t)
+			if _, err := room.service.SeedStoredVersionForTest(context.Background(), room.artifactID, classifiedProse, update, SeedCounted); err != nil {
+				t.Fatalf("seed the version and its tree: %v", err)
+			}
+			room.stream.awaitEntries(t, from+1)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{whole: true}},
+				// pmdoc.Update keeps the empty paragraph for the seeded tree's last block, a paragraph
+				// too (an element of the same type), and inserts the heading and the three paragraphs
+				// before it: the note names the kept paragraph by the id it holds after the commit.
+				touched: [][]touchedJSON{{
+					{ID: ids[0], Kind: "inserted"}, {ID: ids[1], Kind: "inserted"}, {ID: ids[2], Kind: "inserted"}, {ID: ids[3], Kind: "inserted"},
+					{ID: ids[4], Kind: "changed"},
+				}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originApply)
+					if entry := room.stream.entries[from]; !entry.changed || entry.rendering.verdict != "inside" {
+						t.Errorf("%s, want a content change inside the schema", describeEntry(from, entry))
+					}
+				}}
+		}},
 		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))

@@ -29,7 +29,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -81,6 +80,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
@@ -192,6 +192,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const markdown = useFrameCoalesced(text);
   return (
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       markdown={markdown}
       preservePaintedNodes
@@ -206,6 +207,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
   return (
     <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
         markdown={markdown}
         preservePaintedNodes

@@ -2,7 +2,6 @@ import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
@@ -42,6 +41,7 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
@@ -243,6 +243,8 @@ function ReferenceLinkRow({
         <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
       ) : (
         <PlainText
+          // refs/heads.go itemExcerpt cuts the name to 240 runes; no ordinals accompany it.
+          taskComments={EMPTY_CUT}
           markdown={row.name}
           source={source}
           surface="artifacts-reference-name"

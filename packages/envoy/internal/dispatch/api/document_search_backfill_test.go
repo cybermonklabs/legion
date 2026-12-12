@@ -137,7 +137,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
 			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
-			arguments := searchQueryArguments(subject)
+			arguments := searchQueryArguments(ctx, subject)
 			// main's text takes the eight parameters it knew, the first eight of this build's.
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
 			// This build's page carries total_capped last (searchPageAndTailReading), which main's

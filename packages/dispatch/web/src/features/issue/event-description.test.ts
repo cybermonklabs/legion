@@ -1,10 +1,10 @@
 import { beforeAll, expect, test } from "bun:test";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
-
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -133,6 +133,7 @@ test("both event views name the closed pull request and why Dispatch closed it",
   const link = {
     prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
     source: undefined,
+    taskComments: WHOLE_TEXT,
     tree: undefined,
   };
   for (const [rule, status, reason] of [
@@ -159,6 +160,7 @@ test("a close line escapes its link label and keeps an unsafe URL as plain text"
     {
       prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
       source: undefined,
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
     ": its issue had been done since 2026-09-10T12:00:00Z",
@@ -214,7 +216,7 @@ test("eventDescription labels an edited ask with its new question", () => {
   // never carries the question's source.
   expect(eventDescription(editedAskEvent())).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree: undefined },
   ]);
 });
 
@@ -222,7 +224,7 @@ test("eventDescription hands an ask's question the tree its event carries", () =
   const tree = { content: [], type: "doc" };
   expect(eventDescription({ ...editedAskEvent(), trees: { "payload.question": tree } })).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree },
   ]);
 });
 
@@ -277,6 +279,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
     {
       prose: "Ship it on Friday.",
       source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
   ]);
@@ -319,7 +322,12 @@ function answeredAskEvent(
 }
 
 test("eventDescription says an answer changed when it replaced an earlier one", () => {
-  const question = { prose: "Publish?", source: ASK_SOURCE, tree: undefined };
+  const question = {
+    prose: "Publish?",
+    source: ASK_SOURCE,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
   expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: ", question]);
   expect(
     eventDescription(

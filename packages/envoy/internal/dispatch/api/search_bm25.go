@@ -82,10 +82,11 @@ type searchBM25Params struct {
 
 // searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
 // (searchQOpenerIn: own_keys at base, then status, author and updated_since, and updated_to fifth
-// under searchUntil), the acting credential at seen, and the viewer immediately after it. The
-// words, conditions and read's four arrays follow (searchBM25StatementArguments).
+// under searchUntil), the acting credential at seen, and the viewer immediately after it.
+// The two snippet-origin parameters follow (searchOriginLateral), then the words, conditions
+// and read's four arrays (searchBM25StatementArguments).
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 2, must: seen + 3, top: seen + 4}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6}
 	if window == searchUntil {
 		p.until = base + 4
 	}

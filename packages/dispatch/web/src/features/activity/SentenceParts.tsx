@@ -1,10 +1,10 @@
 import { Fragment, type ReactNode } from "react";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 
 /**
@@ -15,6 +15,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 export interface ProsePart {
   /** The text as it is stored. */
   readonly prose: string;
+  readonly taskComments: TaskCommentScope;
   /** The record the text is - the ask whose question or reason it is, the comment or message
    *  whose body it is - whose document a `#id` in it names a question block of. */
   readonly source: TextSource | undefined;
@@ -26,6 +27,17 @@ export interface ProsePart {
  *  the record. */
 export type SentencePart = AgentPart | ProsePart;
 
+/** The scope of the text an event's payload holds at `path`: an event body can be cut
+ *  (`model.EventBody`), which its `body_truncated` says, and ask texts ride whole
+ *  (`api/event_trees.go`). */
+export function eventTextScope(event: DispatchEvent, path: string): TaskCommentScope {
+  const cut =
+    path === "payload.body" &&
+    "body_truncated" in event.payload &&
+    event.payload.body_truncated === true;
+  return cut ? EMPTY_CUT : WHOLE_TEXT;
+}
+
 /** The text an event's payload holds at `path` (`payload.question`, `payload.resolution.reason`)
  *  as a part of the event's sentence, with the tree that rides beside the payload for it and the
  *  record the text is. */
@@ -35,7 +47,7 @@ export function eventProse(
   prose: string,
   source: TextSource | undefined
 ): ProsePart {
-  return { prose, source, tree: event.trees?.[path] };
+  return { prose, source, taskComments: eventTextScope(event, path), tree: event.trees?.[path] };
 }
 
 /** An ask event's question as a part of its sentence: the ask is the record the question is. */
@@ -115,6 +127,7 @@ export function SentenceParts({
         <Fragment key={index}>
           {oneLine ? (
             <MarkdownPreview
+              taskComments={part.taskComments}
               className="min-w-0"
               lines={1}
               markdown={part.prose}
@@ -124,6 +137,7 @@ export function SentenceParts({
             />
           ) : (
             <MarkdownBody
+              taskComments={part.taskComments}
               markdown={part.prose}
               source={part.source}
               surface="event-line"

@@ -1,0 +1,439 @@
+/** @stack real the server stores fixture versions, counts their tasks, resolves box quotes and
+ *  publishes Markdown writes; Chromium reads the real editor's paste, setMarkdown and version drawing */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  getArtifactText,
+  getArtifactVersion,
+  getArtifactVersionBlocks,
+  getAsk,
+  getComment,
+  getIssue,
+  getIssueAtCut,
+  getMessage,
+} from "./api";
+import { installedSchema } from "./block-schema";
+import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
+import { sql } from "./psql";
+import { storeVersion } from "./task-drawing/seed";
+import { domTree, editorTree, expectDrawn, loadWithSetMarkdown } from "./task-form/browser";
+import {
+  askControlName,
+  countTasks,
+  entries,
+  expectFormReading,
+  liveOracles,
+  type Node,
+  near,
+  nearNames,
+  pasteComparable,
+  placedOracles,
+  recordedPaste,
+  text,
+  trees,
+  walk,
+  wants,
+} from "./task-form/readings";
+import { attach, checked, recordFor } from "./task-form/record";
+import {
+  answered,
+  awaitAskReconciliation,
+  durableReading,
+  isRefusal,
+  publishedWrites,
+  storedRows,
+  taskBoxReading,
+} from "./task-form/storage";
+import { expect, test } from "./test";
+import { keepDocumentView } from "./unread-caret";
+
+for (const entry of entries) {
+  // An already unreadable child does not refuse an edit of its task's words
+  // (docs/edits.go:3459-3465); finishBatch reads back the rendered tree, not a new Markdown parse
+  // (docs/mutation.go:2344-2366 and docs/edits.go:1500-1507).
+  const title =
+    entry.name === "near-box-with-words"
+      ? `${entry.name} (task-box edit keeps its already unreadable child)`
+      : entry.name;
+  // SLOW(>=2s): each fixture is read through storage, the API, a live paste and setMarkdown;
+  // form rows also post three bodies, draw a version and exercise five published write paths.
+  test(`task-form readings:${title}`, async ({ page }, info) => {
+    const record = recordFor(entry);
+    try {
+      await createProject({ key: "FORM", name: "Task forms" });
+      const issue = await createIssue({ force: true, project: "FORM", title: entry.name });
+      const id = issue.primary_artifact_id;
+      const schema = await installedSchema();
+      const types = new Set<string>();
+      const stagedTypes: string[] = [];
+      // This is findCreatableType's predicate, not a fixture-name exception
+      // (typed-block-commands.ts:60-64; block-schema.ts:41-44).
+      walk(entry.pm_json, (node) => {
+        types.add(node.type);
+        const type = schema.types.find((candidate) => candidate.name === node.type);
+        if (
+          type !== undefined &&
+          (type.creatable_since ?? 1) > schema.version &&
+          !stagedTypes.includes(type.name)
+        ) {
+          stagedTypes.push(type.name);
+        }
+      });
+      record.reads.creatability = { schema_version: schema.version, staged_types: stagedTypes };
+      const seeded = await storeVersion(
+        id,
+        entry.markdown,
+        stagedTypes.length === 0 ? entry.yjs_update_v1_b64 : undefined
+      );
+      record.reads.seed = {
+        answer: seeded,
+        tree_source:
+          stagedTypes.length > 0
+            ? "stored Markdown only: the build reads this type but cannot create its live tree"
+            : "generator update",
+      };
+      let versionTree: Node | undefined;
+      let latestTree: Node | undefined;
+      await checked(record, "version", async () => {
+        const version = await getArtifactVersion(id, seeded.version.number, trees);
+        record.reads.version = version;
+        versionTree = version.markdown_tree as Node;
+        expect(version.markdown).toBe(entry.markdown);
+        expectFormReading(versionTree, entry);
+      });
+      if (stagedTypes.length === 0) {
+        await checked(record, "latest", async () => {
+          const latest = await getArtifactText(id, trees);
+          record.reads.latest = latest;
+          latestTree = latest.markdown_tree as Node;
+          expectFormReading(latestTree, entry);
+        });
+      } else {
+        record.reads.latest = {
+          not_applicable:
+            "the fixture is a stored version; its uncreatable live tree was not seeded",
+        };
+      }
+      await checked(record, "version-blocks", async () => {
+        const blocks = await answered(() =>
+          getArtifactVersionBlocks(id, seeded.version.number, trees)
+        );
+        record.reads.version_blocks = blocks;
+        const refusedBlocks =
+          nearNames.has(entry.name) &&
+          stagedTypes.length === 0 &&
+          !["inline-escaped-box", "inline-two-spaces"].includes(entry.name);
+        if ("refused" in blocks) {
+          expect(refusedBlocks).toBe(true);
+          expect(blocks.code).toBe("DOC_SCHEMA");
+          expect(blocks.error).toContain("block HTML");
+        } else {
+          expect(refusedBlocks).toBe(false);
+          expectFormReading(blocks.markdown_tree as Node, entry);
+          // VersionBlocks lists typed blocks only, not the version's ordinary headings/lists.
+          const typed: string[] = [];
+          walk(entry.pm_json, (node) => {
+            if (
+              [
+                "ask",
+                "check",
+                "decision",
+                "plan_task",
+                "plan_role",
+                "requirement",
+                "callout",
+              ].includes(node.type)
+            ) {
+              typed.push(node.type);
+            }
+          });
+          expect((blocks.blocks ?? []).map((block) => block.type)).toEqual(typed);
+          for (const block of blocks.blocks ?? []) {
+            expect(block.from).toBeGreaterThanOrEqual(0);
+            expect(block.to).toBeGreaterThan(block.from);
+            expect(block.to).toBeLessThanOrEqual(blocks.markdown.length);
+            expect(blocks.markdown.slice(block.from, block.to)).toContain(`:::${block.type}`);
+          }
+        }
+      });
+      await checked(record, "progress", async () => {
+        const cut = await sql(
+          "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+        );
+        const current = await getIssue(issue.key, trees);
+        const past = await getIssueAtCut(issue.key, cut, trees);
+        record.reads.progress = { cut, current, past };
+        expect(current.progress.tasks).toEqual(countTasks(entry.pm_json));
+        expect(past.progress.tasks).toEqual(countTasks(entry.pm_json));
+      });
+      if (stagedTypes.length === 0) {
+        await checked(record, "task-box", async () => {
+          if (types.has("ask")) {
+            await awaitAskReconciliation(id, entry, seeded.version.number, record);
+          }
+          await taskBoxReading(id, entry, record);
+        });
+        if (entry.name === "task-form-typed-ask") {
+          await checked(record, "task-box ordinary-task ask control", async () => {
+            const control = fixture(askControlName);
+            const controlRecord = recordFor(control);
+            record.reads.ask_reconciliation_control = controlRecord;
+            const controlIssue = await createIssue({
+              force: true,
+              project: "FORM",
+              title: "Ordinary task before the same ask block",
+            });
+            const controlId = controlIssue.primary_artifact_id;
+            const controlSeed = await storeVersion(
+              controlId,
+              control.markdown,
+              control.yjs_update_v1_b64
+            );
+            controlRecord.reads.seed = { answer: controlSeed, tree_source: "generator update" };
+            await awaitAskReconciliation(
+              controlId,
+              control,
+              controlSeed.version.number,
+              controlRecord
+            );
+            await taskBoxReading(controlId, control, controlRecord);
+          });
+        }
+      } else {
+        record.reads.task_box = {
+          not_applicable: "a box edit reads the live tree, which this build cannot create",
+          version_rows: await storedRows(id),
+          live_tree: await durableReading(id),
+        };
+      }
+
+      const form = wants.get(entry.name);
+      if (form !== undefined) {
+        await checked(record, "bodies", async () => {
+          const comment = await answered(() => createComment(issue.key, { body: entry.markdown }));
+          const replyParent = isRefusal(comment)
+            ? await createComment(issue.key, { body: fixture("paragraphs").markdown })
+            : comment;
+          if (isRefusal(comment)) record.bodies.reply_parent = replyParent;
+          const reply = await answered(() =>
+            createComment(issue.key, { body: entry.markdown, reply_to: replyParent.id })
+          );
+          const message = await answered(() => createMessage(issue.key, { body: entry.markdown }));
+          const bodyRows = [
+            {
+              name: "comment",
+              written: comment,
+              read: async (id: string) => {
+                const answer = await getComment(id, trees);
+                return { answer, tree: answer.comment.body_tree as Node };
+              },
+            },
+            {
+              name: "reply",
+              written: reply,
+              read: async (id: string) => {
+                const answer = await getComment(id, trees);
+                return { answer, tree: answer.comment.body_tree as Node };
+              },
+            },
+            {
+              name: "message",
+              written: message,
+              read: async (id: string) => {
+                const answer = await getMessage(issue.key, id, trees);
+                return { answer, tree: answer.message.body_tree as Node };
+              },
+            },
+          ];
+          for (const body of bodyRows) {
+            record.bodies[body.name] = { write: body.written };
+            await checked(record, `body:${body.name}`, async () => {
+              // Every body route uses itemblocks.Check; asks deliberately do not
+              // (api/decision_block_test.go:321-327; decision_block_route_guard_test.go:48-57).
+              if (types.has("ask")) {
+                expect(body.written).toHaveProperty("refused");
+                if (!isRefusal(body.written)) throw new Error("the ask block in a body was stored");
+                expect(body.written.status).toBe(400);
+                expect(body.written.code).toBe("DECISION_BLOCK_IN_BODY");
+                return;
+              }
+              if (isRefusal(body.written)) throw new Error(body.written.refused);
+              const read = await body.read(body.written.id);
+              record.bodies[body.name] = { write: body.written, read: read.answer };
+              expectFormReading(read.tree, entry, "body");
+            });
+          }
+          if (types.has("ask")) {
+            await checked(record, "body:ask-question", async () => {
+              const written = await createAsk(issue.key, {
+                question: entry.markdown,
+                urgency: "med",
+              });
+              const read = await getAsk(written.id, trees);
+              record.bodies.ask_question = { write: written, read };
+              expectFormReading(read.ask.question_tree as Node, entry);
+            });
+          }
+        });
+      }
+      if (form !== undefined || stagedTypes.length > 0) {
+        await checked(record, "published-writes", () =>
+          publishedWrites(entry, issue.key, record, stagedTypes)
+        );
+        await checked(record, "DisplayVersion drawing", async () => {
+          await page.goto(`/issues/${issue.key}/spec`);
+          await expect(connectedDot(page)).toHaveText("connected");
+          await pickVersion(page, seeded.version.number);
+          const editor = page
+            .getByRole("region", {
+              exact: true,
+              name: `Document version ${seeded.version.number}`,
+            })
+            .getByRole("textbox", { name: "Document editor" });
+          await expect(editor).toBeVisible();
+          record.reads.display_version = {
+            text: await editor.innerText(),
+            tree: await domTree(editor),
+          };
+          await expectDrawn(editor, entry.pm_json);
+        });
+      }
+
+      await checked(record, "setMarkdown and read-only drawing", async () => {
+        const loaded = await loadWithSetMarkdown(
+          page,
+          entry,
+          stagedTypes.length > 0 ? versionTree : form === undefined ? undefined : latestTree
+        );
+        record.reads.setMarkdown = loaded;
+        if (stagedTypes.length > 0) {
+          expect(loaded.refusal).toBe(
+            `Error: this editor cannot create typed block "${stagedTypes[0]}" yet`
+          );
+        } else {
+          expect(loaded.refusal).toBeUndefined();
+          expectFormReading(loaded.tree, entry);
+        }
+        if (form !== undefined || stagedTypes.length > 0) {
+          const source = stagedTypes.length > 0 ? "DisplayVersion" : "DisplayLatest";
+          record.reads.read_only_source = { mode: source, version: seeded.version.number };
+          expect(loaded.readOnly, `the read-only editor drew the ${source} tree`).toBeDefined();
+          if (loaded.readOnly === undefined) throw new Error(`no ${source} tree was drawn`);
+          expectFormReading(loaded.readOnly.tree, entry);
+          await expectDrawn(
+            page.getByRole("textbox", { exact: true, name: "Description" }),
+            entry.pm_json
+          );
+        }
+      });
+      await checked(record, "plain-text paste", async () => {
+        const empty = await createIssue({
+          force: true,
+          project: "FORM",
+          title: `Paste ${entry.name}`,
+        });
+        await page.goto(`/issues/${empty.key}/spec`);
+        const editor = documentEditor(page);
+        await expect(editor).toBeEditable();
+        await expect(connectedDot(page)).toHaveText("connected");
+        await keepDocumentView(page);
+        const beforePaste = await editorTree(page);
+        expect(text(beforePaste)).toBe("");
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await editor.focus();
+        await paste(page, { html: "", text: entry.markdown });
+        record.reads.paste = { errors, tree: await editorTree(page) };
+        if (stagedTypes.length > 0) {
+          const refusal = `this editor cannot create typed block "${stagedTypes[0]}" yet`;
+          const oracle = placedOracles.get(entry.name);
+          const live = liveOracles.get(entry.name);
+          expect(oracle).toEqual({
+            name: entry.name,
+            refused: `Error: ${refusal}`,
+            unchanged: true,
+          });
+          expect(live?.live_err).toBe(`Error: ${refusal}`);
+          await expect.poll(() => errors).toContain(refusal);
+          expect(await editorTree(page)).toEqual(beforePaste);
+        } else {
+          const oracle = recordedPaste(entry, schema);
+          const expected = pasteComparable(oracle.tree, oracle.sourceIds, schema);
+          record.reads.paste = {
+            errors,
+            tree: await editorTree(page),
+            oracle: { tree: oracle.tree, differences: oracle.differences },
+          };
+          await expect
+            .poll(async () => pasteComparable(await editorTree(page), oracle.sourceIds, schema))
+            .toEqual(expected);
+          const tree = await editorTree(page);
+          record.reads.paste = {
+            errors,
+            tree,
+            oracle: { tree: oracle.tree, differences: oracle.differences },
+          };
+          expectFormReading(tree, entry, "paste");
+        }
+      });
+      expect(
+        record.failures,
+        "each recorded reading and write must satisfy its own assertion"
+      ).toEqual({});
+    } finally {
+      await attach(info, record);
+    }
+  });
+}
+
+const controls = [
+  ...near
+    .filter(
+      ({ name }) =>
+        name.startsWith("next-line-") || ["near-escaped-box", "inline-escaped-box"].includes(name)
+    )
+    .map((entry) => ({
+      entry,
+      form: fixture(
+        entry.name.startsWith("next-line-")
+          ? entry.name.replace("next-line", "task-form")
+          : "task-form-tab"
+      ),
+    })),
+  ...entries
+    .filter(({ name }) => name.startsWith("task-form-noblank-") && !name.includes("nested-task"))
+    .map((entry) => ({
+      entry,
+      form: fixture(entry.name.replace("noblank", "blank")),
+    })),
+];
+for (const { entry, form } of controls) {
+  // SLOW(>=2s): the control loads the actual writable editor before rejecting a non-form reading.
+  test(`task-form control:near:${entry.name}`, async ({ page }, info) => {
+    const record = recordFor(entry);
+    try {
+      const loaded = await loadWithSetMarkdown(page, entry);
+      const control = {
+        ...loaded,
+        asserted_form: form.name,
+        rejection: null as string | null,
+      };
+      record.reads.control = control;
+      expect(loaded.refusal).toBeUndefined();
+      expect(() => {
+        try {
+          expectFormReading(loaded.tree, form);
+        } catch (error) {
+          control.rejection = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      }, "the form assertion must reject the non-form tree").toThrow();
+    } finally {
+      await attach(info, record);
+    }
+  });
+}

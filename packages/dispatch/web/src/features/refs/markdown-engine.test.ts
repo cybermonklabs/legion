@@ -1,17 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { renderHook } from "@testing-library/react";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
+import type { DisplayTree } from "../../api/types";
 import {
   type MarkdownRendering,
   parsesInTheWorker,
   type RawHtml,
   renderWithEngine,
+  useMarkdownHeadline,
   warmMarkdownRenderer,
 } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 /** Renders `markdown` through the shared engine as a surface would, under `rawHtml` (`"refuse"`,
  *  as a document takes it, by default), and answers the parsed document, or `undefined` where the
@@ -236,5 +241,65 @@ describe("the answer cache and the raw-HTML policy", () => {
     } finally {
       cancelAsBody();
     }
+  });
+});
+
+/** The headline the plain-words projection (`useMarkdownHeadline`) reads of `tree` - the whole
+ *  text, or its first line - under `taskComments`, and whether the tree reads as it did before. */
+async function projected(
+  tree: DisplayTree,
+  firstLine: boolean,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ kept: boolean; text: string | undefined }> {
+  await warmMarkdownRenderer();
+  const before = structuredClone(tree);
+  const { result, unmount } = renderHook(() =>
+    useMarkdownHeadline(tree, 400, taskComments, undefined, undefined, firstLine)
+  );
+  try {
+    return { kept: Bun.deepEquals(tree, before, true), text: result.current?.text };
+  } finally {
+    unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) in the plain-words projection: its paragraph is
+// passed over at its own visit, so the projection of each form - an ordered item, a later item,
+// two blocks, a quote around the task - reads as the same tree with only that comment taken out of
+// its JSON, its whole text and its first line alike, and an ordered item still opens on its number.
+describe("the plain words of the task form", () => {
+  for (const name of [
+    "task-form-ordered-paren",
+    "task-form-second-item",
+    "task-form-two-blocks",
+    "task-form-in-quote",
+    "task-form-upper-heading",
+  ]) {
+    for (const firstLine of [false, true]) {
+      test(`${name}: the ${firstLine ? "first line" : "whole text"} reads as the same tree with only the form's comment taken out`, async () => {
+        const drawn = await projected(formTree(name), firstLine);
+        const reference = await projected(withoutFormComments(formTree(name)), firstLine);
+        expect(drawn.text).toBe(reference.text);
+        expect(drawn.text).not.toContain("<!--");
+        expect(drawn.kept, "the tree reads as it did before").toBe(true);
+      });
+    }
+  }
+
+  test("an ordered task of the form opens on its number before its block's words", async () => {
+    const drawn = await projected(formTree("task-form-ordered-paren"), false);
+    expect(drawn.text).toMatch(/^1\S* h$/);
+  });
+
+  test("a cut reads as nothing the comment it names, and every other comment as written", async () => {
+    const paragraph = formTree("inline-drawing-plain-paragraph");
+    expect((await projected(paragraph, false)).text, "a whole text").toBe(COMMENT);
+    expect((await projected(paragraph, false, EMPTY_CUT)).text, "the empty cut").toBe(COMMENT);
+    const named = await projected(paragraph, false, cutScope([0]));
+    expect(named.text, "a cut naming it").toBe("");
+    expect(named.kept).toBe(true);
+    const form = formTree("task-form-checked-heading");
+    expect((await projected(form, false, EMPTY_CUT)).text).toBe(`${COMMENT} Heading CHARLIE`);
+    expect((await projected(form, false, cutScope([0]))).text).toBe("Heading CHARLIE");
   });
 });

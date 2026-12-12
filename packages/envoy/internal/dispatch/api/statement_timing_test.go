@@ -174,7 +174,7 @@ func TestStatementTimings(t *testing.T) {
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
 	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	afterSearchArguments := searchQueryArguments(afterParameters)
+	afterSearchArguments := searchQueryArguments(t.Context(), afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
@@ -186,9 +186,9 @@ func TestStatementTimings(t *testing.T) {
 	// list of their own rather than nil: over a NULL array the filter is null of every row, and
 	// `where not` would then drop the lot and measure a statement that reads nothing.
 	excludedOwners := []any{[]string{"issue:" + subjects.Issue}}
-	// The acting credential is each of this release's related statements' last parameter, and
-	// the check binds one that proves no author (relatedSearch), which documentSearchSeen binds
-	// too. Main's two related texts, which the Before branch measures, bind none.
+	// The related check binds a credential that proves no author, then the caller's viewer and
+	// the snippet-origin flag and cut (documentSearchSeen). Main's two related texts in the Before
+	// branch bind none.
 	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
 	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
 	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
@@ -263,7 +263,8 @@ func TestStatementTimings(t *testing.T) {
 	// five meaning arms read, so that text would measure a statement whose arms find nothing.
 	// The older main's own text still measures the pre-release schema, in the Before branch
 	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
-	// binds the broadened run's two values beside this release's own (mainAt4975Arguments).
+	// binds the broadened run's two values beside this release's own, without the viewer or
+	// snippet-origin parameters (mainAt4975Arguments).
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
@@ -307,7 +308,7 @@ func TestStatementTimings(t *testing.T) {
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(slices.Concat(relatedMeaningArguments, documentSearchSeen())),
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 

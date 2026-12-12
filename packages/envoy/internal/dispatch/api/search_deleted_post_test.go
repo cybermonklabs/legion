@@ -154,7 +154,7 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 	if err != nil {
 		t.Fatalf("run the bm25 read of %q: %v", parameters.text, err)
 	}
-	arguments := append([]any{pgx.QueryExecModeDescribeExec}, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
+	arguments := append([]any{pgx.QueryExecModeDescribeExec}, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)

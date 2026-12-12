@@ -109,7 +109,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 
 	parameters := searchParameters{text: query, limit: searchDefaultLimit}
 	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity()), true),
+		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()), true),
 		searchScanSettings(searchMeaningScan, searchStatementBound))
 	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
 	if !slices.Equal(slices.Sorted(slices.Values(want)), []int{0, 1}) {
@@ -353,7 +353,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
+		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
 	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
 	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
 		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",

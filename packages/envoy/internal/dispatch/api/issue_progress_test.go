@@ -262,11 +262,7 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	wantNull(t, "empty", progressOf(t, handler, empty.Key).Tasks)
 	wantCount(t, "stale, recounted from version 2", progressOf(t, handler, stale.Key).Tasks, 2, 3)
 	var remaining int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from issues i where i.tasks_version is distinct from (
-			select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
-			where a.issue_key = i.key and a.is_primary)
-	`).Scan(&remaining); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues i where `+docs.TaskProgressDrift).Scan(&remaining); err != nil {
 		t.Fatalf("count drift: %v", err)
 	}
 	if remaining != 0 {
@@ -327,4 +323,86 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	}
 	wantCount(t, "first issue", progressOf(t, handler, keys[0]).Tasks, 1, 2)
 	wantCount(t, "last issue", progressOf(t, handler, keys[issues-1]).Tasks, 1, 2)
+}
+
+// A read at a cut counts the spec's version at the cut again whenever the stored count names a
+// later version, whatever the stamp of that later version says: the stamp table is read as it
+// stands now (asof.MachineryTables), and a stamp vouches for the count of the version it names
+// alone. The present read and list give the count the upload stored and stamped of the spec's
+// version after the cut; the read and list at the cut give the count of the version at the cut,
+// which is not zero and differs from it.
+func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	ctx := context.Background()
+	settle := func() {
+		t.Helper()
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+	}
+	const project = "CUTP"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
+	issue := asOfIssue(t, handler, map[string]any{
+		"project": project, "title": "Counted at the cut", "spec": "- [x] one\n- [ ] two\n",
+	})
+	settle()
+	var versionAtCut int
+	if err := database.Pool.QueryRow(ctx, `select tasks_version from issues where key = $1`, issue.Key).Scan(&versionAtCut); err != nil {
+		t.Fatalf("read the count's version before the cut: %v", err)
+	}
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n",
+		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
+	}, "alice")
+	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
+		t.Fatalf("upload spec: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	settle()
+
+	// The upload counted its version and stamped the count with that version and this build's
+	// rule, so the present count is current: the stamp is one that would vouch for a count.
+	var counted, stamped int
+	var rule string
+	var drifted bool
+	if err := database.Pool.QueryRow(ctx, `
+		select i.tasks_version, r.counted_version, r.rule, `+docs.TaskProgressDrift+`
+		from issues i join issue_task_progress_rules r on r.issue_key = i.key
+		where i.key = $1
+	`, issue.Key).Scan(&counted, &stamped, &rule, &drifted); err != nil {
+		t.Fatalf("read the stored count's stamp: %v", err)
+	}
+	if counted <= versionAtCut || stamped != counted || rule != docs.TaskProgressRule || drifted {
+		t.Fatalf("the stored count names version %d, stamped %d by rule %q (drift %t); want a version past the cut's %d, stamped with it by %q and current",
+			counted, stamped, rule, drifted, versionAtCut, docs.TaskProgressRule)
+	}
+
+	wantCount(t, "the present read", progressOf(t, handler, issue.Key).Tasks, 3, 4)
+	wantCount(t, "the present list", listedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
+	atCut := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
+	if atCut.Code != http.StatusOK {
+		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
+	}
+	wantCount(t, "the read at the cut", decodeBody[struct {
+		Progress model.IssueProgress `json:"progress"`
+	}](t, atCut).Progress.Tasks, 1, 2)
+	wantCount(t, "the list at the cut", listedTasks(t, handler, withAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
+}
+
+// listedTasks is progress.tasks of the issue key in the unpaged listing target answers.
+func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.ProgressCount {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	for _, listed := range decodeBody[[]model.IssueSummary](t, response) {
+		if listed.Key == key {
+			return listed.Progress.Tasks
+		}
+	}
+	t.Fatalf("GET %s lists no %s", target, key)
+	return nil
 }

@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 
 /** The rows of the reading list (`DISPATCH_READING_SURFACES`) the ask body's texts are drawn on:
@@ -48,19 +48,19 @@ export type AskTextRenderer = (text: AskText) => ReactNode;
 export const markdownText: AskTextRenderer = (text) => {
   switch (text.surface) {
     case "answered-ask":
-      return <MarkdownBody {...text} surface="answered-ask" />;
+      return <MarkdownBody {...text} surface="answered-ask" taskComments={WHOLE_TEXT} />;
     case "ask-answer-history":
-      return <MarkdownBody {...text} surface="ask-answer-history" />;
+      return <MarkdownBody {...text} surface="ask-answer-history" taskComments={WHOLE_TEXT} />;
     case "ask-card-question":
-      return <MarkdownBody {...text} surface="ask-card-question" />;
+      return <MarkdownBody {...text} surface="ask-card-question" taskComments={WHOLE_TEXT} />;
     case "ask-edit-history":
-      return <MarkdownBody {...text} surface="ask-edit-history" />;
+      return <MarkdownBody {...text} surface="ask-edit-history" taskComments={WHOLE_TEXT} />;
     case "ask-option-text":
-      return <MarkdownBody {...text} surface="ask-option-text" />;
+      return <MarkdownBody {...text} surface="ask-option-text" taskComments={WHOLE_TEXT} />;
     case "earlier-chosen-option":
-      return <MarkdownBody {...text} surface="earlier-chosen-option" />;
+      return <MarkdownBody {...text} surface="earlier-chosen-option" taskComments={WHOLE_TEXT} />;
     case "resolved-ask":
-      return <MarkdownBody {...text} surface="resolved-ask" />;
+      return <MarkdownBody {...text} surface="resolved-ask" taskComments={WHOLE_TEXT} />;
   }
 };
 

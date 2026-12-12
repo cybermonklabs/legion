@@ -56,6 +56,7 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -195,7 +196,10 @@ function ResultOption({
   // 24-word window and cuts a longer one to that window around the match, and the server
   // balances that cut before it reads it, so nothing here parses or marks anything. The
   // sentinels the server leaves in `snippet` itself come out for the literal text a preview
-  // falls back to where no tree reached it.
+  // falls back to where no tree reached it. The tree is a cut of the hit's text, which may have
+  // dropped the task around a `<!-- -->` or the words after it, so it is drawn with a cut's scope:
+  // the comments the server judged on the whole text to be the task form's
+  // (`snippet_tree_task_comments`), and none where it names none (`EMPTY_CUT`).
   const source = snippetSegments(result.snippet)
     .map((segment) => segment.text)
     .join("");
@@ -247,6 +251,7 @@ function ResultOption({
           markdown={source}
           source={record}
           surface="search-result"
+          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
           tree={result.snippet_tree}
         />
       ) : (

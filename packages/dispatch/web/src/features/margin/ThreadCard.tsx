@@ -1,7 +1,6 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -52,6 +51,7 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
@@ -103,12 +103,18 @@ function SuggestionDiff({
       <del
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
       >
-        <MarkdownBody markdown={quote} surface="margin-suggestion-diff" variant="inline" />
+        <MarkdownBody
+          markdown={quote}
+          surface="margin-suggestion-diff"
+          taskComments={EMPTY_CUT}
+          variant="inline"
+        />
       </del>
       <ins
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={suggestion.replace_with}
           surface="margin-suggestion-diff"
           variant="inline"
@@ -197,6 +203,7 @@ function CollapsedRootPreview({
   return (
     <span className={`flex min-w-0 items-baseline gap-1 ${className}`}>
       <PostPreview
+        taskComments={WHOLE_TEXT}
         className="min-w-0 flex-1"
         deleted={deleted}
         lines={lines}
@@ -269,6 +276,7 @@ function CommentBody({
       {orphanNotice}
       {suggestion === null ? (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
@@ -282,6 +290,7 @@ function CommentBody({
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
+                taskComments={WHOLE_TEXT}
                 deleted={deleted}
                 markdown={comment.body}
                 source={textSourceOf("comment", comment.id, comment.issue_key)}
