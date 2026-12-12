@@ -1,0 +1,753 @@
+//go:build natslive
+
+// The restores of fan-out's two streams and of envoy_fanout, and a partition's recovery from each:
+// the rebuild's start, the gap markers before later copies, the rebuild in source order with each
+// position publication id mapped through the chain of recovery records, rebuild_complete after the
+// rebuilt copies, and the agent-input cut mapped through the same chain.
+//
+// Each restore is JetStream's own stream restore of a snapshot the test takes, both made as the
+// operator: a deployment's restore is the operator's, and fan-out's storage user is granted neither
+// a snapshot nor a restore. Everything fan-out does, before and after, it does as its storage user.
+// No restore writes recovery records yet, so each record here is test-written: the test writes it
+// into the restored stream's configuration with the stream's new identity, in the shape of the
+// recovery record's pending agreement (store.RecoveryMetadataPrefix), before any writer resumes, as
+// a restore will.
+//
+// The rebuild's core decides each rebuilt source by the state it holds: the state as of the
+// checkpoint its owner recovered. No context of these tests follows or unfollows a topic between a
+// rebuilt source and that checkpoint, so that state is the follow state at each rebuilt source's
+// position. The read of the follow state at an earlier position, which decides a rebuilt source
+// across such a change, waits on the context record's redesign.
+
+package store_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// restoreTopic is the topic the restore tests' contexts follow and their sources take.
+const restoreTopic = "notifications.team.alpha"
+
+// restoreRig is a world whose partition 0 is owned in turn by the replicas of a test, each through
+// a partitionArm, with the values of the context records the test stored and the agent-input cut
+// every core of the test decides by.
+type restoreRig struct {
+	*world
+	records map[uint64]protocol.ContextRecord
+	cut     *protocol.Position
+}
+
+func startRestoreRig(t *testing.T) *restoreRig {
+	t.Helper()
+	return &restoreRig{world: startWorld(t), records: map[uint64]protocol.ContextRecord{}}
+}
+
+// partitionArm is a partition owner's arm as these tests play it, and the store.RebuildArm a
+// rebuild hands each source: it decides each source with its core and stores every copy and marker
+// the core owes with its copy writer, in the order owed. It fills a context record's value from
+// records, the values the test gave the records it stored, since the adapter of the stored context
+// record waits on the record's redesign. decided is each source it decided, in order.
+type partitionArm struct {
+	cw      *store.CopyWriter
+	core    *protocol.Partition
+	records map[uint64]protocol.ContextRecord
+	decided []uint64
+}
+
+func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
+	if rec, ok := a.records[src.Seq]; ok && strings.HasPrefix(src.Subject, native.ContextPrefix) {
+		src.Context = &rec
+	}
+	result, err := a.core.Step(src)
+	if err != nil {
+		return err
+	}
+	if result.Pending != nil {
+		return fmt.Errorf("the core holds the source at %d for a %s read, which no restore test makes", src.Seq, result.Pending.Kind)
+	}
+	a.decided = append(a.decided, src.Seq)
+	for _, write := range result.Writes {
+		if write.Kind != protocol.WriteCopy && write.Kind != protocol.WriteMarker {
+			continue
+		}
+		if _, err := a.cw.Store(ctx, write, src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *partitionArm) State() protocol.State { return a.core.State() }
+
+// owner is partition 0's owner, acquired as holder through member, and its copy writer.
+func (r *restoreRig) owner(t *testing.T, member int, holder string) (*store.Owner, *store.CopyWriter) {
+	t.Helper()
+	owner, _, _ := r.acquire(t, member, config(0, holder))
+	return owner, writerOf(t, owner, 0)
+}
+
+// arm is the arm of cw's owner with a core of state that maps the rig's cut through chain, nil for
+// none.
+func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain protocol.RecoveryChain, state protocol.State) *partitionArm {
+	t.Helper()
+	core, err := protocol.New(protocol.Config{
+		Partition: 0, Partitions: 1, AgentInputAfter: r.cut, Recovery: chain,
+		ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+	}, state)
+	if err != nil {
+		t.Fatalf("protocol.New: %v", err)
+	}
+	return &partitionArm{cw: cw, core: core, records: r.records}
+}
+
+// register stores a registration record of the rig's session's context ctx under the scope person
+// of the tests' project, following topics, and has a decide it.
+func (r *restoreRig) register(t *testing.T, a *partitionArm, ctx string, topics ...string) {
+	t.Helper()
+	src := r.contextRecord(t, sid(0), ctx, registrationOf(topics...))
+	r.records[src.Seq] = *src.Context
+	r.process(t, a, src.Seq)
+}
+
+// process has a decide the source at seq, and store each copy and marker it owes.
+func (r *restoreRig) process(t *testing.T, a *partitionArm, seq uint64) {
+	t.Helper()
+	if err := a.Process(testnats.Context(t), r.storedSource(t, seq)); err != nil {
+		t.Fatalf("decide the source at %d and store what it owes: %v", seq, err)
+	}
+}
+
+// processNew stores a source on subject as the writer, has a decide it, and returns its sequence.
+func (r *restoreRig) processNew(t *testing.T, a *partitionArm, subject string) uint64 {
+	t.Helper()
+	seq := r.publish(t, subject, bus.Stream)
+	r.process(t, a, seq)
+	return seq
+}
+
+// commit has owner commit a checkpoint of the partition's last source seq, under the identities
+// of both streams that cw names now, as an arm checkpoints a source every copy of which is stored.
+func (r *restoreRig) commit(t *testing.T, owner *store.Owner, cw *store.CopyWriter, seq uint64) {
+	t.Helper()
+	mailboxes, err := cw.MailboxStreamID(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("the writer's identity of %s: %v", native.MailboxStream, err)
+	}
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.streamID(t, bus.Stream), SourceSeq: seq, MailboxStreamID: mailboxes}
+	if err := owner.Advance(testnats.Context(t), checkpoint, nil); err != nil {
+		t.Fatalf("advance to the checkpoint at %d: %v", seq, err)
+	}
+	if err := owner.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("commit the checkpoint at %d: %v", seq, err)
+	}
+}
+
+// recoverAndRebuild is the recovery of cw's owner at its activation: the recovery cw reads, and the
+// rebuild from it through an arm whose core takes state as of the rebuild's start and maps the
+// rig's cut through the recovery's chain. It returns the recovery and the arm.
+func (r *restoreRig) recoverAndRebuild(t *testing.T, cw *store.CopyWriter, state protocol.State) (*store.Recovery, *partitionArm) {
+	t.Helper()
+	rec, err := cw.Recover(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read the partition's recovery: %v", err)
+	}
+	state = state.Clone()
+	state.Applied = rec.After
+	a := r.arm(t, cw, rec.Chain, state)
+	if err := cw.Rebuild(testnats.Context(t), rec, a); err != nil {
+		t.Fatalf("rebuild from the recovery %+v: %v", rec, err)
+	}
+	return rec, a
+}
+
+// snapshot is a snapshot of stream, taken as the operator.
+func (r *restoreRig) snapshot(t *testing.T, stream string) testnats.StreamSnapshot {
+	t.Helper()
+	snap, err := testnats.SnapshotStream(testnats.Context(t), r.operatorConn, stream)
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", stream, err)
+	}
+	return snap
+}
+
+// restore deletes stream and restores snap in its place with JetStream's stream restore, as the
+// operator, which keeps the snapshot's messages at their sequences and its configuration; then,
+// before any writer resumes, writes the restore's recovery record into the restored stream's
+// configuration with the identity it gives it, identity, as a restore will: test-written, in the
+// shape of the recovery record's pending agreement, naming recoveryID, the identity the snapshot
+// held as the previous one ("" where it held none) and the restored stream's last sequence as
+// restored_through. It returns the record as a link of the stream's chain.
+func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSnapshot, identity, recoveryID string) protocol.RecoveryLink {
+	t.Helper()
+	if err := r.operator.DeleteStream(testnats.Context(t), stream); err != nil {
+		t.Fatalf("delete %s before its restore: %v", stream, err)
+	}
+	if err := testnats.RestoreStream(testnats.Context(t), r.operatorConn, stream, snap); err != nil {
+		t.Fatalf("restore %s: %v", stream, err)
+	}
+	legacy, err := r.operatorConn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.AwaitStreamCopies(t, legacy, stream, 3)
+	s, err := r.operator.Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read the restored %s: %v", stream, err)
+	}
+	info := s.CachedInfo()
+	link := protocol.RecoveryLink{
+		RecoveryID:      recoveryID,
+		From:            info.Config.Metadata[bus.StreamIDMetadataKey],
+		To:              identity,
+		RestoredThrough: info.State.LastSeq,
+	}
+	record, err := json.Marshal(map[string]any{
+		"recovery_id":        link.RecoveryID,
+		"previous_stream_id": link.From,
+		"stream_id":          link.To,
+		"restored_through":   link.RestoredThrough,
+	})
+	if err != nil {
+		t.Fatalf("encode the test-written recovery record: %v", err)
+	}
+	cfg := info.Config
+	metadata := map[string]string{}
+	for key, value := range cfg.Metadata {
+		metadata[key] = value
+	}
+	metadata[bus.StreamIDMetadataKey] = identity
+	metadata[store.RecoveryMetadataPrefix+identity] = string(record)
+	cfg.Metadata = metadata
+	if _, err := r.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("write the test-written recovery record into %s's configuration: %v", stream, err)
+	}
+	return link
+}
+
+// mailboxLog is every message mailbox holds, oldest first, each by what it is: "copy
+// <source stream id>:<source seq>" for a copy, by the source position it names, "registration" for
+// a registration marker, "gap <kind>" for a gap marker and "rebuild_complete", read at
+// ENVOY_MAILBOXES' leader.
+func (r *restoreRig) mailboxLog(t *testing.T, mailbox string) []string {
+	t.Helper()
+	var out []string
+	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+		switch marker := msg.Header.Get(native.HeaderMarker); marker {
+		case "":
+			out = append(out, copyAt(msg.Header.Get(native.HeaderSourceStreamID), msg.Header.Get(native.HeaderSourceSeq)))
+		case native.MarkerGap:
+			out = append(out, "gap "+msg.Header.Get(native.HeaderGapKind))
+		default:
+			out = append(out, marker)
+		}
+	}
+	return out
+}
+
+// copyAt is mailboxLog's line of a copy of the source at seq of stream.
+func copyAt(stream string, seq any) string {
+	return fmt.Sprintf("copy %s:%v", stream, seq)
+}
+
+// requireLog fails the test unless mailbox's log (mailboxLog) is want.
+func (r *restoreRig) requireLog(t *testing.T, mailbox string, want ...string) {
+	t.Helper()
+	if got := r.mailboxLog(t, mailbox); !slices.Equal(got, want) {
+		t.Fatalf("%s holds\n  %q\nwant\n  %q", mailbox, got, want)
+	}
+}
+
+// copyIn is the copy mailbox holds of the source at seq of stream, read at ENVOY_MAILBOXES'
+// leader, failing the test unless it holds exactly one.
+func (r *restoreRig) copyIn(t *testing.T, mailbox, stream string, seq uint64) *jetstream.RawStreamMsg {
+	t.Helper()
+	var found []*jetstream.RawStreamMsg
+	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+		if msg.Header.Get(native.HeaderMarker) == "" && msg.Header.Get(native.HeaderSourceStreamID) == stream &&
+			msg.Header.Get(native.HeaderSourceSeq) == native.FormatSequence(seq) {
+			found = append(found, msg)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%s holds %d copies of the source at %s:%d, want one", mailbox, len(found), stream, seq)
+	}
+	return found[0]
+}
+
+// requireMarkerID fails the test unless mailbox holds a message under envoy-fanout: and the marker
+// id of m into mailbox, the id the marker's kind, stream identity and first sequence, or recovery,
+// derive.
+func (r *restoreRig) requireMarkerID(t *testing.T, mailbox string, m native.FanoutMarker) {
+	t.Helper()
+	m.MailboxSubject = mailbox
+	want := native.FanoutMsgIDPrefix + markerIDOf(t, m)
+	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+		if msg.Header.Get(jetstream.MsgIDHeader) == want {
+			return
+		}
+	}
+	t.Fatalf("%s holds no %s marker under %s (%+v)", mailbox, m.Kind, want, m)
+}
+
+// After a restore of ENVOY_MAILBOXES from a snapshot older than the partition's checkpoint, the
+// rebuild starts at or before the source of the partition's newest copy the restored stream holds,
+// never at the checkpoint, which is newer than the stream. Contexts c1 and c2 follow a topic;
+// owner A copies source s1 into both and checkpoints it; ENVOY_MAILBOXES is snapshotted; A copies s2
+// and s3 and checkpoints s3; the stream is restored from the snapshot under a new identity, which
+// lacks the copies of s2 and s3. Owner B takes the partition over and recovers: each mailbox holds
+// its registration marker and the copy of s1 the restore kept, then a stream_replaced marker naming
+// the new identity, then the copies of s2 and s3, each once and with the copy id and digest it had
+// before the restore, and then rebuild_complete naming the restore's recovery.
+func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1, c2 := ctxN(1), ctxN(2)
+	r.register(t, aArm, c1, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	snap := r.snapshot(t, native.MailboxStream)
+	s2 := r.processNew(t, aArm, restoreTopic)
+	s3 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s3)
+	notifications := r.streamID(t, bus.Stream)
+	mailboxes := []string{mailboxOf(t, sid(0), c1), mailboxOf(t, sid(0), c2)}
+	ids := map[string]string{}
+	for _, mailbox := range mailboxes {
+		for _, seq := range []uint64{s2, s3} {
+			msg := r.copyIn(t, mailbox, notifications, seq)
+			ids[mailbox+copyAt(notifications, seq)] = msg.Header.Get(jetstream.MsgIDHeader) + " " + msg.Header.Get(native.HeaderPublicationDigest)
+		}
+	}
+	const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
+	link := r.restore(t, native.MailboxStream, snap, restored, recovery)
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	if rec.After.StreamID != notifications || rec.After.Seq >= s1 {
+		t.Fatalf("the rebuild starts after %+v, want at or before %s:%d, the source of the newest copy the restored stream holds", rec.After, notifications, s1)
+	}
+	for _, mailbox := range mailboxes {
+		r.requireLog(t, mailbox,
+			native.MarkerRegistration, copyAt(notifications, s1),
+			"gap "+native.GapKindStreamReplaced,
+			copyAt(notifications, s2), copyAt(notifications, s3),
+			native.MarkerRebuildComplete)
+		for _, seq := range []uint64{s2, s3} {
+			msg := r.copyIn(t, mailbox, notifications, seq)
+			if got := msg.Header.Get(jetstream.MsgIDHeader) + " " + msg.Header.Get(native.HeaderPublicationDigest); got != ids[mailbox+copyAt(notifications, seq)] {
+				t.Fatalf("the rebuilt copy of %d in %s carries %q, want the copy id and digest before the restore, %q", seq, mailbox, got, ids[mailbox+copyAt(notifications, seq)])
+			}
+			requireHeader(t, "the rebuilt copy", msg, native.HeaderMailboxStreamID, restored)
+		}
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: restored, GapFirstSeq: link.RestoredThrough + 1})
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: recovery})
+	}
+}
+
+// After a restore of ENVOY_NOTIFICATIONS, the rebuild starts at the checkpoint mapped through the
+// chain of recovery records: the restored identity at the lower of the checkpoint's sequence and
+// restored_through. Context c1 follows a topic; owner A copies s1 and checkpoints it; s2 and s3 are
+// stored and not yet decided; the stream is snapshotted; s4 is stored, and lost with the restore,
+// which gives the stream a new identity and keeps s1 to s3. A new source n1 takes s4's sequence.
+// Owner B recovers: the rebuild starts after s1 under the new identity, and c1's mailbox holds the
+// copy of s1, a stream_replaced marker naming the old identity at the first sequence the restore
+// lost, then the copies of s2, s3 and n1, and rebuild_complete. The copies of s2 and s3, which the
+// old identity stored first, carry the digests of positions under that identity; n1's, of its
+// position under the new one, so it is not taken for s4's.
+func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1 := ctxN(1)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	s3 := r.publish(t, restoreTopic, bus.Stream)
+	snap := r.snapshot(t, bus.Stream)
+	s4 := r.publish(t, restoreTopic, bus.Stream)
+	old := r.streamID(t, bus.Stream)
+	const restored = "notifications-restored"
+	link := r.restore(t, bus.Stream, snap, restored, "restore-notifications-1")
+	if link.RestoredThrough != s3 {
+		t.Fatalf("the restored stream's last sequence is %d, want s3's, %d", link.RestoredThrough, s3)
+	}
+	n1 := r.publish(t, restoreTopic, bus.Stream)
+	if n1 != s4 {
+		t.Fatalf("the new source is at %d, want the sequence the restore lost, %d", n1, s4)
+	}
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	if want := (protocol.Position{StreamID: restored, Seq: s1}); rec.After != want {
+		t.Fatalf("the rebuild starts after %+v, want the checkpoint mapped through the chain, %+v", rec.After, want)
+	}
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration, copyAt(old, s1),
+		"gap "+native.GapKindStreamReplaced,
+		copyAt(restored, s2), copyAt(restored, s3), copyAt(restored, n1),
+		native.MarkerRebuildComplete)
+	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: s3 + 1})
+	for _, seq := range []uint64{s2, s3} {
+		want := digestOf(t, "", native.PositionPublicationID(old, seq), restoreTopic)
+		requireHeader(t, "the copy of the retained source", r.copyIn(t, mailbox, restored, seq), native.HeaderPublicationDigest, want.String())
+	}
+	want := digestOf(t, "", native.PositionPublicationID(restored, n1), restoreTopic)
+	requireHeader(t, "the copy of the new source", r.copyIn(t, mailbox, restored, n1), native.HeaderPublicationDigest, want.String())
+}
+
+// After a restore of envoy_fanout, the rebuild starts at the restored checkpoint. Contexts c1 and
+// c2 follow a topic; owner A copies s1 and checkpoints it; envoy_fanout is snapshotted; A copies s2
+// and s3 and checkpoints s3; envoy_fanout is restored from the snapshot, so the partition's
+// checkpoint is s1's again. Owner B recovers with the state the restored checkpoint was written
+// with, as its arm recovers it from the restored context keys: its rebuild hands it each source
+// after s1 in order, s2 and s3 among them, whose copies ENVOY_MAILBOXES still holds, so each mailbox
+// holds each copy once, then rebuild_complete naming the restore's recovery, then the copy of a
+// later source.
+func TestAnEnvoyFanoutRestoreRebuildsFromTheRestoredCheckpoint(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1, c2 := ctxN(1), ctxN(2)
+	r.register(t, aArm, c1, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	atCheckpoint := aArm.State()
+	snap := r.snapshot(t, stateStream)
+	s2 := r.processNew(t, aArm, restoreTopic)
+	s3 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s3)
+	const recovery = "restore-state-1"
+	r.restore(t, stateStream, snap, "fanout-state-restored", recovery)
+	if got, ok := r.world.checkpoint(t, 0); !ok || got.SourceSeq != s1 {
+		t.Fatalf("the restored checkpoint is %+v (present %t), want s1's, %d", got, ok, s1)
+	}
+	notifications := r.streamID(t, bus.Stream)
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, bArm := r.recoverAndRebuild(t, bw, atCheckpoint)
+	if want := (protocol.Position{StreamID: notifications, Seq: s1}); rec.After != want {
+		t.Fatalf("the rebuild starts after %+v, want the restored checkpoint, %+v", rec.After, want)
+	}
+	if len(bArm.decided) == 0 || bArm.decided[0] <= s1 || !slices.IsSorted(bArm.decided) ||
+		!slices.Contains(bArm.decided, s2) || !slices.Contains(bArm.decided, s3) {
+		t.Fatalf("the rebuild handed the arm the sources at %v, want each after %d in order, %d and %d among them", bArm.decided, s1, s2, s3)
+	}
+	s4 := r.processNew(t, bArm, restoreTopic)
+	for _, ctx := range []string{c1, c2} {
+		mailbox := mailboxOf(t, sid(0), ctx)
+		r.requireLog(t, mailbox,
+			native.MarkerRegistration,
+			copyAt(notifications, s1), copyAt(notifications, s2), copyAt(notifications, s3),
+			native.MarkerRebuildComplete,
+			copyAt(notifications, s4))
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: recovery})
+	}
+}
+
+// A source with no Nats-Msg-Id keeps its position publication id across a restore, so its rebuilt
+// copy is the copy written before (fanout-v-ids case 4). Context c1 of session B takes B's direct
+// mail; ENVOY_MAILBOXES is snapshotted; a source of direct mail to B with no Nats-Msg-Id is stored,
+// owner A copies it and checkpoints it; ENVOY_NOTIFICATIONS is snapshotted, holding the source. One
+// restore restores ENVOY_NOTIFICATIONS from its snapshot and ENVOY_MAILBOXES from the earlier one,
+// which lacks the copy, each under a new identity. Owner B recovers: the copy it rebuilds carries
+// the digest and the copy id of the copy written before the restore, those of the source's
+// position under the identity that first stored it, not under the restored stream's identity.
+func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1 := ctxN(1)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.register(t, aArm, c1)
+	mailboxSnap := r.snapshot(t, native.MailboxStream)
+	const sender = "ses_stated_sender"
+	subject := contracts.AgentSubject(project, sid(0))
+	s := r.publishMsg(t, &natsgo.Msg{Subject: subject, Data: envelope(sender)})
+	r.process(t, aArm, s)
+	r.commit(t, a, aw, s)
+	old := r.streamID(t, bus.Stream)
+	before := r.copyIn(t, mailbox, old, s)
+	wantDigest := digestOf(t, sender, native.PositionPublicationID(old, s), subject)
+	wantID := native.FanoutMsgIDPrefix + copyIDOf(t, wantDigest, mailbox)
+	requireHeader(t, "the copy before the restore", before, native.HeaderPublicationDigest, wantDigest.String())
+	requireHeader(t, "the copy before the restore", before, jetstream.MsgIDHeader, wantID)
+	notificationsSnap := r.snapshot(t, bus.Stream)
+	const restored, recovery = "notifications-restored", "restore-both-1"
+	r.restore(t, bus.Stream, notificationsSnap, restored, recovery)
+	r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
+	if got := r.messagesOn(t, native.MailboxStream, mailbox); len(got) != 1 {
+		t.Fatalf("the restored %s holds %d messages, want the registration marker alone", mailbox, len(got))
+	}
+
+	_, bw := r.owner(t, 1, holderB)
+	r.recoverAndRebuild(t, bw, aArm.State())
+	rebuilt := r.copyIn(t, mailbox, restored, s)
+	requireHeader(t, "the rebuilt copy", rebuilt, native.HeaderPublicationDigest, wantDigest.String())
+	requireHeader(t, "the rebuilt copy", rebuilt, jetstream.MsgIDHeader, wantID)
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration,
+		"gap "+native.GapKindStreamReplaced, "gap "+native.GapKindStreamReplaced,
+		copyAt(restored, s),
+		native.MarkerRebuildComplete)
+}
+
+// On a new identity of ENVOY_MAILBOXES, a stream_replaced marker is stored in each registered
+// mailbox before any later copy. Contexts c1 and c2 follow a topic; owner A, on a storage
+// connection that reconnects, copies s1 and checkpoints it; ENVOY_MAILBOXES is restored from a
+// snapshot taken then, under a new identity and with a test-written recovery record, while A's
+// connection is held. A reads the record after the hold, before its next write, and stores nothing
+// more: its owner stops. Owner B recovers and copies a later source: in each mailbox the first
+// message above the restored stream's tail is the stream_replaced marker naming the new identity,
+// and every later copy follows it.
+func TestANewMailboxIdentityPutsStreamReplacedBeforeLaterCopies(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
+	aw := writerOf(t, a, 0)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1, c2 := ctxN(1), ctxN(2)
+	r.register(t, aArm, c1, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	atCheckpoint := aArm.State()
+	snap := r.snapshot(t, native.MailboxStream)
+	const restored = "mailboxes-restored"
+	link := r.restore(t, native.MailboxStream, snap, restored, "restore-mailboxes-1")
+	holdWriter(t, aConn, aProxy)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	if err := aArm.Process(testnats.Context(t), r.storedSource(t, s2)); !errors.Is(err, store.ErrRestored) {
+		t.Fatalf("A's copy after the restore it read after a writer hold: %v, want its owner's stop for the restore", err)
+	}
+	requireStop(t, "A after the restore", a.Err(), store.ErrRestored)
+
+	_, bw := r.owner(t, 1, holderB)
+	_, bArm := r.recoverAndRebuild(t, bw, atCheckpoint)
+	s3 := r.processNew(t, bArm, restoreTopic)
+	notifications := r.streamID(t, bus.Stream)
+	for _, ctx := range []string{c1, c2} {
+		mailbox := mailboxOf(t, sid(0), ctx)
+		r.requireLog(t, mailbox,
+			native.MarkerRegistration, copyAt(notifications, s1),
+			"gap "+native.GapKindStreamReplaced,
+			copyAt(notifications, s2), native.MarkerRebuildComplete, copyAt(notifications, s3))
+		var above []*jetstream.RawStreamMsg
+		for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+			if msg.Sequence > link.RestoredThrough {
+				above = append(above, msg)
+			}
+		}
+		if len(above) == 0 || above[0].Header.Get(native.HeaderGapKind) != native.GapKindStreamReplaced {
+			t.Fatalf("the first message of %s above the restored tail %d is not the stream_replaced marker", mailbox, link.RestoredThrough)
+		}
+		requireHeader(t, "the stream_replaced marker", above[0], native.HeaderMailboxStreamID, restored)
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: restored, GapFirstSeq: link.RestoredThrough + 1})
+	}
+}
+
+// On a new identity of ENVOY_NOTIFICATIONS, no checkpoint of the old identity is reused, and a gap
+// marker is stored before later copies. Contexts c1 and c2 follow a topic; owner A copies s1; the
+// stream is snapshotted; A copies s2 and checkpoints it, above the snapshot's tail; the stream is
+// restored under a new identity, losing s2, and a new source n1 takes s2's sequence, the
+// checkpoint's own. Owner B recovers: the rebuild starts at restored_through under the new
+// identity, never after the old checkpoint's sequence, so n1 is copied, with a digest of its own
+// beside s2's copy; and each mailbox holds a stream_replaced marker naming the old identity at the
+// first sequence past both the checkpoint and the restored tail, before n1's copy.
+func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1, c2 := ctxN(1), ctxN(2)
+	r.register(t, aArm, c1, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	snap := r.snapshot(t, bus.Stream)
+	s2 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s2)
+	old := r.streamID(t, bus.Stream)
+	const restored = "notifications-restored"
+	link := r.restore(t, bus.Stream, snap, restored, "restore-notifications-1")
+	if link.RestoredThrough != s1 {
+		t.Fatalf("the restored stream's last sequence is %d, want s1's, %d", link.RestoredThrough, s1)
+	}
+	n1 := r.publish(t, restoreTopic, bus.Stream)
+	if n1 != s2 {
+		t.Fatalf("the new source is at %d, want the checkpoint's sequence, %d", n1, s2)
+	}
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	if want := (protocol.Position{StreamID: restored, Seq: s1}); rec.After != want {
+		t.Fatalf("the rebuild starts after %+v, want restored_through under the new identity, %+v", rec.After, want)
+	}
+	for _, ctx := range []string{c1, c2} {
+		mailbox := mailboxOf(t, sid(0), ctx)
+		r.requireLog(t, mailbox,
+			native.MarkerRegistration, copyAt(old, s1), copyAt(old, s2),
+			"gap "+native.GapKindStreamReplaced,
+			copyAt(restored, n1),
+			native.MarkerRebuildComplete)
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: s2 + 1})
+		lost, later := r.copyIn(t, mailbox, old, s2), r.copyIn(t, mailbox, restored, n1)
+		if lost.Header.Get(native.HeaderPublicationDigest) == later.Header.Get(native.HeaderPublicationDigest) {
+			t.Fatalf("n1's copy in %s carries the digest of s2's, which the restore lost", mailbox)
+		}
+	}
+}
+
+// When retention passes the checkpoint, a retention gap marker is stored in each registered
+// context's mailbox before later copies. Contexts c1 and c2 follow a topic; owner A copies s1 and
+// checkpoints it; s2 and s3 are stored and not yet decided; the operator purges ENVOY_NOTIFICATIONS
+// below s3's successor, as its age limit removes its oldest messages, so the stream no longer holds
+// the sources after the checkpoint. Owner B recovers: no restore is owed and nothing is rebuilt, and
+// each mailbox holds a retention marker at the first source after the checkpoint, before the copy
+// of a later source.
+func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1, c2 := ctxN(1), ctxN(2)
+	r.register(t, aArm, c1, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	r.publish(t, restoreTopic, bus.Stream)
+	s3 := r.publish(t, restoreTopic, bus.Stream)
+	s, err := r.operator.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
+		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
+	}
+	notifications := r.streamID(t, bus.Stream)
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	if len(rec.Restores) != 0 || rec.Through != rec.After.Seq || rec.After.Seq < s3 {
+		t.Fatalf("the recovery is %+v, want no restore and no rebuild, starting past the purged %d", rec, s3)
+	}
+	s4 := r.processNew(t, bArm, restoreTopic)
+	for _, ctx := range []string{c1, c2} {
+		mailbox := mailboxOf(t, sid(0), ctx)
+		r.requireLog(t, mailbox,
+			native.MarkerRegistration, copyAt(notifications, s1),
+			"gap "+native.GapKindRetention,
+			copyAt(notifications, s4))
+		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindRetention, GapStreamID: notifications, GapFirstSeq: s1 + 1})
+	}
+}
+
+// familySubject is the daemon's agent-input family subject of the tests' project for the rig's
+// session.
+func familySubject(t *testing.T) string {
+	t.Helper()
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		t.Fatalf("the project's token: %v", err)
+	}
+	subject, err := native.AgentInputSubject(token, sid(0), native.AgentInputInstruction)
+	if err != nil {
+		t.Fatalf("the family subject: %v", err)
+	}
+	return subject
+}
+
+// After a source stream restore whose recovery record links the identities, a retained family
+// source above the agent-input cut whose copy the restored mailbox stream lacks is rebuilt in
+// order. A family source f0 is stored and taken as the cut; context c1 of the session registers;
+// ENVOY_MAILBOXES is snapshotted; owner A copies the family source f1, above the cut, and
+// checkpoints it; ENVOY_NOTIFICATIONS is snapshotted. One restore restores both streams under new
+// identities, and a new family source f2 is stored. Owner B recovers with the cut mapped through
+// the chain: c1's mailbox holds f1's rebuilt copy, then f2's, then rebuild_complete, and no copy of
+// f0, at the cut.
+func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
+	r := startRestoreRig(t)
+	family := familySubject(t)
+	f0 := r.publish(t, family, bus.Stream)
+	r.cut = &protocol.Position{StreamID: r.streamID(t, bus.Stream), Seq: f0}
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1 := ctxN(1)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.register(t, aArm, c1)
+	mailboxSnap := r.snapshot(t, native.MailboxStream)
+	f1 := r.processNew(t, aArm, family)
+	r.commit(t, a, aw, f1)
+	old := r.streamID(t, bus.Stream)
+	r.copyIn(t, mailbox, old, f1)
+	notificationsSnap := r.snapshot(t, bus.Stream)
+	const restored, recovery = "notifications-restored", "restore-both-1"
+	r.restore(t, bus.Stream, notificationsSnap, restored, recovery)
+	r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
+	f2 := r.publish(t, family, bus.Stream)
+
+	_, bw := r.owner(t, 1, holderB)
+	r.recoverAndRebuild(t, bw, aArm.State())
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration,
+		"gap "+native.GapKindStreamReplaced, "gap "+native.GapKindStreamReplaced,
+		copyAt(restored, f1), copyAt(restored, f2),
+		native.MarkerRebuildComplete)
+}
+
+// With a source stream restore whose restored_through is below the agent-input cut, a restored
+// family source at or below restored_through stays excluded, while a new family source above it is
+// routed, though its sequence is at or below the cut's. Context c1 of the session registers and
+// owner A checkpoints it; a family source f1 is stored; ENVOY_NOTIFICATIONS is snapshotted; f2 and
+// f3 are stored, and the cut is taken at f3. The restore keeps f1 and loses f2 and f3, and a new
+// family source n1 takes f2's sequence. Owner B recovers with the cut mapped through the chain to
+// restored_through: c1's mailbox holds n1's copy and no copy of f1.
+func TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources(t *testing.T) {
+	r := startRestoreRig(t)
+	family := familySubject(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, nil, protocol.State{})
+	c1 := ctxN(1)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.register(t, aArm, c1)
+	r.commit(t, a, aw, aArm.State().Applied.Seq)
+	f1 := r.publish(t, family, bus.Stream)
+	snap := r.snapshot(t, bus.Stream)
+	r.publish(t, family, bus.Stream)
+	f3 := r.publish(t, family, bus.Stream)
+	r.cut = &protocol.Position{StreamID: r.streamID(t, bus.Stream), Seq: f3}
+	const restored = "notifications-restored"
+	link := r.restore(t, bus.Stream, snap, restored, "restore-notifications-1")
+	if link.RestoredThrough != f1 {
+		t.Fatalf("the restored stream's last sequence is %d, want f1's, %d", link.RestoredThrough, f1)
+	}
+	n1 := r.publish(t, family, bus.Stream)
+	if n1 > f3 {
+		t.Fatalf("the new family source is at %d, past the cut's sequence %d", n1, f3)
+	}
+
+	_, bw := r.owner(t, 1, holderB)
+	r.recoverAndRebuild(t, bw, aArm.State())
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration,
+		"gap "+native.GapKindStreamReplaced,
+		copyAt(restored, n1),
+		native.MarkerRebuildComplete)
+}

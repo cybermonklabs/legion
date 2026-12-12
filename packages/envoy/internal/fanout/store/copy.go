@@ -38,6 +38,11 @@ type WriterConfig struct {
 	// TTL is each session copy's and marker's Nats-TTL: 0 for CopyTTL, or a duration of at least a
 	// second, the shortest a stream takes, which an adapter test sets short.
 	TTL time.Duration
+	// Records reads the chains of recovery records of fan-out's streams, which the writer reads at
+	// its owner's activation and after each writer hold, before ENVOY_MAILBOXES' identity; nil
+	// reads them from each stream's configuration through the owner's storage connection
+	// (StreamRecords).
+	Records RecoveryRecords
 }
 
 // CopyWriter is an owner's writer of the copies and markers the protocol core owes into session
@@ -50,7 +55,14 @@ type WriterConfig struct {
 // The identity is read from ENVOY_MAILBOXES' metadata when the writer is made, at its owner's
 // activation, and again before the next write after each possible writer hold: every reconnection
 // of the storage connection, and every permissions violation the server reports on it
-// (readAfterHold). A writer that cannot read it stores nothing.
+// (readAfterHold). The chains of recovery records of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and
+// envoy_fanout are read first, each time, so the identity is read only after the record of the
+// restore that gave it. A writer that cannot read them stores nothing. A record read after a writer
+// hold that the writer did not read when it was made, a restore since its owner's activation, stops
+// the owner (ErrRestored) before any later copy: the replica that acquires the partition next
+// recovers from the restore at its activation (Recover, Rebuild). A copy's position publication id
+// names the identity of the stream that first stored its source, through ENVOY_NOTIFICATIONS'
+// chain (Chain.FirstStored), so a copy rebuilt after a restore has the copy id it had before.
 //
 // A store answered as a duplicate counts as stored only once a read at the stream's leader of the
 // answered sequence finds the write's own mailbox subject and its digest or marker identity.
@@ -78,26 +90,34 @@ type CopyWriter struct {
 	js    jetstream.JetStream
 	conn  *nats.Conn
 	cfg   WriterConfig
+	// records reads the chains of recovery records (WriterConfig.Records).
+	records RecoveryRecords
 	// ttl is the Nats-TTL each write carries in place of the builders' native.FanoutCopyTTL; "" for
 	// that one.
 	ttl string
 
 	mu sync.Mutex
-	// identity is ENVOY_MAILBOXES' identity as last read, "" where the last read failed; reconnects
-	// and violation are the storage connection's marks of a writer hold at that read.
+	// identity is ENVOY_MAILBOXES' identity as last read, "" where the last read failed; streams
+	// are the chains of recovery records read before it, and reconnects and violation the storage
+	// connection's marks of a writer hold at that read.
 	identity   string
+	streams    recoveryStreams
 	reconnects uint64
 	violation  error
 	// refusedThrough is the newest source position the writer counted in MsgIDRefused.
 	refusedThrough protocol.Position
+	// held are the copies the rebuild under way takes as stored, each sequence by copy id
+	// (Recovery.held); nil outside a rebuild.
+	held map[string]uint64
 
 	foreignDuplicates atomic.Uint64
 	msgIDRefused      atomic.Uint64
 }
 
-// CopyWriter is the owner's copy writer, which reads ENVOY_MAILBOXES' identity first: a
-// configuration it cannot store with, and an identity it cannot read (ErrNoMailboxIdentity), refuse
-// it, so an owner with no identity writes nothing.
+// CopyWriter is the owner's copy writer, which reads the chains of recovery records and then
+// ENVOY_MAILBOXES' identity first: a configuration it cannot store with, chains it cannot read and
+// an identity it cannot read (ErrNoMailboxIdentity) refuse it, so an owner with no identity writes
+// nothing. The chains it reads are those its owner's activation recovers from (Recover).
 func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, error) {
 	if _, err := native.FanoutCopyHeaderMaxBytes(cfg.ContextCap); err != nil {
 		return nil, fmt.Errorf("store: a copy writer's context cap: %w", err)
@@ -105,7 +125,10 @@ func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, 
 	if cfg.TTL != 0 && cfg.TTL < time.Second {
 		return nil, fmt.Errorf("store: a copy writer's TTL is %s, below the second a stream takes", cfg.TTL)
 	}
-	w := &CopyWriter{owner: o, js: o.h.js, conn: o.h.js.Conn(), cfg: cfg}
+	w := &CopyWriter{owner: o, js: o.h.js, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
+	if w.records == nil {
+		w.records = StreamRecords(o.h.js)
+	}
 	if cfg.TTL != 0 && cfg.TTL != CopyTTL {
 		w.ttl = cfg.TTL.String()
 	}
@@ -153,13 +176,14 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
-// from src's stated sender (statedSender), its publication id (publicationID) and that subject,
-// read for the digest alone. A marker is write's registration or repository_withheld marker. A
-// stopped owner stores nothing and answers its stop.
+// from src's stated sender (statedSender), its publication id (publicationID) of its position in
+// the stream that first stored it (firstStored) and that subject, read for the digest alone. A
+// marker is write's registration or repository_withheld marker. A stopped owner stores nothing and
+// answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
 	switch write.Kind {
 	case protocol.WriteCopy:
-		mw, err := w.copyOf(write, src)
+		mw, err := w.copyOf(ctx, write, src)
 		if err != nil {
 			return 0, err
 		}
@@ -254,19 +278,24 @@ type mailboxWrite struct {
 	ours    func(msg *jetstream.RawStreamMsg) bool
 }
 
-// copyOf is the copy write owes of src. A Nats-Msg-Id of src's that the digest function refuses
-// counts as none: the copy takes src's stream position as its publication id, and the writer
-// counts src once (countRefused).
-func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxWrite, error) {
+// copyOf is the copy write owes of src. Its position publication id names the identity of the
+// stream that first stored src (firstStored). A Nats-Msg-Id of src's that the digest function
+// refuses counts as none: the copy takes src's stream position as its publication id, and the
+// writer counts src once (countRefused).
+func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src protocol.Source) (mailboxWrite, error) {
 	if src.Seq != write.Source.Seq {
 		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
+	}
+	first, err := w.firstStored(ctx, write.Source)
+	if err != nil {
+		return mailboxWrite{}, err
 	}
 	in := native.FanoutCopy{
 		SourceSubject:   write.OriginSubject,
 		SourceStreamID:  write.Source.StreamID,
 		SourceSeq:       write.Source.Seq,
 		Sender:          statedSender(src.Data),
-		PublicationID:   publicationID(write.Source, src.Header),
+		PublicationID:   publicationID(first, src.Header),
 		OriginProject:   write.OriginProject,
 		MailboxSubject:  write.Mailbox,
 		SessionContexts: write.SessionContexts,
@@ -275,7 +304,7 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
 	}
 	digest, err := native.ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
 	if err != nil && in.PublicationID.Kind == native.PublicationIDKindMsgID {
-		position := native.PositionPublicationID(write.Source.StreamID, write.Source.Seq)
+		position := native.PositionPublicationID(first.StreamID, first.Seq)
 		if digest, err = native.ComputePublicationDigest(in.Sender, position, in.SourceSubject); err == nil {
 			in.PublicationID = position
 			w.countRefused(write.Source)
@@ -336,12 +365,16 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
 
 // store stores mw: under its id, or under its id and the nonce a key of the partition holds for
 // it; and, where a duplicate answer names a message that is not mw's own, under its id and a nonce
-// whose key it creates first. It answers the sequence that holds mw.
+// whose key it creates first. It answers the sequence that holds mw. A copy a rebuild holds as
+// stored in the restored mailbox stream (Recovery.held) is not stored again.
 func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.owner.Err(); err != nil {
 		return 0, err
+	}
+	if seq, ok := w.held[mw.id]; ok {
+		return seq, nil
 	}
 	nonce, recorded := w.owner.nonceFor(mw.id)
 	seq, err := w.storeUnder(ctx, mw, nonce)
@@ -408,11 +441,13 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 	return 0, fmt.Errorf("store: %s on %s at %d: %w", mw.id, mw.mailbox, ack.Sequence, errForeignDuplicate)
 }
 
-// readAfterHold reads ENVOY_MAILBOXES' identity again where the writer holds none, or where the
-// storage connection may have been held since the last read: it reconnected, or the server
-// reported a permissions violation on it other than the one it had reported then. It is the one
-// read the writer makes at its owner's activation and after each writer hold, before its next
-// write. A read that fails leaves the writer with no identity, so it writes nothing until a read
+// readAfterHold reads the chains of recovery records and then ENVOY_MAILBOXES' identity again
+// where the writer holds no identity, or where the storage connection may have been held since the
+// last read: it reconnected, or the server reported a permissions violation on it other than the
+// one it had reported then. It is the one read the writer makes at its owner's activation and after
+// each writer hold, before its next write. A chain that holds a record the writer's first read did
+// not, a restore since its owner's activation, stops the owner (ErrRestored). A read that fails
+// leaves the writer with no identity, so it writes nothing until a read
 // succeeds.
 func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 	reconnects, violation := w.holdMarks()
@@ -420,11 +455,20 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 		return nil
 	}
 	w.identity = ""
+	streams, err := readRecoveryStreams(ctx, w.records)
+	if err != nil {
+		return err
+	}
+	if w.streams.read {
+		if stream, link, ok := streams.newSince(w.streams); ok {
+			return w.owner.stop(ErrRestored, fmt.Errorf("%s's recovery record %s, of the restore that gave it the identity %s, was read after a writer hold", stream, link.RecoveryID, link.To))
+		}
+	}
 	identity, err := readMailboxIdentity(ctx, w.js)
 	if err != nil {
 		return err
 	}
-	w.identity, w.reconnects, w.violation = identity, reconnects, violation
+	w.identity, w.streams, w.reconnects, w.violation = identity, streams, reconnects, violation
 	return nil
 }
 
@@ -436,6 +480,19 @@ func (w *CopyWriter) holdMarks() (uint64, error) {
 		violation = nil
 	}
 	return w.conn.Stats().Reconnects, violation
+}
+
+// firstStored is position, a source's, in the identity of the stream that first stored the source,
+// through ENVOY_NOTIFICATIONS' chain of recovery records (Chain.FirstStored), read again first
+// where a writer hold may have come since the last read: the position the source's position
+// publication id names.
+func (w *CopyWriter) firstStored(ctx context.Context, position protocol.Position) (protocol.Position, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.readAfterHold(ctx); err != nil {
+		return protocol.Position{}, err
+	}
+	return w.streams.notifications.FirstStored(position), nil
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata

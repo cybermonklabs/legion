@@ -56,12 +56,31 @@
 // but a sender notice's copy, which settles. A refused ordinary write is not published, and its
 // store answers the *softlimit.Refusal, so the arm keeps the source unsettled under its copy id.
 //
+// # Recovery
+//
+// A restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout gives the restored stream a new
+// identity and writes its recovery record into the stream's configuration before writers resume
+// (RecoveryRecords, StreamRecords): the previous and new identities, the recovery id and
+// restored_through, the restored stream's last sequence, at and below which every message keeps its
+// sequence. The copy writer reads the chains of these records before ENVOY_MAILBOXES' identity, at
+// its owner's activation and after each writer hold. A position publication id names the identity
+// of the stream that first stored its source, through ENVOY_NOTIFICATIONS' chain, so a rebuilt copy
+// has the copy id it had before; a record read after a writer hold that the activation did not read
+// stops the owner. At its activation an owner recovers (CopyWriter.Recover): it rebuilds from at or
+// before the oldest source whose copies the restored mailbox stream may lack, never from a
+// checkpoint newer than that stream, nor from an old source identity's checkpoint; stores a
+// stream_replaced marker for a new identity of either stream, and a retention marker where
+// retention passed the checkpoint, in each registered mailbox before any later copy; hands its arm
+// each source of the rebuild in order; and stores rebuild_complete in each registered mailbox once
+// the rebuild passes the restore boundary (CopyWriter.Rebuild). The core maps the agent-input cut
+// through the same chain (Recovery.Chain).
+//
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make and a refused
-// activation each stop the owner: it makes no further write, acknowledges nothing, ends the context
-// its pulls run under, and answers a StopError from then on. A replica that is to own the
-// partition again acquires it at a new term.
+// A state batch the stream does not commit, a fence write the owner cannot make, a refused
+// activation and a restore read after a writer hold each stop the owner: it makes no further
+// write, acknowledges nothing, ends the context its pulls run under, and answers a StopError from
+// then on. A replica that is to own the partition again acquires it at a new term.
 package store
 
 import (
@@ -97,6 +116,11 @@ var (
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")
+	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold: a
+	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
+	// owner's activation. The owner stops before any later copy, and the replica that acquires the
+	// partition next recovers from the restore at its activation.
+	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 )
 
 // ErrSuperseded is wrapped by an error where a higher term holds the partition: the owner key moved
@@ -104,8 +128,8 @@ var (
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
-// ErrStateWriteRefused, ErrFenceWriteFailed or ErrActivationRefused, and Err what failed; errors.Is
-// matches either.
+// ErrStateWriteRefused, ErrFenceWriteFailed, ErrActivationRefused or ErrRestored, and Err what
+// failed; errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

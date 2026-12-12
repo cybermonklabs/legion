@@ -6,8 +6,8 @@ It must fail TestAMessageIdTheDigestRefusesCountsAsNoMessageId:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -262,7 +262,8 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
- 		position := native.PositionPublicationID(write.Source.StreamID, write.Source.Seq)
+@@ -307,7 +307,8 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src protocol.Source) (mailboxW
+ 		position := native.PositionPublicationID(first.StreamID, first.Seq)
  		if digest, err = native.ComputePublicationDigest(in.Sender, position, in.SourceSubject); err == nil {
  			in.PublicationID = position
 -			w.countRefused(write.Source)

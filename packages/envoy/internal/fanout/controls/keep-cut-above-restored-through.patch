@@ -2,6 +2,8 @@ Control keep-cut-above-restored-through of fanout-v-eligibility: the cut keeps i
 a restore whose restored_through is below it.
 It must fail TestTheAgentInputCutDecidesEachCase, its rows of a restore through 80:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$/restored_through_80' ./internal/fanout/protocol/
+It must fail TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources too, the restore row:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/protocol/agentinput.go
 +++ b/packages/envoy/internal/fanout/protocol/agentinput.go

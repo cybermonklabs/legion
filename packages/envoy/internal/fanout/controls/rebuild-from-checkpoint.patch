@@ -1,0 +1,19 @@
+Control rebuild-from-checkpoint of fanout-v-engine: after a restore of ENVOY_MAILBOXES from a
+snapshot older than the checkpoint, the rebuild starts at the checkpoint, which is newer than the
+restored stream, so the copies the snapshot lacks are never rebuilt.
+It must fail TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -403,7 +403,9 @@
+ 		}
+ 		rec.Restores = append(rec.Restores, links...)
+ 		rec.Gaps = append(rec.Gaps, gap)
+-		after = min(after, start)
++		// Control rebuild-from-checkpoint: after a restore of ENVOY_MAILBOXES the rebuild starts at
++		// the checkpoint, which is newer than the restored stream.
++		_ = start
+ 	}
+ 	if sourceGap != nil {
+ 		rec.Gaps = append(rec.Gaps, *sourceGap)

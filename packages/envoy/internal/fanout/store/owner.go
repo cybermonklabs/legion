@@ -125,6 +125,13 @@ func (o *Owner) stopLocked(cause, err error) error {
 	return o.stopped
 }
 
+// stop stops the owner for cause, with err what failed (stopLocked), and answers its StopError.
+func (o *Owner) stop(cause, err error) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.stopLocked(cause, err)
+}
+
 // maxBatchMessages is the most messages one state batch carries, the checkpoint among them:
 // nats-server's default limit of an atomic batch (streamMaxAtomicBatchSize, 1000 in v2.15.1).
 const maxBatchMessages = 1000
