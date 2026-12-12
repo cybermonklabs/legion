@@ -54,6 +54,7 @@ func membershipMutations() []membershipMutation {
 		{"silent-fallback", "internal/cipher/requests/pending_page.go", "m.logger().Warn(PendingGenerationUnreadyMessage, \"generation\", generation)", "_ = generation", []string{"serving/unready-observability"}},
 		{"false-success", "cmd/cipherd/migrate.go", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 1\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 0\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", []string{"deadline/unfinished-seed"}},
 		{"phase-local-deadline-reset", runner, "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) {", "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) { ctx, phaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 1800000000000); defer phaseCancel()", []string{"deadline/unfinished-seed"}},
+		{"historical-0026-omission", runner, "tx.Query(ctx, `select id from credential_requests where id>$1 order by id limit $2`", "tx.Query(ctx, `select id from credential_requests cr where id>$1 and not exists (select 1 from requests r where r.record_id=cr.id and r.state='cancelled') order by id limit $2`", []string{"history/migration_0026"}},
 	}
 }
 

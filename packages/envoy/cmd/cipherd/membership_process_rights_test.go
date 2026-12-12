@@ -496,7 +496,12 @@ func (s *membershipSuite) writerClass(t *testing.T, dsn string, db *pgx.Conn, ro
 	default:
 		t.Fatal("writer class has no actual operation")
 	}
-	s.e.judge(t, "rights/"+iso+"/"+actor+"/"+name, ok, map[string]any{"actor_class": authority, "binary": binary, "process_pid": p.Cmd.Process.Pid, "record_id": id})
+	observed := map[string]any{"actor_class": authority, "binary": binary, "process_pid": p.Cmd.Process.Pid, "record_id": id}
+	if name == "migration_0026_0033_and_maintenance_sql" {
+		// 0026 never runs after the cutover; history/migration_0026 runs it where it ran.
+		observed["migration_0026"] = "history/migration_0026"
+	}
+	s.e.judge(t, "rights/"+iso+"/"+actor+"/"+name, ok, observed)
 	membershipStopBroker(t, p)
 }
 

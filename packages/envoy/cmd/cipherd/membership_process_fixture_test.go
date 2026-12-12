@@ -97,6 +97,7 @@ type membershipAttempt struct {
 	Command         []string           `json:"command"`
 	Progress        membershipProgress `json:"committed_progress"`
 	Readback        []string           `json:"readback"`
+	NativeErrors    []string           `json:"native_errors"`
 	ReadbackValid   bool               `json:"readback_valid"`
 }
 type membershipRunning struct {
@@ -137,11 +138,7 @@ func (r *membershipRunning) finish(t *testing.T, db *pgx.Conn) membershipAttempt
 	r.p.WaitExit(t, "actual migrate command result")
 	r.deadline.Stop()
 	a := membershipAttempt{PID: r.p.Cmd.Process.Pid, Exit: r.p.Cmd.ProcessState.ExitCode(), DurationSeconds: r.exit.Sub(r.start).Seconds(), Command: []string{r.p.Cmd.Path, "migrate"}, Progress: membershipRead(t, db)}
-	for _, line := range strings.Split(r.p.Output.String(), "\n") {
-		if strings.HasPrefix(line, "migrate: pending membership ") || line == "migrate: all migrations applied" {
-			a.Readback = append(a.Readback, line)
-		}
-	}
+	a.Readback, a.NativeErrors = membershipCollectReadback(r.p.Output.String())
 	a.ReadbackValid = membershipReadbackValid(a)
 	return a
 }
@@ -163,7 +160,27 @@ var membershipReadbackPatterns = func() []*regexp.Regexp {
 	return compiled
 }()
 
+// cmdtest captures both streams. The migrate command writes its structured report to stdout
+// and a phase error to stderr under the same prefix. Keep only that exact error grammar
+// separately; every other prefixed line stays in Readback, where malformed or extra fields
+// invalidate the report rather than disappearing from evidence.
+var membershipPhaseError = regexp.MustCompile(`^migrate: pending membership (active_maintenance|seed|cutover|backfill|reconciliation|index_validity): .+$`)
+
+func membershipCollectReadback(output string) (readback, nativeErrors []string) {
+	for _, line := range strings.Split(output, "\n") {
+		if membershipPhaseError.MatchString(line) {
+			nativeErrors = append(nativeErrors, line)
+		} else if strings.HasPrefix(line, "migrate: pending membership ") || line == "migrate: all migrations applied" {
+			readback = append(readback, line)
+		}
+	}
+	return readback, nativeErrors
+}
+
 func membershipReadbackValid(a membershipAttempt) bool {
+	if len(a.NativeErrors) > 1 || a.Exit == 0 && len(a.NativeErrors) != 0 {
+		return false
+	}
 	prefix := "migrate: pending membership "
 	lines := a.Readback
 	if a.Exit == 0 {
@@ -229,18 +246,66 @@ func TestMembershipReadbackPreservesReadyOnActiveMaintenanceFailure(t *testing.T
 				out.WriteString("migrate: all migrations applied\n")
 			}
 			report.Write(&out)
+			if tc.exit != 0 {
+				fmt.Fprintf(&out, "migrate: pending membership %s: synthetic failure\n", tc.stage)
+			}
 			attempt := membershipAttempt{
-				Exit: tc.exit, Readback: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"),
+				Exit: tc.exit,
 				Progress: membershipProgress{
 					Generation: 2, SeedInstalled: true, Seeded: 1, SeedComplete: true,
 					Tracking: true, Backfilled: 1, Reconciled: true, Anchors: 1, Records: 1, Ready: tc.ready,
 				},
 			}
+			attempt.Readback, attempt.NativeErrors = membershipCollectReadback(out.String())
 			if valid := membershipReadbackValid(attempt); valid != tc.valid {
 				t.Fatalf("readback validity=%v, want %v: %+v", valid, tc.valid, attempt)
 			}
+			if tc.valid && tc.exit != 0 && !slices.Equal(attempt.NativeErrors, []string{"migrate: pending membership " + tc.stage + ": synthetic failure"}) {
+				t.Fatalf("native error was not retained separately: %+v", attempt)
+			}
+			if tc.valid && tc.exit == 0 {
+				attempt.Readback, attempt.NativeErrors = membershipCollectReadback(out.String() + "migrate: pending membership reconciliation: synthetic failure\n")
+				if membershipReadbackValid(attempt) {
+					t.Fatalf("successful readback accepted a native error: %+v", attempt)
+				}
+			}
 		})
 	}
+	t.Run("collector_rejects_incomplete_or_malformed_reports", func(t *testing.T) {
+		report := store.PendingMembershipReport{
+			Generation: 2, SeedTriggerInstalled: true, SeedComplete: true,
+			TrackingActive: true, FailingStage: "reconciliation",
+		}
+		var out bytes.Buffer
+		report.Write(&out)
+		const nativeError = "migrate: pending membership reconciliation: source reconciliation found 1 missing anchors\n"
+		text := out.String()
+		const seed = "migrate: pending membership seed installed=true rows=0 complete=true\n"
+		for _, tc := range []struct {
+			name, output string
+			valid        bool
+		}{
+			{"valid_failure", text + nativeError, true},
+			{"error_before_report", nativeError + text, true},
+			{"missing_field", strings.Replace(text, seed, "", 1) + nativeError, false},
+			{"duplicate_field", text + seed + nativeError, false},
+			{"malformed_field", strings.Replace(text, "rows=0", "rows=invalid", 1) + nativeError, false},
+			{"unknown_prefixed_line", text + "migrate: pending membership unexpected field\n" + nativeError, false},
+			{"malformed_phase_error", text + "migrate: pending membership reconciliation: \n", false},
+			{"duplicate_phase_error", text + nativeError + nativeError, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a := membershipAttempt{Exit: 1, Progress: membershipProgress{Generation: 2}}
+				a.Readback, a.NativeErrors = membershipCollectReadback(tc.output)
+				if valid := membershipReadbackValid(a); valid != tc.valid {
+					t.Fatalf("collected readback validity=%v, want %v: %+v", valid, tc.valid, a)
+				}
+				if tc.valid && (len(a.Readback) != 7 || !slices.Equal(a.NativeErrors, []string{strings.TrimSuffix(nativeError, "\n")})) {
+					t.Fatalf("required report fields or native error lost: %+v", a)
+				}
+			})
+		}
+	})
 }
 
 func membershipAwaitGate(t *testing.T, g *membershipGate, r *membershipRunning) membershipStatement {
