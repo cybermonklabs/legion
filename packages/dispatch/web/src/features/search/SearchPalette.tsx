@@ -1162,24 +1162,21 @@ function PaletteDialog({
               ran on words alone, or one that read around a search index still being built after
               a deploy, arrives with the answer, and a notice between the controls and the first
               hit would move every hit each time an answer changed. */}
-          {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+          {degraded ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
               data-testid="search-degraded"
               role="status"
             >
-              The search indexes are still being built after a deploy, so a hit may be missing or
-              ranked lower.
-            </p>
-          ) : degraded ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-degraded"
-              role="status"
-            >
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
+              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : (
+                <>
+                  Searching words only: meaning search{" "}
+                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
+                  so a hit that uses other words may be missing.
+                </>
+              )}
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

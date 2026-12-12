@@ -30,9 +30,12 @@ var (
 // searchIndexAnswer is a search's answer on either version: /api/v1 names its hits results and
 // /api/v2 names them items, and both carry degraded.
 type searchIndexAnswer struct {
-	Results  []displaymodel.SearchResult `json:"results"`
-	Items    []displaymodel.SearchResult `json:"items"`
-	Degraded string                      `json:"degraded"`
+	Results     []displaymodel.SearchResult `json:"results"`
+	Items       []displaymodel.SearchResult `json:"items"`
+	Degraded    string                      `json:"degraded"`
+	Total       int                         `json:"total"`
+	Reachable   int                         `json:"reachable"`
+	TotalCapped bool                        `json:"total_capped"`
 }
 
 // has is whether the answer holds the hit of kind and id.
@@ -64,7 +67,7 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 }
 
 // requireAnswersFrom holds every search of the present to answer from the indexes built holds
-// (each index's name, true where it is built and valid), as searchIndexesValid reads them: 200 on
+// (each index's name, true where it is built and valid), as searchIndexesMissing reads them: 200 on
 // both versions, with and without keywords_only. A keywords_only search, which no meaning mark
 // can reach, is marked indexes_building unless every index is built. It finds the issue once its
 // own bm25 index is built, or by its title once the three name indexes are, and the comment once
@@ -98,6 +101,25 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 			if answer.has("issue", w.issue) != wantIssue || answer.has("comment", w.comment) != wantComment {
 				t.Fatalf("%s: GET %s?%s answered %+v; want the issue %s %t and the comment %s %t",
 					state, path, w.query("orrery", keywordsOnly), append(answer.Results, answer.Items...), w.issue, wantIssue, w.comment, wantComment)
+			}
+		}
+		for _, kind := range []string{"comment", "issue"} {
+			for _, keywordsOnly := range []string{"true", "false"} {
+				query := w.query("orrery", keywordsOnly) + "&kind=" + kind
+				response := searchRequestOn(t, w.handler, path, query)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: GET %s?%s answered %d %s; want 200", state, path, query, response.Code, response.Body)
+				}
+				if keywordsOnly == "true" {
+					answer := decodeBody[searchIndexAnswer](t, response)
+					want, id := wantIssue, w.issue
+					if kind == "comment" {
+						want, id = wantComment, w.comment
+					}
+					if answer.Degraded != mark || answer.has(kind, id) != want {
+						t.Fatalf("%s: GET %s?%s answered %+v; want %s %t, degraded %q", state, path, query, answer, id, want, mark)
+					}
+				}
 			}
 		}
 	}
@@ -139,9 +161,8 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 }
 
 // A search of the present reads the bm25, GIN and btree indexes of search_items, which a boot on a
-// large table builds in the background while it serves (cmd/dispatch's buildSearchIndexesAtBoot),
-// as after the deploy of 2026-12-12 that added them, when every search of the present refused with
-// 503 SEARCH_ITEMS_NOT_FILLED for the whole build. The test drops every one of them and builds them
+// large table builds in the background while it serves (cmd/dispatch's buildSearchIndexesAtBoot).
+// The test drops every one of them and builds them
 // one at a time in the build's own order (store.SearchIndexes), and before each build and after the
 // last a search of the present answers from the indexes built so far (requireAnswersFrom), marked
 // indexes_building until the last is built. A search at a past time reads none of them and answers
@@ -169,8 +190,8 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
 // others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, the comment once its own index is, the scores of every candidate on its own kind's index
-// while search_items_bm25 is missing, and no count while search_items_search is.
+// there, and the comment once its own index is. With the GIN index missing the total counts
+// reachable hits, not all matching rows.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
@@ -183,7 +204,87 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 			}
 		}
 		w.requireAnswersFrom(t, built, "with "+missing.Name+" alone missing")
+		if missing.Name == "search_items_search" {
+			if searchBM25CountIndex != missing.Name {
+				t.Fatalf("count index %q does not match store index %q", searchBM25CountIndex, missing.Name)
+			}
+			answer := searchResponseOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
+			if answer.Total != answer.Reachable || answer.Total != len(answer.Results) || answer.TotalCapped {
+				t.Fatalf("missing GIN: total=%d reachable=%d hits=%d capped=%t", answer.Total, answer.Reachable, len(answer.Results), answer.TotalCapped)
+			}
+		}
 		buildSearchIndex(t, w.database, missing)
+	}
+}
+
+// With the GIN index missing, total counts only candidates the search can reach. A kind with
+// one more match than its candidate depth makes a full-table count distinguishable.
+func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
+	t.Parallel()
+	if searchBM25CountIndex != "search_items_search" {
+		t.Fatalf("count index is %q, want search_items_search", searchBM25CountIndex)
+	}
+	if !slices.ContainsFunc(store.SearchIndexes(), func(index store.SearchIndex) bool {
+		return index.Name == searchBM25CountIndex
+	}) {
+		t.Fatal("the search count index does not name the store's GIN index")
+	}
+	w := newSearchIndexWorld(t, "RIDXL")
+	for range contracts.SearchKindDepth {
+		w.searchAtCutWorld.comment(t, "Orrery calibration")
+	}
+	dropSearchIndex(t, w.database, "search_items_search")
+	query := w.query("orrery", "true") + "&kind=comment&limit=1"
+	response := searchRequestOn(t, w.handler, "/api/v1/search", query)
+	if response.Code != http.StatusOK {
+		t.Fatalf("search answered %d %s", response.Code, response.Body)
+	}
+	answer := decodeBody[searchIndexAnswer](t, response)
+	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
+		t.Fatalf("missing GIN: total=%d reachable=%d capped=%t; want %d reachable hits", answer.Total, answer.Reachable, answer.TotalCapped, contracts.SearchKindDepth)
+	}
+}
+
+// With the GIN index missing, the total counts each fused hit once, including a named issue
+// whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
+func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
+	t.Parallel()
+	w := newSearchIndexWorld(t, "RIDXC")
+	dropSearchIndex(t, w.database, "search_items_search")
+	ctx := context.Background()
+	if err := w.served.drainSearchItemsBeforeSearch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := w.database.MissingSearchIndexes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := w.served.runKeywordSearch(ctx, searchParameters{
+		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
+		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
+	}, searchStatementBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Results) != 1 || answer.Results[0].ID != w.issue ||
+		answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
+		t.Fatalf("named issue with excluded word: %+v; want one reachable hit counted once", answer)
+	}
+}
+
+// The persisted search record identifies partial results while an index is missing.
+func TestMissingIndexIsRecorded(t *testing.T) {
+	t.Parallel()
+	w := newSearchIndexWorld(t, "RIDXR")
+	dropSearchIndex(t, w.database, "search_items_search")
+	response := searchRequestOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
+	id := searchIDOf(t, "search with missing index", response)
+	awaitBackgroundWrites(t, w.served)
+	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
+	if !slices.ContainsFunc(record.Steps, func(step searchStep) bool {
+		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
+	}) {
+		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)
 	}
 }
 
@@ -251,8 +352,8 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
-	if body := searchResponse(t, handler, query); len(body.Results) != 1 {
-		t.Fatalf("after the background build, q=orrery answered %+v; want the issue", body.Results)
+	if body := searchResponse(t, handler, query); len(body.Results) != 1 || body.Degraded != "" {
+		t.Fatalf("after the background build, q=orrery answered %+v, degraded %q; want the issue, unmarked", body.Results, body.Degraded)
 	}
 }
 

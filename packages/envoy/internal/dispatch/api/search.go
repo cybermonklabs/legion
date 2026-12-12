@@ -943,6 +943,8 @@ type searchStatements struct {
 	bm25ReadSeveral      string
 	bm25ReadUntil        string
 	bm25ReadSeveralUntil string
+	// bm25ReadNames says the generated reads use the optional name-query argument.
+	bm25ReadNames bool
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -961,10 +963,8 @@ func (k searchKinds) statements() *searchStatements {
 	return pair
 }
 
-// searchStatementsAround holds the statements of a set of kinds read around a set of search
-// indexes that are not built (searchKinds.statementsAround), each built on the first search that
-// asks for it and kept while some index is missing; the first search that finds every index built
-// empties it (server.searchIndexesMissing), since no search asks for one again.
+// searchStatementsAround holds the statements for each set of kinds and missing indexes,
+// built on first use and retained for the process lifetime.
 var searchStatementsAround sync.Map
 
 // searchStatementsAroundKey is the key of searchStatementsAround: the set of kinds left out and
@@ -1010,10 +1010,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	pair.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
-	pair.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
-	pair.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
-	pair.bm25ReadSeveralUntil = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	pair.bm25Read, pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
+	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
+	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
+	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
 		return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
@@ -2659,11 +2659,15 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
+		indexStep := trace.start(searchStepIndexes)
 		missing, err := s.prepareSearchOfThePresent(ctx)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.missingIndexes = missing
+		if missing != 0 {
+			indexStep.end(contracts.SearchDegradedIndexesBuilding)
+		}
 	}
 	step := trace.start(searchStepKeys)
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())

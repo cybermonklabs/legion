@@ -99,19 +99,14 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	return p
 }
 
-// searchBM25ReadParams is the numbering of the bm25 read (searchBM25ReadSQL, searchBM25ReadArguments):
-// the words, the project, the conditions, q's three filters, the date window's end under
-// searchUntil, the acting credential, the query as a name reads it where the read holds the title
-// list (titles; searchBM25NameQuery), and the viewer.
-func searchBM25ReadParams(window searchWindow, titles bool) searchBM25Params {
+// searchBM25ReadParams numbers the read's parameters: words, project, conditions, filters,
+// optional window end, credential, viewer, and optionally the name query.
+func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	p := searchBM25Params{words: 1, must: 3, status: 4, author: 5, since: 6, seen: 7}
 	if window == searchUntil {
 		p.until, p.seen = 7, 8
 	}
 	p.viewer = p.seen + 1
-	if titles {
-		p.viewer++
-	}
 	return p
 }
 
@@ -230,9 +225,8 @@ func searchBM25KindFilter(kinds searchKinds) string {
 	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
 }
 
-// searchBM25NameQuery is the parameter of the bm25 read that binds the query as a name reads it
-// (searchBM25ReadArguments, store.SearchNameWords): the one after the acting credential.
-func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+1) }
+// searchBM25NameQuery is the optional name query after the viewer.
+func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
@@ -301,9 +295,9 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // btree index against a word none holds read all 533,062 comments in 60.4 s, and the GIN index,
 // which answers a rare word in 5 ms, answered the first 2,000 matches of `dispatch` among 430,395
 // in 1.3 s.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) string {
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (string, bool) {
 	titles := searchBM25ReadsTitles(missing)
-	p := searchBM25ReadParams(window, titles)
+	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
@@ -356,11 +350,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		lists = append(lists, searchBM25NewestSQL(kinds, filters))
 	}
 	if len(lists) == 0 {
-		return ""
+		return "", false
 	}
 	return `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- order by list, first, second, written_at desc, kind, id`
+ order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
 }
 
 // searchBM25ReadsTitles is whether a read reads the title list (searchBM25ReadSQL) with the search
@@ -682,7 +676,8 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `))`
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
+                        and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)))`
 	}
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
@@ -864,17 +859,9 @@ type searchBM25Read struct {
 	engine            searchEngine
 }
 
-// searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
-// ranked words and the conditions of engine, then, where the read holds the title list (titles),
-// the ranked words as a name writes them (store.SearchNameWords), and finally the viewer. One
-// normalisation of a name and of the query, in Go, makes `SRCH-1042`, `node.js` and a word apart
-// from the next at an em space read alike on both sides. They go over pgx's simple protocol, which
-// writes each into the read's text as a quoted literal, so the query pg_textsearch ranks by is a
-// constant there (searchBM25ReadSQL says why), and which refuses an argument the text does not
-// name, so a read without the title list binds no name. The server runs with
-// standard_conforming_strings on, which that quoting needs. The simple protocol writes a []byte
-// as a bytea literal. Both the acting credential and viewer are JSON, so they go as text.
-func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, titles bool) []any {
+// searchBM25ReadArguments binds the read's arguments, including the optional name query only
+// when its generated SQL uses it: pgx's simple protocol rejects unused arguments.
+func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
@@ -884,11 +871,11 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, t
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	arguments = append(arguments, credential)
-	if titles {
+	arguments = append(arguments, credential, string(access.VisibilityArgument(parameters.viewer)))
+	if parameters.statements().bm25ReadNames {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
-	return append(arguments, string(access.VisibilityArgument(parameters.viewer)))
+	return arguments
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
@@ -926,7 +913,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 			return searchBM25Read{}, err
 		}
-		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, searchBM25ReadsTitles(parameters.missingIndexes))...)
+		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
 		if err != nil {
 			return searchBM25Read{}, err
 		}
@@ -1016,10 +1003,9 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchInd
 // searchIndexesMissing answers which of the indexes a search of the present reads on search_items
 // are missing or not yet valid (store.MissingSearchIndexes), as while a deploy that adds or changes
 // one builds them in the background (cmd/dispatch's startup_search_indexes.go), and the zero set
-// once every one is built. The search reads around them rather than refuse (searchBM25ReadSQL): on
-// 2026-12-12 production's background build ran 3.6 to 5 times slower than on an idle copy and took
-// over an hour, and every search of the present refused, 503 SEARCH_ITEMS_NOT_FILLED, all that time.
-// Its answer says it read around them (contracts.SearchDegradedIndexesBuilding, runSearch). A search
+// once every one is built. The search reads around them (searchBM25ReadSQL): under load a
+// background build can take over an hour. Its answer says it read around them
+// (contracts.SearchDegradedIndexesBuilding, runSearch). A search
 // at a past time reads none of these indexes and reads no catalog here. Nothing drops an index at
 // run time, so the server reads the catalog only until it reads every index built
 // (server.searchIndexesBuilt).
@@ -1033,7 +1019,6 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 	}
 	if missing == 0 {
 		s.searchIndexesBuilt.Store(true)
-		searchStatementsAround.Clear()
 	}
 	return missing, nil
 }

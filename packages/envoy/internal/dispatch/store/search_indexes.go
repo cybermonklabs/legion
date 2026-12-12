@@ -33,12 +33,10 @@ import (
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
 // indexBuildSettings). So the boot builds them before it serves only where search_items is small,
 // and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go). On production under its load the background build
-// ran 3.6 to 5 times slower than on the fast host (on 2026-12-12 the issues' index took 3 min 4 s,
-// the documents' 20 min 57 s), so a deploy that adds every index leaves them building for over an
-// hour: a search of the present answers meanwhile from the indexes that are valid
-// (MissingSearchIndexes, api's searchIndexesMissing), marked degraded indexes_building, rather than
-// refuse, which every search of the present did for the whole build after that deploy.
+// (cmd/dispatch/startup_search_indexes.go). Under load the background build can take over an hour,
+// 3.6 to 5 times the idle-host time. A search of the present answers meanwhile from the indexes
+// that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
+// indexes_building.
 
 // SearchIndex is one index a search of the present reads on search_items: its name, and the
 // statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.

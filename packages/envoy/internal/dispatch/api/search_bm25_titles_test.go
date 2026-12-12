@@ -193,7 +193,7 @@ func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameter
 	if parameters.until != nil {
 		window = searchUntil
 	}
-	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window, true)))
+	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window)))
 	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
 		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
 	}
@@ -218,7 +218,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, true)...)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
