@@ -47,6 +47,14 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	return pool
 }
 
+// Counted routes a raw fixture pool through the daemon's counted hand-out.
+func Counted(pool store.TxPool) store.TxPool {
+	if raw, ok := pool.(*pgxpool.Pool); ok {
+		return store.NewPool(raw)
+	}
+	return pool
+}
+
 // Main encloses the package's tests so their clones and initial schema are dropped before
 // the process exits. A package with another TestMain wrapper composes them:
 //

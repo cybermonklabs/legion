@@ -244,7 +244,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(r.faulted), func(ctx context.Context, tx pgx.Tx) error {
 			if err := intake.SerializeFacts(ctx, tx); err != nil {
 				return err
 			}

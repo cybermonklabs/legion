@@ -129,7 +129,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 				return Result{}, ctx.Err()
 			})
 			run := func() func() {
-				consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+				consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 				if err != nil {
 					t.Fatalf("OpenConsumers: %v", err)
 				}
@@ -296,7 +296,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 				mu.Unlock()
 				return Result{}, nil
 			})
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -564,7 +564,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 					t.Fatalf("delete the Dispatch durable: %v", err)
 				}
 				failing.Store(false)
-				if consumers, err = OpenConsumers(context.Background(), js, pool, spec); err != nil {
+				if consumers, err = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers at the stored position: %v", err)
 				}
 				stop = runConsumers(t, consumers, handler)

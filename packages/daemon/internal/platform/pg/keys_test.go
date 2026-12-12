@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -24,6 +25,12 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = second.Close(context.Background()) })
+	raw, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := Wrap(raw)
+	t.Cleanup(counted.Close)
 	// Evaluate the registry expression and the pre-registry expression independently.
 	expression := func(statement, function string) string {
 		t.Helper()
@@ -96,7 +103,13 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			tx, err := first.Begin(ctx)
+			var tx pgx.Tx
+			var err error
+			if row.key == KeyApplyFact {
+				tx, err = counted.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
+			} else {
+				tx, err = first.Begin(ctx)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,10 +239,13 @@ func TestTheFactLockRequiresTheHandedOutConnectionToCountAsFacts(t *testing.T) {
 		name  string
 		class Class
 		raw   bool
+		wrap  bool
 		want  bool
 	}{
 		{name: "facts", class: ClassFacts, want: true},
 		{name: "api", class: ClassAPI},
+		{name: "wrapped facts", class: ClassFacts, wrap: true, want: true},
+		{name: "wrapped api", class: ClassAPI, wrap: true},
 		{name: "unmarked", class: ClassUnmarked},
 		{name: "uncounted raw transaction", raw: true},
 	} {
@@ -253,10 +269,18 @@ func TestTheFactLockRequiresTheHandedOutConnectionToCountAsFacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = savepoint.Rollback(context.Background()) }()
-			err = TakeLock(InClass(ctx, ClassFacts), savepoint, KeyApplyFact)
+			var q pgx.Tx = savepoint
+			if tc.wrap {
+				q = lockTestWrapper{Tx: q}
+			}
+			err = TakeLock(InClass(ctx, ClassFacts), q, KeyApplyFact)
 			if (err == nil) != tc.want {
 				t.Fatalf("fact lock on %s connection with a facts context = %v, want success %t", tc.name, err, tc.want)
 			}
 		})
 	}
 }
+
+type lockTestWrapper struct{ pgx.Tx }
+
+func (t lockTestWrapper) Unwrap() pgx.Tx { return t.Tx }

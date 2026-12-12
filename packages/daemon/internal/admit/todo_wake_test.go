@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -154,7 +155,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					t.Fatalf("new admission has owed=%d paid=%d, want 0, 0", owed, paid)
 				}
 				if recovery {
-					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
 						if err := intake.SerializeFacts(ctx, tx); err != nil {
 							return err
 						}

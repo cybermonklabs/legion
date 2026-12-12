@@ -34,6 +34,9 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	var sql string
 	switch key {
 	case KeyApplyFact:
+		if !factCounted(q) {
+			return fmt.Errorf("pg: fact lock requires a connection counted in facts")
+		}
 		sql = takeApplyFact
 	case KeyIntakeGiveUpNotice:
 		sql = takeGiveUp
@@ -54,6 +57,18 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	}
 	_, err := q.Exec(ctx, sql, params...)
 	return err
+}
+
+func factCounted(q pgx.Tx) bool {
+	if counted, ok := q.(*storeTx); ok {
+		return counted.handout != nil && counted.handout.class == ClassFacts
+	}
+	wrapped, ok := q.(interface{ Unwrap() pgx.Tx })
+	if !ok {
+		return false
+	}
+	inner := wrapped.Unwrap()
+	return inner != nil && inner.Conn() == q.Conn() && factCounted(inner)
 }
 
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
