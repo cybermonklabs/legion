@@ -216,9 +216,9 @@ staging `not_ready` regardless of unit count, without splitting it or assigning 
 [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
 failures, including `ci-ok` when it fails only in setup. Setup classification uses known workflow
-step identities, including GitHub's `Set up job`, plus that job's artifact evidence; it does not
-search failure-message words. A real failed work step prevents setup recovery from hiding the test
-failure.
+step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
+evidence matches the check-run ID, not the display name; it does not search failure-message
+words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
 or `cancelled` is a test failure unless that job is setup-only. In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
