@@ -3,6 +3,7 @@
 package natsgrant_test
 
 import (
+	"time"
 	"context"
 	"errors"
 	"fmt"
@@ -434,3 +435,5 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	}
 	require.Equal(t, edgeOwnLanes, accepted, "the edge's accepted publishes, in order")
 }
+
+func TestSleepControl(tt *testing.T) { time.Sleep(time.Nanosecond) }
