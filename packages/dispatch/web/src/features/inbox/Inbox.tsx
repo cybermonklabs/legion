@@ -404,11 +404,7 @@ function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
 const BULK_PICKER_MARKS: ListMarks = { trigger: { [BULK_PICKER_ATTRIBUTE]: "" } };
 const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
-const PHONE_ITEM_CONTROLS = [
-  "[data-inbox-back]",
-  "[data-inbox-previous]",
-  "[data-inbox-next]",
-];
+const PHONE_ITEM_CONTROLS = ["[data-inbox-back]", "[data-inbox-previous]", "[data-inbox-next]"];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
