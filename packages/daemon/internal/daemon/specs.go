@@ -494,7 +494,7 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s: %w", issue, supervise.ErrReviewPullRequestWaits)
+		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
 	}
 	base, err = w.readReviewBase(ctx, *pr)
 	return pr.HeadSHA, base, err
