@@ -173,7 +173,7 @@ func (startup *startupState) ciEvidenceClient() (*bus.Client, error) {
 	if startup.natsClient == nil || startup.appCfg == nil {
 		return nil, nil
 	}
-	return connectCIEvidence(startup.envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(startup.boot, startup.env)...)...)
+	return connectCIEvidence(startup.envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(startup.env.lookup), bus.WithName("dispatch"))...)
 }
 
 // ciEvidenceBucket is the CI evidence bucket as Dispatch's CI writer binds it (ciReconciler):
