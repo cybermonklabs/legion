@@ -167,6 +167,14 @@ func controlStart(t *testing.T, what, service, endpoint string, began time.Time,
 	}()
 	t.Cleanup(func() {
 		defer func() { _ = output.Close() }()
+		if service == "postgres" {
+			if err := server.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("observe %s pid %d before leaving it running: %v", what, p.pid, err)
+				return
+			}
+			lifecycle.Record(t, "left-running", service, p.pid, endpoint, "Signal(0) succeeded; shutdown and waiting for exit skipped")
+			return
+		}
 		if err := server.Process.Signal(stop); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("send %s %v: %v", what, stop, err)
 		}
