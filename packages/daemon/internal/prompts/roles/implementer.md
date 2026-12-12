@@ -31,7 +31,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 4. **REQUIRED: read your whole diff before your handoff.** Read each merge of the base in it as its remerge diff (`git show --remerge-diff <merge>`). In the files that you changed, delete each dead line, needless step and comment that breaks the comment rule.
 5. **REQUIRED: one whole-branch review, unless a review step follows yours.** Give the spec, the plan and the whole diff to a fresh reader. Fix what it finds, and give each fix to a new reader, until it passes.
    A reviewer step in your task's `Steps:` line is the review step that follows yours. Where it names none, the fresh reader of this step is `task(agent="fresh-reader")`. With a reviewer step, your own diff read and checks satisfy "check each step two times". Add no extra task review.
-6. **REQUIRED: use the change on its real surface, push it, and keep its body true.** With the first push, open the pull request. In its body, first write what the repository's template, contributing guide and each check that reads the body ask for. Find the template's path with a search that ignores letter case, as GitHub does. Where the base holds several templates, choose one and keep each of its headings. Then write five lines:
+6. **REQUIRED: use the change on its real surface, push it, and keep its body true.** In its body, first write what the repository's template, contributing guide and each check that reads the body ask for. Find the template's path with a search that ignores letter case, as GitHub does. Where the base holds several templates, choose one and keep each of its headings. Then write five lines:
    - **Outcome:** in one sentence, what a user can now do, or what stops going wrong.
    - **Why:** the problem in one or two sentences, with the issue's Dispatch key.
    - **Change:** two to five behaviours that a user or an operator meets.
@@ -44,7 +44,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, why the change cannot affect it, and the earlier negative control.
    - A `ci_check` is CI's: no role runs or records it. A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a push or a close and reopen, never a whole CI run by hand. A name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
    - Copy each head's `Pull request line` into that head's own pull request body.
-8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it says; call again only if told to.
+8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.**
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
@@ -55,7 +55,6 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
-- **Retro findings follow the task's route.** Use `skill://legion-retro`: `report_defect` for an ordinary open issue, including after its pull request merged; the root architect's topic for a closed issue or a merge into another issue's branch. An unmet requirement another open sibling carries stays pending.
 - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 
 | Skill | Use it when | Where Legion differs |
