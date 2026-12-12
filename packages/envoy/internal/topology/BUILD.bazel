@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "topology",
@@ -27,12 +28,12 @@ go_test(
     ],
     embed = [":topology"],
     # Its isolation tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    data = [":commands_go_srcs"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -153,4 +154,10 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = ["//packages/envoy/internal/testnats/cmd/calloutd", "//packages/envoy/internal/cipher/config"],
 )

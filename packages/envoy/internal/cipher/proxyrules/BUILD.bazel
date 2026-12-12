@@ -17,6 +17,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
+    tags = ["daily-compare"],  # keep
     deps = ["//packages/envoy/internal/fold"],
 )
 

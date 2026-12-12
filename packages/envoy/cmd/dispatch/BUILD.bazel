@@ -396,13 +396,14 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+        # Its alone part inherits data, but not the Go tool.
+        "//:go_work",  # keep
     ],
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -600,11 +601,7 @@ filegroup(
 # keep
 go_srcs(
     name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/github-native-cost",
-    ],
+    deps = ["//packages/envoy/cmd/cipherd", "//packages/envoy/cmd/dev-oidc-issuer", "//packages/envoy/cmd/github-native-cost", ":dispatch"],
 )
 
 # Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"

@@ -293,7 +293,7 @@ go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/cipherd:cipherd_test",
+        "//packages/envoy/cmd/cipherd:cipherd_test_inner",
         "//packages/envoy/internal/cipher/api:api_test",
         "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
@@ -689,7 +689,7 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/envoy/internal/dispatch/legion:legion_test",
-        "//packages/envoy/internal/topology:topology_test",
+        "//packages/envoy/internal/topology:topology_test_inner",
     ],
 )
 

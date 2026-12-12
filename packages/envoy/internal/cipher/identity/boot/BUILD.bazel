@@ -42,10 +42,9 @@ go_test(
     embed = [":boot"],
     # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
     # runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",

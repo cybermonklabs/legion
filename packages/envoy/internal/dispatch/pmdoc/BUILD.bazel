@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The web app's display-tree fixture check, which envoy-go-build runs (pmdoc_web_fixture_test).
 # keep
@@ -265,14 +266,14 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        ":counted_go_srcs",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cputest",
@@ -477,4 +478,30 @@ filegroup(
     name = "head_build_inputs",
     srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
     visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    deps = [":pmdoc"] + [
+        "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/cputest",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+    ],
 )

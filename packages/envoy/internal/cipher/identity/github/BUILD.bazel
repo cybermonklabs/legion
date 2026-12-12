@@ -27,6 +27,7 @@ go_test(
         "settings_test.go",
         "workflow_test.go",
     ],
+    tags = ["daily-compare"],  # keep
     deps = [
         ":github",
         "//packages/envoy/internal/cipher/exchange",

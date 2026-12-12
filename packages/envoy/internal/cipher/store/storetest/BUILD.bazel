@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "storetest",
@@ -36,13 +37,13 @@ go_test(
     data = [
         ":storetest",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        ":commands_go_srcs",  # keep
     ],
     embed = [":storetest"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go", "postgresql_server"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
@@ -52,4 +53,10 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":storetest"],
 )

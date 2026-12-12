@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "natscallout",
@@ -564,4 +565,22 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# keep
+go_srcs(
+    name = "plain_go_srcs",
+    deps = [":natscallout"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_plain_test",
+    of = "natscallout_test",
+    args = [],
+    data = ["//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json", ":plain_go_srcs"],
+    env_inherit = ["LEGION_RUNNER_TOOLS"],
+    race = "off",
+    tags = ["daily-compare", "no-sandbox", "requires-network"],
+    tools = ["go"],
 )

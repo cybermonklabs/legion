@@ -12,6 +12,9 @@ python3 bazel/bazel_patterns.py inventory                           # CI's confi
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
+`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
+It retains the analysis that native `go test` performs before running tests; rules_go's `go_test` does not run vet.
+
 CI's target membership and invocation flags live in `.github/ci/configurations.json`.
 `bazel-shards plan` expands those patterns, preserves each source executor's contiguous share, and writes an immutable `configured-plan.json` with digest-bound label files.
 Pull requests apply graph reach and the measured `.github/ci/pull-request-held-back.json` policy.
@@ -59,7 +62,7 @@ A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.
-The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+The declared tools are:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -80,6 +83,14 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
+
+- `postgresql_server` declares the native `pg_config` selection, its server, share and extension files, and resolved host-library bytes.
+  It preserves the host installation and its absolute `pg_config --bindir` discovery; that installation must remain available.
+  It starts no service and does not make a host-dependent target cacheable.
+
+- `quint` declares the CLI and Rust evaluator pinned by `.github/ci-tools.yaml`, installed by `.github/actions/install-model-tools/install.sh` without Java.
+  It puts the CLI on `PATH` and sets `QUINT_HOME` to the declared evaluator tree.
+  Repository resolution requires the native installer's Linux, Bash, curl, tar and Python-with-PyYAML prerequisites.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.

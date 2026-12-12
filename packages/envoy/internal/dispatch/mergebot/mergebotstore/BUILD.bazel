@@ -39,6 +39,7 @@ go_test(
         "store_test.go",
         "tested_bases_test.go",
     ],
+    tags = ["daily-compare"],  # keep
     deps = [
         ":mergebotstore",
         "//packages/envoy/internal/dispatch/mergebot",

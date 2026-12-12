@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "natsd_lib",
@@ -24,6 +25,10 @@ go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     embed = [":natsd_lib"],
+    tags = ["daily-compare", "no-sandbox", "requires-network"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    data = [":commands_go_srcs"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -32,4 +37,10 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":natsd"],
 )

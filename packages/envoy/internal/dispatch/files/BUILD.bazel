@@ -41,10 +41,8 @@ go_test(
     ],
     embed = [":files"],
     # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

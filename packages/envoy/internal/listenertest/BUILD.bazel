@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "listenertest_test",
     srcs = ["listenertest_test.go"],
+    tags = ["daily-compare"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":listenertest",

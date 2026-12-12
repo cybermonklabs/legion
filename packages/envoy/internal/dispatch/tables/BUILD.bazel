@@ -33,10 +33,9 @@ go_test(
     embed = [":tables"],
     # Its tests read the checkout (testcheckout), and run the host go (go list) there and over
     # fixture trees outside the runfiles, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/testcheckout",

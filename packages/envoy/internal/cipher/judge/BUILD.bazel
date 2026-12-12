@@ -36,6 +36,7 @@ go_test(
         "standin_test.go",
     ],
     embed = [":judge"],
+    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/policy",

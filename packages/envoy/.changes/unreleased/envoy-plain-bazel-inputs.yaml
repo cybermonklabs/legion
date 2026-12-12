@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Envoy's plain Go unit targets declare their runtime tools and files for Bazel and
+  join the daily cached-versus-fresh comparison. Tests that read a job-owned
+  Postgres service remain uncached until their services belong to the target.
+time: 2026-12-12T23:30:00Z
+custom:
+  Issue: INFRA-8754

@@ -4,7 +4,7 @@ with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the s
 runfiles of the named tools (tool_attributes), then execs `test`, the wrapped test's executable,
 with this target's args. The Go test macros take tools = names and make the wrapper for the
 caller. Tool packages and the complete SDK are runfiles. Host runtime bytes are keyed by
-LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
+LEGION_RUNNER_TOOLS and the PostgreSQL repositories' resolved-library manifests.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.
@@ -24,6 +24,12 @@ TOOLS = {
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    "postgresql_server": struct(path = ["@postgresql_server//:pg_config"]),
+    "quint": struct(
+        path = ["@quint//:quint"],
+        dirs = {"QUINT_HOME": "@quint//:quint_home"},
+        data = ["@quint//:install"],
+    ),
 }
 
 def tool_attributes(tools):

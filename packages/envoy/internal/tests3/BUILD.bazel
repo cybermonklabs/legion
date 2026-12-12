@@ -23,10 +23,8 @@ go_test(
     ],
     embed = [":tests3"],
     # Its tests start SeaweedFS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
     deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
 )
 

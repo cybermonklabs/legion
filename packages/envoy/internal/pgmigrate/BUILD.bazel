@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "pgmigrate",
@@ -51,13 +52,13 @@ go_test(
     # cmdtest from its main.go and this package.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        ":commands_go_srcs",  # keep
     ],  # keep
     embed = [":pgmigrate"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -74,4 +75,10 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":pgmigrate"],
 )

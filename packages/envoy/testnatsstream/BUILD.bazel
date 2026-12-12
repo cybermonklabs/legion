@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "testnatsstream_test",
     srcs = ["stream_test.go"],
+    tags = ["daily-compare"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":testnatsstream",

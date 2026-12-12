@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "testnats",
@@ -318,4 +318,13 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
     ],
+)
+
+# keep
+go_test_part(
+    name = "testnats_plain_test",
+    of = "testnats_test",
+    args = [],
+    race = "off",
+    tags = ["daily-compare", "no-sandbox", "requires-network"],
 )

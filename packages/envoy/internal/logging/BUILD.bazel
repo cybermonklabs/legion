@@ -14,5 +14,6 @@ go_test(
         "logging_test.go",
     ],
     embed = [":logging"],
+    tags = ["daily-compare"],  # keep
     deps = ["//packages/envoy/internal/logtest"],
 )

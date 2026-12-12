@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "cmdtest",
@@ -60,13 +61,12 @@ go_test(
         "cmdtest_test.go",
         "parallel_rule_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [":commands_go_srcs"],
     embed = [":cmdtest"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["no-sandbox", "requires-network", "daily-compare"],  # keep
+    tools = ["go"],  # keep
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",
@@ -119,4 +119,10 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":cmdtest"],
 )
