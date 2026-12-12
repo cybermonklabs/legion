@@ -57,6 +57,27 @@ func LockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// LockIssueDependencies takes the dependency locks every write of an issue's dependency list
+// takes: each of projects in ProjectsInLockOrder's order (ascending lock id, then key), then the
+// deployment's dependency lock. Every owner, rank-allocation and row lock of the write follows.
+// Project lock ids are hashtext of their keys, and the id is what Postgres waits on: two key sets
+// whose keys collide in hashtext would, in key order, take the same two ids in opposite orders.
+// Two colliding keys take the same id twice in a row, harmless because an advisory lock is
+// re-entrant within one session. Taking the project locks first in id order and the deployment
+// lock last never inverts, so no two writes can hold what the other waits for.
+func LockIssueDependencies(ctx context.Context, tx pgx.Tx, projects []string) error {
+	ordered, err := ProjectsInLockOrder(ctx, tx, projects)
+	if err != nil {
+		return err
+	}
+	for _, project := range ordered {
+		if err := LockProjectIssueDependencies(ctx, tx, project); err != nil {
+			return err
+		}
+	}
+	return LockDeploymentIssueDependencies(ctx, tx)
+}
+
 // ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by
 // key. It is the one order every caller holding several projects' locks takes them in: the copy
 // lock (docs.lockProjectCopies, whose second key is that hashtext) and the API's dependency lock

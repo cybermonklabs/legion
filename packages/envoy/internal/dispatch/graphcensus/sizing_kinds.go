@@ -584,9 +584,7 @@ func reachesANode(topic string) string {
 // lists, one row a target, payload being the SQL expression that holds the payload: none where the
 // member holds no array, as the issues shadow reads a payload whose member is null (asof).
 func blockedByTargets(payload string) string {
-	list := payload + `->'blocked_by'`
-	return `select jsonb_array_elements_text(case jsonb_typeof(` + list + `) when 'array' then ` + list +
-		` else '[]'::jsonb end)`
+	return "select jsonb_array_elements_text(" + asof.JSONArray(payload+"->'blocked_by'") + ")"
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

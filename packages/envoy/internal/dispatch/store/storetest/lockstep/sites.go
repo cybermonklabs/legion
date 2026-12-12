@@ -158,9 +158,9 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The finite conversion of each issue's dependency list into needs tuples (graphcensus'
 	// BackfillIssueNeeds, `envoy-dispatch backfill-issue-needs`), one transaction for each issue:
-	// the dependency lock of each project it names, in store.ProjectsInLockOrder's order, and the
-	// deployment's, the issue's owner lock, its rows, tuples and state events read again under
-	// them, then one Caused for each cause, an insert that takes no node row, and no event.
+	// the dependency locks through store.LockIssueDependencies, then the issue's owner lock,
+	// its rows, tuples and state events read again under them, then one Caused for each cause,
+	// an insert that takes no node row, and no event.
 	// graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those steps.
 	"graphcensus/backfill_issue_needs.go#writeIssueNeeds": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or

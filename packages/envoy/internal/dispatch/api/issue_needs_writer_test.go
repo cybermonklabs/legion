@@ -258,9 +258,7 @@ func TestNeedsStoreFirst(t *testing.T) {
 		} {
 			needsWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+write.key, write.body, http.StatusOK)
 		}
-		if appended := countRows(t, database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, seq); appended != 0 {
-			t.Fatalf("writes that send no list appended %d needs tuples, want none", appended)
-		}
+		requireNoNeedsAppended(t, database, "writes that send no list", seq, t.Fatalf)
 		for _, held := range []struct {
 			key           string
 			tuples, rowed []string
@@ -441,9 +439,7 @@ func TestNeedsChecksAndPendingSet(t *testing.T) {
 					if got := decodeBody[errorBody](t, response); response.Code != row.status || got.Code != row.code {
 						t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), row.status, row.code)
 					}
-					if appended := countRows(t, database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, seq); appended != 0 {
-						t.Errorf("%s appended %d needs tuples, want none", what, appended)
-					}
+					requireNoNeedsAppended(t, database, what, seq, t.Errorf)
 					requireNeedsHeld(t, handler, database, what, subject, []string{held})
 				}
 			}
@@ -468,9 +464,7 @@ func TestNeedsChecksAndPendingSet(t *testing.T) {
 		if !strings.Contains(deep.Body.String(), fmt.Sprintf("deeper than %d links", parentDepthCap)) {
 			t.Fatalf("a list whose walk passes the bound: %s, want the refusal that names the bound", deep.Body.String())
 		}
-		if appended := countRows(t, database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, seq); appended != 0 {
-			t.Errorf("the refused list appended %d needs tuples, want none", appended)
-		}
+		requireNoNeedsAppended(t, database, "the refused list", seq, t.Errorf)
 		requireNeedsHeld(t, handler, database, "the refused list", subject, []string{})
 		// One link fewer stands inside the bound.
 		needsWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+subject, map[string]any{"needs": []string{links[1]}}, http.StatusOK)
@@ -488,9 +482,7 @@ func TestNeedsChecksAndPendingSet(t *testing.T) {
 		if got := decodeBody[errorBody](t, refused); refused.Code != http.StatusBadRequest || got.Code != "NEEDS_INPUT" {
 			t.Fatalf("the write of a private target: status=%d body=%s, want 400 NEEDS_INPUT", refused.Code, refused.Body.String())
 		}
-		if appended := countRows(t, rig.database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, seq); appended != 0 {
-			t.Errorf("the refused write appended %d needs tuples, want none", appended)
-		}
+		requireNoNeedsAppended(t, rig.database, "the refused write", seq, t.Errorf)
 		taken := rig.send(t, namingToken, http.MethodPatch, "/api/v1/issues/"+own, map[string]any{"needs": []string{private}})
 		requireTaken(t, "the write of the token that names the private project", taken, http.StatusOK)
 		requireNeedsDelta(t, rig.database, "the write of the token that names the private project", own, seq,
@@ -552,9 +544,7 @@ func TestNeedsChecksAndPendingSet(t *testing.T) {
 		} {
 			seq := lastTupleSeq(t, database)
 			requireCycle(t, row.name, dispatchRequest(t, handler, row.method, row.target, row.body, "alice"), row.code)
-			if appended := countRows(t, database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, seq); appended != 0 {
-				t.Errorf("%s appended %d needs tuples, want none", row.name, appended)
-			}
+			requireNoNeedsAppended(t, database, row.name, seq, t.Errorf)
 		}
 		for _, key := range []string{closing, onParent} {
 			if read := readTestIssue(t, handler, key); read.Parent != nil {
@@ -661,6 +651,15 @@ func lastTupleSeq(t *testing.T, database *store.Store) int64 {
 	return countRows(t, database, `select coalesce(max(seq), 0) from graph_tuples`)
 }
 
+// requireNoNeedsAppended fails through fail unless no needs tuple was appended past seq after.
+// Each caller keeps its assertion fatal or nonfatal by passing t.Fatalf or t.Errorf.
+func requireNoNeedsAppended(t *testing.T, database *store.Store, what string, after int64, fail func(string, ...any)) {
+	t.Helper()
+	if appended := countRows(t, database, `select count(*) from graph_tuples where kind = $1 and seq > $2`, graphstore.TupleNeeds, after); appended != 0 {
+		fail("%s appended %d needs tuples, want none", what, appended)
+	}
+}
+
 // needsAppended is every needs tuple out of the issue key appended after seq, in log order, of any
 // far end.
 func needsAppended(t *testing.T, database *store.Store, key string, after int64) []graphstore.Tuple {
@@ -720,15 +719,7 @@ func requireNeedsDelta(t *testing.T, database *store.Store, what, key string, af
 // eventActor is the actor the event id records.
 func eventActor(t *testing.T, database *store.Store, id int64) model.Actor {
 	t.Helper()
-	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), `select actor from events where id = $1`, id).Scan(&raw); err != nil {
-		t.Fatalf("read the actor of event %d: %v", id, err)
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(raw, &actor); err != nil {
-		t.Fatalf("decode the actor %s of event %d: %v", raw, id, err)
-	}
-	return actor
+	return scanEventActor(t, database, "select actor from events where id = $1", id)
 }
 
 // standingNeeds is the far end of each needs tuple from the issue key to an issue whose newest

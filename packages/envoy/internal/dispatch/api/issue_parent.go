@@ -145,23 +145,14 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-// lockIssueDependencyWrite takes the dependency locks a blocker or parent write needs, in the one
-// order every such write takes them: the project lock of the issue's own project and of each
-// project a target or the parent of this write belongs to, each through store.LockProjectIssueDependencies in
-// store.ProjectsInLockOrder's order (ascending lock id, then key), and then the deployment-wide
-// dependency lock (store.LockDeploymentIssueDependencies). Every other lock of the write follows: its
-// owner locks and its rank-allocation lock, and its row locks in its write phase. Its reads are
-// plain and its locks are advisory transaction locks, so none of it assigns the transaction an id
-// (INFRA-636): it is the first step of the write's read phase. project is the issue's own project,
-// targets are its blocked_by targets, parent is the parent it names ("" for none), and caller is
-// the one project the request's credential names, empty for a credential that names none.
-//
-// The project locks are taken in lock id order, not key order, because the lock id is what
-// Postgres waits on: two key sets whose keys collide in hashtext would, in key order, take the
-// same two ids in opposite orders. Two keys that collide take the same id twice in a row, which
-// is harmless because an advisory lock is re-entrant within one session. That order never
-// inverts, because every dependency write takes its project locks first, in id order, and the
-// deployment lock last, so no two writes can hold what the other waits for.
+// lockIssueDependencyWrite takes the dependency locks a blocker or parent write needs through
+// store.LockIssueDependencies: the issue's own project and each project a target or the parent
+// of this write belongs to. Every other lock of the write follows: its owner locks and its
+// rank-allocation lock, and its row locks in its write phase. Its reads are plain and its locks
+// are advisory transaction locks, so none of it assigns the transaction an id (INFRA-636): it is
+// the first step of the write's read phase. project is the issue's own project, targets are its
+// blocked_by targets, parent is the parent it names ("" for none), and caller is the one project
+// the request's credential names, empty for a credential that names none.
 //
 // The reads it makes run with no lock held, and nothing they say decides which locks are taken:
 // the projects they name are locked on top of the issue's own, and the deployment lock is taken
@@ -193,16 +184,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	for _, target := range foreign {
 		projects = append(projects, target.project)
 	}
-	ordered, err := store.ProjectsInLockOrder(ctx, tx, projects)
-	if err != nil {
-		return err
-	}
-	for _, p := range ordered {
-		if err := store.LockProjectIssueDependencies(ctx, tx, p); err != nil {
-			return err
-		}
-	}
-	return store.LockDeploymentIssueDependencies(ctx, tx)
+	return store.LockIssueDependencies(ctx, tx, projects)
 }
 
 // foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
@@ -687,10 +669,13 @@ func queueIssueBlockedBy(b *store.WriteBatch, issue string, targets []string) {
 // decides and Go's byte order of the keys can differ from. A dependency write's rows are queued
 // after its event, so the issue it answers and announces takes its list from here, read before
 // the write's first row: the answer and the event then list the keys as every later read of the
-// issue does, and an equal list reads as no change. An empty list reads nothing.
+// issue does, and an equal list reads as no change. A list of zero or one key reads nothing.
 func listedLikeIssueReads(ctx context.Context, q queryer, targets []string) ([]string, error) {
 	if len(targets) == 0 {
 		return []string{}, nil
+	}
+	if len(targets) == 1 {
+		return []string{targets[0]}, nil
 	}
 	var listed []string
 	err := q.QueryRow(ctx, `select array_agg(target_key order by target_key) from unnest($1::text[]) as target_key`, targets).Scan(&listed)

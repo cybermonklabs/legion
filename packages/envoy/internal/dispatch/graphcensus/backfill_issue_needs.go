@@ -147,12 +147,10 @@ func backfillIssueNeedsAt(ctx context.Context, database *store.Store, out io.Wri
 				writeIssueNeedsRefusal(out, refusal)
 			}
 			report.Refused = append(report.Refused, done.refused...)
-			if done.committed {
-				for _, zero := range done.zeros {
-					writeIssueNeedsZero(out, zero)
-				}
-				report.Zeros = append(report.Zeros, done.zeros...)
+			for _, zero := range done.zeros {
+				writeIssueNeedsZero(out, zero)
 			}
+			report.Zeros = append(report.Zeros, done.zeros...)
 		}
 		return nil
 	})
@@ -206,12 +204,12 @@ const issueNeedsProjectsRead = `
 // answers the projects its read under the locks names that projects lacks, and then writes
 // nothing, so its caller runs it again with them.
 //
-// The transaction takes the dependency lock of each of projects in store.ProjectsInLockOrder's
-// order, then the deployment's dependency lock, then the issue's owner lock (events.LockOwnerRows,
-// as lockObjectOwners takes an owner), the locks and the order every write of an issue's
-// dependency list takes (api's lockIssueDependencyWrite before its owner locks), and every event
-// append of the issue takes the owner lock (events.Broker.QueueAppend), so under them nothing
-// appends to the issue's log, writes its rows or states its needs tuples. The tuples it appends
+// The transaction takes the dependency locks through store.LockIssueDependencies, then the
+// issue's owner lock (events.LockOwnerRows, as lockObjectOwners takes an owner), the locks and
+// the order every write of an issue's dependency list takes (api's lockIssueDependencyWrite
+// before its owner locks), and every event append of the issue takes the owner lock
+// (events.Broker.QueueAppend), so under them nothing appends to the issue's log, writes its rows
+// or states its needs tuples. The tuples it appends
 // take no node row: a needs tuple is no pointer the store's type rules read the ends of, and its
 // append is one insert (graphstore.Caused). Under the locks it reads the issue again
 // (readIssueNeeds) and decides every key from that read alone (needsState.decide): the read before
@@ -301,19 +299,10 @@ func writeIssueNeeds(ctx context.Context, database *store.Store, issue string, p
 	return done, nil, nil
 }
 
-// lockIssueNeeds takes, in tx, the dependency lock of each of projects in
-// store.ProjectsInLockOrder's order, the deployment's dependency lock, and issue's owner lock.
+// lockIssueNeeds takes, in tx, the dependency locks through store.LockIssueDependencies, then
+// issue's owner lock.
 func lockIssueNeeds(ctx context.Context, tx pgx.Tx, issue string, projects []string) error {
-	ordered, err := store.ProjectsInLockOrder(ctx, tx, projects)
-	if err != nil {
-		return err
-	}
-	for _, project := range ordered {
-		if err := store.LockProjectIssueDependencies(ctx, tx, project); err != nil {
-			return err
-		}
-	}
-	if err := store.LockDeploymentIssueDependencies(ctx, tx); err != nil {
+	if err := store.LockIssueDependencies(ctx, tx, projects); err != nil {
 		return err
 	}
 	owners := events.OwnerRows{}
@@ -323,8 +312,8 @@ func lockIssueNeeds(ctx context.Context, tx pgx.Tx, issue string, projects []str
 
 // issueNeedsDone is what the conversion of one issue did: how many of its keys fell on each line
 // of the report, how many tuples each line appended, whether its transaction committed, every key
-// it refused, and the keys of the two zero classes the report names one by one. An issue whose row
-// was gone by the time its locks were taken did nothing at all.
+// it refused, and the keys of the two zero classes the report names one by one, filled only after
+// the commit. An issue whose row was gone by the time its locks were taken did nothing at all.
 type issueNeedsDone struct {
 	committed bool
 	keys      map[string]int64
@@ -488,7 +477,9 @@ var issueNeedsStatesRead = `
 	order by seq`
 
 // readIssueNeeds reads, in tx, everything the conversion of issue decides from (needsState), and
-// answers false where the issue's row is gone.
+// answers false where the issue's row is gone. With no row key or newest tuple there is no key to
+// decide, so decide returns nothing and chain's result is unused: the state-event and gap reads
+// are skipped.
 func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (needsState, bool, error) {
 	state := needsState{issue: issue, rows: map[string]bool{}, latest: map[string]needsLatest{}, places: map[int64]needsPlace{}}
 	err := tx.QueryRow(ctx, issueNeedsIssueRead, issue).Scan(&state.lastSeq, &state.maxSeq, &state.node)
@@ -547,33 +538,35 @@ func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (needsState, b
 		}
 	}
 
-	rows, err = tx.Query(ctx, issueNeedsStatesRead, issue)
-	if err != nil {
-		return state, false, fmt.Errorf("read its state events: %w", err)
-	}
-	var scanned needsEvent
-	var actor, blockedBy, needs, changed []byte
-	var key *string
-	if _, err := pgx.ForEachRow(rows, []any{&scanned.id, &scanned.seq, &scanned.kind, &actor, &scanned.at,
-		&key, &blockedBy, &needs, &changed}, func() error {
-		event := needsEvent{id: scanned.id, seq: scanned.seq, kind: scanned.kind, at: scanned.at}
-		event.valid = event.readPayload(issue, actor, key, blockedBy, needs, changed)
-		state.states = append(state.states, event)
-		return nil
-	}); err != nil {
-		return state, false, fmt.Errorf("read its state events: %w", err)
-	}
+	if len(state.rowKeys) > 0 || len(state.latest) > 0 {
+		rows, err = tx.Query(ctx, issueNeedsStatesRead, issue)
+		if err != nil {
+			return state, false, fmt.Errorf("read its state events: %w", err)
+		}
+		var scanned needsEvent
+		var actor, blockedBy, needs, changed []byte
+		var key *string
+		if _, err := pgx.ForEachRow(rows, []any{&scanned.id, &scanned.seq, &scanned.kind, &actor, &scanned.at,
+			&key, &blockedBy, &needs, &changed}, func() error {
+			event := needsEvent{id: scanned.id, seq: scanned.seq, kind: scanned.kind, at: scanned.at}
+			event.valid = event.readPayload(issue, actor, key, blockedBy, needs, changed)
+			state.states = append(state.states, event)
+			return nil
+		}); err != nil {
+			return state, false, fmt.Errorf("read its state events: %w", err)
+		}
 
-	rows, err = tx.Query(ctx, issueNeedsGapsRead, issue)
-	if err != nil {
-		return state, false, fmt.Errorf("read the gaps of its log: %w", err)
-	}
-	var before, after int64
-	if _, err := pgx.ForEachRow(rows, []any{&before, &after}, func() error {
-		state.gaps = append(state.gaps, [2]int64{before, after})
-		return nil
-	}); err != nil {
-		return state, false, fmt.Errorf("read the gaps of its log: %w", err)
+		rows, err = tx.Query(ctx, issueNeedsGapsRead, issue)
+		if err != nil {
+			return state, false, fmt.Errorf("read the gaps of its log: %w", err)
+		}
+		var before, after int64
+		if _, err := pgx.ForEachRow(rows, []any{&before, &after}, func() error {
+			state.gaps = append(state.gaps, [2]int64{before, after})
+			return nil
+		}); err != nil {
+			return state, false, fmt.Errorf("read the gaps of its log: %w", err)
+		}
 	}
 
 	rows, err = tx.Query(ctx, issueNeedsProjectsRead, issue)
@@ -588,7 +581,7 @@ func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (needsState, b
 
 // readPayload reads one state event's actor and payload into e and answers whether the payload
 // holds a membership the conversion takes. It is stricter than the issues shadow, which reads a
-// missing or null blocked_by as no dependency (asof's jsonArray): a payload holds a membership
+// missing or null blocked_by as no dependency (asof.JSONArray): a payload holds a membership
 // only where its key is the issue's, its blocked_by is an array of keys, none empty and none the
 // issue's own, which it reads as a set, its needs, where present, is the same set (the writer
 // sets the two equal, model.NormalizeIssueDependencies), and its changed, where present, is an

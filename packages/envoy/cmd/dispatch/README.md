@@ -5939,9 +5939,9 @@ Run it once the roll that brings this release is done and every transaction of t
 No timer, boot step or progress table runs it: a database converted and then rolled back to the release before is converted again by running it again.
 
 It visits every issue by key, an issue with no `blocked_by` row included, since a dependency the release before removed holds a tuple and no row, and converts each in a transaction of its own.
-The transaction takes the dependency lock of the issue's project and of the project of every issue its rows and its tuples name, in `store.ProjectsInLockOrder`'s order, then the deployment's dependency lock, then the issue's owner lock: the locks, in the order, that every write of an issue's dependency list takes, and every append of the issue's events takes the owner lock.
+The transaction takes the dependency locks through `store.LockIssueDependencies`, for the issue's project and the project of every issue its rows and its tuples name, then the issue's owner lock: the locks, in the order, that every write of an issue's dependency list takes, and every append of the issue's events takes the owner lock.
 The projects are read before the locks; a read under them that names one more rolls the transaction back and runs it again with that project locked too.
-Under the locks it reads the issue's rows, the newest `needs` tuple of each target, a retraction included, the cause of each, the issue's `issue.created`, `issue.updated` and `issue.closed` events in `seq` order and the gaps of its event log, and decides every key from that read alone.
+Under the locks it reads the issue's rows, the newest `needs` tuple of each target, a retraction included, and the cause of each; where the rows or tuples name a target it also reads the issue's `issue.created`, `issue.updated` and `issue.closed` events in `seq` order and the gaps of its event log, and decides every key from that read alone.
 It appends no event, writes no row and takes no node row: the tuples of each cause go in as one insert.
 
 A state event's payload holds a membership only where its `key` is the issue's, its `blocked_by` is an array of keys, none empty and none the issue's own, its `needs`, where it has one, is the same set, and its `changed`, where it has one, is an array of names.

@@ -276,16 +276,6 @@ type storedNeeds struct {
 	at       time.Time
 }
 
-// newestTupleSeq is the seq of the newest tuple the store holds, 0 where it holds none.
-func newestTupleSeq(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var seq int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from graph_tuples`).Scan(&seq); err != nil {
-		t.Fatalf("read the newest tuple: %v", err)
-	}
-	return seq
-}
-
 // needsSince reads the needs tuples out of issue to an issue that the store appended past seq
 // after, in the order it appended them.
 func needsSince(t *testing.T, database *store.Store, issue string, after int64) []storedNeeds {
@@ -364,50 +354,30 @@ func needsLine(t *testing.T, report IssueNeedsReport, kind string) KindBackfill 
 	return KindBackfill{}
 }
 
-// needsRun is what one run of BackfillIssueNeeds answered.
-type needsRun struct {
-	report IssueNeedsReport
-	err    error
-}
-
-// startNeedsRun runs BackfillIssueNeeds on a pool of one connection, off the test's goroutine, and
-// answers that connection's backend and the channel its answer arrives on.
-func startNeedsRun(t *testing.T, database *store.Store) (uint32, <-chan needsRun) {
+// startNeedsRun runs BackfillIssueNeeds through startRun on its own single connection and
+// goroutine. The report must be read only after receiving from the returned channel.
+func startNeedsRun(t *testing.T, database *store.Store) (uint32, <-chan backfillAnswer, *IssueNeedsReport) {
 	t.Helper()
-	runner := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := runner.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the conversion's backend: %v", err)
-	}
-	answered := make(chan needsRun, 1)
-	go func() {
-		report, err := BackfillIssueNeeds(context.Background(), runner, io.Discard)
-		answered <- needsRun{report: report, err: err}
-	}()
-	return pid, answered
+	var report IssueNeedsReport
+	pid, answered := startRun(t, database, func(ctx context.Context, database *store.Store) (BackfillReport, error) {
+		var err error
+		report, err = BackfillIssueNeeds(ctx, database, io.Discard)
+		return report.BackfillReport, err
+	})
+	return pid, answered, &report
 }
 
-// needsConversion is what one conversion of one issue answered (convertIssueNeeds).
-type needsConversion struct {
-	done issueNeedsDone
-	err  error
-}
-
-// startNeedsConversion converts issue on a pool of one connection, off the test's goroutine, and
-// answers that connection's backend and the channel its answer arrives on.
-func startNeedsConversion(t *testing.T, database *store.Store, issue string) (uint32, <-chan needsConversion) {
+// startNeedsConversion converts issue through startRun on its own single connection and
+// goroutine. The result must be read only after receiving from the returned channel.
+func startNeedsConversion(t *testing.T, database *store.Store, issue string) (uint32, <-chan backfillAnswer, *issueNeedsDone) {
 	t.Helper()
-	runner := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := runner.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the conversion's backend: %v", err)
-	}
-	answered := make(chan needsConversion, 1)
-	go func() {
-		done, err := convertIssueNeeds(context.Background(), runner, issue, clock.Real())
-		answered <- needsConversion{done: done, err: err}
-	}()
-	return pid, answered
+	var done issueNeedsDone
+	pid, answered := startRun(t, database, func(ctx context.Context, database *store.Store) (BackfillReport, error) {
+		var err error
+		done, err = convertIssueNeeds(ctx, database, issue, clock.Real())
+		return BackfillReport{}, err
+	})
+	return pid, answered, &done
 }
 
 // The conversion states the dependencies a build of the release before wrote with no tuple, from
@@ -520,7 +490,7 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 	}
 	const keys, issues = 16, 15
 
-	before := newestTupleSeq(t, database)
+	before := highestTuple(t, database)
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold of the deployment's dependency lock: %v", err)
@@ -530,13 +500,13 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 		t.Fatalf("hold the deployment's dependency lock: %v", err)
 	}
 	from := time.Now()
-	firstPID, firstAnswer := startNeedsRun(t, database)
-	secondPID, secondAnswer := startNeedsRun(t, database)
+	firstPID, firstAnswer, firstReport := startNeedsRun(t, database)
+	secondPID, secondAnswer, secondReport := startNeedsRun(t, database)
 	// Registered after the runs' pools, so it runs before their closes, which wait for the runs.
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
 	for _, run := range []struct {
 		pid      uint32
-		answered <-chan needsRun
+		answered <-chan backfillAnswer
 	}{{firstPID, firstAnswer}, {secondPID, secondAnswer}} {
 		if answer, early := storetest.WaitForQueuedBehind(t, hold, run.pid, run.answered); early {
 			t.Fatalf("a run answered before it queued behind the deployment's dependency lock: %+v", answer)
@@ -545,16 +515,17 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatalf("let go of the deployment's dependency lock: %v", err)
 	}
-	runs := []needsRun{
+	answers := []backfillAnswer{
 		testwait.Receive(t, "the first run to finish", firstAnswer),
 		testwait.Receive(t, "the second run to finish", secondAnswer),
 	}
 	to := time.Now()
+	runs := []*IssueNeedsReport{firstReport, secondReport}
 	for index, run := range runs {
-		if run.err != nil || len(run.report.Refused) > 0 {
-			t.Fatalf("run %d failed (%v) or refused %+v", index+1, run.err, run.report.Refused)
+		if answers[index].err != nil || len(run.Refused) > 0 {
+			t.Fatalf("run %d failed (%v) or refused %+v", index+1, answers[index].err, run.Refused)
 		}
-		for _, line := range run.report.Kinds {
+		for _, line := range run.Kinds {
 			if !line.Complete || line.Remaining != 0 {
 				t.Errorf("run %d reports %+v, want it complete with nothing remaining", index+1, line)
 			}
@@ -565,16 +536,16 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 		}
 	}
 	for kind, count := range converted {
-		firstLine, secondLine := needsLine(t, runs[0].report, kind), needsLine(t, runs[1].report, kind)
+		firstLine, secondLine := needsLine(t, *runs[0], kind), needsLine(t, *runs[1], kind)
 		if firstLine.Rows+secondLine.Rows != count || firstLine.Tuples+secondLine.Tuples != count {
 			t.Errorf("the two runs together convert %d key(s) on %s and append %d tuple(s), want %d of each",
 				firstLine.Rows+secondLine.Rows, kind, firstLine.Tuples+secondLine.Tuples, count)
 		}
 	}
-	if equal := needsLine(t, runs[0].report, needsEqual).Rows + needsLine(t, runs[1].report, needsEqual).Rows; equal != keys {
+	if equal := needsLine(t, *runs[0], needsEqual).Rows + needsLine(t, *runs[1], needsEqual).Rows; equal != keys {
 		t.Errorf("the two runs together read %d key(s) equal, want %d: each key the one converts the other reads equal", equal, keys)
 	}
-	if visited := needsLine(t, runs[0].report, needsIssues).Rows + needsLine(t, runs[1].report, needsIssues).Rows; visited != 2*issues {
+	if visited := needsLine(t, *runs[0], needsIssues).Rows + needsLine(t, *runs[1], needsIssues).Rows; visited != 2*issues {
 		t.Errorf("the two runs together converted %d issue(s), want %d: each converts every issue", visited, 2*issues)
 	}
 	for issue, stated := range want {
@@ -584,7 +555,7 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 		requireNeeds(t, database, issue, before, from, to, nil)
 	}
 
-	restarted := newestTupleSeq(t, database)
+	restarted := highestTuple(t, database)
 	again, err := BackfillIssueNeeds(ctx, database, io.Discard)
 	if err != nil || len(again.Refused) > 0 {
 		t.Fatalf("run the conversion again: %v, refused %+v", err, again.Refused)
@@ -601,7 +572,7 @@ func TestNeedsSeedAndConversion(t *testing.T) {
 			t.Errorf("the run again reports %+v, want %d row(s), no tuple and complete", line, wantRows)
 		}
 	}
-	if newest := newestTupleSeq(t, database); newest != restarted {
+	if newest := highestTuple(t, database); newest != restarted {
 		t.Errorf("the run again appended tuples up to seq %d past %d, want none: an equal key, a tuple under the sentinel included, appends nothing",
 			newest, restarted)
 	}
@@ -749,7 +720,7 @@ func TestNeedsNoHistoricalOverwrite(t *testing.T) {
 		cases = append(cases, overwriteCase{issue: "OVER-27", refused: refusedRowsAlone})
 		h.nodes(t)
 
-		before := newestTupleSeq(t, database)
+		before := highestTuple(t, database)
 		report, err := backfillIssueNeedsAt(ctx, database, io.Discard, clocktest.New(observed))
 		if err != nil {
 			t.Fatalf("convert the issues: %v", err)
@@ -816,7 +787,7 @@ func TestNeedsNoHistoricalOverwrite(t *testing.T) {
 			{"LATE-11", []string{target}, false, created},
 			{"LATE-12", nil, true, cleared},
 		} {
-			after := newestTupleSeq(t, database)
+			after := highestTuple(t, database)
 			// The newer write keeps the issue's list and states a tuple the rows contradict, under its
 			// own event, which a writer whose tuple and rows went apart leaves.
 			write, err := database.Pool.Begin(ctx)
@@ -826,7 +797,7 @@ func TestNeedsNoHistoricalOverwrite(t *testing.T) {
 			t.Cleanup(func() { _ = write.Rollback(context.Background()) })
 			newer := h.writeIn(t, ctx, write, late.issue, needsWrite{event: "issue.updated", targets: late.targets,
 				changed: []string{"title"}, by: needsCarol, stated: map[string]bool{target: late.asserted}})
-			pid, answered := startNeedsConversion(t, database, late.issue)
+			pid, answered, done := startNeedsConversion(t, database, late.issue)
 			// Registered after the conversion's pool, so it runs before its close, which waits for it.
 			t.Cleanup(func() { _ = write.Rollback(context.Background()) })
 			if answer, early := storetest.WaitForQueuedBehind(t, write, pid, answered); early {
@@ -841,9 +812,9 @@ func TestNeedsNoHistoricalOverwrite(t *testing.T) {
 			}
 			want := IssueNeedsRefusal{Issue: late.issue, Target: target, Reason: refusedOlderCause,
 				LatestSeq: int64(newer.Seq), CauseSeq: int64(late.proven.Seq)}
-			if answer.done.committed || len(answer.done.refused) != 1 || answer.done.refused[0] != want {
+			if done.committed || len(done.refused) != 1 || done.refused[0] != want {
 				t.Errorf("the conversion of %s committed %t and refused %+v, want it to refuse %+v", late.issue,
-					answer.done.committed, answer.done.refused, want)
+					done.committed, done.refused, want)
 			}
 			stored := needsSince(t, database, late.issue, after)
 			if len(stored) != 1 || stored[0].cause != newer.ID || stored[0].asserted != late.asserted {
@@ -935,10 +906,11 @@ func followTheDependencyLocks(t *testing.T, database *store.Store, pid uint32, a
 
 // requireTheIssueNeedsBatchLockOrder holds writeIssueNeeds to its steps. CCKH-1 was created waiting
 // on KLVN-1 by a build of the release before, which stated no tuple, so its conversion asserts that
-// one dependency under its issue.created. The two projects' dependency locks are taken in lock id
-// order, KLVN before CCKH (store.ProjectsInLockOrder, as docs' TestProjectsInLockOrderFollowsTheLockID
-// reads that pair), the other way round from their keys, so a conversion that took them in key order
-// queues behind CCKH's first; then the deployment's dependency lock; then the issue's owner lock,
+// one dependency under its issue.created. store.LockIssueDependencies takes the two projects'
+// dependency locks in lock id order, KLVN before CCKH (store.ProjectsInLockOrder, as docs'
+// TestProjectsInLockOrderFollowsTheLockID reads that pair), the other way round from their keys,
+// so a conversion that took them in key order queues behind CCKH's first; then the deployment's
+// dependency lock; then the issue's owner lock,
 // before which it has read nothing of the store, the rows or the log; and then the tuple append,
 // held by the same tuple written in a transaction left open, the same repeat key. It writes no node
 // and no projection row and appends no event, so it never queues behind the two issues' node rows,
@@ -998,7 +970,7 @@ func requireTheIssueNeedsBatchLockOrder(t *testing.T) {
 			`select 1 from projects where key = $1 for update`, project))
 	}
 
-	before := newestTupleSeq(t, database)
+	before := highestTuple(t, database)
 	// The conversion's answer is written before its error is sent, and read only after Follow has
 	// received that error and returned.
 	var done issueNeedsDone
@@ -1060,7 +1032,7 @@ func readyNeedsConversion(t *testing.T, database *store.Store, project string, r
 // nothing, and appended asserted needs assertions and retracted needs retractions out of issue.
 func requireNeedsConverted(t *testing.T, database *store.Store, issue string, asserted, retracted int) {
 	t.Helper()
-	after := newestTupleSeq(t, database)
+	after := highestTuple(t, database)
 	done, err := convertIssueNeeds(context.Background(), database, issue, clock.Real())
 	if err != nil || !done.committed || len(done.refused) > 0 {
 		t.Fatalf("convert %s: committed %t, refused %+v, %v", issue, done.committed, done.refused, err)

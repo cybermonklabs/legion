@@ -321,7 +321,7 @@ func issueLinksShadow(cut string) string {
 		coalesce(l.created_at, s.created_at) as created_at
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	cross join lateral jsonb_array_elements_text(` + JSONArray(`s.payload->'blocked_by'`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }
@@ -335,7 +335,7 @@ func issueExternalLinksShadow(cut string) string {
 		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
+	cross join lateral jsonb_array_elements(` + JSONArray(`s.payload->'external_links'`) + `) as x(link)
 	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 

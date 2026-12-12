@@ -705,11 +705,7 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 // deployment runs once the new binary serves.
 func runBackfill(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-graph-store")
-	t.Logf("backfill-graph-store:\n%s", out)
-	if code != 0 {
-		t.Fatalf("backfill-graph-store exited %d", code)
-	}
+	runBackfillCommand(t, databaseURL, "backfill-graph-store")
 }
 
 // runIssueNeedsBackfill runs `envoy-dispatch backfill-issue-needs` on this build, after
@@ -718,10 +714,17 @@ func runBackfill(t *testing.T, databaseURL string) {
 // wrote with no tuple. It must convert every issue and refuse none.
 func runIssueNeedsBackfill(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-issue-needs")
-	t.Logf("backfill-issue-needs:\n%s", out)
+	runBackfillCommand(t, databaseURL, "backfill-issue-needs")
+}
+
+// runBackfillCommand runs the backfill subcommand command of this build over databaseURL, logs
+// what it printed and fails the test unless it exits 0.
+func runBackfillCommand(t *testing.T, databaseURL, command string) {
+	t.Helper()
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, command)
+	t.Logf("%s:\n%s", command, out)
 	if code != 0 {
-		t.Fatalf("backfill-issue-needs exited %d", code)
+		t.Fatalf("%s exited %d", command, code)
 	}
 }
 

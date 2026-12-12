@@ -109,15 +109,15 @@ func sqlList(values []string) string {
 	return "(" + strings.Join(quoted, ", ") + ")"
 }
 
-// jsonArray is the JSON value expr when it is an array, else an empty array: a payload of an
+// JSONArray is the JSON value expr when it is an array, else an empty array: a payload of an
 // older shape that lacks the key, or holds null, reads as no element.
-func jsonArray(expr string) string {
+func JSONArray(expr string) string {
 	return "(case jsonb_typeof(" + expr + ") when 'array' then " + expr + " else '[]'::jsonb end)"
 }
 
 // textArray is the JSON array expr holds as text[], '{}' when it holds none.
 func textArray(expr string) string {
-	return "array(select jsonb_array_elements_text(" + jsonArray(expr) + "))"
+	return "array(select jsonb_array_elements_text(" + JSONArray(expr) + "))"
 }
 
 // jsonValue is the JSON value expr as SQL null when the key is absent or holds JSON null, which

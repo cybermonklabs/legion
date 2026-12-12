@@ -104,7 +104,7 @@ type askWording struct{ question, options, multiple, urgency string }
 func askWordingOf(payload string) askWording {
 	return askWording{
 		question: `coalesce(` + payload + `->>'question', '')`,
-		options:  jsonArray(payload + `->'options'`),
+		options:  JSONArray(payload + `->'options'`),
 		multiple: `coalesce((` + payload + `->>'multiple')::boolean, false)`,
 		urgency:  `coalesce(` + payload + `->>'urgency', 'med')`,
 	}

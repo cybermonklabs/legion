@@ -140,15 +140,16 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the issue row's own update, the reads of the issue and of the priority it advances, the relation's tuple, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
-	// A create naming a blocker in another project takes the dependency locks of both
-	// projects and the deployment's own before its project's owner lock, by plain reads and
-	// advisory locks (lockIssueDependencyWrite), so its read phase - the spec's seed, task count,
-	// reference index, the write advice and the order its list answers in (listedLikeIssueReads) -
-	// still holds no transaction id; validateIssueWaits reads the target's project and walks the
-	// wait graph inside the write phase, under those locks, and the event it appends names the
-	// blocker among its changed references, which one more read resolves
-	// (refs.resolveIssueTargets). The needs tuple and the blocked_by rows go in the queued batch,
-	// after issue.created. A window with one blocker and a wait graph one link deep.
+	// A create naming a blocker in another project takes the dependency locks of both projects and
+	// the deployment's own through store.LockIssueDependencies before its project's owner lock, by
+	// plain reads and advisory locks (lockIssueDependencyWrite), so its read phase - the spec's
+	// seed, task count, reference index and the write advice; a list of one key needs no read of
+	// the order it answers in (listedLikeIssueReads) - still holds no transaction id;
+	// validateIssueWaits reads the target's project and walks the wait graph inside the write
+	// phase, under those locks, and the event it appends names the blocker among its changed
+	// references, which one more read resolves (refs.resolveIssueTargets). The needs tuple and the
+	// blocked_by rows go in the queued batch, after issue.created. A window with one blocker and a
+	// wait graph one link deep.
 	{
 		name: "the issue create naming a blocker in another project", route: "POST /api/v1/issues naming a blocked_by target in another project (createIssue, lockIssueDependencyWrite, validateIssueWaits)",
 		ready: readyIssueCreateBlockedAcrossProjects, window: storetest.XidWindowOf(12,
@@ -158,10 +159,10 @@ var issueRouteXidWindows = []routeXidWindowCase{
 				"the queued batch, which appends issue.created, the needs tuple it causes and the blocked_by row, and its COMMIT"),
 	},
 	// A patch naming a blocker in another project takes the same locks before the issue's owner
-	// lock, and reads the needs tuples it replaces and the order its list answers in before its
-	// first write (heldIssueNeeds, listedLikeIssueReads): its write phase is the row's update,
-	// validateIssueWaits' reads, and the batch that appends issue.updated, the needs tuple and the
-	// blocked_by rows.
+	// lock, and reads the needs tuples it replaces before its first write (heldIssueNeeds; a list
+	// of one key needs no read of its order, listedLikeIssueReads): its write phase is the row's
+	// update, validateIssueWaits' reads, and the batch that appends issue.updated, the needs tuple
+	// and the blocked_by rows.
 	{
 		name: "the issue patch naming a blocker in another project", route: "PATCH /api/v1/issues/{key} naming a blocked_by target in another project (patchIssue, lockIssueDependencyWrite, validateIssueWaits)",
 		ready: readyIssuePatchBlockedAcrossProjects, window: storetest.XidWindowOf(8,
