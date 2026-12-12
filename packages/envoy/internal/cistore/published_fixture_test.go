@@ -115,7 +115,9 @@ func TestTheListenerPublishesTheSharedFixturesSettlements(t *testing.T) {
 			// generation back for each, and after them at the settlement's. The settlement is
 			// built from the record the bucket then holds, as the summary loop builds one from its
 			// own read of the record (ClaimStillHeld), and the record's value is the bytes the
-			// bucket holds.
+			// bucket holds. The fixture stamps every write at one time, as the daemon's copy writes a
+			// record, so it does not pin recordStatus's last_event_at, rearm or SettledHash clearing:
+			// the record before the statuses already holds those values (statuses_test.go holds them).
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			listener := openStore(t, conn, WithClock(clocktest.New(time.UnixMilli(want.Record.WrittenAt))))
