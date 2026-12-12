@@ -1003,21 +1003,22 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
+	// The owning architect's done on a child whose work merged is set back like any other session's
+	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
+	// is architectsDoneSetBack's to queue, once it knows what the done moved.
+	if agent && fact.Status == record.DoneStatus {
+		byChecks, err := e.closesByChecks(ctx, tx, issue)
+		if err != nil {
+			return false, err
+		}
+		if byChecks {
+			return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
+		}
+	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
 	if agent {
-		// The owning architect's done on a child whose work merged is set back like any other
-		// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
-		if fact.Status == record.DoneStatus {
-			byChecks, err := e.closesByChecks(ctx, tx, issue)
-			if err != nil {
-				return false, err
-			}
-			if byChecks {
-				return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
-			}
-		}
 		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
