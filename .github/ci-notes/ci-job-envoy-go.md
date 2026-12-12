@@ -128,6 +128,13 @@ A done line adds the elapsed time and, for a SQL statement, the command tag and 
 A failed line adds the elapsed time and the SQLSTATE only.
 No line holds SQL text, a bound value or an error message, since those can carry fixture rows.
 A stage with a start line and no done or failed line was interrupted, and a run that holds one is incomplete.
+When `SETUP_STAGE_CHECKPOINT` is non-empty, it names an executable that must durably store and acknowledge each stage line by exiting successfully.
+After logging, the helper synchronously sends the exact `setup_stage ...` text to its standard input, without a trailing newline, and waits up to 90 seconds before killing the process.
+Every done and failed line is checkpointed before the helper returns, and every start line is checkpointed before the stage runs except `derive_batch` starts.
+For sequential derivation pages, the previous page's acknowledged done line identifies the page that was running.
+The executable's stdout and stderr are discarded.
+A command that cannot start, exits non-zero, times out or exits on a signal logs only fixed `checkpoint_failed` metadata and fails the test immediately, so that attempt is incomplete even if its stage already ran.
+With the variable unset or empty, the helper runs no checkpoint command and keeps the same stage log lines.
 The helper changes no statement, order, transaction, bound or assertion: the tenfold history load that was one multi-statement `Exec` is now one `Exec` for each statement in the same transaction and the same order, and only placeholder numbers changed.
 
 ## What the no-index collection observer records

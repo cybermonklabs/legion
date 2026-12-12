@@ -62,6 +62,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -466,14 +467,31 @@ func openStore(t testing.TB, databaseURL string) *store.Store {
 // done or failed line identifies interrupted work. Scopes and names must be fixed
 // literals, never SQL, bound values or other fixture data.
 type SetupStages struct {
-	t     testing.TB
-	scope string
-	seq   int
+	t               testing.TB
+	scope           string
+	seq             int
+	checkpoint      func(string) error
+	checkpointLimit time.Duration
 }
 
 // NewSetupStages starts a sequence local to one fixture operation.
 func NewSetupStages(t testing.TB, scope string) *SetupStages {
-	return &SetupStages{t: t, scope: scope}
+	s := &SetupStages{t: t, scope: scope, checkpointLimit: 90 * time.Second}
+	if executable := os.Getenv("SETUP_STAGE_CHECKPOINT"); executable != "" {
+		s.checkpoint = func(line string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), s.checkpointLimit)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, executable)
+			cmd.Stdin = strings.NewReader(line)
+			// Nil stdout and stderr discard the executable's output.
+			err := cmd.Run()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
+	return s
 }
 
 type setupExecer interface {
@@ -503,8 +521,35 @@ func (s *SetupStages) Run(name string, run func() error) error {
 func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgconn.CommandTag, error)) error {
 	s.seq++
 	seq := s.seq
+	log := func(checkpoint bool, format string, args ...any) {
+		if s.checkpoint == nil || !checkpoint {
+			s.t.Logf(format, args...)
+			return
+		}
+		line := fmt.Sprintf(format, args...)
+		s.t.Logf("%s", line)
+		if err := s.checkpoint(line); err != nil {
+			reason := "start"
+			var exit *exec.ExitError
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				reason = "timeout"
+			case errors.As(err, &exit):
+				reason = "signal"
+				if code := exit.ExitCode(); code >= 0 {
+					reason = fmt.Sprintf("exit_code=%d", code)
+				}
+			}
+			s.t.Logf("setup_stage event=checkpoint_failed scope=%s seq=%d name=%s at=%s reason=%s",
+				s.scope, seq, name, time.Now().UTC().Format(time.RFC3339Nano), reason)
+			// Fatalf ends the calling goroutine, so the stage's own error return
+			// is not reached. A failed start checkpoint prevents execution;
+			// a failed done/failed checkpoint occurs after the stage has run.
+			s.t.Fatalf("setup stage checkpoint failed")
+		}
+	}
 	start := time.Now()
-	s.t.Logf("setup_stage event=start scope=%s seq=%d name=%s at=%s", s.scope, seq, name, start.UTC().Format(time.RFC3339Nano))
+	log(name != "derive_batch", "setup_stage event=start scope=%s seq=%d name=%s at=%s", s.scope, seq, name, start.UTC().Format(time.RFC3339Nano))
 	tag, err := run()
 	end := time.Now()
 	if err != nil {
@@ -513,7 +558,7 @@ func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgco
 		if errors.As(err, &postgres) && postgres.Code != "" {
 			sqlstate = postgres.Code
 		}
-		s.t.Logf("setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s sqlstate=%s",
+		log(true, "setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s sqlstate=%s",
 			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), sqlstate)
 		return err
 	}
@@ -521,10 +566,10 @@ func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgco
 		if rows < 0 {
 			rows = tag.RowsAffected()
 		}
-		s.t.Logf("setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s rows=%d tag=%s",
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s rows=%d tag=%s",
 			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), rows, tag.String())
 	} else {
-		s.t.Logf("setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s",
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s",
 			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start))
 	}
 	return nil
