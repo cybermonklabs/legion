@@ -139,6 +139,29 @@ type Artifact struct {
 	Log      *execlog.Log
 }
 
+// ReadNative decodes only the supplied BEP and compact execution-log streams. It requires a
+// whole compact log, lower-case hex SHA-256 action digests, and nonempty, matching
+// BuildStarted.uuid and Invocation.id values. It never opens a URI or path named by either
+// stream and does not verify copied reports. The caller must authenticate CI identity and
+// separately validate any supplied copied report against its native output digest.
+func ReadNative(events, compact io.Reader) (*Stream, *execlog.Log, error) {
+	stream, err := Read(events)
+	if err != nil {
+		return nil, nil, err
+	}
+	log, err := execlog.Read(compact)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateWholeLog(log); err != nil {
+		return nil, nil, err
+	}
+	if err := sameInvocation(stream, log, ""); err != nil {
+		return nil, nil, err
+	}
+	return stream, log, nil
+}
+
 // ReadArtifact reads the results directory dir and validates it: the schema and origin; a compact
 // log that is whole and whose every action digest is a lower-case hex SHA-256; one Bazel UUID
 // across bep.json's BuildStarted, the compact log's Invocation and the manifest; one association
@@ -190,9 +213,9 @@ func ReadArtifact(dir string) (*Artifact, error) {
 // validates, where dir holds manifest.json, and otherwise the invocation's two native files alone,
 // bep.json and execution-log.binpb.zst, as Bazel left them on the runner. Either way the compact
 // log must be whole, its action digests lower-case hex SHA-256, and its invocation the one the
-// build events start. A program that reads a run's artifacts with a credential reads them with
-// ReadArtifact alone: a directory of the native files alone names its reports by their paths on
-// the runner that made them.
+// build events start. A program that reads a run's artifacts with a credential uses ReadArtifact
+// for a results directory or ReadNative for native streams, never this function's raw fallback:
+// the fallback's ReadReport follows report paths on the runner that made them.
 func ReadInvocation(dir string) (*Artifact, error) {
 	if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil {
 		return ReadArtifact(dir)
@@ -261,24 +284,32 @@ func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
 	return nil, fmt.Errorf("%s: the reference %s names no file", describe(r), ref.Name)
 }
 
-// readWholeLog reads the compact log at path and refuses one cut short, and one whose spawn names
-// an action digest that is not a lower-case hex SHA-256: a pair whose log misses the spawns after
-// its cut would let a failed test after the cut go unrecorded, unsaid, and a reader takes each
-// digest as a name, of a file and of an object.
+// readWholeLog reads the compact log at path, applies validateWholeLog, and adds path to any
+// validation failure.
 func readWholeLog(path string) (*execlog.Log, error) {
 	log, err := execlog.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	if err := validateWholeLog(log); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return log, nil
+}
+
+// validateWholeLog refuses a log cut short or a spawn whose action digest is not a lower-case
+// hex SHA-256. A cut log could leave a failed test after the cut unrecorded, and readers take
+// each digest as the name of a file and an object.
+func validateWholeLog(log *execlog.Log) error {
 	if log.Cut != nil {
-		return nil, fmt.Errorf("%s: %w, so the pair misses each spawn after it", path, log.Cut)
+		return fmt.Errorf("%w, so the pair misses each spawn after it", log.Cut)
 	}
 	for i := range log.Spawns {
 		if d := log.Spawns[i].Digest; d != nil && !execlog.IsSHA256Hex(d.Hash) {
-			return nil, fmt.Errorf("%s: the spawn of %q names the action digest %q, which is no lower-case hex SHA-256", path, log.Spawns[i].TargetLabel, d.Hash)
+			return fmt.Errorf("the spawn of %q names the action digest %q, which is no lower-case hex SHA-256", log.Spawns[i].TargetLabel, d.Hash)
 		}
 	}
-	return log, nil
+	return nil
 }
 
 func (o Origin) validate() error {
