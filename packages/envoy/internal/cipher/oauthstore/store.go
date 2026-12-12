@@ -106,11 +106,16 @@ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_
 
 // sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
 // terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
-// no redeemable row: active, unexpired, and in its rotation's grace or never rotated.
+// no redeemable row: active, unexpired, and in its rotation's grace or never rotated. Its family
+// check reads 0061's oauth_refresh_tokens_redeemable in one range, the family's active rows never
+// rotated or still in their grace, so it reads those few rows rather than every row the family's
+// rotations left active, and a family's retries, whose ended branches are inactive, add no rows to
+// it. It writes the grace test as that index's expression, which the planner matches only to the
+// same expression, and the test means what `grace_until is null or grace_until >= now()` means.
 const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and r.active and r.expires_at > now() and (r.grace_until is null or r.grace_until >= now()))`
+		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())`
 
 // sweepCursor is where the refresh sweep's walk over oauth_refresh_tokens stands: the last
 // (expires_at, signature) it examined. Its zero value sorts before every row.
