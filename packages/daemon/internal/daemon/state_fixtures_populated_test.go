@@ -275,6 +275,16 @@ func populatedRecord(s *seeding) {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-210", claim.RoleImplementer, record.RunEntry{Entry: 1}, at(22, 6, 0, 0))
 		return err
 	})
+	// LEGION-218's and LEGION-219's starts raised implementer entries on runs that ended when
+	// the issues moved to review; their tasks keep the return counts (recordtest.SeedEntry).
+	s.in("the implementer's entry of LEGION-218", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-218", claim.RoleImplementer, record.RunEntry{Entry: 1}, at(22, 8, 20, 0))
+		return err
+	})
+	s.in("the implementer's entry of LEGION-219", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-219", claim.RoleImplementer, record.RunEntry{Entry: 2}, at(20, 13, 0, 0))
+		return err
+	})
 	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
 	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
 	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {
