@@ -2,6 +2,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   BUS_UNANSWERED_PREFIX,
+  dedupeKeyNamesItsEvent,
   type Envelope,
   EnvelopeSchema,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
@@ -19,7 +20,7 @@ import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
-import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
+import { createDeliveryLedger, type FailureNotice, ledgerIdentity } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import {
   type InboundOutageKind,
@@ -3855,68 +3856,123 @@ describe("an envelope that carries the role field", () => {
  * A listener of this release writes `holder_epoch` on each role message it stores for a role's
  * holder on the holder's own agent subject, and on each role answer that names a holder
  * (`GET /v1/roles/<role>`, `POST /v1/roles/set`); `GET /v1/roles/<role>` also writes
- * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. These rows read each
- * such envelope and answer with the fields and without them: the released envelope schema and the
- * role answers drop them and read every other field as before, and the inbound frame schemas keep
- * `holder_epoch` on the envelope they hand on. So a released plugin reads a frame or an answer
- * that carries them as it read one that did not.
+ * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. A role lease's
+ * writer adds `holder_generation` beside the epoch: the pair. These rows read each such envelope
+ * and answer in its three forms - neither field, the epoch alone and the pair - and require one
+ * observable result: the released envelope schema and the role answers drop the fields and read
+ * every other field as before, and the inbound frame schemas and the send answer keep both fields
+ * on the envelope they hand on. No reader here orders epochs.
  */
 describe("an envelope or a role answer that carries the holder epoch", () => {
   const SESSION = "ses_target";
   const AGENT = `notifications.agent.${SESSION}`;
   const EPOCH = 1794992400000000;
-  const { holder_epoch: _, ...withoutEpoch } = {
+  const GENERATION = 3;
+  const {
+    holder_epoch: _epoch,
+    holder_generation: _generation,
+    ...withoutEpoch
+  } = {
     ...(envelopeWithoutRole as Envelope),
     topic: AGENT,
     dedupe_key: `agent.${SESSION}.0123456789abcdef0123456789abcdef`,
   };
   const withEpoch = { ...withoutEpoch, holder_epoch: EPOCH };
+  const withPair = { ...withEpoch, holder_generation: GENERATION };
+  /** The two forms that carry the epoch, each with the fields it adds to `withoutEpoch`. */
+  const carrying = [
+    ["the epoch alone", withEpoch, { holder_epoch: EPOCH }],
+    ["the pair", withPair, { holder_epoch: EPOCH, holder_generation: GENERATION }],
+  ] as const;
 
-  test("the contract names the field and reads it whole, and refuses an epoch that is not a positive whole number", () => {
+  test("the contract names both fields and reads each form whole, and refuses an epoch or a generation that is not a whole number in range", () => {
     expect(Object.keys(EnvelopeSchema.shape)).toContain("holder_epoch");
-    expect(EnvelopeSchema.parse(withEpoch)).toEqual(withEpoch);
-    expect(EnvelopeSchema.parse(withoutEpoch)).toEqual(withoutEpoch);
+    expect(Object.keys(EnvelopeSchema.shape)).toContain("holder_generation");
+    for (const form of [withoutEpoch, withEpoch, withPair]) {
+      expect(EnvelopeSchema.parse(form)).toEqual(form);
+    }
     for (const bad of [0, -1, 1.5, "1794992400000000"]) {
       expect(EnvelopeSchema.safeParse({ ...withoutEpoch, holder_epoch: bad }).success).toBe(false);
     }
+    for (const bad of [-1, 1.5, "3"]) {
+      expect(EnvelopeSchema.safeParse({ ...withEpoch, holder_generation: bad }).success).toBe(
+        false
+      );
+    }
   });
 
-  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ holder_epoch: true });
-    const read = released.parse(withEpoch);
+  test("released builds (EnvelopeSchema before the fields): both fields are dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ holder_epoch: true, holder_generation: true });
+    for (const [, form] of carrying) {
+      const read = released.parse(form);
 
-    expect("holder_epoch" in read).toBe(false);
-    expect(read).toEqual(released.parse(withoutEpoch));
+      expect("holder_epoch" in read).toBe(false);
+      expect("holder_generation" in read).toBe(false);
+      expect(read).toEqual(released.parse(withoutEpoch));
+    }
   });
 
-  test("renderInbound (delivery.ts, InboundEnvelopeSchema): a frame with the field renders the card it renders without it, and keeps the field on the envelope it hands on", () => {
+  test("renderInbound (delivery.ts, InboundEnvelopeSchema): a frame with the epoch alone or the pair renders the card it renders without them, and keeps both fields on the envelope it hands on", () => {
     const before = renderInbound(JSON.stringify(withoutEpoch), SESSION, AGENT);
-    const after = renderInbound(JSON.stringify(withEpoch), SESSION, AGENT);
-
-    expect(after.content).toBe(before.content);
     const handedOn = before.envelope;
     if (handedOn === undefined) {
-      throw new Error("renderInbound handed on no envelope for the frame without the field");
+      throw new Error("renderInbound handed on no envelope for the frame without the fields");
     }
-    expect(after.envelope).toEqual({ ...handedOn, holder_epoch: EPOCH });
     expect(before.content).not.toContain("unrecognised");
+    for (const [, form, fields] of carrying) {
+      const after = renderInbound(JSON.stringify(form), SESSION, AGENT);
+
+      expect(after.content).toBe(before.content);
+      expect(after.envelope).toEqual({ ...handedOn, ...fields });
+    }
   });
 
-  test("renderInbound's tolerant read (TolerantInboundEnvelopeSchema): a frame with the field and a member it cannot read renders as without the field, and keeps the field", () => {
+  test("renderInbound's tolerant read (TolerantInboundEnvelopeSchema): a frame with the epoch alone or the pair and a member it cannot read renders as without them, and keeps both fields", () => {
     const unreadable = { issued_at: "not a time" };
     const before = renderInbound(
       JSON.stringify({ ...withoutEpoch, ...unreadable }),
       SESSION,
       AGENT
     );
-    const after = renderInbound(JSON.stringify({ ...withEpoch, ...unreadable }), SESSION, AGENT);
-
-    expect(after.content).toBe(before.content);
     expect(before.content).toContain("unrecognised: issued_at");
-    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+    for (const [, form, fields] of carrying) {
+      const after = renderInbound(JSON.stringify({ ...form, ...unreadable }), SESSION, AGENT);
+
+      expect(after.content).toBe(before.content);
+      expect(after.envelope).toMatchObject(fields);
+    }
   });
 
-  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {
+  test("the relay's repeat check (DedupeIdentitySchema): a frame in each form has one identity", () => {
+    const identity = DedupeIdentitySchema.parse(withoutEpoch);
+
+    expect(DedupeIdentitySchema.parse(withEpoch)).toEqual(identity);
+    expect(DedupeIdentitySchema.parse(withPair)).toEqual(identity);
+  });
+
+  test("send (transport.ts, EnvelopeResponseSchema): an answer with the epoch alone or the pair reads as the answer without them, and keeps both fields on its envelope", async () => {
+    const answer = { recipient: SESSION, recipient_state: "live", state: "connected" } as const;
+    const sent = async (envelope: object) => {
+      const recorded = recordFetch([jsonResponse({ ...envelope, ...answer })]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return delivered(
+        await client.send({
+          sourceSessionID: "ses_sender",
+          targetSessionID: SESSION,
+          message: "Review the plan",
+        })
+      );
+    };
+    const before = await sent(withoutEpoch);
+    for (const [, form, fields] of carrying) {
+      const after = await sent(form);
+
+      expect(after).toEqual({ ...before, envelope: { ...before.envelope, ...fields } });
+      expect(sendConfirmationText(after)).toBe(sendConfirmationText(before));
+    }
+  });
+
+  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch alone or the pair and its claim's claimed_at reads as the 200 without them", async () => {
     const answer = {
       role: "controller",
       holder: "ses_live",
@@ -3932,12 +3988,14 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       return client.getRole("controller");
     };
 
-    expect(
-      await read({ ...answer, holder_epoch: EPOCH, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
-    ).toEqual(await read(answer));
+    for (const [, , fields] of carrying) {
+      expect(
+        await read({ ...answer, ...fields, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
+      ).toEqual(await read(answer));
+    }
   });
 
-  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch read as without it", async () => {
+  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch alone or the pair read as without them", async () => {
     const granted = {
       session_id: "ses_sender",
       machine_id: "host-a",
@@ -3955,11 +4013,150 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
     };
 
-    expect(await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }))).toEqual(
-      await claim(jsonResponse(granted))
+    for (const [, , fields] of carrying) {
+      expect(await claim(jsonResponse({ ...granted, ...fields }))).toEqual(
+        await claim(jsonResponse(granted))
+      );
+      expect(await claim(Response.json({ ...held, ...fields }, { status: 409 }))).toEqual(
+        await claim(Response.json(held, { status: 409 }))
+      );
+    }
+  });
+});
+
+/**
+ * The dead letter `internal/rolenotice` writes to a role message's sender, as
+ * `fixtures/role-notices/session.json` holds it: the listener's `TestWriteTheRoleDeadLetterFixture`
+ * writes it through the real builder. A role service's notice carries its complete id,
+ * `role-expired:<publication id>:<nonce>`, in both `event_id` and `dedupe_key`, from `source:
+ * envoy`, whose key `dedupeKeyNamesItsEvent` does not take for an event key, so the ledger knows
+ * the notice by its `event_id` alone. `read_state` is what the writer knows of whether the original
+ * message was read; the client keeps it as written and infers nothing from it.
+ */
+describe("a role notice to the sender of a message nobody took", () => {
+  const SENDER = "ses_infra_sender";
+  const notices = JSON.parse(
+    readFileSync(
+      new URL("../../../contracts/fixtures/role-notices/session.json", import.meta.url),
+      "utf8"
+    )
+  ) as {
+    readonly cases: readonly {
+      readonly name: string;
+      readonly subject: string;
+      readonly nats_msg_id: string;
+      readonly body: string;
+    }[];
+  };
+  const notice = (name: string) => {
+    const found = notices.cases.find((written) => written.name === name);
+    if (found === undefined) throw new Error(`session.json holds no notice named ${name}`);
+    return found;
+  };
+  /** The envelope renderInbound hands on for the notice named `name`. */
+  const rendered = (name: string) => {
+    const { body, subject } = notice(name);
+    const envelope = renderInbound(body, SENDER, subject).envelope;
+    if (envelope === undefined) throw new Error(`renderInbound handed on no envelope for ${name}`);
+    return envelope;
+  };
+  /** A ledger for `SENDER`, with the entries each of its writes persisted. */
+  const senderLedger = () => {
+    const persisted: { readonly event_id?: string; readonly dedupe_key?: string }[] = [];
+    const ledger = createDeliveryLedger({
+      host: {
+        sessionID: () => SENDER,
+        followedSubjects: () => [notice("expired").subject],
+        showFailureNotice: async () => undefined,
+        failureNoticeFailed: () => undefined,
+        log: () => undefined,
+        write: (change) => {
+          persisted.push(
+            ...change.delivered.map(({ event_id, dedupe_key }) => ({ event_id, dedupe_key }))
+          );
+        },
+      },
+      now: () => Date.parse("2026-11-30T10:20:00Z"),
+    });
+    return { ledger, persisted };
+  };
+
+  test("renderInbound keeps each read state as the builder wrote it - absent, unknown, a value no reader knows and the empty string - and renders the card it renders without it", () => {
+    for (const [name, readState] of [
+      ["expired", undefined],
+      ["expired-read-state-unknown", "unknown"],
+      ["expired-read-state-unfamiliar", "some-future-state"],
+      ["expired-read-state-empty", ""],
+    ] as const) {
+      const { body, subject } = notice(name);
+      const written = JSON.parse(body) as Record<string, unknown>;
+      const read = renderInbound(body, SENDER, subject);
+
+      expect<unknown>(read.envelope).toEqual(written);
+      expect(read.envelope !== undefined && "read_state" in read.envelope).toBe(
+        readState !== undefined
+      );
+      expect(read.envelope?.read_state).toBe(readState);
+      const { read_state: _readState, ...withoutReadState } = written;
+      expect(read.content).toBe(
+        renderInbound(JSON.stringify(withoutReadState), SENDER, subject).content
+      );
+    }
+  });
+
+  test("notice-event-id-carrier: renderInbound keeps the complete notice id in event_id and dedupe_key from envoy, whose key names no event, and the ledger records the notice by that event_id", async () => {
+    const complete = notices.cases.filter(({ nats_msg_id }) =>
+      nats_msg_id.startsWith("role-expired:")
     );
-    expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
-      await claim(Response.json(held, { status: 409 }))
-    );
+    expect(complete.length).toBeGreaterThan(0);
+    for (const { name, nats_msg_id } of complete) {
+      const envelope = rendered(name);
+
+      expect(envelope).toMatchObject({
+        event_id: nats_msg_id,
+        dedupe_key: nats_msg_id,
+        source: "envoy",
+      });
+      expect(dedupeKeyNamesItsEvent(envelope)).toBe(false);
+      expect(ledgerIdentity(envelope)).toStrictEqual({ event_id: nats_msg_id });
+    }
+    const { ledger, persisted } = senderLedger();
+    const envelope = rendered("expired");
+    await ledger.recordDelivered(envelope);
+
+    expect(ledger.delivered(envelope)).toBe(true);
+    expect(persisted).toEqual([{ event_id: notice("expired").nats_msg_id }]);
+  });
+
+  test("notice-event-id-distinct: a notice under another nonce of the same publication is not the notice the ledger recorded, and the ledger persists both complete ids", async () => {
+    const first = rendered("expired");
+    const second = rendered("expired-another-nonce");
+    const publication = (id: string | undefined) => id?.slice(0, id.lastIndexOf(":"));
+    // What the fixture holds: one publication, two nonces, each notice keyed by its own id.
+    expect(publication(second.event_id)).toBe(publication(first.event_id));
+    expect(second.event_id).not.toBe(first.event_id);
+    expect(second.dedupe_key).toBe(second.event_id);
+    const { ledger, persisted } = senderLedger();
+
+    await ledger.recordDelivered(first);
+    expect(ledger.delivered(second)).toBe(false);
+    await ledger.recordDelivered(second);
+
+    expect(persisted.map(({ event_id }) => event_id)).toEqual([first.event_id, second.event_id]);
+  });
+
+  test("notice-event-id-redelivery: each complete id delivered again is a notice the ledger holds", async () => {
+    const first = rendered("expired");
+    const second = rendered("expired-another-nonce");
+    const { ledger, persisted } = senderLedger();
+    await ledger.recordDelivered(first);
+    await ledger.recordDelivered(second);
+
+    const again = rendered("expired-redelivered");
+    expect(again.event_id).toBe(first.event_id);
+    expect(ledger.delivered(again)).toBe(true);
+    expect(ledger.delivered(rendered("expired-another-nonce"))).toBe(true);
+    await ledger.recordDelivered(again);
+    expect(persisted).toHaveLength(2);
   });
 });

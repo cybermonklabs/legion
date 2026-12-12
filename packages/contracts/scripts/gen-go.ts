@@ -219,6 +219,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
 import { renderDispatchTools } from "./gen-go-tools";
 
 type ScalarKind = "string" | "integer" | "boolean";
@@ -1942,6 +1943,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const roleClaimSchema = renderRoleClaimSchema();
 
 const outputs = [
   {
@@ -1990,6 +1992,16 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+    rendered: roleClaimSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+    rendered: renderRoleClaimGo(roleClaimSchema),
     language: "go",
   },
   {

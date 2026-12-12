@@ -9,11 +9,12 @@ import (
 )
 
 // decodeMessage reads the envelope of every durable frame the daemon consumes with encoding/json
-// into envoyEnvelope, which names neither a `role` nor a `holder_epoch` member, so the `role` field
-// an envelope may carry (the role a message Dispatch's API sent for a route to a role was sent for)
-// and the `holder_epoch` a role frame carries (the holder epoch of the claim its forward read) are
-// ignored: each subject's envelope decodes to the same message, fact and id with each field as
-// without it.
+// into envoyEnvelope, which names no `role`, `holder_epoch` or `holder_generation` member, so the
+// `role` field an envelope may carry (the role a message Dispatch's API sent for a route to a role
+// was sent for) and the holder epoch a role frame carries - `holder_epoch` alone, or beside the
+// `holder_generation` a role lease's writer adds (the pair) - are ignored: each subject's envelope
+// decodes to the same message, fact and id with each of them as without them. decodeMessage
+// orders no epochs.
 func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	at := strconv.FormatInt(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC).UnixMilli(), 10)
@@ -33,9 +34,11 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 			if want.Fact == nil {
 				t.Fatal("the envelope without the field decodes to no fact, so the row would compare nothing")
 			}
+			withEpoch := withEnvelopeMember(t, tc.data, "holder_epoch", `1794992400000000`)
 			for field, data := range map[string][]byte{
-				"role":         withRoleField(t, tc.data),
-				"holder_epoch": withEnvelopeMember(t, tc.data, "holder_epoch", `1794992400000000`),
+				"role":                            withRoleField(t, tc.data),
+				"the holder epoch alone":          withEpoch,
+				"the holder epoch and generation": withEnvelopeMember(t, withEpoch, "holder_generation", `3`),
 			} {
 				got, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, data, nil)
 				if err != nil {

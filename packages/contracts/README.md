@@ -21,7 +21,9 @@ Run each from this directory.
 Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
-  envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
+  envelope), `listenerwire/role_claim_generated.go` (a role claim's request and answer, from
+  `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (its aliases and every
+  shared constant),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -29,7 +31,8 @@ Change the source and regenerate; never edit these by hand.
   server embeds) and `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
-  `src/block-schema.generated.ts`.
+  `src/block-schema.generated.ts` and `schemas/role-claim.schema.json` (from the zod schemas of
+  `src/role-claim.ts`).
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
