@@ -188,14 +188,27 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		"set local plan_cache_mode = force_custom_plan",
 	}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), identity)
+	// The control runs the same statement for CACHES1, one of the fixture's hundred projects of
+	// one message window each, with q materialized, so the planner cannot see that q's status,
+	// author and date filters are empty. There the exact path reads that one window by its project
+	// and probes its message and its issue once, while a walk reads the message index through
+	// every other project's windows, so the planner takes the exact path.
+	// The walk the plans below take for CACHE is then the planner's choice by cost, not the only
+	// plan the statement's shape allows. CACHE cannot be the control: its exact path probes the
+	// message and the issue of each of its 5,000 windows before it sorts them, so a walk is
+	// cheaper there even with q materialized.
+	oneWindow := parameters
+	oneWindow.project = "CACHES1"
+	oneWindowArguments := presentMeaningArguments(t, ctx, database, oneWindow, queryVector(), identity)
 	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
 	if opaque == statement {
 		t.Fatal("the fixture did not replace the live query-parameter CTE")
 	}
-	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, oneWindowArguments...)
 	for _, node := range explaintest.Nodes(t, control) {
 		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
-			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+			t.Fatalf("with q materialized, the message arm walks embeddings_cosine_message_block for %s, a project of one message window, "+
+				"so this fixture cannot separate the walk from the exact path under the statement's present shape:\n%s", oneWindow.project, control)
 		}
 	}
 	// Compare the same statement with its access tests made true. This is the
