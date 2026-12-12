@@ -467,7 +467,7 @@ export type RenderInboundResult = {
 
 /** The pictures the text a Dispatch event brings embeds: a message's or comment's body, an opened
  *  or reworded ask's question, an answer's typed text, a resolution's reason. */
-function eventPictures(event: DispatchEvent): string[] {
+export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
   if (event.type.startsWith("message.")) {
     const parsed = MessagePayloadSchema.safeParse(event.payload);
@@ -1187,7 +1187,7 @@ function dispatchReplyRef(
 // event the card shows, or no event - invalid JSON, a JSON value no event schema reads, or a
 // targeted frame refused by name (`rejectedDelivery`) - of which the card shows only that the
 // payload was unrecognised and none of its text.
-type DispatchFrame =
+export type DispatchFrame =
   | {
       readonly event: DispatchEvent;
       readonly notify: unknown;
@@ -1198,6 +1198,9 @@ type DispatchFrame =
       readonly rejectedDelivery?: DispatchDelivery;
       readonly malformedDelivery?: true;
     };
+
+/** A Dispatch frame that carries an event the card can show. */
+export type DispatchEventFrame = Extract<DispatchFrame, { readonly event: DispatchEvent }>;
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
@@ -1218,7 +1221,7 @@ function withWholeBody(event: DispatchEvent, body: string | undefined): Dispatch
  *  edge listener's verdict is held to. `wholeBody` is the body of the item the event named as
  *  cut, read from the server since (`renderInbound`'s `cutItem`); the event then reads as though
  *  it had carried that body whole. */
-function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
+export function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
   let value: unknown;
   try {
     value = parseFrameJSON(rawPayload);
@@ -1297,7 +1300,7 @@ function encodeWithin(value: unknown, maxBytes: number): string | undefined {
  * ask's `question`, `reply`, `state` and the rest, a human edit's `edit`), with `ask` beside it
  * when the envelope is uncorrelated. A direct message with no issue, document, or artifact topic
  * has no `owner`. */
-type DispatchCardEvent = {
+export type DispatchCardEvent = {
   readonly owner?: string;
   readonly type: string;
   readonly actor: DispatchEvent["actor"];
@@ -1374,327 +1377,473 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
   return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString().replace(".000Z", "Z");
 }
 
-/** One inbound envelope's JSON as a card for the agent, with what the host does with it. A body
- *  is bounded block by block, so one event can carry its first part alone, or none of it, and
- *  the result names that item as `cutItem`: a host that reads it whole
- *  (`wholeCarriedBody`) renders again with the body in `wholeBody`, and the card then holds the
- *  body the comment or message route answers rather than one that stops mid-thought. */
-export function renderInbound(
-  raw: string,
-  sessionID: string,
-  subject?: string,
-  wholeBody?: string
-): RenderInboundResult {
+/** What an inbound frame's bytes read as: the envelope, with the path of each field the strict
+ *  schema refused (`parseIssues`, which the card lists as unrecognised), or the card of bytes
+ *  that are no envelope. */
+export type InboundEnvelopeReading =
+  | {
+      readonly kind: "envelope";
+      readonly envelope: InboundEnvelope;
+      readonly parseIssues: readonly string[];
+    }
+  | { readonly kind: "unrecognised"; readonly content: string };
+
+/** `raw` read as an inbound envelope: by the strict schema, else by the tolerant one, which keeps
+ *  every field it can read and names each one it could not. Bytes that are no JSON get a card
+ *  that names the subject they came on (`subject`) and none of their text; JSON that no schema
+ *  reads as an envelope gets a card that names what it lacked. */
+export function readInboundEnvelope(raw: string, subject?: string): InboundEnvelopeReading {
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
   } catch {
     return {
-      skip: false,
+      kind: "unrecognised",
       content: encode({
         envoy: { topic: subject ?? "unknown", unrecognised: "payload was not JSON" },
       }),
     };
   }
-
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  const parseIssues = parsed.success
-    ? []
-    : parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
-  let envelope: InboundEnvelope;
-  if (parsed.success) {
-    envelope = parsed.data;
-  } else {
-    const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
-    if (!tolerant.success) {
-      return {
-        skip: false,
-        content: encode({ envoy: { unrecognised: parseIssues.join(", ") || "envelope" } }),
-      };
-    }
-    const data = tolerant.data as Partial<InboundEnvelope>;
-    envelope = { ...data, source: data.source ?? "unknown" };
+  if (parsed.success) return { kind: "envelope", envelope: parsed.data, parseIssues: [] };
+  const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
+  const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
+  if (!tolerant.success) {
+    return {
+      kind: "unrecognised",
+      content: encode({ envoy: { unrecognised: parseIssues.join(", ") || "envelope" } }),
+    };
   }
-  let dispatchEvent: DispatchCardEvent | undefined;
-  let dispatchActor: DispatchEvent["actor"] | undefined;
-  let dispatchIssue: string | undefined;
-  let dispatchReply: ReplyHint | undefined;
-  let delivery: DispatchDelivery | undefined;
-  let rejectedDelivery: DispatchDelivery | undefined;
-  let malformedDelivery = false;
-  let pictures: string[] = [];
-  // The note a cut body earns on the rendered record (carriedBodyNote), and the item whose
-  // whole body the host can read in its place; both undefined when the event carried the body
-  // whole, and after a render that was given that body (wholeBody).
-  let bodyNote: string | undefined;
-  let cutItem: CarriedItem | undefined;
-  let inReplyTo = envelope.in_reply_to;
-  // The sessions the event's own payload names, which no spoof check flags: on an ask event the
-  // ask's author, another follower's session when this session merely replied; on a reply in an
-  // ask's thread the sessions that own the ask (`ask_sessions`), which every copy carries.
-  let payloadSessions: readonly string[] = [];
-  // Text that follows the card's TOON block: a person's edit's diff as a fenced `diff` block.
-  let trailer = "";
-  const at = inboundTimestamp(envelope.issued_at);
-  // The session's inbox in either form, the session alone or under a project, names it the
-  // recipient: every form of such a topic holds the old one (`topicForms`), no other session's.
-  const toReader =
-    envelope.topic !== undefined &&
-    topicForms(envelope.topic).includes(legacyAgentSubject(sessionID));
-  const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
-  if (envelope.source === "dispatch") {
-    const topic = subject ?? envelope.topic;
-    if (envelope.payload === undefined) {
-      dispatchIssue = "payload";
-    } else {
-      const frame = parseDispatchFrame(envelope.payload, wholeBody);
-      if ("event" in frame) {
-        // An owner topic carries every event of its issue, document or project, so a frame
-        // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
-        // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
-        // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-        // edit that only moved a version, or a version nobody named. `notify` is a different
-        // question — whether to wake the issue's route and claimant — and it is false for every
-        // event an agent wrote, so skipping on it dropped exactly the activity a session that
-        // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
-        // before this field and is judged by the old rule: the stream still holds 72 hours of
-        // them, and a replay must not start showing their receipts and autosaves.
-        const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
-          return { skip: true, content: "", envelope };
-        }
-        if (frame.event.actor.kind === "session" && frame.event.actor.id === sessionID) {
-          return { skip: true, content: "", envelope };
-        }
-        // A meta-notice about Envoy plumbing, not a domain event: a short plain
-        // sentence is higher signal here than the generic TOON envelope below.
-        // This event also reaches the issue's own topic — every other subscriber,
-        // not just the removed session — so it renders only for the session it
-        // names; every other receiving session sees nothing (high signal).
-        if (frame.event.type === "subscription.removed") {
-          const removed = SubscriptionRemovedPayloadSchema.safeParse(frame.event.payload);
-          if (!removed.success || removed.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
-          }
-          const who = removed.data.by?.id ?? "someone";
-          return {
-            skip: false,
-            content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
-            envelope,
-          };
-        }
-        // Same shape for a human curating an ask's followers: only the session the
-        // payload names hears it (the removed session on its own topic, an added one
-        // wherever it listens); every other subscriber of the owner topic sees nothing.
-        if (
-          frame.event.type === "ask.follower_added" ||
-          frame.event.type === "ask.follower_removed"
-        ) {
-          const follower = AskFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
-          }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const ask = follower.data.ask_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "ask.follower_added"
-                ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
-                : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
-            envelope,
-          };
-        }
-        // A comment thread's follow or leave, by a person or by another session, reads the same
-        // way: only the session the payload names hears it, with the command that undoes it.
-        if (
-          frame.event.type === "thread.follower_added" ||
-          frame.event.type === "thread.follower_removed"
-        ) {
-          const follower = ThreadFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
-          }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const comment = follower.data.comment_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "thread.follower_added"
-                ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
-                : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
-            envelope,
-          };
-        }
-        const comment =
-          frame.event.type === "comment.created"
-            ? CommentPayloadSchema.safeParse(frame.event.payload)
-            : undefined;
-        const commentPayload = comment?.success === true ? comment.data : undefined;
-        const ownsAsk = ownsRepliedAsk(commentPayload, sessionID);
-        const compact = dispatchCompact(frame.event, commentPayload, ownsAsk);
-        payloadSessions = commentPayload?.ask_sessions ?? [];
-        if (frame.event.type.startsWith("ask.")) {
-          const asked = AskAuthorPayloadSchema.safeParse(frame.event.payload);
-          if (asked.success && asked.data.author.kind === "session") {
-            payloadSessions = [asked.data.author.id];
-          }
-        }
-        if (inReplyTo !== undefined) {
-          inReplyTo = dispatchReplyRef(frame.event, topic, inReplyTo, commentPayload);
-        }
-        dispatchReply = dispatchCommentReplyWith(frame.event, topic, commentPayload);
-        if (frame.event.type === "message.created") {
-          const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
-          const requested = frame.delivery;
-          if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
-              id: message.data.id,
-              attempt: requested.attempt,
-              mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
-              issueKey: frame.event.issue_key,
-              body: message.data.body,
-              ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
-              ...(typeof message.data.broadcast_id === "string"
-                ? { broadcastId: message.data.broadcast_id }
-                : {}),
-            };
-            // A human's direct message to this session carries no issue key, and
-            // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
-            // message names the issue the reply posts into.
-            dispatchReply = {
-              command: commandLine("dispatch_message", {
-                ...(frame.event.issue_key === null ? {} : { issue: frame.event.issue_key }),
-                in_reply_to: message.data.id,
-                body: "...",
-              }),
-            };
-          }
-        } else if (frame.event.type === "comment.created") {
-          const comment = DispatchTargetedCommentPayloadSchema.safeParse(frame.event.payload);
-          const requested = frame.delivery;
-          if (comment.success && requested !== undefined && isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "comment",
-              id: requested.comment_id,
-              attempt: requested.attempt,
-              mode: requested.mode,
-              replyPath: dispatchReplyPath("comment", requested.comment_id),
-              replyFields: { target: requested.target },
-              issueKey: frame.event.issue_key,
-              body: comment.data.body,
-              ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
-            };
-          }
-        }
-        // A reply in an ask's thread says what it is to this session, in the words the session's
-        // answers list gives it, and carries the command that answers the ask only for a session
-        // asked to answer: one that owns the ask, and one a mention named. Any other session the
-        // reply reached (by the issue's route or claim, a credit on its document, a
-        // subscription) is told why it has the reply, and given no command that answers the ask
-        // as though it were its own.
-        const mentioned = delivery !== undefined;
-        const relation =
-          ownsAsk === undefined || commentPayload === undefined
-            ? undefined
-            : sessionAnswerRelationPhrase(
-                repliedAskRelation(frame.event, commentPayload, ownsAsk, mentioned)
-              );
-        if (ownsAsk === false && !mentioned) dispatchReply = undefined;
-        // An answer reaches each agent and role its text names, beside whoever asked and each
-        // follower: the card of a session it named says so, and carries the command that replies
-        // in the ask's thread, which a reply there makes that session a follower of the ask.
-        const naming = answerNaming(frame.event, sessionID, envelope.topic, topic);
-        if (naming !== undefined) dispatchReply = naming.reply;
-        // `owner` is the issue key, or `PROJECT / slug` for a document (the artifact id when
-        // no document topic names it); nothing else in the block restates where the event is.
-        // A compact ask record names its ask exactly once: through `re:` when the envelope is
-        // correlated, else as `ask` here (openings and edits arrive uncorrelated).
-        const compactRecord =
-          compact === undefined
-            ? undefined
-            : inReplyTo !== undefined || compact.askId === undefined
-              ? compact.record
-              : {
-                  ask: dispatchReplyRef(frame.event, topic, compact.askId, commentPayload),
-                  ...compact.record,
-                };
-        const payload =
-          compactRecord === undefined
-            ? dispatchPayloadForReader(frame.event, sessionID, envelope.issued_at, toReader)
-            : undefined;
-        // A session's `origin` says where it runs (its host, machine, directory and tmux pane),
-        // which a person finding the session reads and an agent does not: the card keeps the
-        // session's title alone. `dispatchActor` keeps the actor whole for the host.
-        let actor: DispatchEvent["actor"] = frame.event.actor;
-        if ("origin" in frame.event.actor) {
-          const { origin, ...rest } = frame.event.actor;
-          let title: unknown;
-          if (isObject(origin)) ({ session_title: title } = origin);
-          actor =
-            typeof title === "string" && title !== ""
-              ? { ...rest, origin: { session_title: title } }
-              : rest;
-        }
-        // An event on no issue and no document, as a direct message to this session is, has no
-        // owner to name (`dispatchOwner` answers `unknown`), so the card names none.
-        const owner = dispatchOwner(frame.event, topic);
-        dispatchEvent = {
-          ...(owner === "unknown" ? {} : { owner }),
-          type: frame.event.type,
-          actor,
-          ...(relation === undefined ? {} : { relation }),
-          ...(naming === undefined ? {} : { named: `the answer names you (${naming.party})` }),
-          // A payload left with no field says nothing, so the card prints no `payload:` for it.
-          ...(compactRecord ??
-            (isObject(payload) && Object.keys(payload).length === 0 ? {} : { payload })),
-        };
-        dispatchActor = frame.event.actor;
-        bodyNote = carriedBodyNote(frame.event);
-        if (bodyWasCut(frame.event.payload)) cutItem = carriedItem(frame.event);
-        pictures = eventPictures(frame.event);
-        if (frame.event.type === "artifact.human_edited") {
-          const edit = ArtifactHumanEditedPayloadSchema.safeParse(frame.event.payload);
-          if (edit.success) trailer = humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated);
-        }
-      } else {
-        // A payload readDispatchPayload reads no event of is shown as nothing but the note that
-        // it was unrecognised: the edge listener passes a Dispatch frame only by the event that
-        // same reader shows, so text around an event it cannot read is no event of a project
-        // either judged.
-        dispatchIssue = "payload";
-        rejectedDelivery = frame.rejectedDelivery;
-        malformedDelivery = frame.malformedDelivery === true;
-      }
-    }
-  }
+  const data = tolerant.data as Partial<InboundEnvelope>;
+  return { kind: "envelope", envelope: { ...data, source: data.source ?? "unknown" }, parseIssues };
+}
 
-  let parsedPayload: unknown;
-  if (
-    !dispatchRendered &&
-    envelope.payload !== undefined &&
-    (envelope.source === "github" || envelope.payload !== envelope.payload_summary)
-  ) {
+/** Whether `topic` is the inbox of the session `sessionID`, which names it the recipient. The
+ *  session's inbox in either form, the session alone or under a project, names it: every form of
+ *  such a topic holds the old one (`topicForms`), no other session's. */
+export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
+  return topic !== undefined && topicForms(topic).includes(legacyAgentSubject(sessionID));
+}
+
+/** Whether the session drops a Dispatch event frame, neither shown nor recorded: a frame that
+ *  carries nothing to read on an owner topic (`topic`, the one the card reads), or an event the
+ *  session wrote itself. */
+export function dispatchFrameDropped(
+  frame: DispatchEventFrame,
+  sessionID: string,
+  topic: string | undefined
+): boolean {
+  // An owner topic carries every event of its issue, document or project, so a frame
+  // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
+  // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
+  // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
+  // edit that only moved a version, or a version nobody named. `notify` is a different
+  // question — whether to wake the issue's route and claimant — and it is false for every
+  // event an agent wrote, so skipping on it dropped exactly the activity a session that
+  // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
+  // (skills/dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+  // before this field and is judged by the old rule: the stream still holds 72 hours of
+  // them, and a replay must not start showing their receipts and autosaves.
+  const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
+  if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) return true;
+  return frame.event.actor.kind === "session" && frame.event.actor.id === sessionID;
+}
+
+/** A Dispatch event the session drops (`skip`), or the short plain notice it reads in place of a
+ *  card. */
+export type DispatchNotice =
+  | { readonly kind: "skip" }
+  | { readonly kind: "notice"; readonly content: string };
+
+/** The notice of a Dispatch event that only the session its payload names hears, as a short
+ *  plain sentence, and that every other session drops: an unsubscribe, and the follow or leave of
+ *  an ask or of a comment thread. Undefined for every other event, which the card shows. `topic`
+ *  is the one the card reads the event's owner from. */
+export function dispatchNotice(
+  event: DispatchEvent,
+  sessionID: string,
+  topic: string | undefined
+): DispatchNotice | undefined {
+  // A meta-notice about Envoy plumbing, not a domain event: a short plain
+  // sentence is higher signal here than the generic TOON card.
+  // This event also reaches the issue's own topic — every other subscriber,
+  // not just the removed session — so it renders only for the session it
+  // names; every other receiving session sees nothing (high signal).
+  if (event.type === "subscription.removed") {
+    const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
+    if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
+    const who = removed.data.by?.id ?? "someone";
+    return {
+      kind: "notice",
+      content: `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`,
+    };
+  }
+  // Same shape for a human curating an ask's followers: only the session the
+  // payload names hears it (the removed session on its own topic, an added one
+  // wherever it listens); every other subscriber of the owner topic sees nothing.
+  if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
+    const follower = AskFollowerPayloadSchema.safeParse(event.payload);
+    if (!follower.success || follower.data.session_id !== sessionID) return { kind: "skip" };
+    const who = follower.data.by?.id ?? "someone";
+    const owner = dispatchOwner(event, topic);
+    const ask = follower.data.ask_id ?? "?";
+    return {
+      kind: "notice",
+      content:
+        event.type === "ask.follower_added"
+          ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
+          : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
+    };
+  }
+  // A comment thread's follow or leave, by a person or by another session, reads the same
+  // way: only the session the payload names hears it, with the command that undoes it.
+  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
+    const follower = ThreadFollowerPayloadSchema.safeParse(event.payload);
+    if (!follower.success || follower.data.session_id !== sessionID) return { kind: "skip" };
+    const who = follower.data.by?.id ?? "someone";
+    const owner = dispatchOwner(event, topic);
+    const comment = follower.data.comment_id ?? "?";
+    return {
+      kind: "notice",
+      content:
+        event.type === "thread.follower_added"
+          ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
+          : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
+    };
+  }
+  return undefined;
+}
+
+/** What each step of a Dispatch event's card reads beside the event: the session that reads it,
+ *  the topic the card reads the event's owner from, the comment a `comment.created` event carries
+ *  as its schema reads it, and whether the session owns the ask a reply in an ask's thread is in
+ *  (`ownsRepliedAsk`). */
+export type DispatchEventReading = {
+  readonly event: DispatchEvent;
+  readonly sessionID: string;
+  readonly topic: string | undefined;
+  readonly comment: CommentPayload | undefined;
+  readonly ownsAsk: boolean | undefined;
+};
+
+/** `event` as each step of its card reads it, for the session `sessionID` on `topic`. */
+export function readDispatchEvent(
+  event: DispatchEvent,
+  sessionID: string,
+  topic: string | undefined
+): DispatchEventReading {
+  const parsed =
+    event.type === "comment.created" ? CommentPayloadSchema.safeParse(event.payload) : undefined;
+  const comment = parsed?.success === true ? parsed.data : undefined;
+  return { event, sessionID, topic, comment, ownsAsk: ownsRepliedAsk(comment, sessionID) };
+}
+
+/** A delivery a targeted Dispatch frame asks of the session, and the command that answers a
+ *  targeted message. */
+export type TargetedDelivery = {
+  readonly delivery: DispatchDelivery;
+  readonly reply?: ReplyHint;
+};
+
+/** The delivery a targeted Dispatch frame asks of the session (`requested`, the frame's
+ *  `delivery`): a `message.created` event whose message the targeted schema reads, under a
+ *  message delivery, with the `dispatch message` command that answers it, or a `comment.created`
+ *  event whose comment that schema reads, under a comment delivery. Undefined for any other event,
+ *  for a frame that requests no delivery, and for a delivery of the other resource. */
+export function targetedDelivery(
+  event: DispatchEvent,
+  requested: DispatchEventFrame["delivery"]
+): TargetedDelivery | undefined {
+  if (requested === undefined) return undefined;
+  if (event.type === "message.created") {
+    const message = DispatchTargetedMessagePayloadSchema.safeParse(event.payload);
+    if (!message.success || isCommentTargetedDelivery(requested)) return undefined;
+    return {
+      delivery: {
+        resource: "message",
+        id: message.data.id,
+        attempt: requested.attempt,
+        mode: requested.mode,
+        replyPath: dispatchReplyPath("message", message.data.id),
+        replyFields: {},
+        issueKey: event.issue_key,
+        body: message.data.body,
+        ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
+        ...(typeof message.data.broadcast_id === "string"
+          ? { broadcastId: message.data.broadcast_id }
+          : {}),
+      },
+      // A human's direct message to this session carries no issue key, and
+      // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
+      // message names the issue the reply posts into.
+      reply: {
+        command: commandLine("dispatch_message", {
+          ...(event.issue_key === null ? {} : { issue: event.issue_key }),
+          in_reply_to: message.data.id,
+          body: "...",
+        }),
+      },
+    };
+  }
+  if (event.type === "comment.created") {
+    const comment = DispatchTargetedCommentPayloadSchema.safeParse(event.payload);
+    if (!comment.success || !isCommentTargetedDelivery(requested)) return undefined;
+    return {
+      delivery: {
+        resource: "comment",
+        id: requested.comment_id,
+        attempt: requested.attempt,
+        mode: requested.mode,
+        replyPath: dispatchReplyPath("comment", requested.comment_id),
+        replyFields: { target: requested.target },
+        issueKey: event.issue_key,
+        body: comment.data.body,
+        ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+      },
+    };
+  }
+  return undefined;
+}
+
+/** What a Dispatch event is to the session that reads it, and the command its card gives: why a
+ *  reply in an ask's thread reached the session (`relation`, in the words its answers list gives
+ *  it), the party an answer's text named the session as (`namedAs`), and the reply command. */
+export type DispatchReaderStanding = {
+  readonly reply: ReplyHint | undefined;
+  readonly relation: string | undefined;
+  readonly namedAs: string | undefined;
+};
+
+/** The standing of the session that reads `reading`'s event. `envelopeTopic` is the topic the
+ *  frame was published on, which names the role an answer's forward carries (`answerNaming`), and
+ *  `targeted` the delivery the frame asks of the session (`targetedDelivery`). */
+export function dispatchReaderStanding(
+  reading: DispatchEventReading,
+  envelopeTopic: string | undefined,
+  targeted: TargetedDelivery | undefined
+): DispatchReaderStanding {
+  const { event, sessionID, topic, comment, ownsAsk } = reading;
+  let reply = targeted?.reply ?? dispatchCommentReplyWith(event, topic, comment);
+  // A reply in an ask's thread says what it is to this session, in the words the session's
+  // answers list gives it, and carries the command that answers the ask only for a session
+  // asked to answer: one that owns the ask, and one a mention named. Any other session the
+  // reply reached (by the issue's route or claim, a credit on its document, a
+  // subscription) is told why it has the reply, and given no command that answers the ask
+  // as though it were its own.
+  const mentioned = targeted !== undefined;
+  const relation =
+    ownsAsk === undefined || comment === undefined
+      ? undefined
+      : sessionAnswerRelationPhrase(repliedAskRelation(event, comment, ownsAsk, mentioned));
+  if (ownsAsk === false && !mentioned) reply = undefined;
+  // An answer reaches each agent and role its text names, beside whoever asked and each
+  // follower: the card of a session it named says so, and carries the command that replies
+  // in the ask's thread, which a reply there makes that session a follower of the ask.
+  const naming = answerNaming(event, sessionID, envelopeTopic, topic);
+  if (naming !== undefined) reply = naming.reply;
+  return { reply, relation, namedAs: naming?.party };
+}
+
+/** What a Dispatch card lays out of its event: the compact record of an ask's event, of a reply
+ *  in an ask's thread or of a person's edit (`dispatchCompact`), or else the payload as the
+ *  session is shown it (`dispatchPayloadForReader`), and nothing for a payload left with no
+ *  field. `correlated` is whether the envelope names the thread it continues (`in_reply_to`, the
+ *  card's `re:`), `issuedAt` when Envoy issued it, and `toReader` whether the card names the
+ *  session the recipient (`topicNamesReader`). */
+export function dispatchCardPayload(
+  reading: DispatchEventReading,
+  {
+    correlated,
+    issuedAt,
+    toReader,
+  }: {
+    readonly correlated: boolean;
+    readonly issuedAt: number | undefined;
+    readonly toReader: boolean;
+  }
+): Readonly<Record<string, unknown>> {
+  const { event, sessionID, topic, comment, ownsAsk } = reading;
+  const compact = dispatchCompact(event, comment, ownsAsk);
+  if (compact !== undefined) {
+    // A compact ask record names its ask exactly once: through `re:` when the envelope is
+    // correlated, else as `ask` here (openings and edits arrive uncorrelated).
+    return correlated || compact.askId === undefined
+      ? compact.record
+      : { ask: dispatchReplyRef(event, topic, compact.askId, comment), ...compact.record };
+  }
+  const payload = dispatchPayloadForReader(event, sessionID, issuedAt, toReader);
+  // A payload left with no field says nothing, so the card prints no `payload:` for it.
+  return isObject(payload) && Object.keys(payload).length === 0 ? {} : { payload };
+}
+
+/** The actor a Dispatch card writes. A session's `origin` says where it runs (its host, machine,
+ *  directory and tmux pane), which a person finding the session reads and an agent does not: the
+ *  card keeps the session's title alone. `dispatchActor` keeps the actor whole for the host. */
+export function dispatchCardActor(actor: DispatchEvent["actor"]): DispatchEvent["actor"] {
+  if (!("origin" in actor)) return actor;
+  const { origin, ...rest } = actor;
+  let title: unknown;
+  if (isObject(origin)) ({ session_title: title } = origin);
+  return typeof title === "string" && title !== ""
+    ? { ...rest, origin: { session_title: title } }
+    : rest;
+}
+
+/** The sessions a Dispatch event's own payload names, which no spoof check flags
+ *  (`foreignSessionNamed`): on an ask event the ask's author, another follower's session when this
+ *  session merely replied; on a reply in an ask's thread the sessions that own the ask
+ *  (`ask_sessions`), which every copy carries. */
+export function dispatchPayloadSessions(reading: DispatchEventReading): readonly string[] {
+  const { event, comment } = reading;
+  if (event.type.startsWith("ask.")) {
+    const asked = AskAuthorPayloadSchema.safeParse(event.payload);
+    if (asked.success && asked.data.author.kind === "session") return [asked.data.author.id];
+  }
+  return comment?.ask_sessions ?? [];
+}
+
+/** The note a cut body earns on the card (`carriedBodyNote`), and the item whose whole body the
+ *  host can read in its place (`cutItem`); neither when the event carried the body whole, as it
+ *  does after a render that was given that body (`wholeBody`). */
+export function dispatchCutBody(event: DispatchEvent): {
+  readonly bodyNote?: string;
+  readonly cutItem?: CarriedItem;
+} {
+  const bodyNote = carriedBodyNote(event);
+  if (bodyNote === undefined) return {};
+  const cutItem = carriedItem(event);
+  return cutItem === undefined ? { bodyNote } : { bodyNote, cutItem };
+}
+
+/** Text that follows the card's TOON block: a person's edit's diff as a fenced `diff` block, and
+ *  nothing for any other event. */
+export function humanEditTrailer(event: DispatchEvent): string {
+  if (event.type !== "artifact.human_edited") return "";
+  const edit = ArtifactHumanEditedPayloadSchema.safeParse(event.payload);
+  return edit.success ? humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated) : "";
+}
+
+/** The fields of the envelope a Dispatch card reads, the session that reads it, and the subject
+ *  the host read the frame on, which names the event's owner before the envelope's own topic. */
+export type DispatchCardContext = {
+  readonly envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">;
+  readonly sessionID: string;
+  readonly subject: string | undefined;
+};
+
+/** A Dispatch event's card, and what the card and the host take from the event beside it. */
+export type DispatchEventCard = {
+  readonly kind: "event";
+  /** The card's `dispatch` block. */
+  readonly card: DispatchCardEvent;
+  /** The event's actor whole, for the host (`dispatchActor`). */
+  readonly actor: DispatchEvent["actor"];
+  /** The card's `re:`: the envelope's `in_reply_to` as the ref of the thread it continues. */
+  readonly inReplyTo: string | undefined;
+  readonly reply: ReplyHint | undefined;
+  readonly delivery: DispatchDelivery | undefined;
+  readonly payloadSessions: readonly string[];
+  readonly pictures: readonly string[];
+  readonly bodyNote?: string;
+  readonly cutItem?: CarriedItem;
+  readonly trailer: string;
+};
+
+/** The card of the event `frame` carries, for the session `context` names, from the steps above:
+ *  the delivery it requests, the reader's standing, the payload laid out, the actor, the cut body,
+ *  the pictures and the trailer. */
+export function dispatchEventCard(
+  frame: DispatchEventFrame,
+  context: DispatchCardContext
+): DispatchEventCard {
+  const { envelope, sessionID } = context;
+  const topic = context.subject ?? envelope.topic;
+  const reading = readDispatchEvent(frame.event, sessionID, topic);
+  const { event, comment } = reading;
+  const targeted = targetedDelivery(event, frame.delivery);
+  const standing = dispatchReaderStanding(reading, envelope.topic, targeted);
+  // `owner` is the issue key, or `PROJECT / slug` for a document (the artifact id when
+  // no document topic names it); nothing else in the block restates where the event is.
+  // An event on no issue and no document, as a direct message to this session is, has no
+  // owner to name (`dispatchOwner` answers `unknown`), so the card names none.
+  const owner = dispatchOwner(event, topic);
+  return {
+    kind: "event",
+    card: {
+      ...(owner === "unknown" ? {} : { owner }),
+      type: event.type,
+      actor: dispatchCardActor(event.actor),
+      ...(standing.relation === undefined ? {} : { relation: standing.relation }),
+      ...(standing.namedAs === undefined
+        ? {}
+        : { named: `the answer names you (${standing.namedAs})` }),
+      ...dispatchCardPayload(reading, {
+        correlated: envelope.in_reply_to !== undefined,
+        issuedAt: envelope.issued_at,
+        toReader: topicNamesReader(envelope.topic, sessionID),
+      }),
+    },
+    actor: event.actor,
+    inReplyTo:
+      envelope.in_reply_to === undefined
+        ? undefined
+        : dispatchReplyRef(event, topic, envelope.in_reply_to, comment),
+    reply: standing.reply,
+    delivery: targeted?.delivery,
+    payloadSessions: dispatchPayloadSessions(reading),
+    pictures: eventPictures(event),
+    ...dispatchCutBody(event),
+    trailer: humanEditTrailer(event),
+  };
+}
+
+/** A Dispatch envelope's payload as the card reads it: a frame the session drops (`skip`), a
+ *  notice in place of a card, a payload readDispatchPayload reads no event of, or the event's
+ *  card. */
+export type DispatchRendering =
+  | DispatchNotice
+  | {
+      readonly kind: "unrecognised";
+      readonly rejectedDelivery?: DispatchDelivery;
+      readonly malformedDelivery?: true;
+    }
+  | DispatchEventCard;
+
+/** `payload`, a Dispatch envelope's payload, read for the card of the session `context` names.
+ *  `wholeBody` is the body of the item the event named as cut, read from the server since
+ *  (`parseDispatchFrame`). */
+export function renderDispatchPayload(
+  payload: string,
+  context: DispatchCardContext,
+  wholeBody?: string
+): DispatchRendering {
+  const frame = parseDispatchFrame(payload, wholeBody);
+  // A payload readDispatchPayload reads no event of is shown as nothing but the note that
+  // it was unrecognised: the edge listener passes a Dispatch frame only by the event that
+  // same reader shows, so text around an event it cannot read is no event of a project
+  // either judged.
+  if (!("event" in frame)) return { kind: "unrecognised", ...frame };
+  const topic = context.subject ?? context.envelope.topic;
+  if (dispatchFrameDropped(frame, context.sessionID, topic)) return { kind: "skip" };
+  return dispatchNotice(frame.event, context.sessionID, topic) ?? dispatchEventCard(frame, context);
+}
+
+/** What the card of an envelope that brings no Dispatch event shows of its message: the payload,
+ *  as the JSON it holds or else as its text, unless it is the summary itself; and the summary
+ *  (`unknown` for an envelope that gives none), unless the payload's text begins with it, as a
+ *  summary that is the text's head cut with `…` does. */
+export function envelopeMessage(envelope: Pick<InboundEnvelope, "payload" | "payload_summary">): {
+  readonly summary?: string;
+  readonly message?: unknown;
+} {
+  let message: unknown;
+  if (envelope.payload !== undefined && envelope.payload !== envelope.payload_summary) {
     try {
-      parsedPayload = parseFrameJSON(envelope.payload);
+      message = parseFrameJSON(envelope.payload);
     } catch {
-      parsedPayload = envelope.payload;
+      message = envelope.payload;
     }
   }
-
-  const payloadSummary = envelope.payload_summary ?? "unknown";
-  const message =
-    !dispatchRendered &&
-    envelope.payload !== undefined &&
-    envelope.payload !== envelope.payload_summary
-      ? parsedPayload
-      : undefined;
   const summaryIsHead =
     typeof message === "string" &&
     envelope.payload_summary !== undefined &&
@@ -1703,9 +1852,23 @@ export function renderInbound(
         ? envelope.payload_summary.slice(0, -1)
         : envelope.payload_summary
     );
+  return {
+    ...(summaryIsHead ? {} : { summary: envelope.payload_summary ?? "unknown" }),
+    ...(message === undefined ? {} : { message }),
+  };
+}
+
+/** The first session the envelope's summary or payload names that is not its sender
+ *  (`source_session`), not the session that reads it, and not one the event's own payload names
+ *  (`payloadSessions`, from `dispatchPayloadSessions`); undefined when it names no such session.
+ *  The card notes it beside the sender. */
+export function foreignSessionNamed(
+  envelope: Pick<InboundEnvelope, "payload" | "payload_summary" | "source_session">,
+  sessionID: string,
+  payloadSessions: readonly string[]
+): string | undefined {
   // The summary is scanned before the payload, in index order, and the pattern spans no
   // newline, so this sees the same matches as scanning the two joined by "\n".
-  let foreignSession: string | undefined;
   for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
@@ -1713,12 +1876,50 @@ export function renderInbound(
         match[0] !== sessionID &&
         !payloadSessions.includes(match[0])
       ) {
-        foreignSession = match[0];
-        break;
+        return match[0];
       }
     }
-    if (foreignSession !== undefined) break;
   }
+  return undefined;
+}
+
+/** The record under a card's `envoy` key, in the order the card writes its fields. */
+export type InboundCardRecord = {
+  readonly to?: string;
+  readonly from: string;
+  readonly at: string;
+  readonly id: string;
+  readonly kept_at?: string;
+  readonly by?: string;
+  readonly urgency?: string;
+  readonly expects_reply?: ExpectsReply;
+  readonly re?: string;
+  readonly supersedes?: string;
+  readonly reply_with?: ReplyHint;
+  readonly reply_role?: ReplyHint;
+  readonly dispatch?: DispatchCardEvent;
+  readonly summary?: string;
+  readonly message?: unknown;
+  readonly body_note?: string;
+  readonly note?: string;
+  readonly unrecognised?: string;
+};
+
+/** The card's record of `envelope` for the session `sessionID`: who sent it, when, and what it
+ *  answers; the reply hints, which a sender that wants no reply gets none of; the Dispatch event
+ *  the card shows (`dispatch`, from `dispatchEventCard`), or the message of any other envelope
+ *  (`envelopeMessage`); the note of a foreign session the text names (`foreignSessionNamed`); and
+ *  what the card could not read: each field `parseIssues` names, a source it does not know, and
+ *  the payload of a Dispatch envelope that shows no event. */
+export function inboundCardRecord(
+  envelope: InboundEnvelope,
+  sessionID: string,
+  parseIssues: readonly string[],
+  dispatch: DispatchEventCard | undefined
+): InboundCardRecord {
+  const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
+  const inReplyTo = dispatch === undefined ? envelope.in_reply_to : dispatch.inReplyTo;
+  const foreignSession = foreignSessionNamed(envelope, sessionID, dispatch?.payloadSessions ?? []);
   const role = envelope.sender?.roles?.[0];
   // A card that says the sender wants nothing back prints no ready-made reply. The two are one
   // statement to the reader, and a filled-in envoy_send under `expects_reply: false` is an
@@ -1727,7 +1928,7 @@ export function renderInbound(
   // `false` is a comment mention that joins no ask thread, and its card still names the comment,
   // so a reader who answers anyway has what it needs without being invited.
   const wantsNoReply = envelope.expects_reply === false;
-  const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
+  const reply = wantsNoReply ? undefined : (dispatch?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
       ? undefined
@@ -1736,12 +1937,12 @@ export function renderInbound(
     [
       ...parseIssues,
       ...(sourceIssue === undefined ? [] : [sourceIssue]),
-      ...(dispatchIssue === undefined ? [] : [dispatchIssue]),
+      ...(envelope.source === "dispatch" && dispatch === undefined ? ["payload"] : []),
     ].join(", ") || undefined;
-  const rendered = {
-    ...(toReader ? { to: `you (${sessionID})` } : {}),
+  return {
+    ...(topicNamesReader(envelope.topic, sessionID) ? { to: `you (${sessionID})` } : {}),
     from: senderLabel(envelope),
-    at,
+    at: inboundTimestamp(envelope.issued_at),
     id: envelope.event_id ?? "unknown",
     // The listener could not deliver this message when it was sent, so it kept it until this
     // session claimed the role. The time it was kept says how long it waited.
@@ -1761,14 +1962,11 @@ export function renderInbound(
           },
         }),
     ...(dispatchRendered
-      ? dispatchEvent === undefined
+      ? dispatch === undefined
         ? {}
-        : { dispatch: dispatchEvent }
-      : {
-          ...(summaryIsHead ? {} : { summary: payloadSummary }),
-          ...(message === undefined ? {} : { message }),
-        }),
-    ...(bodyNote === undefined ? {} : { body_note: bodyNote }),
+        : { dispatch: dispatch.card }
+      : envelopeMessage(envelope)),
+    ...(dispatch?.bodyNote === undefined ? {} : { body_note: dispatch.bodyNote }),
     ...(foreignSession === undefined
       ? {}
       : {
@@ -1776,7 +1974,34 @@ export function renderInbound(
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };
+}
 
+/** The most bytes the card of `raw` may lay its payload out in. A layout holds about as many
+ *  bytes as the text it lays out, and a body Dispatch's API gave whole (`wholeBody`) is text the
+ *  frame did not carry, so a card may hold twice that text when that is more than the hub's frame
+ *  (`INBOUND_CARD_MAX_BYTES`): a 1 MiB comment read whole still lays out whole. The body counts as
+ *  the card writes it (`escapeString`, TOON's own escaping), since TOON writes a control character
+ *  as six bytes: a body of them lays out in six times its own bytes. */
+export function inboundCardBound(raw: string, wholeBody: string | undefined): number {
+  return Math.max(
+    INBOUND_CARD_MAX_BYTES,
+    2 *
+      (Buffer.byteLength(raw) +
+        (wholeBody === undefined ? 0 : Buffer.byteLength(escapeString(wholeBody))))
+  );
+}
+
+/** A card's text, and why it shows the payload as the text its sender sent when it does. */
+export type InboundCardText = { readonly card: string; readonly payloadShownAsText?: string };
+
+/** `record` as the card's TOON text, with the payload it lays out (its `dispatch` block or its
+ *  `message`) held to `bound` (`inboundCardBound`); `payload` is the envelope's payload as its
+ *  sender sent it, which the card shows in place of a layout it cannot hold. */
+export function encodeInboundCard(
+  record: InboundCardRecord,
+  payload: string | undefined,
+  bound: number
+): InboundCardText {
   // The card's TOON encoder recurses once per level of a value, so a payload nested some
   // thousands of levels deep overflows the stack (an object chain 7,000 deep does in Bun 1.4.4).
   // A throw out of here throws in every host's render and in the consumer's give-up alike, so
@@ -1788,47 +2013,68 @@ export function renderInbound(
   // every message's is: by the frame, at most the hub's 1 MiB. A Dispatch card shows its
   // `dispatch` block as JSON text instead (`dispatchCardAsText`). A payload that already is text
   // is bounded so already, and a throw the payload is not behind is thrown as before.
-  const payloadValue = dispatchRendered ? dispatchEvent : message;
-  // A layout holds about as many bytes as the text it lays out, and a body Dispatch's API gave
-  // whole (`wholeBody`) is text the frame did not carry, so a card may hold twice that text when
-  // that is more than the hub's frame: a 1 MiB comment read whole still lays out whole. The body
-  // counts as the card writes it (`escapeString`, TOON's own escaping), since TOON writes a
-  // control character as six bytes: a body of them lays out in six times its own bytes.
-  const cardBound = Math.max(
-    INBOUND_CARD_MAX_BYTES,
-    2 *
-      (Buffer.byteLength(raw) +
-        (wholeBody === undefined ? 0 : Buffer.byteLength(escapeString(wholeBody))))
-  );
+  const payloadValue = record.dispatch ?? record.message;
   let card: string | undefined;
   let payloadShownAsText: string | undefined;
   try {
     card =
       typeof payloadValue === "object" && payloadValue !== null
-        ? encodeWithin({ envoy: rendered }, cardBound)
-        : encode({ envoy: rendered });
+        ? encodeWithin({ envoy: record }, bound)
+        : encode({ envoy: record });
   } catch (error) {
-    if (envelope.payload === undefined || payloadValue === undefined) throw error;
+    if (payload === undefined || payloadValue === undefined) throw error;
     payloadShownAsText = messageFor(error);
   }
   if (card === undefined) {
-    payloadShownAsText ??= `its layout is larger than the ${cardBound} bytes a card holds`;
+    payloadShownAsText ??= `its layout is larger than the ${bound} bytes a card holds`;
     card =
-      dispatchEvent === undefined
-        ? encode({ envoy: { ...rendered, message: envelope.payload } })
-        : dispatchCardAsText(rendered, dispatchEvent, payloadShownAsText, cardBound);
+      record.dispatch === undefined
+        ? encode({ envoy: { ...record, message: payload } })
+        : dispatchCardAsText(record, record.dispatch, payloadShownAsText, bound);
   }
+  return payloadShownAsText === undefined ? { card } : { card, payloadShownAsText };
+}
+
+/** One inbound envelope's JSON as a card for the agent, with what the host does with it. A body
+ *  is bounded block by block, so one event can carry its first part alone, or none of it, and
+ *  the result names that item as `cutItem`: a host that reads it whole
+ *  (`wholeCarriedBody`) renders again with the body in `wholeBody`, and the card then holds the
+ *  body the comment or message route answers rather than one that stops mid-thought. */
+export function renderInbound(
+  raw: string,
+  sessionID: string,
+  subject?: string,
+  wholeBody?: string
+): RenderInboundResult {
+  const reading = readInboundEnvelope(raw, subject);
+  if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
+  const { envelope, parseIssues } = reading;
+  const dispatch =
+    envelope.source === "dispatch" && envelope.payload !== undefined
+      ? renderDispatchPayload(envelope.payload, { envelope, sessionID, subject }, wholeBody)
+      : undefined;
+  if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
+  if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
+  const event = dispatch?.kind === "event" ? dispatch : undefined;
+  const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
+  const { card, payloadShownAsText } = encodeInboundCard(
+    inboundCardRecord(envelope, sessionID, parseIssues, event),
+    envelope.payload,
+    inboundCardBound(raw, wholeBody)
+  );
 
   return {
     skip: false,
-    content: trailer === "" ? card : `${card}\n\n${trailer}`,
+    content: event === undefined || event.trailer === "" ? card : `${card}\n\n${event.trailer}`,
     envelope,
-    ...(dispatchActor === undefined ? {} : { dispatchActor }),
-    ...(delivery === undefined ? {} : { delivery }),
-    ...(rejectedDelivery === undefined ? {} : { rejectedDelivery }),
-    ...(malformedDelivery ? { malformedDelivery: true as const } : {}),
-    ...(pictures.length === 0 ? {} : { pictures }),
-    ...(cutItem === undefined ? {} : { cutItem }),
+    ...(event === undefined ? {} : { dispatchActor: event.actor }),
+    ...(event?.delivery === undefined ? {} : { delivery: event.delivery }),
+    ...(unread?.rejectedDelivery === undefined
+      ? {}
+      : { rejectedDelivery: unread.rejectedDelivery }),
+    ...(unread?.malformedDelivery === true ? { malformedDelivery: true as const } : {}),
+    ...(event === undefined || event.pictures.length === 0 ? {} : { pictures: event.pictures }),
+    ...(event?.cutItem === undefined ? {} : { cutItem: event.cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
   };
 }
