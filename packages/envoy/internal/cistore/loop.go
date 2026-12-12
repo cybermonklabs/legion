@@ -695,16 +695,21 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	)...)
 }
 
-// settle tries to settle the record cached under key at now, whose row is cached: it takes over
-// an identified stale claim whose verify mode matches this store, reclaims any other stale claim,
-// claims the record, and publishes and marks its settlement (publish). With verify on it publishes
-// nothing yet: it gives the claim its episode's verify request and leaves the claim waiting for
-// Dispatch's answer (ask, checkVerify), which publishes it. An identified stale claim is taken over
-// when its nonempty ID, verify mode, generation and snapshot survive (TakeOverClaim), preserving
-// Generation and settlement identity while fencing the earlier holder; a verify claim then waits on
-// its surviving request, and a non-verify claim publishes directly. A claim with no ID must first be
-// reclaimed, which moves Generation and fences an earlier generation-only holder. A later pass
-// claims the moved record with a fresh ID.
+// settle tries to settle the record cached under key at now, whose row is cached: it takes over a
+// stale claim of this build's basis (ownBasis) whose verify mode matches this store, reclaims any
+// other stale claim, claims the record, and publishes and marks its settlement (publish). With
+// verify on it publishes nothing yet: it gives the claim its episode's verify request and leaves
+// the claim waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim of
+// this build's basis is taken over when its ID, verify mode, generation and snapshot survive
+// (TakeOverClaim), preserving Generation and settlement identity while fencing the earlier holder;
+// a verify claim then waits on its surviving request, and a non-verify claim publishes directly. A
+// non-verify publication that fails keeps its claim (publish), and settle does nothing more with
+// it: once the claim's window (claimWindow, twice the debounce) runs out, a pass of any replica,
+// this one's included, takes it over, which keeps its ID, and publishes it again under the same
+// EventID (settlementEventID). A claim with no ID, or with an older build's ID, which may have
+// published under an EventID this build cannot reproduce, must first be reclaimed, which moves
+// Generation and fences an earlier generation-only holder. A later pass claims the moved record
+// with an ID of this build's.
 // With verify on, only a head whose snapshot was already verified can settle again without a
 // request (resettles). A marked merge-window run re-arms that settled head without changing
 // its verified snapshot, and the new settlement names the run.
@@ -713,7 +718,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if cached.Claim.ID != "" && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
+		if cached.Claim.ownBasis() && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
 			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
 				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
@@ -756,22 +761,29 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	z.publish(pub, logger, key, state.SHA, state.Generation, hash, state.Claim.ID, state.Claim.ClaimedAt, 0, now)
 }
 
-// publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
-// or failed in a way that lets the claim go or never settles the head (publishEnded); the
-// authorization point could not read the record, and the claim is still held (publishUnread); or
-// the authorization point refused it on a fresh read of the record (publishRefused).
+// publishOutcome is how a publication ended (publish): it ended for good -- published, refused by
+// the bus, or failed in a way that never settles the head (publishEnded); the authorization point
+// could not read the record, and the claim is still held (publishUnread); the authorization point
+// refused it on a fresh read of the record (publishRefused); or the bus did not take it, and the
+// claim is still held as this loop wrote it, so the next publication under it carries the same
+// EventID (publishFailed).
 type publishOutcome int
 
 const (
 	publishEnded publishOutcome = iota
 	publishUnread
 	publishRefused
+	publishFailed
 )
 
 // publish publishes the settlement of key's record under the identified claim this loop holds, of
 // generation, claimID and the snapshot hash, as this loop last wrote it at claimedAt
-// (SettlementClaim.ClaimedAt), and marks it, releasing the claim when the publication fails, and
-// answers how it ended. requested is the revision of the episode's one verify request
+// (SettlementClaim.ClaimedAt), and marks it, and answers how it ended. A publication the bus does
+// not take (publishFailed), and an envelope that is not valid, release no claim: the claim stays
+// on the record as this loop wrote it, so the next publication of the settlement, under the same
+// claim ID, carries the same EventID (settlementEventID), whether this loop's verify wait makes it
+// (authorize) or a takeover once the claim's window runs out (settle). The line each logs says
+// the claim is kept. requested is the revision of the episode's one verify request
 // (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
 // is off or the claim settles the head again with no request (resettles). A requested publication
 // also needs a matching local wait carrying the same claimID. The settlement is built from the
@@ -810,10 +822,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		return publishEnded
 	}
 	if err := env.Validate(); err != nil {
-		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
-			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
-		}
+		logger.Error("checks invalid envelope",
+			slog.String("error", err.Error()),
+			slog.String("sha", state.SHA),
+			slog.String("claim", "kept"),
+		)
 		return publishEnded
 	}
 	if err := pub.Publish(env); err != nil {
@@ -834,11 +847,9 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.String("error", err.Error()),
 			slog.String("topic", env.Topic),
 			slog.String("sha", state.SHA),
+			slog.String("claim", "kept"),
 		)
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
-			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
-		}
-		return publishEnded
+		return publishFailed
 	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
@@ -867,19 +878,24 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	return publishEnded
 }
 
-// settlementEventID is the EventID of the settlement whose dedupe key is dedupeKey. It hashes that
-// key with seed, the record's SettlementSeed: every copy of one generation's settlement of one
-// record carries the same EventID, and a record made again, which numbers its generations from 0
-// again under a new seed, carries other ones. Where a writer of an earlier release dropped the
-// seed, the ID of claim, the claim the record carries, stands in for it: a takeover keeps that ID,
-// and no other incarnation's claim or seed has it. A record with neither carries no claim with an
-// ID, under which alone a settlement is published (publish), so only settlementSize builds its
-// envelope. Every EventID has the same length, so the size of a settlement does not depend on it.
-func settlementEventID(seed string, claim *SettlementClaim, dedupeKey string) string {
-	if seed == "" && claim != nil {
-		seed = claim.ID
+// settlementEventID is the EventID of the settlement whose dedupe key is dedupeKey, published
+// under claim: it hashes the claim's ID with that key. ClaimSettlement makes the ID, with
+// claimIDPrefix, in the compare-and-swap that grants the claim, before any publication;
+// TakeOverClaim keeps it, and takes over only such a claim (ownBasis); and a publication that
+// fails keeps the claim (publish). So every copy of one generation's settlement that this build
+// publishes carries one EventID. An older build's claim, which may have published under an EventID
+// this hash does not give, is reclaimed with a generation advance instead (ReclaimSettlement), so
+// this build publishes nothing at its generation. A record made again after it expired or was
+// deleted starts at generation 0 under a new claim with a new random ID, so its EventIDs differ
+// from the earlier incarnation's, and the daemon, which keeps every EventID it applied, applies
+// them. A nil claim, which only settlementSize's envelope has, hashes an empty ID: every EventID
+// has the same length, so the size of a settlement does not depend on it.
+func settlementEventID(claim *SettlementClaim, dedupeKey string) string {
+	var claimID string
+	if claim != nil {
+		claimID = claim.ID
 	}
-	sum := sha256.Sum256([]byte("cistore.settlement.v2\x00" + seed + "\x00" + dedupeKey))
+	sum := sha256.Sum256([]byte("cistore.settlement.v2\x00" + claimID + "\x00" + dedupeKey))
 	return "ci-settle-" + hex.EncodeToString(sum[:16])
 }
 
@@ -899,7 +915,7 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 		state.Generation,
 	)
 	return contracts.Envelope{
-		EventID:        settlementEventID(state.SettlementSeed, state.Claim, dedupeKey),
+		EventID:        settlementEventID(state.Claim, dedupeKey),
 		Source:         "github",
 		SourceEventID:  id.New(),
 		Topic:          contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),

@@ -357,12 +357,14 @@ Before a Dispatch rollback below the record-writer release, roll the listener ba
 A first-release replica can still hold a claim during a rolling listener update.
 After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
-A record's first claim also writes its settlement seed (`settlement_seed`), which the record keeps until it expires or is deleted.
-A settlement's `event_id` hashes that seed with its `dedupe_key`, so every copy of one settlement carries one `event_id`.
-A record made again after it expired or was deleted starts at generation 0 with no seed, and its first claim writes a new one, so the daemon, which keeps every `event_id` it applied, applies the new record's settlements.
-A listener replica of the release before this one drops the seed at its next write of a record during a rolling update, and so does a Dispatch rolled back to the record-writer release.
-The ID of the claim the record carries then stands in for the seed, and the record's next claim writes a new one.
-A settlement published again after such a drop can carry another `event_id`, which the daemon applies as a second copy, as it applied every copy of a settlement before this release.
+A settlement's `event_id` hashes the ID of the claim it is published under with its `dedupe_key`.
+Every claim ID this listener writes begins with `cs1-`.
+A claim keeps its ID through a takeover and through a failed publication, until its mark.
+With `ENVOY_CI_VERIFY=on`, the holder publishes again after a second; with `ENVOY_CI_VERIFY=off`, a replica takes the lapsed claim over after twice the summary debounce (`ENVOY_CI_DEBOUNCE`).
+So every copy of one generation's settlement carries one `event_id`.
+A claim whose ID lacks the `cs1-` prefix comes from an older build, which may already have published that generation's settlement under an `event_id` this listener cannot reproduce.
+This listener never takes such a claim over: once it is stale, the listener reclaims it, moves the record's generation and claims the record again with an ID of its own, so its settlement carries the new generation's `dedupe_key`.
+A record made again after it expired or was deleted starts at generation 0, and its first claim has a new ID, so the daemon, which keeps every `event_id` it applied, applies its settlements.
 
 ### Listener settings
 

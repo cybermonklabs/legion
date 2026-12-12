@@ -2,8 +2,12 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -267,8 +272,8 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 }
 
 // A delayed completion belongs to the holder that started it, not a listener that took the same
-// generation over. Neither a failed publication's release nor a successful publication's mark
-// may change the successor's claim or its episode's one outstanding request.
+// generation over. Neither a release, which follows an overflow under the claim, nor a successful
+// publication's mark may change the successor's claim or its episode's one outstanding request.
 func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 	for _, completion := range []string{"release", "mark"} {
 		t.Run(completion, func(t *testing.T) {
@@ -740,74 +745,201 @@ func TestEmptyClaimIDRejectedByClaimStillHeldAndMarkSettled(t *testing.T) {
 	}
 }
 
-// Releasing an identified claim after a publish error clears the claim without advancing
-// Generation, so the retry publishes the same Generation, EventID, DedupeKey, and Payload under a
-// fresh Claim.ID that fences the earlier holder.
-func TestPublishErrorReleaseOnIdentifiedClaimPreservesIdentityAndFencesEarlierHolder(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := verifyFake()
-	debounce := time.Second
-	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
-	readyHead(t, s)
-	fake.Advance(2 * debounce)
+// storingThenFailingPub stands for the stream and its publish acknowledgement: it stores each
+// settlement it is handed, in order, and answers the first fails of them with an error, as a
+// publish does whose acknowledgement was lost after the stream stored the copy. onPublish, when
+// set, runs at each publication once the copy is stored, before the answer.
+type storingThenFailingPub struct {
+	mu        sync.Mutex
+	stored    []contracts.Envelope
+	fails     int
+	onPublish func(contracts.Envelope)
+}
 
-	initial, _ := recordRunsStored(t, s)
-	now := fake.Now().UnixMilli()
-	firstClaim, ok, err := s.ClaimSettlement(verifyRecordKey, initial.Hash(), initial.Generation, now, debounce)
-	if err != nil || !ok || firstClaim.Claim == nil || firstClaim.Claim.ID == "" {
-		t.Fatalf("first ClaimSettlement = (%+v, %t, %v), want identified claim", firstClaim, ok, err)
+func (p *storingThenFailingPub) Publish(e contracts.Envelope) error {
+	p.mu.Lock()
+	p.stored = append(p.stored, e)
+	fail := p.fails > 0
+	if fail {
+		p.fails--
 	}
-	firstEnv, err := settlementEnvelope(firstClaim, now)
-	if err != nil {
-		t.Fatalf("first settlementEnvelope: %v", err)
+	onPublish := p.onPublish
+	p.mu.Unlock()
+	if onPublish != nil {
+		onPublish(e)
 	}
+	if fail {
+		return errors.New("the publish acknowledgement was lost after the stream stored the copy")
+	}
+	return nil
+}
 
-	z := testSummarizer(s, debounce)
-	pub := &recPub{}
-	pub.setErr(errors.New("transient publish error"))
-	if outcome := z.publish(pub, logging.New("test"), verifyRecordKey, firstClaim.SHA, firstClaim.Generation, firstClaim.Hash(), firstClaim.Claim.ID, firstClaim.Claim.ClaimedAt, 0, now); outcome != publishEnded || pub.count() != 0 {
-		t.Fatalf("failed publish = (%v, count=%d), want publishEnded and 0", outcome, pub.count())
-	}
-	afterRelease, releaseRev := recordRunsStored(t, s)
-	if afterRelease.Claim != nil || afterRelease.Generation != firstClaim.Generation {
-		t.Fatalf("after publish-error release = %+v; want unclaimed generation %d", afterRelease, firstClaim.Generation)
-	}
-	waitRecordFieldsRevision(t, s, releaseRev)
+// copies is every settlement the stream stored, in order.
+func (p *storingThenFailingPub) copies() []contracts.Envelope {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]contracts.Envelope(nil), p.stored...)
+}
 
-	pub.setErr(nil)
-	checkedFence := false
-	pub.onPublish = func(contracts.Envelope) {
-		checkedFence = true
-		retried, _ := recordRunsStored(t, s)
-		if retried.Generation != firstClaim.Generation || retried.Claim == nil ||
-			retried.Claim.ID == "" || retried.Claim.ID == firstClaim.Claim.ID {
-			t.Errorf("retried claim = %+v (claim %+v); want fresh ID on preserved generation %d", retried, retried.Claim, firstClaim.Generation)
-		}
-		if _, held, err := s.ClaimStillHeld(verifyRecordKey, firstClaim.Generation, firstClaim.Hash(), firstClaim.Claim.ID, firstClaim.Claim.ClaimedAt, 0, now, debounce); err != nil || held {
-			t.Errorf("earlier holder ClaimStillHeld after release+retry = (%t, %v); want false, nil", held, err)
-		}
-		if released, err := s.ReleaseClaim(verifyRecordKey, firstClaim.Generation, firstClaim.Claim.ID, firstClaim.Claim.ClaimedAt); err != nil || released {
-			t.Errorf("earlier holder ReleaseClaim after release+retry = (%t, %v); want false, nil", released, err)
-		}
-		if marked, err := s.MarkSettled(verifyRecordKey, firstClaim); err != nil || marked {
-			t.Errorf("earlier holder MarkSettled after release+retry = (%t, %v); want false, nil", marked, err)
+// setOnPublish sets the hook each later publication runs.
+func (p *storingThenFailingPub) setOnPublish(onPublish func(contracts.Envelope)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onPublish = onPublish
+}
+
+// requireOneSettlementIdentity fails t unless copies holds want settlements, each carrying the
+// first's EventID, DedupeKey and Payload.
+func requireOneSettlementIdentity(t *testing.T, copies []contracts.Envelope, want int, what string) {
+	t.Helper()
+	if len(copies) != want {
+		t.Fatalf("%s: the stream stored %d settlements, want %d", what, len(copies), want)
+	}
+	first := copies[0]
+	for i, env := range copies[1:] {
+		if env.EventID != first.EventID || env.DedupeKey != first.DedupeKey || env.Payload != first.Payload {
+			t.Fatalf("%s: copy %d diverged from the first:\nfirst: event=%q dedupe=%q payload=%s\ncopy:  event=%q dedupe=%q payload=%s",
+				what, i+2, first.EventID, first.DedupeKey, first.Payload, env.EventID, env.DedupeKey, env.Payload)
 		}
 	}
-	z.pass(pub, logging.New("test"), now)
-	if !checkedFence || pub.count() != 1 {
-		t.Fatalf("retry pass checkedFence=%t pub.count=%d; want true and 1", checkedFence, pub.count())
-	}
-	retriedEnv := pub.last()
-	if retriedEnv.EventID != firstEnv.EventID || retriedEnv.DedupeKey != firstEnv.DedupeKey || retriedEnv.Payload != firstEnv.Payload {
-		t.Fatalf("retried settlement diverged:\nfirst:   event=%q dedupe=%q payload=%s\nretried: event=%q dedupe=%q payload=%s",
-			firstEnv.EventID, firstEnv.DedupeKey, firstEnv.Payload,
-			retriedEnv.EventID, retriedEnv.DedupeKey, retriedEnv.Payload)
-	}
-	settled, _ := recordRunsStored(t, s)
-	if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != firstClaim.Generation {
-		t.Fatalf("settled state after retry = %+v; want settled generation %d with no claim", settled, firstClaim.Generation)
-	}
+}
+
+// A publication that fails keeps its claim: the claim stays on the record with its ID, generation
+// and ClaimedAt, and the settlement is published again under it, so the copy the stream stored
+// before the publish answered with an error and the retry's copy carry one EventID, DedupeKey and
+// Payload. With verify off, the retry is a takeover once the claim's window has run out: listener B
+// takes over listener A's claim, which keeps its ID, and A's delayed reads and writes of the claim
+// as A wrote it are refused. With verify on, the holder's wait keeps its claim and publishes again
+// after authorizationRetry: B holds the claim it took over from A at the lapse, B's publication
+// fails, B publishes again a second later, and A stays fenced throughout. Each row's stores stamp
+// on one fake, which the row moves.
+func TestAFailedPublicationKeepsItsClaimAndPublishesAgainUnderTheSameIdentity(t *testing.T) {
+	t.Run("verify off", func(t *testing.T) {
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		fake := verifyFake()
+		debounce := time.Second
+		a := openStore(t, conn, WithClock(stampsOn(t, fake)))
+		b := openStore(t, conn, WithClock(stampsOn(t, fake)))
+		readyHead(t, a, b)
+		fake.Advance(2 * debounce)
+
+		initial, _ := recordRunsStored(t, a)
+		now := fake.Now().UnixMilli()
+		claimedA, ok, err := a.ClaimSettlement(verifyRecordKey, initial.Hash(), initial.Generation, now, debounce)
+		if err != nil || !ok || !claimedA.Claim.ownBasis() || claimedA.Claim.Verify {
+			t.Fatalf("ClaimSettlement = (%+v, %t, %v), want a non-verify claim of this build's basis", claimedA, ok, err)
+		}
+		stream := &storingThenFailingPub{fails: 1}
+		za := testSummarizer(a, debounce)
+		if outcome := za.publish(stream, logging.New("a"), verifyRecordKey, claimedA.SHA, claimedA.Generation, claimedA.Hash(), claimedA.Claim.ID, claimedA.Claim.ClaimedAt, 0, now); outcome != publishFailed || len(stream.copies()) != 1 {
+			t.Fatalf("the publication whose acknowledgement was lost = (%v, %d stored), want publishFailed and one stored copy", outcome, len(stream.copies()))
+		}
+		kept, _ := recordRunsStored(t, a)
+		if kept.SettledEmitted || kept.Generation != claimedA.Generation || !reflect.DeepEqual(kept.Claim, claimedA.Claim) {
+			t.Fatalf("after the failed publication the record holds generation %d, claim %+v, settled %v; want A's claim %+v kept at generation %d, unsettled",
+				kept.Generation, kept.Claim, kept.SettledEmitted, claimedA.Claim, claimedA.Generation)
+		}
+
+		// B finds A's claim fresh and leaves it: no takeover and no publication within its window.
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == claimedA.Claim.ID }, b)
+		zb := testSummarizer(b, debounce)
+		zb.pass(stream, logging.New("b"), now)
+		if fresh, _ := recordRunsStored(t, b); len(stream.copies()) != 1 || !reflect.DeepEqual(fresh.Claim, claimedA.Claim) {
+			t.Fatalf("within A's claim's window B left claim %+v and the stream holds %d copies; want A's claim %+v untouched and one copy",
+				fresh.Claim, len(stream.copies()), claimedA.Claim)
+		}
+
+		fake.Advance(claimWindow(claimedA.Claim, debounce) + time.Second)
+		takeoverNow := fake.Now().UnixMilli()
+		checkedFence := false
+		stream.setOnPublish(func(contracts.Envelope) {
+			checkedFence = true
+			taken, _ := recordRunsStored(t, b)
+			if taken.Generation != claimedA.Generation || taken.Claim == nil || taken.Claim.ID != claimedA.Claim.ID ||
+				taken.Claim.Generation != claimedA.Generation || taken.Claim.ClaimedAt <= claimedA.Claim.ClaimedAt {
+				t.Errorf("B's takeover left generation %d and claim %+v; want A's ID %q at generation %d under a ClaimedAt past %d",
+					taken.Generation, taken.Claim, claimedA.Claim.ID, claimedA.Generation, claimedA.Claim.ClaimedAt)
+			}
+			if _, held, err := a.ClaimStillHeld(verifyRecordKey, claimedA.Generation, claimedA.Hash(), claimedA.Claim.ID, claimedA.Claim.ClaimedAt, 0, takeoverNow, debounce); err != nil || held {
+				t.Errorf("A's delayed ClaimStillHeld = (%t, %v); want false, nil", held, err)
+			}
+			if released, err := a.ReleaseClaim(verifyRecordKey, claimedA.Generation, claimedA.Claim.ID, claimedA.Claim.ClaimedAt); err != nil || released {
+				t.Errorf("A's delayed ReleaseClaim = (%t, %v); want false, nil", released, err)
+			}
+			if marked, err := a.MarkSettled(verifyRecordKey, claimedA); err != nil || marked {
+				t.Errorf("A's delayed MarkSettled = (%t, %v); want false, nil", marked, err)
+			}
+		})
+		zb.pass(stream, logging.New("b"), takeoverNow)
+		if !checkedFence {
+			t.Fatal("B published nothing once A's claim ran out")
+		}
+		requireOneSettlementIdentity(t, stream.copies(), 2, "A's failed copy and B's retry")
+		settled, _ := recordRunsStored(t, b)
+		if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != claimedA.Generation || settled.EmittedCount != 1 {
+			t.Fatalf("B's retry left record %+v; want generation %d settled once with no claim", settled, claimedA.Generation)
+		}
+	})
+
+	t.Run("verify on", func(t *testing.T) {
+		h := claimThatRunsOut(t)
+		waitA, _ := waiting(h.z)
+		b := openVerifyingStore(t, h.conn, h.fake)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+		zb := testSummarizer(b, 0)
+		stream := &storingThenFailingPub{fails: 1}
+		h.fake.Set(h.lapse)
+		now := h.lapse.UnixMilli()
+		zb.pass(stream, logging.New("b"), now)
+		h.requireTakenAgain(t, zb, b, "B's takeover")
+		waitB, _ := waiting(zb)
+
+		answer(t, h.writer, h.request, h.s, b)
+		zb.pass(stream, logging.New("b"), now)
+		kept, _ := recordRunsStored(t, b)
+		if len(stream.copies()) != 1 || kept.SettledEmitted || kept.Generation != h.claimed.Generation ||
+			!kept.Claim.sameHolder(waitB.claimID, waitB.generation, waitB.claimedAt) || kept.Claim.ID != h.claimed.Claim.ID {
+			t.Fatalf("B's failed publication stored %d copies and left generation %d, claim %+v, settled %v; want one copy and B's claim of ID %q kept at generation %d",
+				len(stream.copies()), kept.Generation, kept.Claim, kept.SettledEmitted, h.claimed.Claim.ID, h.claimed.Generation)
+		}
+		if wait, held := waiting(zb); !held || wait.claimID != waitB.claimID || wait.claimedAt != waitB.claimedAt ||
+			wait.requested != h.request || wait.retryAt != now+authorizationRetry.Milliseconds() {
+			t.Fatalf("after its failed publication B holds wait %+v (held %v); want its claim's wait on request %d, due again at %d",
+				wait, held, h.request, now+authorizationRetry.Milliseconds())
+		}
+
+		// A, the earlier holder, stays fenced while B holds the kept claim.
+		if _, held, err := h.s.ClaimStillHeld(verifyRecordKey, waitA.generation, waitA.hash, waitA.claimID, waitA.claimedAt, waitA.requested, now, 0); err != nil || held {
+			t.Fatalf("A's delayed ClaimStillHeld = (%t, %v); want false, nil", held, err)
+		}
+		if released, err := h.s.ReleaseClaim(verifyRecordKey, waitA.generation, waitA.claimID, waitA.claimedAt); err != nil || released {
+			t.Fatalf("A's delayed ReleaseClaim = (%t, %v); want false, nil", released, err)
+		}
+		if marked, err := h.s.MarkSettled(verifyRecordKey, h.claimed); err != nil || marked {
+			t.Fatalf("A's delayed MarkSettled = (%t, %v); want false, nil", marked, err)
+		}
+		h.z.pass(h.pub, logging.New("a"), now)
+		if h.pub.count() != 0 {
+			t.Fatalf("A published %d settlements on the claim B took over", h.pub.count())
+		}
+
+		// B's wait is due again only at authorizationRetry: a pass before then publishes nothing.
+		zb.pass(stream, logging.New("b"), now)
+		if len(stream.copies()) != 1 {
+			t.Fatalf("B published again before authorizationRetry: the stream holds %d copies", len(stream.copies()))
+		}
+		h.fake.Advance(authorizationRetry)
+		zb.pass(stream, logging.New("b"), h.fake.Now().UnixMilli())
+		requireOneSettlementIdentity(t, stream.copies(), 2, "B's failed copy and its retry")
+		settled, _ := recordRunsStored(t, b)
+		if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != h.claimed.Generation || settled.SettledHash != h.claimed.Hash() {
+			t.Fatalf("B's retry left record %+v; want generation %d settled with no claim and SettledHash %q", settled, h.claimed.Generation, h.claimed.Hash())
+		}
+		if _, held := waiting(zb); held || h.pub.count() != 0 {
+			t.Fatalf("after B's retry B still waits (%v) or A published %d settlements; want neither", held, h.pub.count())
+		}
+	})
 }
 
 // A verify-on claim that authorizes and publishes a settlement, then stops before MarkSettled,
@@ -874,11 +1006,13 @@ func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarl
 // A record that expires, or is deleted, and that an observation then makes again numbers its
 // generations from 0 again, so its settlement of the same snapshot carries the earlier record's
 // Generation, DedupeKey and Payload. The daemon keeps every EventID it applied, so the new record's
-// settlement must carry another EventID, or the daemon would skip it as applied. Each row settles
-// the head, deletes its record, makes it again with the same run and settles it again: with verify
-// off, where the claim publishes at once, and with verify on, where Dispatch's answer to the claim's
-// own request publishes it. The row's store stamps on one fake that stands, so both records also
-// hold the same times.
+// settlement must carry another EventID, or the daemon would skip it as applied. A settlement's
+// EventID hashes the ID of the claim it is published under (settlementEventID), and the record
+// made again is settled under its own first claim, whose ID is new. Each row settles the head,
+// deletes its record, makes it again with the same run and settles it again: with verify off,
+// where the claim publishes at once, and with verify on, where Dispatch's answer to the claim's own
+// request publishes it. The row's store stamps on one fake that stands, so both records also hold
+// the same times.
 func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
 	for _, verify := range []bool{false, true} {
 		name := "verify off"
@@ -894,7 +1028,17 @@ func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
 			if verify {
 				writer = dispatchWriter(t, conn)
 			}
-			pub := &recPub{}
+			// claims holds the claim each settlement was published under, read from the record as
+			// the publication leaves it, before its mark.
+			var claims []SettlementClaim
+			pub := &recPub{onPublish: func(contracts.Envelope) {
+				published, _ := recordRunsStored(t, s)
+				if published.Claim == nil {
+					t.Errorf("a settlement was published from a record with no claim: %+v", published)
+					return
+				}
+				claims = append(claims, *published.Claim)
+			}}
 			// settle makes the head's record with its one finished run, settles it as the row's
 			// settlements-th settlement, and returns that settlement and the record it marked.
 			settle := func(settlements int) (contracts.Envelope, State) {
@@ -908,9 +1052,10 @@ func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
 					z.pass(pub, logging.New("test"), now)
 				}
 				settled, _ := recordRunsStored(t, s)
-				if pub.count() != settlements || !settled.SettledEmitted || settled.Claim != nil || settled.SettlementSeed == "" {
-					t.Fatalf("settlement %d left %d settlements and record %+v; want it published and marked under a settlement seed",
-						settlements, pub.count(), settled)
+				if pub.count() != settlements || len(claims) != settlements || !claims[settlements-1].ownBasis() ||
+					!settled.SettledEmitted || settled.Claim != nil {
+					t.Fatalf("settlement %d left %d settlements under claims %+v and record %+v; want it published under a claim of this build's basis and marked",
+						settlements, pub.count(), claims, settled)
 				}
 				env := pub.last()
 				if err := env.Validate(); err != nil {
@@ -930,10 +1075,226 @@ func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
 					secondRecord.Generation, secondRecord.Hash(), second.DedupeKey, second.Payload,
 					firstRecord.Generation, firstRecord.Hash(), first.DedupeKey, first.Payload)
 			}
-			if secondRecord.SettlementSeed == firstRecord.SettlementSeed || second.EventID == first.EventID {
-				t.Fatalf("the record made again settled under seed %q and EventID %q, the earlier record's %q and %q; want new ones",
-					secondRecord.SettlementSeed, second.EventID, firstRecord.SettlementSeed, first.EventID)
+			if claims[1].ID == claims[0].ID || second.EventID == first.EventID {
+				t.Fatalf("the record made again settled under claim ID %q and EventID %q, the earlier record's %q and %q; want new ones",
+					claims[1].ID, second.EventID, claims[0].ID, first.EventID)
 			}
 		})
+	}
+}
+
+// An older writer's rewrite after a failed publication keeps the settlement's identity. A claim's
+// publication fails after the stream stored its copy, and the claim stays on the record. A writer
+// of origin/main, a release before this one, then writes the record again without changing its
+// snapshot: it decodes the record, keeps the top-level fields its State declares and the claim
+// fields its SettlementClaim declares, and writes that back with a compare-and-swap. The claim's ID
+// survives, so the takeover once the claim's window has run out publishes under the same claim, and
+// the stream's second copy carries the first copy's EventID, DedupeKey and Payload. Verify is off;
+// the store stamps on a fake.
+func TestAnOlderWritersRewriteAfterAFailedPublicationKeepsTheSettlementIdentity(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	debounce := time.Second
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	readyHead(t, s)
+	fake.Advance(2 * debounce)
+	z := testSummarizer(s, debounce)
+	stream := &storingThenFailingPub{fails: 1}
+	z.pass(stream, logging.New("test"), fake.Now().UnixMilli())
+	claimed, _ := recordRunsStored(t, s)
+	if len(stream.copies()) != 1 || claimed.SettledEmitted || !claimed.Claim.ownBasis() {
+		t.Fatalf("the first pass stored %d copies and left record %+v; want one copy and a claim of this build's basis kept, unsettled",
+			len(stream.copies()), claimed)
+	}
+
+	// The fields origin/main's State and SettlementClaim declare; a writer of that release drops
+	// every other field at its write.
+	stateFields := []string{"owner", "repo", "number", "sha", "checks", "suites", "statuses", "last_event_at", "generation",
+		"emitted_count", "settled_emitted", "claim", "settled_hash", "overflowed", "webhook", "webhook_at", "schema",
+		"verified_rev", "verified_stream", "verify_stopped", "verify_stops", "verify_retry_at"}
+	claimFields := []string{"id", "hash", "generation", "claimed_at", "verify"}
+	keep := func(fields map[string]json.RawMessage, names []string) map[string]json.RawMessage {
+		kept := make(map[string]json.RawMessage, len(names))
+		for _, name := range names {
+			if value, ok := fields[name]; ok {
+				kept[name] = value
+			}
+		}
+		return kept
+	}
+	handle := s.watcher.KV().WatchHandle()
+	entry, err := handle.Get(testnats.Context(t), verifyRecordKey)
+	if err != nil {
+		t.Fatalf("read the record the older writer rewrites: %v", err)
+	}
+	var wire, claim map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	if err := json.Unmarshal(wire["claim"], &claim); err != nil {
+		t.Fatalf("decode the record's claim: %v", err)
+	}
+	rewritten := keep(wire, stateFields)
+	if rewritten["claim"], err = json.Marshal(keep(claim, claimFields)); err != nil {
+		t.Fatalf("encode the older writer's claim: %v", err)
+	}
+	raw, err := json.Marshal(rewritten)
+	if err != nil {
+		t.Fatalf("encode the older writer's record: %v", err)
+	}
+	revision, err := handle.Update(testnats.Context(t), verifyRecordKey, raw, entry.Revision())
+	if err != nil {
+		t.Fatalf("write the older writer's record: %v", err)
+	}
+	waitRecordFieldsRevision(t, s, revision)
+	after, _ := recordRunsStored(t, s)
+	if after.Hash() != claimed.Hash() || after.Generation != claimed.Generation || after.SettledEmitted || !reflect.DeepEqual(after.Claim, claimed.Claim) {
+		t.Fatalf("the older writer's rewrite left generation %d, snapshot %s and claim %+v; want generation %d, snapshot %s and claim %+v unchanged",
+			after.Generation, after.Hash(), after.Claim, claimed.Generation, claimed.Hash(), claimed.Claim)
+	}
+
+	fake.Advance(claimWindow(claimed.Claim, debounce) + time.Second)
+	checked := false
+	stream.setOnPublish(func(contracts.Envelope) {
+		checked = true
+		held, _ := recordRunsStored(t, s)
+		if held.Generation != claimed.Generation || held.Claim == nil || held.Claim.ID != claimed.Claim.ID {
+			t.Errorf("the retry was published from generation %d under claim %+v; want claim ID %q at generation %d",
+				held.Generation, held.Claim, claimed.Claim.ID, claimed.Generation)
+		}
+	})
+	z.pass(stream, logging.New("test"), fake.Now().UnixMilli())
+	if !checked {
+		t.Fatal("no retry was published once the kept claim ran out")
+	}
+	requireOneSettlementIdentity(t, stream.copies(), 2, "the failed copy and the retry after the older writer's rewrite")
+	settled, _ := recordRunsStored(t, s)
+	if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != claimed.Generation || settled.EmittedCount != 1 {
+		t.Fatalf("the retry left record %+v; want generation %d settled once with no claim", settled, claimed.Generation)
+	}
+}
+
+// A verify claim an older build wrote, whose ID lacks claimIDPrefix and which carries no field this
+// build adds, may already have published its settlement under that build's EventID rule, a random
+// EventID drawn at each publication, which this build cannot reproduce. Here that build asked,
+// Dispatch answered, the build published one copy and stopped, and its claim then ran out. This
+// build publishes nothing at that generation: it reclaims the claim, which moves Generation,
+// claims the record again under an ID of its own, asks, and publishes once Dispatch answers. Its
+// settlement carries the new generation's dedupe key and the EventID its own claim's ID gives, and
+// no copy at the older claim's generation carries that EventID. Verify is on; the store stamps on
+// a fake.
+func TestAnOlderBuildsVerifyClaimIsReclaimedAndSettledAtANewGeneration(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	writer := dispatchWriter(t, conn)
+	olderClaimID := id.New()
+	putRecord(t, s, head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}, func(st *State) {
+		st.LastEventAt = fake.Now().Add(-time.Hour).UnixMilli()
+		st.Claim = &SettlementClaim{ID: olderClaimID, Hash: st.Hash(), Generation: st.Generation,
+			ClaimedAt: fake.Now().Add(-(verifyClaimWindow + time.Minute)).UnixMilli(), Verify: true}
+	})
+	older, _ := recordRunsStored(t, s)
+	if older.Claim == nil || older.Claim.ID != olderClaimID || older.Claim.ownBasis() {
+		t.Fatalf("the older build's record holds claim %+v; want ID %q, which lacks the prefix %q", older.Claim, olderClaimID, claimIDPrefix)
+	}
+	olderRequest, err := s.requestVerify(t.Context(), verifyHead, older.Generation, olderClaimID)
+	if err != nil {
+		t.Fatalf("write the older build's verify request: %v", err)
+	}
+	answer(t, writer, olderRequest, s)
+	answered, _ := recordRunsStored(t, s)
+	olderCopy, err := settlementEnvelope(answered, fake.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("build the older build's settlement: %v", err)
+	}
+	olderCopy.EventID = id.New()
+	stream := &recPub{}
+	if err := stream.Publish(olderCopy); err != nil {
+		t.Fatalf("store the older build's copy: %v", err)
+	}
+
+	z := testSummarizer(s, 0)
+	now := fake.Now().UnixMilli()
+	z.pass(stream, logging.New("test"), now)
+	reclaimed, _ := recordRunsStored(t, s)
+	if reclaimed.Claim != nil || reclaimed.Generation <= older.Generation || stream.count() != 1 {
+		t.Fatalf("the first pass over the older build's lapsed claim left generation %d, claim %+v and %d stored copies; want the claim reclaimed past generation %d and only the older copy",
+			reclaimed.Generation, reclaimed.Claim, stream.count(), older.Generation)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.Generation == reclaimed.Generation }, s)
+
+	var publishedUnder *SettlementClaim
+	stream.onPublish = func(contracts.Envelope) {
+		published, _ := recordRunsStored(t, s)
+		publishedUnder = published.Claim
+	}
+	z.pass(stream, logging.New("test"), now)
+	answer(t, writer, asked(t, z), s)
+	z.pass(stream, logging.New("test"), now)
+	settled, _ := recordRunsStored(t, s)
+	if stream.count() != 2 || !publishedUnder.ownBasis() || publishedUnder.Generation != reclaimed.Generation ||
+		!settled.SettledEmitted || settled.Claim != nil || settled.Generation != reclaimed.Generation {
+		t.Fatalf("this build stored %d copies in all, published under claim %+v and left record %+v; want one settlement of its own, under a claim of its basis, at generation %d",
+			stream.count(), publishedUnder, settled, reclaimed.Generation)
+	}
+	own := stream.last()
+	wantDedupe := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, reclaimed.Generation)
+	if own.DedupeKey != wantDedupe || own.DedupeKey == olderCopy.DedupeKey || own.EventID != settlementEventID(publishedUnder, own.DedupeKey) ||
+		!strings.HasPrefix(publishedUnder.ID, claimIDPrefix) {
+		t.Fatalf("this build's settlement carries dedupe key %q and EventID %q under claim ID %q; want dedupe key %q, not the older copy's %q, and the EventID of its own prefixed claim",
+			own.DedupeKey, own.EventID, publishedUnder.ID, wantDedupe, olderCopy.DedupeKey)
+	}
+	for _, env := range stream.all() {
+		if env.DedupeKey == olderCopy.DedupeKey && env.EventID == own.EventID {
+			t.Fatalf("a copy at the older claim's generation, dedupe key %q, carries this build's EventID %q", env.DedupeKey, env.EventID)
+		}
+	}
+}
+
+// A stale claim whose ID an older build minted, without claimIDPrefix, is not taken over at its
+// generation: TakeOverClaim refuses it and leaves the record as it was. A release of it moves the
+// record's Generation, as a release of a claim with no ID does, since that build may have published
+// at the claim's generation under an EventID this build cannot reproduce. Verify is off; the store
+// stamps on a fake.
+func TestAnOlderBuildsClaimIsNeitherTakenOverNorReleasedAtItsGeneration(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	debounce := time.Second
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	readyHead(t, s)
+	fake.Advance(2 * debounce)
+	initial, _ := recordRunsStored(t, s)
+	claimed, ok, err := s.ClaimSettlement(verifyRecordKey, initial.Hash(), initial.Generation, fake.Now().UnixMilli(), debounce)
+	if err != nil || !ok || !claimed.Claim.ownBasis() {
+		t.Fatalf("ClaimSettlement = (%+v, %t, %v), want a claim of this build's basis", claimed, ok, err)
+	}
+	olderID := id.New()
+	older, changed, err := s.casState(verifyRecordKey, func(st *State) (bool, error) {
+		st.Claim.ID = olderID
+		return true, nil
+	})
+	if err != nil || !changed || older.Claim.ownBasis() {
+		t.Fatalf("give the claim an older build's ID %q: changed %v, error %v, claim %+v", olderID, changed, err, older.Claim)
+	}
+
+	fake.Advance(claimWindow(older.Claim, debounce) + time.Second)
+	now := fake.Now().UnixMilli()
+	_, revision := recordRunsStored(t, s)
+	if _, taken, err := s.TakeOverClaim(verifyRecordKey, older.Generation, older.Hash(), now-claimWindow(older.Claim, debounce).Milliseconds(), now, debounce); err != nil || taken {
+		t.Fatalf("TakeOverClaim of an older build's stale claim = (%t, %v), want false, nil", taken, err)
+	}
+	if st, after := recordRunsStored(t, s); after != revision || !reflect.DeepEqual(st, older) {
+		t.Fatalf("the refused takeover changed revision %d to %d or the record %+v", revision, after, st)
+	}
+	if released, err := s.ReleaseClaim(verifyRecordKey, older.Generation, olderID, older.Claim.ClaimedAt); err != nil || !released {
+		t.Fatalf("ReleaseClaim of the older build's claim = (%t, %v), want released", released, err)
+	}
+	if st, _ := recordRunsStored(t, s); st.Claim != nil || st.Generation <= older.Generation {
+		t.Fatalf("the release of the older build's claim left generation %d and claim %+v; want no claim past generation %d",
+			st.Generation, st.Claim, older.Generation)
 	}
 }

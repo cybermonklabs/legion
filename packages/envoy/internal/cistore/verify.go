@@ -62,10 +62,11 @@ import (
 // listener publishes the episode. That covers a restarted listener, which holds no wait of its
 // own, and another listener that finds the claim of one whose loop stalled. A wait whose claim ran
 // out with no takeover takes the claim again itself and keeps its request (checkVerify).
-// A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request.
-// TakeOverClaim refuses a claim with no ID; the summary loop reclaims such a claim once it is
-// stale (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later
-// verify claim of the record (ClaimSettlement) gets a new ID and asks again. Strict ID equality
+// A new incarnation, a claim whose ID an older writer dropped, and a claim whose ID an older build
+// minted without claimIDPrefix cannot adopt the old request. TakeOverClaim refuses a claim with no
+// ID or an older build's (ownBasis); the summary loop reclaims such a claim once it is stale
+// (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later verify
+// claim of the record (ClaimSettlement) gets a new ID and asks again. Strict ID equality
 // also refuses an old wait if an answer drops the claim's ID. While an older writer keeps dropping
 // IDs, waits may refuse answers and ask again until that writer upgrades.
 //
@@ -81,21 +82,22 @@ import (
 // A wait ends in one of the ways below, and until one comes the loop holds its claim: at each
 // verifyTimeout it refreshes the claim and logs a WARN, and at each verifyTimeoutsPerError of them,
 // ten minutes, an ERROR naming the head and how long it has waited. An answer that authorizes
-// publishes. An observation that changes the record, but a run of the merge window's own, takes
-// the claim away, and the record's next claim, of a new episode, asks again. A record that
-// overflowed under the claim never settles, since the overflow moves no snapshot: the wait is
-// dropped and the claim let go (ReleaseClaim). A wait whose record is gone from the cache, expired
-// or deleted, is dropped and publishes nothing. A wait whose claim has run out its life, or is
-// within claimMargin of it (claimLive), as after a stall of the loop or a failed refresh, takes
-// the claim again (refreshClaim) where the record still carries it as the wait last wrote it, and
-// waits on with its request; it is dropped where another listener has taken the claim over, and
-// the request stays for that listener (dropWait). A request the bucket no longer holds, which no
-// answer reached, is one Dispatch deleted when it gave its read up: the loop gives the episode up
-// (giveUp), logs one ERROR naming the head, lets the claim go and marks the record (VerifyStopped,
-// VerifyStops, VerifyRetryAt). No listener claims the head again until the give-up's backoff runs
-// out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30), a
-// new observation moves its snapshot, or Dispatch clears the stop (Writer.ClearVerifyStop), and
-// then a new episode asks again (verifyStopped). And a head
+// publishes; a publication the bus did not take keeps the claim, and the wait publishes again
+// under it after authorizationRetry (authorize). An observation that changes the record, but a
+// run of the merge window's own, takes the claim away, and the record's next claim, of a new
+// episode, asks again. A record that overflowed under the claim never settles, since the overflow
+// moves no snapshot: the wait is dropped and the claim let go (ReleaseClaim). A wait whose record
+// is gone from the cache, expired or deleted, is dropped and publishes nothing. A wait whose claim
+// has run out its life, or is within claimMargin of it (claimLive), as after a stall of the loop
+// or a failed refresh, takes the claim again (refreshClaim) where the record still carries it as
+// the wait last wrote it, and waits on with its request; it is dropped where another listener has
+// taken the claim over, and the request stays for that listener (dropWait). A request the bucket
+// no longer holds, which no answer reached, is one Dispatch deleted when it gave its read up: the
+// loop gives the episode up (giveUp), logs one ERROR naming the head, lets the claim go and marks
+// the record (VerifyStopped, VerifyStops, VerifyRetryAt). No listener claims the head again until
+// the give-up's backoff runs out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the
+// same snapshot up to 30), a new observation moves its snapshot, or Dispatch clears the stop
+// (Writer.ClearVerifyStop), and then a new episode asks again (verifyStopped). And a head
 // whose last observation is the bucket's TTL old is given up for good, so its record expires.
 // Dispatch backs off its own reads of a head it fails to read, doubling, and gives an episode up
 // only for a failure no later read mends (cireconcile's verifyRetryAfter and
@@ -754,13 +756,13 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // stream's leader holds it (episodeRequest). Only a request with the surviving claim's nonempty ID
 // and generation is adopted. This covers a takeover after a restart or stall, and recovery when a
 // request's Put landed but its reply was lost. Generation alone proves no incarnation: a recreated
-// record can repeat it. A claim whose ID an older writer dropped never reaches ask: TakeOverClaim
-// refuses it, the summary loop reclaims it (settle, ReclaimSettlement), which clears the claim and
-// moves Generation, and a later verify claim of the record gets a new ID and asks again. Where the
-// read finds no such request, ask writes one, and it is the one place that writes one. A read or a
-// write that fails keeps the wait without a request, and the next pass asks again; the claim holds
-// the head meanwhile. A request written or found is never written again under its claim
-// (checkVerify).
+// record can repeat it. A claim whose ID an older writer dropped, or an older build minted without
+// claimIDPrefix, never reaches ask: TakeOverClaim refuses it (ownBasis), the summary loop reclaims
+// it (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later verify
+// claim of the record gets a new ID and asks again. Where the read finds no such request, ask
+// writes one, and it is the one place that writes one. A read or a write that fails keeps the wait
+// without a request, and the next pass asks again; the claim holds the head meanwhile. A request
+// written or found is never written again under its claim (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -898,15 +900,17 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 // leader holds it, read once, and only while it carries the claim waited on, its generation and
 // ID and hash as this loop last wrote it (verifyWait.claimedAt), and an answer at or past the episode's
 // request (ClaimStillHeld). It answers whether that ended the look at the wait: a publication
-// made, or one that failed and let the claim go or marked the record overflowed, drops the wait
-// (dropWait), and a read of the record that failed keeps it, due again after authorizationRetry
-// with its claim held. It answers false when the authorization point refused the settlement, and
-// leaves the wait to its caller.
+// made, or one that ended for good or marked the record overflowed, drops the wait (dropWait). A
+// read of the record that failed, and a publication the bus did not take, keep the wait, due again
+// after authorizationRetry with its claim held as this loop wrote it: the claim keeps its ID, so
+// the holder publishes again under the same claim and the same EventID (settlementEventID). It
+// answers false when the authorization point refused the settlement, and leaves the wait to its
+// caller.
 func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha string, wait verifyWait, now int64) bool {
 	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(key, wait)
-	case publishUnread:
+	case publishUnread, publishFailed:
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 	default:

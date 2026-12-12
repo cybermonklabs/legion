@@ -22,6 +22,7 @@ import (
 	"math/rand/v2"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -183,21 +184,42 @@ type Status struct {
 // surviving claim may adopt it. ClaimedAt is when the holder last wrote the
 // claim, at its claim, takeover (TakeOverClaim) or last refresh: a takeover
 // writes a later one to fence the earlier holder out.
-// Every claim this build writes has an ID (ClaimSettlement). A writer of a release before the
-// record-writer release drops the ID, as it drops every field it does not know, and a claim with
-// no ID proves no ownership: with verify on or off, no listener of this build publishes under it
-// or takes it over, and once it is stale ReclaimSettlement clears it and moves the record's
-// Generation, fencing a holder that checks only generation and snapshot, before a listener claims
-// the record again with a fresh ID. With verify off, a head settles once a claim keeps its ID until
-// it publishes. With verify on, a publication also needs Dispatch's answer to the request of that
-// claim's ID, and a Dispatch that drops IDs drops the ID of the claim it answers for, so no head
-// settles with such a Dispatch.
+// Every claim this build writes has an ID that begins with claimIDPrefix (ClaimSettlement). A
+// claim whose ID lacks that prefix comes from an older build: a writer of a release before the
+// record-writer release drops the ID, as it drops every field it does not know, and an older
+// listener minted IDs of another form and gave each publication a random EventID. Such a build may
+// already have published the claim's settlement under an EventID this build cannot reproduce, so
+// with verify on or off no listener of this build publishes under that claim or takes it over
+// (ownBasis): once it is stale ReclaimSettlement clears it and moves the record's Generation, which
+// also fences a holder that checks only generation and snapshot, before a listener claims the
+// record again with an ID of its own. With verify off, a head settles once a claim keeps its ID
+// until it publishes. With verify on, a publication also needs Dispatch's answer to the request of
+// that claim's ID, and a Dispatch that drops IDs drops the ID of the claim it answers for, so no
+// head settles with such a Dispatch.
 type SettlementClaim struct {
 	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
+}
+
+// claimIDPrefix begins the ID of every claim this build writes (ClaimSettlement), and marks the
+// claim as one whose settlements' EventID hashes that ID (settlementEventID). An id.New ID is 32
+// lowercase hex digits, and neither 's' nor '-' is a hex digit, so no ID an older build drew from
+// id.New alone begins with it. A claim ID travels only as JSON text (the record's claim,
+// a verify request's claim_id, Dispatch's guards on it) and as a log field, never in a subject or
+// a key, so the prefix needs no other encoding.
+const claimIDPrefix = "cs1-"
+
+// ownBasis reports whether c is a claim this build wrote, its ID begun with claimIDPrefix: a claim
+// whose settlement this build publishes again under the EventID it gave it before. Only such a
+// claim is taken over with its Generation kept (TakeOverClaim, settle) or released with its
+// Generation kept (ReleaseClaim). Any other claim, with no ID or with an older build's, is
+// reclaimed once stale (ReclaimSettlement) or released with a generation advance, so no settlement
+// of this build shares a generation with one an older build may have published.
+func (c *SettlementClaim) ownBasis() bool {
+	return c != nil && strings.HasPrefix(c.ID, claimIDPrefix)
 }
 
 // sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
@@ -300,20 +322,6 @@ type State struct {
 	// settle the head again without a verify request (resettles).
 	// An earlier-release writer drops it, which costs the next settlement a verify read.
 	SettledHash string `json:"settled_hash,omitempty"`
-	// SettlementSeed names this incarnation of the record in its settlements' EventID
-	// (settlementEventID). The dedupe key names only the head and the Generation, and a record made
-	// again after it expired or was deleted numbers its generations from 0 again; the daemon keeps
-	// every EventID it applied, so without the seed it would skip the new record's settlement as one
-	// it had applied. The record's first claim (ClaimSettlement) writes its own ID here, in the
-	// compare-and-swap that takes the claim, before any settlement of the record is published. The
-	// seed then outlives that claim: every later write of this release keeps it, a takeover, a
-	// release after a failed publication and a mark among them, so each copy of one generation's
-	// settlement carries one EventID, whichever holder publishes it. A record made again has none
-	// until its own first claim. A writer of an earlier release drops it: the ID of the claim the
-	// record carries then stands in, and the record's next claim writes a new seed, so a copy
-	// published after the drop can carry another EventID, a second copy the daemon applies, but
-	// never another incarnation's. Hash takes no part of it.
-	SettlementSeed string `json:"settlement_seed,omitempty"`
 }
 
 // recordSchema stamps every record this listener writes.
@@ -333,9 +341,9 @@ func encodeRecord(st *State) ([]byte, error) {
 // deploy of a listener with the GitHub webhook route takes from the old listener's SIGTERM to the
 // new one's first pass, so a head that finished during a degraded handover still settles; a wider
 // grace would only make admitted settlements later. That doc holds the derivation, its constants and the dated measurements.
-// It is a historical record: its account of claims predates claim IDs and settlement seeds, and its
-// release of a claim after a failed publication moved the generation, which ReleaseClaim now does
-// only for a claim with no ID.
+// It is a historical record: its account of claims predates claim IDs, and its release of a claim
+// after a failed publication moved the generation, where a failed publication now keeps its claim
+// (publish).
 const handoverGrace = 5 * time.Minute
 
 // legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its
@@ -1822,14 +1830,16 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 // ClaimSettlement atomically acquires the right to publish a ready state
 // generation without changing that generation, after re-reading the durable
 // state. It applies due to the durable record, not the cache snapshot. Every
-// claim written by this build carries a nonempty ID so takeover and retry can
-// preserve Generation while fencing earlier holders. The ID is made once the
-// record passes the guards, and every retry of the compare-and-swap writes that
-// same ID. A record with no SettlementSeed takes the ID as its seed in the same
-// write, so the seed is durable before the claim's first publication. A store
-// with verify on marks the claim Verify, so every replica gives it the longer
-// life a claim waiting for a GitHub read needs (claimWindow), unless the claim
-// settles the head again with no read (resettles).
+// claim written by this build carries an ID that begins with claimIDPrefix
+// (ownBasis), so takeover and retry can preserve Generation while fencing
+// earlier holders. The ID is made once the record passes the guards, and every
+// retry of the compare-and-swap writes that same ID. Every settlement published
+// under the claim hashes that ID into its EventID (settlementEventID), so the
+// basis of the EventID is durable in the write that grants the claim, before
+// any publication. A store with verify on marks the claim Verify, so every
+// replica gives it the longer life a claim waiting for a GitHub read needs
+// (claimWindow), unless the claim settles the head again with no read
+// (resettles).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
 	var claimID string
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
@@ -1841,10 +1851,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 			return false, nil
 		}
 		if claimID == "" {
-			claimID = id.New()
-		}
-		if state.SettlementSeed == "" {
-			state.SettlementSeed = claimID
+			claimID = claimIDPrefix + id.New()
 		}
 		verify := s.verify && !resettles(state.SettledHash, expectedHash)
 		state.Claim = &SettlementClaim{
@@ -1954,18 +1961,20 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	return state, state.VerifiedStream == stream, nil
 }
 
-// TakeOverClaim takes over an identified stale claim the record under key carries for generation
-// and the snapshot hash whose Verify mode matches this store's mode for that record, and whose
-// ClaimedAt is before staleBefore (read from claimWindow). It is a compare-and-swap on the durable
-// record, not the cache snapshot, and takes the claim only where the record is still at that
-// generation and hashes to that snapshot, unsettled and due at now (due). It preserves the claim's
-// ID, generation, hash and Verify, and the record's SettlementSeed, so a verify request with that
+// TakeOverClaim takes over a stale claim of this build's basis (ownBasis) the record under key
+// carries for generation and the snapshot hash whose Verify mode matches this store's mode for that
+// record, and whose ClaimedAt is before staleBefore (read from claimWindow). It is a
+// compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
+// the record is still at that generation and hashes to that snapshot, unsettled and due at now
+// (due). It preserves the claim's ID, generation, hash and Verify, so a verify request with that
 // same nonempty ID and generation still stands for it (ask) and a non-verify retry settles under
-// the same Generation and EventID.
-// It rejects a legacy claim or one whose ID an older writer dropped. ReclaimSettlement must first
-// move that record's generation so an earlier holder that checks only generation and hash can no
-// longer publish or change its claim.
-// For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
+// the same Generation and EventID, which hashes that ID (settlementEventID).
+// It rejects a legacy claim, one whose ID an older writer dropped, and one whose ID an older build
+// minted without claimIDPrefix, which may have published under an EventID this build cannot
+// reproduce. ReclaimSettlement must first move that record's generation, so this build's
+// settlement never shares a generation with such a publication, and an earlier holder that checks
+// only generation and hash can no longer publish or change its claim.
+// For a claim of this build's basis, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
 // MarkSettled also compare ClaimedAt, so its delayed completion cannot change the successor's
@@ -1975,7 +1984,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, taken, err := s.casState(key, func(state *State) (bool, error) {
 		claim := state.Claim
-		if claim == nil || claim.ID == "" || claim.Verify != (s.verify && !resettles(state.SettledHash, hash)) ||
+		if !claim.ownBasis() || claim.Verify != (s.verify && !resettles(state.SettledHash, hash)) ||
 			claim.Generation != generation || claim.Hash != hash ||
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
@@ -1998,9 +2007,11 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 // own generation whose life has run out, its ClaimedAt before staleBefore, which
 // the caller reads from its configured debounce and the claim's kind
 // (claimWindow). It moves the record's Generation, so the record's next claim is
-// a new episode. A listener with verify on takes an identified claim waiting for a GitHub read
-// over instead (TakeOverClaim), where the record is still at its generation and snapshot.
-// An unidentified claim must be reclaimed to fence an earlier generation-only holder.
+// a new episode. A listener takes a stale claim of this build's basis (ownBasis), with verify on or
+// off, over instead (TakeOverClaim), where the record is still at its generation and snapshot. A
+// claim with no ID, or with an older build's ID, must be reclaimed: that fences an earlier
+// generation-only holder, and the generation advance keeps this build's settlement off the
+// generation an older build may already have published under another EventID.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
@@ -2015,20 +2026,21 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	return reclaimed, err
 }
 
-// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt,
-// after a failed publication or a record overflow. A takeover or refresh changes ClaimedAt, and a
-// new incarnation changes ID, so a delayed release leaves that claim unchanged. For an identified
-// claim it keeps Generation, and the record keeps its SettlementSeed, so the retry publishes under
-// the same EventID and DedupeKey while the next claim's fresh ID fences the earlier holder; for an
-// unidentified legacy claim it still advances Generation to fence generation-only holders.
+// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt.
+// Its caller is a verify wait whose record overflowed under the claim (checkVerify): the overflow
+// moves no snapshot, so the record never settles. A failed publication does not release its claim
+// (publish). A takeover or refresh changes ClaimedAt, and a new incarnation changes ID, so a
+// delayed release leaves that claim unchanged. For a claim of this build's basis (ownBasis) it
+// keeps Generation; for any other claim, with no ID or an older build's, it advances Generation to
+// fence generation-only holders and every settlement an older build may have published.
 func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
-		identified := state.Claim.ID != ""
+		ownBasis := state.Claim.ownBasis()
 		state.Claim = nil
-		if !identified {
+		if !ownBasis {
 			bumpGeneration(state)
 		}
 		return true, nil

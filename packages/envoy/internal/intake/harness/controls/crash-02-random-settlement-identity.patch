@@ -2,7 +2,7 @@ diff --git a/packages/envoy/internal/cistore/loop.go b/packages/envoy/internal/c
 index 1111111..2222222 100644
 --- a/packages/envoy/internal/cistore/loop.go
 +++ b/packages/envoy/internal/cistore/loop.go
-@@ -890,13 +890,14 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
+@@ -906,13 +906,14 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
  	if err != nil {
  		return contracts.Envelope{}, err
  	}
@@ -17,4 +17,4 @@ index 1111111..2222222 100644
 +		id.New(),
  	)
  	return contracts.Envelope{
- 		EventID:        settlementEventID(state.SettlementSeed, state.Claim, dedupeKey),
+ 		EventID:        settlementEventID(state.Claim, dedupeKey),

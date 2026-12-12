@@ -1144,16 +1144,22 @@ func TestSummaryTickWaitsForChecksThenPublishesOnce(t *testing.T) {
 	}
 }
 
+// A settlement whose publication fails keeps its claim (publish), so a tick within the claim's
+// window, twice the debounce, publishes nothing, and the first tick past it takes the claim over
+// and publishes the settlement once, under the kept claim. The store stamps on a fake that stands
+// until the test moves it, and keeps its compare-and-swap backoffs on the real clock (stampsOn).
 func TestSummaryTickRetriesSettlementAfterPublishFailure(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	store := openStore(t, conn)
+	fake := standingFake()
+	store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	pub := &recPub{}
 	const (
-		owner  = "example-org"
-		repo   = "example-repo"
-		number = "42"
-		sha    = "abcdef1234567890abcdef1234567890abcdef12"
+		owner    = "example-org"
+		repo     = "example-repo"
+		number   = "42"
+		sha      = "abcdef1234567890abcdef1234567890abcdef12"
+		debounce = time.Second
 	)
 	if err := recordCheck(store, owner, repo, number, sha, "build", "811", "https://example.test/811", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record completed check: %v", err)
@@ -1161,17 +1167,29 @@ func TestSummaryTickRetriesSettlementAfterPublishFailure(t *testing.T) {
 	waitCacheChecks(t, store, owner, repo, number, sha, 1)
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
 	pub.setErr(errors.New("nats unavailable"))
-	runSummaryTick(store, pub, time.Second, logging.New("test"))
+	runSummaryTick(store, pub, debounce, logging.New("test"))
 	failed := getState(t, store, owner, repo, number, sha)
 	if failed.SettledEmitted {
 		t.Fatal("failed publication marked the state settled")
 	}
-	if failed.Claim != nil {
-		t.Fatalf("failed publication retained claim %+v", failed.Claim)
+	if !failed.Claim.ownBasis() || failed.Claim.Generation != failed.Generation {
+		t.Fatalf("failed publication left claim %+v at generation %d, want its claim kept", failed.Claim, failed.Generation)
 	}
+	key := Key(owner, repo, number, sha)
+	waitCached(t, store, key, func(st State) bool { return st.Claim != nil && st.Claim.ID == failed.Claim.ID })
 
 	pub.setErr(nil)
-	runSummaryTick(store, pub, time.Second, logging.New("test"))
+	runSummaryTick(store, pub, debounce, logging.New("test"))
+	if pub.count() != 0 {
+		t.Fatalf("a tick within the kept claim's window published %d envelopes, want none", pub.count())
+	}
+	fake.Advance(claimWindow(failed.Claim, debounce) + time.Millisecond)
+	pub.onPublish = func(contracts.Envelope) {
+		if held := getState(t, store, owner, repo, number, sha); held.Claim == nil || held.Claim.ID != failed.Claim.ID || held.Generation != failed.Generation {
+			t.Errorf("the retry was published from generation %d under claim %+v, want the kept claim %+v", held.Generation, held.Claim, failed.Claim)
+		}
+	}
+	runSummaryTick(store, pub, debounce, logging.New("test"))
 	if pub.count() != 1 {
 		t.Fatalf("retry published %d envelopes, want one", pub.count())
 	}

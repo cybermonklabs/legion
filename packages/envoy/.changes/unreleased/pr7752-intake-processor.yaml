@@ -81,16 +81,17 @@ body: |-
   Crash proofs decode reclaim filters, inspect every accepted CI head, compare persisted metadata,
   and require exactly one publication for each expected topic.
   Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
-  Every CI settlement claim carries a non-empty claim ID. A record's first claim also writes the
-  record's settlement seed (`settlement_seed`), which every later write of this release keeps, and
-  a settlement's EventID hashes that seed with its dedupe key. So recovery after a
-  publish-before-mark crash or a publish-error release takes over or retries under the same
-  Generation, EventID and DedupeKey while fencing earlier holders, and a record made again after
-  it expired or was deleted, which numbers its generations from 0 again, settles under new
-  EventIDs that the daemon does not skip as already applied. A writer of an earlier release drops
-  the seed; the ID of the record's claim then stands in, and the record's next claim writes a new
-  seed. A claim whose ID was dropped keeps reclaim-and-generation-advance fencing, with verify on
-  or off.
+  Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
+  grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
+  its ID through a takeover and through a failed publication, which no longer releases it: with
+  verify on the holder publishes again after a second, and with verify off a replica takes the
+  lapsed claim over. So recovery after a publish-before-mark crash or a failed publication
+  publishes under the same Generation, EventID and DedupeKey while fencing earlier holders, and a
+  record made again after it expired or was deleted, which numbers its generations from 0 again
+  under a new claim ID, settles under new EventIDs that the daemon does not skip as already
+  applied. A claim whose ID lacks the `cs1-` prefix comes from an older build, whose settlement
+  identity this build cannot reproduce, and a claim whose ID was dropped proves no holder: with
+  verify on or off, either is reclaimed with a generation advance once it is stale.
   `SessionRegistry.GetRevision` reads the watcher's epoch inside the registry's lock, with the
   cached entry and its revision fence, so it compares that epoch with the epoch of the copy's read
   at one moment.
