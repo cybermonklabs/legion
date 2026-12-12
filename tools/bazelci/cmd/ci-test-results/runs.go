@@ -41,14 +41,15 @@ type pullRequestFields struct {
 }
 
 // labelNames are a recorded pull request's label names. ci.yaml since #8936 records GitHub's
-// label objects, each with its name; the producer before it recorded the names alone. Each label
-// is one of those shapes, all of one shape, with a nonempty name; any other shape is refused,
-// naming the field.
+// label objects, each with its name; the producer before it recorded the names alone. The labels
+// are a list, possibly empty, and each label is one of those shapes, all of one shape, with a
+// nonempty name; any other shape, null included, is refused, naming the field.
 type labelNames []string
 
 func (l *labelNames) UnmarshalJSON(b []byte) error {
 	var labels []json.RawMessage
-	if err := json.Unmarshal(b, &labels); err != nil {
+	// null decodes into a nil slice with no error, and an empty list into an empty one.
+	if err := json.Unmarshal(b, &labels); err != nil || labels == nil {
 		return fmt.Errorf("pull_request.labels is no list: %s", b)
 	}
 	names := make(labelNames, 0, len(labels))
