@@ -1033,8 +1033,7 @@ const explainSearchStatement = "explain_search_statement"
 // calls an SQL function whose body is stored as text and names a table: the planner parses the body
 // each time it plans the statement, when it tries to inline the call (inline_function, clauses.c),
 // and the executor parses it again whenever its cached plan of the function is invalidated
-// (functions.c), which is why session_clause_visible and session_content_visible, which the
-// search statements call, have stored bodies (migration 20261212064519); and at each lock the
+// (functions.c), as for session_clause_visible and session_content_visible; and at each lock the
 // transaction does not already hold (LockRelationOid, lmgr.c). The warm-up takes the locks of the
 // statement's plan, held to the end of the transaction, but a detoast opens a TOAST table and its
 // index and closes both, giving the locks back (toast_fetch_datum, detoast.c;
@@ -1050,10 +1049,7 @@ const explainSearchStatement = "explain_search_statement"
 // and after each, a read that reads no block itself: the blocks a counted run read from the
 // catalogs are the difference of the reads on either side of it, and while the fence keeps a
 // detoast from taking a reset, a run that parses such an SQL function's body can still take one,
-// which those reads show. The fence does not cover a reset taken during the warm-up, which takes
-// the statement's locks for the first time: the first counted run, and sometimes the second, then
-// reads back the catalog entries that reset dropped, mostly in its planning but a few blocks in its
-// plan, and those reads show that too.
+// which those reads show.
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
