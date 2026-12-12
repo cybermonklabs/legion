@@ -62,12 +62,22 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	}
 }
 
-func TestPushRechecksOnlyNamedRefs(t *testing.T) {
+// The reread of each source after the checks, as git's push resolves it: a ref that still names
+// the checked object clears; a deletion is not read, even outside a repository; a full or
+// abbreviated object name clears, the full one beside a refs/<object name> ref at another commit,
+// which git's push does not match; a ref that no longer exists, and a name two strong refs match,
+// which git's push refuses as ambiguous, refuse as a setup failure.
+func TestPushRereadsEachSourceShape(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "other")
+	other := git.Run(repo, "git", "rev-parse", "HEAD")
 	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
 	sha := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "update-ref", "refs/"+sha, other)
+	git.Run(repo, "git", "update-ref", "refs/heads/twice", sha)
+	git.Run(repo, "git", "update-ref", "refs/tags/twice", sha)
 	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
 	for _, tc := range []struct {
 		name, ref, oid  string
@@ -75,9 +85,10 @@ func TestPushRechecksOnlyNamedRefs(t *testing.T) {
 	}{
 		{"unmoved ref", "refs/heads/main", sha, false, false},
 		{"deleted ref", "refs/heads/missing", noSHA, false, true},
-		{"object name", sha, sha, false, false},
+		{"object name beside refs/<object name>", sha, sha, false, false},
 		{"abbreviated object name", sha[:12], sha, false, false},
 		{"missing ref", "refs/heads/missing", sha, true, false},
+		{"name two strong refs match", "twice", sha, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := repo

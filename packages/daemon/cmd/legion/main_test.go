@@ -83,7 +83,7 @@ const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
 // (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
-// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
+// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or runs the
 // image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
 	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
@@ -181,7 +181,7 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		// No run as `legion` reads the pod's trusted list or execs the image's push step
+		// No run as `legion` reads the pod's trusted list or runs the image's push step
 		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
 		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
@@ -408,8 +408,8 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	ghRoleStateBase = roleStateDir
 	// The push step's trusted list and script of every in-process test are the paths of no
 	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
-	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
-	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
+	// real /var/run/legion/gh/prepush-repositories.txt or runs the image's
+	// /opt/legion/githooks/prepush-check as a child of this process. A test that needs
 	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
 	// links its own (prepushLegion).
 	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck

@@ -218,7 +218,6 @@ go_test(
         "jj_warnings_test.go",
         "launcher_sigterm_test.go",
         "launcher_test.go",
-        "leak_check_moved_ref_test.go",
         "leak_check_source_resolution_test.go",
         "leak_check_test.go",
         "main_test.go",

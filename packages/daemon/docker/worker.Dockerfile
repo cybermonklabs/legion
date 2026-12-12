@@ -2500,7 +2500,7 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
-# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` runs it with
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
 # out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check

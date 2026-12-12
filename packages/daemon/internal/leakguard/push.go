@@ -16,22 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// gitPins is the configuration git reads last for content scans: no hook or file-system monitor
-// runs, and no replacement object stands in for a commit, so records are the objects sent; a path
-// is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules read
-// is the path the destination would hold; and git show writes UTF-8, whatever
-// i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls back to where
-// i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on the push
-// (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each letter would
-// hold a zero byte, and the fields Guard.commitRecords splits git show's answer into at zero bytes
-// would be single letters, a merge's parents read as one.
-var gitPins = []string{
-	"--no-replace-objects",
+// gitCommonPins is the configuration every git this package starts reads last: no hook or
+// file-system monitor runs; a path is printed as it is, rather than with its non-ASCII bytes
+// escaped, so that what the rules read is the path the destination would hold; and git show
+// writes UTF-8, whatever i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls
+// back to where i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on
+// the push (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each
+// letter would hold a zero byte, and the fields Guard.commitRecords splits git show's answer into
+// at zero bytes would be single letters, a merge's parents read as one.
+var gitCommonPins = []string{
 	"-c", "core.quotePath=false",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
 	"-c", "i18n.logOutputEncoding=UTF-8",
 }
+
+// gitPins is gitCommonPins for the content scans, with no replacement object standing in for a
+// commit, so the records they read are the objects the push sends. The reread of a push's sources
+// alone keeps replacement objects, as git's push resolves a source with them (Guard.gitPushSource).
+var gitPins = append([]string{"--no-replace-objects"}, gitCommonPins...)
 
 // gitArgv puts the content-scan pins before one git command.
 func gitArgv(args ...string) []string {
@@ -206,29 +209,20 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	return pass.end(what)
 }
 
-// RecheckPushRefs resolves each non-deletion source after all checks, following Git's push
-// refspec matching before its object-name resolution. A failed read refuses as a setup failure.
+// RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it after
+// the hook returns (Guard.pushSourceObject), and refuses the push where a source names another
+// object than the one checked. A read that fails, and a source that matches more than one ref,
+// refuse as a setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	for _, update := range req.Updates {
 		if update.deletion() {
 			continue
 		}
-		source := update.LocalRef
-		if hexObjectName(source) {
-			ref, err := g.pushSourceRef(ctx, req.Dir, source)
-			if err != nil {
-				return &SetupFailure{What: what, Why: "the source ref " + shownText(source) + " could not be reread", Err: err}
-			}
-			if ref != "" {
-				source = ref
-			}
-		}
-		now, err := g.gitPushSource(ctx, req.Dir, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		now, err := g.pushSourceObject(ctx, req.Dir, update.LocalRef)
 		if err != nil {
 			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
 		}
-		now = strings.TrimSpace(now)
 		if now != update.LocalSHA {
 			return &Refusal{What: what, By: byMovedRef, Lines: []string{
 				fmt.Sprintf("%s was %s and now names %s; nothing was sent; push again", update.LocalRef, update.LocalSHA, now),
@@ -238,49 +232,49 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	return nil
 }
 
-func hexObjectName(name string) bool {
-	if len(name) < 4 || len(name) > 64 {
-		return false
-	}
-	for _, c := range name {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
-}
-
-// pushSourceRef applies Git's ref rules for a push source before reading it as an object name.
-// refs/<s>, heads and tags are strong; remote refs are weak. Ambiguous matches refuse.
-func (g *Guard) pushSourceRef(ctx context.Context, dir, source string) (string, error) {
-	candidates := []string{
-		"refs/" + source,
-		"refs/tags/" + source,
-		"refs/heads/" + source,
-		"refs/remotes/" + source,
-		"refs/remotes/" + source + "/HEAD",
-	}
-	out, err := g.git(ctx, dir, append([]string{"for-each-ref", "--format=%(refname)", "--"}, candidates...)...)
+// pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
+// line: the name git's remote helper hands send-pack again after the hook. git's push matches
+// that name against the local refs first (remote.c's count_refspec_match), and reads it as an
+// object name only where no ref matches (get_oid), with replacement objects. The refs it matches
+// from are every ref under refs/ but one a single level below it, such as refs/<object name>
+// (remote.c's one_local_ref), so a full object name beside such a ref is still the object; and
+// a ref matches by git's rules for an abbreviated ref name (refs.c's ref_rev_parse_rules). The
+// strong matches are source itself, refs/<source>, refs/tags/<source> and refs/heads/<source>, and
+// the weak ones refs/remotes/<source> and refs/remotes/<source>/HEAD. One strong match is the ref
+// git sends; with no strong match, one weak match is; and two of the class that decides are an
+// ambiguous source, which git's push refuses as well.
+func (g *Guard) pushSourceObject(ctx context.Context, dir, source string) (string, error) {
+	strong := []string{source, "refs/" + source, "refs/tags/" + source, "refs/heads/" + source}
+	weak := []string{"refs/remotes/" + source, "refs/remotes/" + source + "/HEAD"}
+	out, err := g.gitPushSource(ctx, dir, slices.Concat([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, strong, weak)...)
 	if err != nil {
 		return "", err
 	}
-	var strong, weak string
-	var strongCount, weakCount int
-	for _, ref := range strings.Fields(out) {
+	var strongObjects, weakObjects []string
+	for line := range strings.Lines(out) {
+		object, ref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if below, ok := strings.CutPrefix(ref, "refs/"); !ok || !strings.Contains(below, "/") {
+			continue
+		}
 		switch {
-		case slices.Contains(candidates[:3], ref):
-			strong, strongCount = ref, strongCount+1
-		case slices.Contains(candidates[3:], ref):
-			weak, weakCount = ref, weakCount+1
+		case slices.Contains(strong, ref):
+			strongObjects = append(strongObjects, object)
+		case slices.Contains(weak, ref):
+			weakObjects = append(weakObjects, object)
 		}
 	}
-	if strongCount > 1 || (strongCount == 0 && weakCount > 1) {
-		return "", fmt.Errorf("the source matches more than one ref")
+	matched := strongObjects
+	if len(matched) == 0 {
+		matched = weakObjects
 	}
-	if strongCount == 1 {
-		return strong, nil
+	switch len(matched) {
+	case 0:
+		object, err := g.gitPushSource(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		return strings.TrimSpace(object), err
+	case 1:
+		return matched[0], nil
 	}
-	return weak, nil
+	return "", fmt.Errorf("the source matches more than one ref")
 }
 
 // pushRecords hands emit everything a push would publish, as records, update by update: the ref
@@ -751,18 +745,11 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 	return g.gitRun(ctx, c, stdout, args...)
 }
 
-// gitPushSource keeps the same pins except for replacement objects, which Git's push uses to
-// resolve source expressions. GIT_NO_REPLACE_OBJECTS from the push is still inherited.
+// gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
+// resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
+// push is inherited, as git's push inherits it.
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
-	argv := make([]string, 0, 1+len(gitPins)+len(args))
-	argv = append(argv, "git")
-	for _, pin := range gitPins {
-		if pin != "--no-replace-objects" {
-			argv = append(argv, pin)
-		}
-	}
-	argv = append(argv, args...)
-	return g.gitRun(ctx, child{dir: dir, argv: argv}, nil, args...)
+	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil, args...)
 }
 
 func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {

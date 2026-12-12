@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 const (
@@ -94,7 +96,9 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // runLeakCheckPrePush checks a push before git sends it. Git hands it the remote, URL and update
 // lines. A push that can only write to a local path is cleared before the guard runs. Every other
 // push gets the guard, then the trusted destination's optional push step, and then one final
-// source reread. A TLS-timeout record follows the guard's answer as `legion gh` records one.
+// source reread. A signal that ends ctx before the step starts ends the command with 128 plus the
+// signal and starts no step. A TLS-timeout record follows the guard's answer as `legion gh` records
+// one.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
@@ -151,6 +155,10 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 		return status
 	}
 	if step := prepushStepOf(ctx, guard, dir, remote, url, lines, stderr); step != nil {
+		// A signal during the trusted list's read or the ref's starts no step.
+		if signal, ok := signalled(ctx); ok {
+			return signal
+		}
 		if status = step.run(ctx, stderr); status != leakguard.StatusClean {
 			return status
 		}
@@ -192,45 +200,72 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 	return &prepushStep{lines: lines, remote: remote, url: url, ref: ref}
 }
 
-// run starts the push step as a child in the hook's own process group, on the hook's own standard
-// output and error descriptors, so a terminal's signal and a closed reader reach the step itself as
-// they did when the hook exec'd it. The step's nonzero status is the hook's; the source reread
-// follows a step that exits 0. A step that cannot start prints the incomplete-check line and
-// allows the final reread.
+// prepushStepStopBound is how long a push step a signal reached may take to end before it is
+// killed: the step's own bound (bound in packages/daemon/docker/githooks/prepush-check), by
+// which every process of the step has ended, its cleanup after a signal included, so the kill
+// reaches only a step that broke that bound.
+const prepushStepStopBound = 240 * time.Second
+
+// run runs the push step as a child in the hook's own process group, on the hook's own standard
+// output and error descriptors, and answers its status: a nonzero one is the hook's, and the
+// source reread follows a step that exits 0. A signal that reaches the hook reaches the step, as
+// it did when the hook exec'd it: the end of ctx sends the step the signal that ended it
+// (prepushStepCancel), and a step that has not ended prepushStepStopBound later is killed. A step
+// that cannot start prints the incomplete-check line and answers 0, which allows the final reread.
 func (s *prepushStep) run(ctx context.Context, stderr io.Writer) int {
-	file, err := unlinkedTemp("legion-prepush-lines-")
-	if err == nil {
-		defer file.Close()
-		if _, err = file.Write(s.lines); err == nil {
-			_, err = file.Seek(0, io.SeekStart)
-		}
-	}
+	cmd, err := s.start(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "prepush: the push step could not start (keep git's update lines for it: %v), not checked\n", err)
-		return leakguard.StatusClean
-	}
-	cmd := exec.Command(prepushCheckPath, s.remote, s.url, s.ref)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = file, os.Stdout, os.Stderr
-	err = cmd.Run()
-	if err == nil {
-		if signal, ok := signalled(ctx); ok {
-			return signal
-		}
+		fmt.Fprintf(stderr, "prepush: the push step could not start (%v), not checked\n", err)
 		return leakguard.StatusClean
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal())
-		}
-		return exit.ExitCode()
+	if err := cmd.Wait(); errors.As(err, &exit) {
+		return procgroup.ExitStatus(exit.ProcessState)
 	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
-		err = pathErr.Err
-	}
-	fmt.Fprintf(stderr, "prepush: the push step could not start (run %s: %v), not checked\n", prepushCheckPath, err)
+	// Wait answers the end of ctx, and no exit, for a step that exited 0 after the signal Cancel
+	// sent it; the caller's last report answers that signal.
 	return leakguard.StatusClean
+}
+
+// start starts the push step under ctx, with git's update lines on its standard input from a
+// temporary file that is unlinked before the step starts, so nothing is left of it once the step
+// ends, or answers why the step could not start.
+func (s *prepushStep) start(ctx context.Context) (*exec.Cmd, error) {
+	keepFailure := func(err error) error {
+		return fmt.Errorf("keep git's update lines for it: %w", err)
+	}
+	file, err := unlinkedTemp("legion-prepush-lines-")
+	if err != nil {
+		return nil, keepFailure(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(s.lines); err != nil {
+		return nil, keepFailure(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, keepFailure(err)
+	}
+	cmd := exec.CommandContext(ctx, prepushCheckPath, s.remote, s.url, s.ref)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = file, os.Stdout, os.Stderr
+	cmd.Cancel = func() error { return cmd.Process.Signal(prepushStepCancel(ctx)) }
+	cmd.WaitDelay = prepushStepStopBound
+	if err := cmd.Start(); err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return nil, fmt.Errorf("run %s: %w", prepushCheckPath, err)
+	}
+	return cmd, nil
+}
+
+// prepushStepCancel is the signal the push step gets when ctx ends: the SIGINT, SIGTERM or SIGHUP
+// that ended it (signalled), and SIGTERM for an end no signal made.
+func prepushStepCancel(ctx context.Context) syscall.Signal {
+	if status, ok := signalled(ctx); ok {
+		return syscall.Signal(status - 128)
+	}
+	return syscall.SIGTERM
 }
 
 // runLeakCheckText is the text half: the whole of standard input is the text, its first line the
