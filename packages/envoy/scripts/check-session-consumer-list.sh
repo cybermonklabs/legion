@@ -124,13 +124,18 @@ readonly nats_port listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
 # NATS and the proxy listen on a loopback address of this run's own (lib/nats-host.sh), so no
 # client of another stack on this machine reaches them, and none of this run's reaches another's.
+# NATS and the listener start and stop as e2e-refill.sh's do, through the helpers both share
+# (lib/listener-rig.sh).
 # shellcheck source-path=SCRIPTDIR source=lib/nats-host.sh
 . "${script_dir}/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/listener-rig.sh
+. "${script_dir}/lib/listener-rig.sh"
 nats_url=""
 proxy_url=""
 
-# The listener runs under the machine id refillrig's records name (records.go machineID), so its
-# durable is listener-e2e-refill, first in the server's list order. The live set fills the rest of
+# The listener runs under the machine id start_listener gives it (lib/listener-rig.sh), the one
+# refillrig's records name (records.go machineID), so its durable is listener-e2e-refill, first in
+# the server's list order. The live set fills the rest of
 # the list's first page (nats-server v2.15.1 answers 256 positions a page, JSApiListLimit); the
 # stale set the second and one position of a third. The stream holds pad_count messages, more than
 # the stale set has, before the stale consumers are created, so each stale consumer starts inside it
@@ -158,13 +163,14 @@ readonly lock_file="${work_dir}/run.lock"
 readonly rig="${bin_dir}/refillrig"
 readonly rules_file="${work_dir}/rules.json"
 readonly proxy_log="${work_dir}/listproxy.jsonl"
-readonly nats_log="${work_dir}/nats.log"
 readonly standin_fixture="${envoy_dir}/internal/bus/testdata/consumer-list/all-offline.json"
 
 nats_pid=""
+nats_starts=0
 proxy_pid=""
 listener_pid=""
-run_dir=""
+# NATS's log is <work>/nats-1.log (start_nats); each listener run's directory is set before it starts.
+run_dir="$work_dir"
 listener_log=""
 listener_start_offset=0
 proxy_log_offset=0
@@ -173,22 +179,10 @@ verdicts=()
 
 say() { printf 'check-session-consumer-list: %s\n' "$*" >&2; }
 
-# cleanup stops what this run started and exits with rc, the status the trap that ran it passes (as
-# e2e-refill.sh's does).
+# cleanup stops what this run started and exits with rc, the status the trap that ran it passes
+# (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
-  local rc=$1
-  trap - EXIT INT TERM
-  set +e
-  for pid in "$listener_pid" "$proxy_pid" "$nats_pid"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -CONT "$pid" 2>/dev/null
-      kill "$pid" 2>/dev/null
-      wait "$pid" 2>/dev/null
-    fi
-  done
-  rm -rf "$nats_store_dir"
-  release_nats_host
-  exit "$rc"
+  cleanup_rig "$1" "$listener_pid" "$proxy_pid" "$nats_pid"
 }
 
 for command in curl flock go setsid sha256sum; do
@@ -236,49 +230,10 @@ if ! (
   exit 3
 fi
 natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
-readonly natsd_binary
-say "listener: ${listener_bin}"
+listener_binary="$listener_bin"
+readonly natsd_binary listener_binary
+say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
-
-# start_nats starts NATS on the run's address, port and store and returns once this server, not
-# another one holding the port, answers at the address it reports (e2e-refill.sh's start_nats).
-start_nats() {
-  : >"$nats_log"
-  setsid "$natsd_binary" -a "$nats_host" -p "$nats_port" -store_dir "$nats_store_dir" >"$nats_log" 2>&1 &
-  nats_pid=$!
-  local deadline=$((SECONDS + 60)) banner address
-  while ((SECONDS < deadline)); do
-    if ! kill -0 "$nats_pid" 2>/dev/null; then
-      say "ERR: the NATS server this script started ended before it was ready"
-      cat "$nats_log" >&2
-      return 1
-    fi
-    if grep -q 'Server is ready' "$nats_log"; then
-      address="$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$nats_log" | head -n1)"
-      if [[ "${address%:*}" != "$nats_host" ]]; then
-        say "ERR: NATS reported host ${address%:*}, not ${nats_host} claimed for this run"
-        return 1
-      fi
-      banner="$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)"
-      if [[ "$banner" == 'INFO '* ]]; then
-        nats_url="nats://${address}"
-        return 0
-      fi
-    fi
-    sleep 0.25
-  done
-  say "ERR: NATS did not accept connections on ${nats_host}:${nats_port} within 60 seconds"
-  return 1
-}
-
-stop_nats() {
-  if [[ -n "$nats_pid" ]] && kill -0 "$nats_pid" 2>/dev/null; then
-    kill -CONT "$nats_pid" 2>/dev/null || true
-    kill "$nats_pid" 2>/dev/null || true
-    wait "$nats_pid" 2>/dev/null || true
-  fi
-  nats_pid=""
-}
 
 # start_proxy starts the list proxy on the run's address, on a port of its own, relaying to NATS,
 # with the setup rules, which rewrite nothing, and sets proxy_url once it prints where it listens.
@@ -312,43 +267,17 @@ stop_proxy() {
   proxy_pid=""
 }
 
-# start_listener starts the listener on the proxy, its log in <run_dir>/listener.log, and records
-# where this start's lines begin (listener_start_offset) and when it started. It runs in a session
-# of its own, as e2e-refill.sh's does.
-start_listener() {
-  listener_log="${run_dir}/listener.log"
-  touch "$listener_log"
-  listener_start_offset="$(stat -c %s "$listener_log")"
+# start_listener_on_proxy starts the listener (start_listener, lib/listener-rig.sh) on the proxy
+# rather than on NATS itself, with the run's sweep period, and records when it started.
+start_listener_on_proxy() {
   listener_started=$SECONDS
-  PORT="$listener_port" \
-    ENVOY_MACHINE_ID="$machine" \
-    NATS_URLS="$proxy_url" \
-    ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="$sweep_interval" \
-    setsid "$listener_bin" >>"$listener_log" 2>&1 &
-  listener_pid=$!
+  start_listener NATS_URLS="$proxy_url" ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="$sweep_interval"
 }
 
 # await_line waits for the listener log line the arguments name, from this start's lines on
 # (refillrig await).
 await_line() {
   "$rig" await -log "$listener_log" -offset "$listener_start_offset" "$@" >/dev/null
-}
-
-# stop_listener ends the listener with SIGTERM, and with SIGKILL when its ordered shutdown has not
-# ended it within 40 seconds (its own budget is 23), as e2e-refill.sh's does.
-stop_listener() {
-  if [[ -n "$listener_pid" ]] && kill -0 "$listener_pid" 2>/dev/null; then
-    kill -CONT "$listener_pid" 2>/dev/null || true
-    kill "$listener_pid" 2>/dev/null || true
-    local waited=0
-    while kill -0 "$listener_pid" 2>/dev/null && ((waited < 160)); do
-      sleep 0.25
-      waited=$((waited + 1))
-    done
-    kill -KILL "$listener_pid" 2>/dev/null || true
-    wait "$listener_pid" 2>/dev/null || true
-  fi
-  listener_pid=""
 }
 
 # wait_probe waits for the proxy's log to hold the grant probe's request of the refusal case, up to
@@ -406,7 +335,7 @@ setup_problem=""
 run_setup() {
   run_dir="${work_dir}/setup"
   mkdir -p "$run_dir"
-  start_listener
+  start_listener_on_proxy
   if ! await_line -match 'envoy-listener ready' -timeout 180s; then
     setup_problem="the first listener logged no ready line within 180 s"
     return 1
@@ -452,7 +381,7 @@ run_case() {
   cp "${run_dir}/rules.json" "${rules_file}.next"
   proxy_log_offset="$(stat -c %s "$proxy_log")"
   mv -f "${rules_file}.next" "$rules_file"
-  start_listener
+  start_listener_on_proxy
   if await_line -match 'envoy-listener ready' -timeout 180s; then
     say "${name}: the listener is ready; waiting for its sweep's first line"
     await_line -match 'session consumer sweep pass' \

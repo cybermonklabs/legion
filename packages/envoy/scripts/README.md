@@ -223,12 +223,13 @@ every verdict passes, 1 on a `FAIL`, 4 on an `INVALID` with no `FAIL`, 2 on a us
 when the environment cannot run it. The work directory must be new or empty, and keeps the
 evidence: `command.txt` (the command line, the checkout's revision, the listener's SHA-256 and Go
 build information), `verdicts.txt`, `listproxy.jsonl` (each list request with its offset, the
-rules' case, what was rewritten, and the server's own and the delivered answers), `nats.log`,
+rules' case, what was rewritten, and the server's own and the delivered answers), `nats-1.log`,
 `setup/listener.log`, and for each case its `listener.log`, `before.json`, `after.json`,
 `rules.json` and `judge.commands`, which judges the evidence again. `--listener` takes any build,
 such as one whose consumer list reads as the merge base's for a negative control.
 `CHECK_SCL_NATS_PORT` (14242) and `CHECK_SCL_PORT` (19040) move the ports, which differ from
-`e2e-refill.sh`'s so both run on one machine.
+`e2e-refill.sh`'s so both run on one machine. The two scripts start and stop NATS and the listener
+through the same helpers, `lib/listener-rig.sh`.
 
 A run takes 2 to 10 minutes, mostly waiting: the refusal case waits up to 330 s for the grant probe,
 and in an agent pod, where the probe came early, the whole run took 2.5 minutes. No CI job runs it.
