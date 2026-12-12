@@ -2610,9 +2610,13 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 	for _, ending := range []string{"cancellation", "deadline"} {
 		t.Run("each sample keeps its caller "+ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				const bound = 100 * time.Millisecond
 				server := &sampledConsumerServer{script: map[string][]sampledReply{
-					"STREAM.INFO":            {{}},
-					"CONSUMER.LIST offset 0": {{total: 0}},
+					"STREAM.INFO": {{}, {delay: 2 * bound}, {delay: 2 * bound}},
+					"CONSUMER.LIST offset 0": {
+						{total: 0},
+						{names: []string{"load-recovered"}, total: 1},
+					},
 				}}
 				w, store := consumerSampler(t, server)
 				defer w.conn.Close()
@@ -2622,7 +2626,6 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				if err != nil {
 					t.Fatalf("first sample = %v, want success", err)
 				}
-				const bound = 100 * time.Millisecond
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				wantErr := context.Canceled
@@ -2640,18 +2643,41 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				if took != bound || !errors.Is(err, wantErr) {
 					t.Fatalf("next sample = %v after %v, want its caller's %v after %v", err, took, wantErr, bound)
 				}
-				record := sampledRecords(t, store, 2)[1]
+				limits := w.consumerLimit
+				nextCtx, stopNext := context.WithTimeout(t.Context(), 3*bound)
+				defer stopNext()
+				next, nextErr := w.sampleConsumers(nextCtx, start)
+				nextTook := time.Since(next)
+				if nextErr != nil || nextTook != 2*bound || nextCtx.Err() != nil || w.consumerLimit != limits {
+					t.Fatalf("reused sample = %v after %v, caller error %v, shared limits %t; want success after %v under its own live caller with the same run",
+						nextErr, nextTook, nextCtx.Err(), w.consumerLimit == limits, 2*bound)
+				}
+				if !errors.Is(ctx.Err(), wantErr) || !errors.Is(err, wantErr) {
+					t.Fatalf("the ended caller and sample errors became %v and %v, want %v", ctx.Err(), err, wantErr)
+				}
+				records := sampledRecords(t, store, 3)
+				record := records[1]
 				requireSampleTiming(t, record, start, took)
 				if len(record.Requests) != 1 || record.Requests[0].Name != "STREAM.INFO" || record.Requests[0].Sends != 1 || record.Requests[0].AnsweredAt != nil || record.Error != err.Error() {
 					t.Fatalf("next sample = %+v, want one unanswered stream read and its caller's error", record)
+				}
+				recovered := records[2]
+				requireSampleTiming(t, recovered, next, nextTook)
+				if !slices.Equal(sampledNames(recovered), []string{"load-recovered"}) || recovered.Error != "" || len(recovered.Requests) != 2 {
+					t.Fatalf("reused sample = %+v, want the recovered consumer, two requests and no error", recovered)
+				}
+				for _, request := range recovered.Requests {
+					if request.Sends != 1 || request.AnsweredAt == nil {
+						t.Fatalf("reused sample request = %+v, want its own first-send answer", request)
+					}
 				}
 				for _, request := range server.sentRequests() {
 					if !request.locked {
 						t.Fatalf("send %+v began without authReloadMu held", request)
 					}
 				}
-				if w.consumerReads.Reads != 2 || w.consumerReads.Missed != 1 {
-					t.Fatalf("consumer_reads = %+v, want one hit and one missed read", w.consumerReads)
+				if w.consumerReads.Reads != 3 || w.consumerReads.Missed != 1 {
+					t.Fatalf("consumer_reads = %+v, want two hits and one missed read", w.consumerReads)
 				}
 				requireReloadLockFree(t, w)
 			})
@@ -2692,6 +2718,13 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 				}
 				if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
 					t.Fatalf("consumer_reads = %+v, want one read, missed", w.consumerReads)
+				}
+				wantGap := 0.0
+				if cadence {
+					wantGap = 10
+				}
+				if w.consumerReads.MaxGapS == nil || *w.consumerReads.MaxGapS != wantGap {
+					t.Fatalf("consumer-read gap = %v, want %v seconds", w.consumerReads.MaxGapS, wantGap)
 				}
 				requireReloadLockFree(t, w)
 			})

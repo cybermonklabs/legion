@@ -964,7 +964,7 @@ If the step's sampler fails, the failure record puts the labeled sampler cause b
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.
 The read-start time includes that wait.
-One consumer read is the stream's `STREAM.INFO` and every page of its `CONSUMER.LIST`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
+One consumer read (a sample) is the stream's `STREAM.INFO` and every page of its `CONSUMER.LIST`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
 `STREAM.INFO` and each `CONSUMER.LIST` page are bounded on their own inside that whole-sample bound, using one run of read limits for the whole workload (`bus.WithReadLimit`).
 An unanswered request is abandoned with its context ended and sent again on its own (`bus.ReadAgain`); answered pages are kept, never fetched again because a later page is slow.
 The limit follows the server's answers across requests and samples, rather than starting over at each sample.

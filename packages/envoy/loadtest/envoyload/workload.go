@@ -1400,7 +1400,7 @@ func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerRead
 		Error     *jetstream.APIError       `json:"error"`
 	}
 	for offset := 0; ; {
-		body := []byte(fmt.Sprintf(`{"offset":%d}`, offset))
+		body := fmt.Appendf(nil, `{"offset":%d}`, offset)
 		page, request, err := readConsumerRequest(ctx, fmt.Sprintf("CONSUMER.LIST offset %d", offset), func(ctx context.Context) (consumerPage, error) {
 			var page consumerPage
 			message, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LIST."+bus.Stream, body)

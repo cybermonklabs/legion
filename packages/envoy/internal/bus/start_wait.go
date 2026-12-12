@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -418,12 +419,14 @@ func firstReadLimitOf(ctx context.Context) time.Duration {
 // bucket's open (EnsureKeyValue), of one ensure of the notification stream (ensureStreamWithConfig)
 // or of one setting of the session bucket's age (SetKeyValueMaxAge), each of which carries its run
 // in its context (WithReadLimit), so that a delay one step's reads measured holds for the next
-// step's first read and a slow server is not learnt again at every step. The reads of a run are made
-// one after the other, never two at once. A read made under a context that carries no run, such as
-// a keeper pass's, starts a run of its own (readLimitOf). clock is the clock each read's limit is
-// armed on: the start's (withWaitClock) for a run a start made, and the wall clock for a run a read
-// started for itself.
+// step's first read and a slow server is not learnt again at every step. Callers make reads one
+// after the other, but a cancelled read can settle after its caller returns and overlap the next
+// read. mu guards limit; first and clock do not change. A read made under a context that carries
+// no run, such as a keeper pass's, starts a run of its own (readLimitOf). clock is the clock each
+// read's limit is armed on: the start's (withWaitClock) for a run a start made, and the wall clock
+// for a run a read started for itself.
 type readLimit struct {
+	mu           sync.Mutex
 	first, limit time.Duration
 	clock        clock.Clock
 }
@@ -450,15 +453,26 @@ func readLimitOf(ctx context.Context) *readLimit {
 	return &readLimit{first: first, limit: first, clock: clock.Real()}
 }
 
+// current is the limit the next read starts with, even if a cancelled read is still settling.
+func (r *readLimit) current() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.limit
+}
+
 // lost records a read the server left unanswered within the limit: the next one waits twice as
 // long, up to RequestTimeout.
 func (r *readLimit) lost() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.limit = min(2*r.limit, RequestTimeout)
 }
 
 // answered records a read the server answered in took: the next one waits three times that, never
 // less than the first limit and never more than RequestTimeout.
 func (r *readLimit) answered(took time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.limit = min(max(r.first, 3*took), RequestTimeout)
 }
 
@@ -484,7 +498,7 @@ func (r *readLimit) settle(sent time.Time, answered bool, err error) {
 // callers are the reads a start makes of one request, sent again while unanswered (readAgain), and
 // the reads of a wait on a stream (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
-	wait = limit.limit
+	wait = limit.current()
 	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()
@@ -500,7 +514,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 // The context of a read that answered ends too, once limitedReadUnder returns. Its caller is
 // ReadAgain.
 func limitedReadUnder[T any](ctx context.Context, limit *readLimit, read func(context.Context) (T, error)) (value T, wait time.Duration, answered bool, err error) {
-	wait = limit.limit
+	wait = limit.current()
 	readCtx, cancel := clock.WithShownTimeout(limit.clock, ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()

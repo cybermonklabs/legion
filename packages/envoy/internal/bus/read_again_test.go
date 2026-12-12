@@ -150,3 +150,44 @@ func TestAReadSentAgainThatNoSendAnswersEndsAtItsContextsDeadline(t *testing.T) 
 		}
 	})
 }
+
+// A cancelled read can settle after its caller returns and the next read starts using the same
+// run. Concurrent losses, answers and reads of that run's limit must keep the existing bounds.
+func TestSharedReadLimitConcurrentSettlementStaysWithinBounds(t *testing.T) {
+	t.Parallel()
+	limit := readLimitOf(WithReadLimit(t.Context()))
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for _, update := range []func(){
+		limit.lost,
+		func() { limit.answered(0) },
+		func() { limit.answered(time.Second) },
+		func() { limit.answered(RequestTimeout) },
+	} {
+		workers.Go(func() {
+			<-start
+			for range 1000 {
+				update()
+				if got := limit.current(); got < firstReadLimit || got > RequestTimeout {
+					t.Errorf("shared read limit = %v, want between %v and %v", got, firstReadLimit, RequestTimeout)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	limit.answered(RequestTimeout)
+	limit.lost()
+	if got := limit.current(); got != RequestTimeout {
+		t.Fatalf("a lost read at the cap sets the limit to %v, want %v", got, RequestTimeout)
+	}
+	limit.answered(0)
+	if got := limit.current(); got != firstReadLimit {
+		t.Fatalf("an immediate answer sets the limit to %v, want %v", got, firstReadLimit)
+	}
+	limit.lost()
+	if got := limit.current(); got != 2*firstReadLimit {
+		t.Fatalf("a lost read at the floor sets the limit to %v, want %v", got, 2*firstReadLimit)
+	}
+}
