@@ -290,10 +290,10 @@ check "a marker of the longest name, whose exit status file lookup fails: exits 
   "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": "packages/ok/a\{247\}\.xml", "unknown": "clause 1: its exit status file a\{247\}\.xml\.exit cannot be looked up: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/a\{247\}\.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
 
 echo "case: a run in a directory the reader may list but not search is UNKNOWN, and the store's other runs still print"
-# rglob lists the run's files in a directory of mode 0444, and the lookup of each raises
-# PermissionError. The run stays, on unknown lines of clauses 1 and 2 that give that reason, beside
-# its job's other run and the next job's. Root searches the directory anyway, so the case needs an
-# unprivileged user, as CI's runner is.
+# The reader's walk lists the run's files in a directory of mode 0444, and held()'s stat of each
+# fails with PermissionError. The run stays, on unknown lines of clauses 1 and 2 that give that
+# reason, beside its job's other run and the next job's. Root searches the directory anyway, so the
+# case needs an unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
@@ -308,10 +308,10 @@ else
 fi
 
 echo "case: a directory of a job's artifact that the reader cannot list is UNKNOWN under that job, and the store's other runs still print"
-# rglob passes over a directory it cannot list (mode 000), and every run in it, in silence. The
-# reader walks the artifact itself: the directory stays, on an unknown line of its job that names
-# it and the error, beside the job's readable run and the next job's. Root lists the directory
-# anyway, so the case needs an unprivileged user, as CI's runner is.
+# The reader's walk cannot list a directory of mode 000, so whatever runs it holds are unknown: the
+# directory stays, on an unknown line of its job that names it and the error, beside the job's
+# readable run and the next job's. Root lists the directory anyway, so the case needs an
+# unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
@@ -324,6 +324,61 @@ else
   check "a directory of mode 000 beside a readable run: exits 1, naming the directory and the error under its job, with no traceback, beside its job's other run and the next job's" \
     "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-101 holds a directory this reader cannot list (packages/locked: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
 fi
+
+echo "case: an artifact whose own directory the reader cannot list is UNKNOWN under its job, with no line that it holds no run, and the next job still prints"
+# The reader's walk cannot list the artifact's directory itself (mode 000): it names that directory,
+# `.` from the artifact's root, on an unknown line of its job, and says nothing of the runs it may
+# hold, so no line says it holds none. The next job's run still prints. Root lists the directory
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unlistable_artifact_store="$work/s-unlistable-artifact"
+  two_job_store "$unlistable_artifact_store"
+  chmod 000 "$unlistable_artifact_store/bun-test-reports-101"
+  read_store "$unlistable_artifact_store"
+  chmod 755 "$unlistable_artifact_store/bun-test-reports-101"
+  check "an artifact directory of mode 000: exits 1, naming . and the error under its job, with no line that it holds no run and no traceback, beside the next job's run" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-101 holds a directory this reader cannot list (\.: \[Errno 13\] Permission denied: '):$(contains "$out" 'holds no run'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:false:true)"
+fi
+
+echo "case: a directory that vanishes between its parent's listing and its own is no directory, and the store's other runs still print"
+# A reader that replaces an artifact of a shared store removes its directories while another
+# reader's walk is in it: the walk finds a directory in its parent's listing, and its own listing
+# then fails with ENOENT, a NO_FILE error, which is no directory, as held() reads it as no file. No
+# store that holds still gives the walk such an error, since it lists only directories it has just
+# found, so an observer around the reader's CLI removes the directory the moment the walk comes to
+# list it. No line names the directory, and its job's other run and the next job's still print.
+vanishing_store="$work/s-vanishing"
+two_job_store "$vanishing_store"
+cp -r "$vanishing_store/bun-test-reports-101/packages/ok" "$vanishing_store/bun-test-reports-101/packages/gone"
+cat > "$work/remove-before-listing.py" <<'EOF'
+import os, runpy, shutil, sys
+
+gone = os.path.normpath(sys.argv[1])
+listing = os.scandir
+pending = True
+
+
+def remove_before_listing(path=".", *rest):
+    global pending
+    if pending and isinstance(path, (str, os.PathLike)) and os.path.normpath(os.fspath(path)) == gone:
+        pending = False
+        shutil.rmtree(gone)
+    return listing(path, *rest)
+
+
+os.scandir = remove_before_listing
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+set +e
+out=$("$python" -B "$work/remove-before-listing.py" "$vanishing_store/bun-test-reports-101/packages/gone" "$reader" \
+  --store "$vanishing_store" --offline 2>&1)
+status=$?
+set -e
+check "a directory removed as the walk comes to list it (ENOENT): exits 0 with no unknown line and no traceback, beside its job's other run and the next job's" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$([ -e "$vanishing_store/bun-test-reports-101/packages/gone" ] && echo kept || echo removed):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 0:0:false:removed:true:true)"
 
 echo "case: a signal sent to the wrapper itself is passed to bun, and bun's status is still written"
 temp="$work/t-term"
