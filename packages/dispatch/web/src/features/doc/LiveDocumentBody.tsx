@@ -1,6 +1,5 @@
 import type { BlockMark } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -426,18 +425,12 @@ export function LiveDocumentBody({
     };
     const resizeObserver = new ResizeObserver(publishPlacements);
     resizeObserver.observe(handle.view.dom);
-    // A fold is the reader's own, so it changes no fragment, and where the document is shorter
-    // than the editor's minimum height it resizes no root either; yet it moves every block below
-    // it. It reaches the drawing as its hidden attribute on the blocks it hides.
-    const foldObserver = new MutationObserver(publishPlacements);
-    foldObserver.observe(handle.view.dom, {
-      attributeFilter: [OUTLINE_HIDDEN_ATTR],
-      attributes: true,
-      subtree: true,
-    });
-    // A picture or other media that finishes loading can resize its block with no edit and no
-    // resize of the root. Its load does not bubble, so it is caught on the way down.
-    handle.view.dom.addEventListener("load", publishPlacements, true);
+    const stopWatchingBlocks = handle.watchPlacements(publishPlacements);
+    // A face that arrives can move a mark to another line inside a block whose box keeps its
+    // size, which no block's resize reports. The unit suite's DOM has no font set.
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    const forgetPlacements = () => handle.forgetPlacements();
+    fonts?.addEventListener("loadingdone", forgetPlacements);
     publishPlacements();
     fragment.observeDeep(publishPlacements);
     // Every edit in the room, the reader's or a peer's, keeps the version reads held.
@@ -448,8 +441,8 @@ export function LiveDocumentBody({
       cancelEditorFocus();
       cancelAnimationFrame(frame);
       resizeObserver.disconnect();
-      foldObserver.disconnect();
-      handle.view.dom.removeEventListener("load", publishPlacements, true);
+      stopWatchingBlocks();
+      fonts?.removeEventListener("loadingdone", forgetPlacements);
       unbindRemoteMarks();
       fragment.unobserveDeep(publishPlacements);
       fragment.unobserveDeep(noteEdit);

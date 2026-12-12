@@ -39,7 +39,8 @@ type Measured = Pick<Snapshot, "groups" | "indexes" | "positions" | "tops" | "bo
  *  forgets its last read instead, and the next read measures every block. */
 const PENDING_LIMIT = 64;
 
-type PlacementView = Pick<EditorView, "dom" | "nodeDOM" | "state">;
+type PlacementView = Pick<EditorView, "dom" | "nodeDOM" | "posAtDOM" | "state">;
+type Change = { from: number; oldEnd: number; newEnd: number };
 
 function blockElement(view: PlacementView, index: number, pos: number): Element | null {
   // Ordinary top-level DOM is one element per block. Boundary decorations can add siblings.
@@ -48,7 +49,6 @@ function blockElement(view: PlacementView, index: number, pos: number): Element 
   return element?.nodeType === 1 ? (element as Element) : null;
 }
 
-/** A block's group, and the bottom of its box against `origin`. */
 function groupAt(
   node: ProseMirrorNode,
   block: Element | null,
@@ -71,6 +71,26 @@ function groupAt(
     const mark = descendant.getAttribute("data-id");
     if (mark && !markElements.has(mark)) markElements.set(mark, descendant);
   }
+  // A block or a mark with no box, such as one in a decision's option list while the caret is
+  // outside the decision, has a box that reads as zeros, which would place it at the root's top
+  // negated, a place each scroll moves. It takes the top of its nearest ancestor with a box,
+  // inside its top-level block, and what it holds takes that top unread.
+  const boxless = new Map<Element, number>();
+  const boxTop = (element: Element): number => {
+    if (element === block) return 0;
+    if (boxless.size > 0) {
+      for (let up = element.parentElement; up !== null && up !== block; up = up.parentElement) {
+        const taken = boxless.get(up);
+        if (taken !== undefined) return taken;
+      }
+    }
+    const box = element.getBoundingClientRect();
+    const zeros = box.top === 0 && box.bottom === 0 && box.width === 0 && box.height === 0;
+    if (!zeros || element.getClientRects().length > 0) return box.top - origin - top;
+    const taken = element.parentElement === null ? 0 : boxTop(element.parentElement);
+    boxless.set(element, taken);
+    return taken;
+  };
   // A block or a mark a fold hides takes its fold's place, the top of the outermost hidden block
   // that holds it (`foldAnchor`), and each fold's box is read once: reading the box of what the
   // fold hides would make the browser lay out the hidden content, and would place it over the
@@ -79,12 +99,10 @@ function groupAt(
   const topOf = (element: Element): number => {
     if (element === block) return 0;
     const anchor = foldAnchor(element);
-    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
-      return element.getBoundingClientRect().top - origin - top;
-    }
+    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) return boxTop(element);
     let foldTop = foldTops.get(anchor);
     if (foldTop === undefined) {
-      foldTop = anchor === block ? 0 : anchor.getBoundingClientRect().top - origin - top;
+      foldTop = boxTop(anchor);
       foldTops.set(anchor, foldTop);
     }
     return foldTop;
@@ -117,14 +135,14 @@ function orderOf(group: Group) {
 }
 
 function sameGroupLayout(previous: Group, next: Group): boolean {
-  if (previous.top !== next.top) return false;
+  if (!samePlace(previous.top, next.top)) return false;
   let shift: number | undefined;
   let sameOrder = true;
   for (const kind of kinds) {
     if (previous[kind].size !== next[kind].size) return false;
     for (const [id, before] of previous[kind]) {
       const after = next[kind].get(id);
-      if (after === undefined || before.top !== after.top) return false;
+      if (after === undefined || !samePlace(before.top, after.top)) return false;
       const offset = after.pos - before.pos;
       shift ??= offset;
       if (shift !== offset) sameOrder = false;
@@ -263,25 +281,91 @@ function readEveryGroup(
 }
 
 /**
- * The groups of the blocks `change` names, measured, with the previous read's groups for the
- * rest; undefined where the frame shows a move the change does not explain.
+ * How far the blocks that a read of the blocks of `change` alone keeps may have moved unseen
+ * (`unseen`), and the shift that moves the blocks below the change; undefined where they did not
+ * stand still, and only a read of every block places them.
  *
- * The change explains the frame only where the untouched block above it kept its top and its
- * bottom (above the first block nothing can move) and the blocks below it moved as one, the last
- * block's bottom by the boundary's shift, each within half a pixel because box reads round. The
- * last block's bottom stands for the root's height, because the editor's minimum height holds the
- * root still on a short document. A fold that another reader's change opened, or an image, a
- * diagram or a font that resized a block in the same frame, moves blocks that this read does not
- * measure, and only a read of every block places them.
+ * Such a read measures the blocks of `change`, keeps each block above them where the last read put
+ * it, and moves each block below them by the boundary's shift, the move of the first of them. It
+ * relies on three things:
+ * - The block above the change keeps its top and its bottom (above the first block nothing can
+ *   move): a block above it that moved with no resize, as a margin moves it, moves it too.
+ * - The last block's bottom moves by the boundary's shift, so the blocks below the change moved
+ *   as one. The last block's bottom stands for the root's height, because the editor's minimum
+ *   height holds the root still on a short document.
+ * - Each reported block (`reported`, from `moved`) outside the change stands where this read
+ *   places it: the block observer reports each block whose box resized, so a block that no report
+ *   names kept its size. The browser reports sizes after a frame's animation-frame callbacks, so
+ *   a report can come after the read that measured the resize, the read of a line that an edit
+ *   wrapped or of a block it added, and such a block stands where that read put it.
+ * Each holds within half a pixel, because box reads round. What they absorb, the larger of the
+ * moves of the block above's top and bottom, the last bottom's move past the shift, and the
+ * largest move of a reported block, summed, is `unseen`.
  */
+function outsideMove(
+  view: PlacementView,
+  previous: Snapshot,
+  { from, oldEnd, newEnd }: Change,
+  reported: ReadonlySet<Element>,
+  origin: number
+): { shift: number; unseen: number } | undefined {
+  const { doc } = view.state;
+  const moved = doc.content.size - previous.doc.content.size;
+  let unseen = 0;
+  if (from > 0) {
+    const above = blockElement(view, from - 1, previous.positions[from - 1]);
+    if (above === null) return undefined;
+    const box = above.getBoundingClientRect();
+    unseen = Math.max(
+      Math.abs(box.top - origin - previous.tops[from - 1]),
+      Math.abs(box.bottom - origin - previous.bottoms[from - 1])
+    );
+    if (unseen > 0.5) return undefined;
+  }
+  let shift = 0;
+  if (oldEnd < previous.groups.length) {
+    const boundary = blockElement(view, newEnd, previous.positions[oldEnd] + moved);
+    if (boundary === null) return undefined;
+    const box = boundary.getBoundingClientRect();
+    shift = box.top - origin - previous.tops[oldEnd];
+    const bottom = newEnd === doc.childCount - 1 ? box.bottom - origin : lastBottom(view, origin);
+    const apart = Math.abs(bottom - previous.bottoms[previous.groups.length - 1] - shift);
+    if (apart > 0.5) return undefined;
+    unseen += apart;
+  }
+  let reportedApart = 0;
+  for (const element of reported) {
+    if (element.parentNode !== view.dom) continue;
+    const index = doc.resolve(view.posAtDOM(element, 0)).index(0);
+    if (index >= from && index < newEnd) continue;
+    const below = index >= newEnd;
+    const old = below ? index - newEnd + oldEnd : index;
+    if (old >= previous.groups.length) return undefined;
+    const offset = below ? shift : 0;
+    const pos = previous.positions[old] + (below ? moved : 0);
+    if (blockElement(view, index, pos) !== element) return undefined;
+    const box = element.getBoundingClientRect();
+    const apart = Math.max(
+      Math.abs(box.top - origin - previous.tops[old] - offset),
+      Math.abs(box.bottom - origin - previous.bottoms[old] - offset)
+    );
+    if (apart > 0.5) return undefined;
+    reportedApart = Math.max(reportedApart, apart);
+  }
+  return { shift, unseen: unseen + reportedApart };
+}
+
+/** The groups of the blocks `change` names, measured, with the previous read's groups for the
+ *  rest, those below the change moved by `shift` (`outsideMove`). */
 function readChangedGroups(
   view: PlacementView,
   previous: Snapshot,
-  { from, oldEnd, newEnd }: { from: number; oldEnd: number; newEnd: number },
+  { from, oldEnd, newEnd }: Change,
+  shift: number,
   origin: number,
   visit?: () => void,
   visitIndex?: () => void
-): { measured: Measured; layoutChanged: boolean } | undefined {
+): { measured: Measured; layoutChanged: boolean } {
   const { doc } = view.state;
   const positions = new Float64Array(doc.childCount);
   const tops = new Float64Array(doc.childCount);
@@ -289,19 +373,8 @@ function readChangedGroups(
   positions.set(previous.positions.subarray(0, from));
   tops.set(previous.tops.subarray(0, from));
   bottoms.set(previous.bottoms.subarray(0, from));
-  if (from > 0) {
-    const above = blockElement(view, from - 1, positions[from - 1]);
-    if (above === null) return undefined;
-    const box = above.getBoundingClientRect();
-    if (
-      !samePlace(box.top - origin, tops[from - 1]) ||
-      !samePlace(box.bottom - origin, bottoms[from - 1])
-    ) {
-      return undefined;
-    }
-  }
   const edited: Group[] = [];
-  let layoutChanged = oldEnd !== newEnd;
+  let layoutChanged = oldEnd !== newEnd || !samePlace(shift, 0);
   let pos = doc.resolve(0).posAtIndex(from);
   for (let index = from; index < newEnd; index++) {
     const node = doc.child(index);
@@ -315,16 +388,6 @@ function readChangedGroups(
       layoutChanged = true;
     }
   }
-  let shift = 0;
-  if (oldEnd < previous.groups.length) {
-    const boundary = blockElement(view, newEnd, pos);
-    if (boundary === null) return undefined;
-    const box = boundary.getBoundingClientRect();
-    shift = box.top - origin - previous.tops[oldEnd];
-    const bottom = newEnd === doc.childCount - 1 ? box.bottom - origin : lastBottom(view, origin);
-    if (!samePlace(bottom - previous.bottoms[previous.groups.length - 1], shift)) return undefined;
-  }
-  if (shift !== 0) layoutChanged = true;
   const moved = doc.content.size - previous.doc.content.size;
   // Translate the untouched suffix as numeric columns, not by rebuilding placement records.
   if (shift === 0) {
@@ -347,6 +410,18 @@ function readChangedGroups(
   return { measured: { groups, indexes, positions, tops, bottoms }, layoutChanged };
 }
 
+/**
+ * The reader of the editor's placements: the first position and the top of each identified block
+ * and each record mark. Its first read, and each read that cannot tell which blocks moved, reads
+ * every top-level block. Another read measures only the blocks that the transactions since the
+ * last read changed (`note`, which `plugin` calls), and keeps the rest where earlier reads put
+ * them, those below the change moved by the boundary's shift, where `outsideMove` finds that
+ * nothing else moved; a read with no transaction and no move answers the last read's places.
+ *
+ * It sees no move itself. The block observer (`watch`) tells it which blocks resized (`moved`),
+ * and a caller that knows of a move that no block's resize shows, such as a font face that
+ * arrives, has it read every block (`forget`).
+ */
 export function createPlacementReader(visit?: () => void, visitIndex?: () => void) {
   let published: EditorPlacements = {
     blocks: new Map(),
@@ -356,9 +431,20 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
   };
   let pending: Transaction[] = [];
   let previous: Snapshot | undefined;
+  let reported = new Set<Element>();
+  /** What `outsideMove` absorbed in each read since the last read of every block, summed: a move
+   *  under half a pixel that no report names passes each read's checks, and such moves add up.
+   *  A read that would take the sum past half a pixel reads every block. */
+  let drift = 0;
+  const watchers = new Set<() => void>();
 
   function note(transaction: Transaction): void {
     if (previous === undefined || !transaction.docChanged) return;
+    // A transaction tried on a state the view never takes (`state.apply`, to see whether an edit
+    // throws) is noted too, and the next one the view takes starts from the document before it.
+    while (pending.length > 0 && pending[pending.length - 1].doc !== transaction.before) {
+      pending.pop();
+    }
     if (pending.length === PENDING_LIMIT) {
       previous = undefined;
       pending = [];
@@ -369,43 +455,115 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
 
   const plugin = noteTransactions(note);
 
+  /** Tells the reader that the boxes of `blocks`, children of the editor's root, resized: its next
+   *  read reads every block, unless each of them the root still holds is one that the
+   *  transactions since the last read changed, or stands where that read places it
+   *  (`outsideMove`). */
+  function moved(blocks: Iterable<Element>): void {
+    if (previous === undefined) return;
+    for (const block of blocks) reported.add(block);
+  }
+
+  /** Has the next read read every block, and calls the `onMoved` of each watch. */
+  function forget(): void {
+    previous = undefined;
+    pending = [];
+    reported.clear();
+    for (const watcher of watchers) watcher();
+  }
+
+  /** Watches the border box of each element child of `dom`, the editor's root, a child added
+   *  later included: each resize tells the reader which blocks moved (`moved`) and calls
+   *  `onMoved`. Answers the function that stops this watch. */
+  function watch(dom: HTMLElement, onMoved: () => void): () => void {
+    const editorWindow = dom.ownerDocument.defaultView;
+    if (editorWindow === null) return () => {};
+    const sizes = new editorWindow.ResizeObserver((entries) => {
+      moved(entries.map((entry) => entry.target));
+      onMoved();
+    });
+    const children = new editorWindow.MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node.nodeType === 1) sizes.unobserve(node as Element);
+        }
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1 && node.parentNode === dom) {
+            sizes.observe(node as Element, { box: "border-box" });
+          }
+        }
+      }
+    });
+    for (const child of dom.children) sizes.observe(child, { box: "border-box" });
+    children.observe(dom, { childList: true });
+    const watcher = () => onMoved();
+    watchers.add(watcher);
+    return () => {
+      sizes.disconnect();
+      children.disconnect();
+      watchers.delete(watcher);
+    };
+  }
+
   function read(view: PlacementView, markRoot: HTMLElement): EditorPlacements {
     const doc = view.state.doc;
     const { top: origin, width, height } = view.dom.getBoundingClientRect();
     const markOrigin = origin - markRoot.getBoundingClientRect().top;
     const transactions = pending;
     pending = [];
-    if (
-      doc === previous?.doc &&
-      previous.width === width &&
-      previous.height === height &&
-      previous.markOrigin === markOrigin &&
-      samePlace(lastBottom(view, origin), previous.bottoms.at(-1) ?? 0)
-    ) {
-      // Only the last block's box read: the last read's snapshot, which may have read every
-      // block, stands.
-      if (published.readEveryBlock) published = { ...published, readEveryBlock: false };
-      return published;
+    const reports = reported;
+    reported = new Set();
+    const last = previous;
+    let measured: Measured | undefined;
+    let layoutChanged = true;
+    if (last !== undefined && samePlace(last.width, width)) {
+      // With no transaction the change is the empty one after the last block, so `outsideMove`
+      // finds whether any block resized and whether the last block kept its box.
+      const end = doc.childCount;
+      const change =
+        transactions.length > 0
+          ? changedSince(last.doc, doc, transactions)
+          : doc === last.doc &&
+              samePlace(last.height, height) &&
+              samePlace(last.markOrigin, markOrigin)
+            ? { from: end, oldEnd: end, newEnd: end }
+            : undefined;
+      const outside = change && outsideMove(view, last, change, reports, origin);
+      if (change !== undefined && outside !== undefined && drift + outside.unseen <= 0.5) {
+        if (transactions.length === 0) {
+          if (published.readEveryBlock) published = { ...published, readEveryBlock: false };
+          return published;
+        }
+        drift += outside.unseen;
+        const ranged = readChangedGroups(
+          view,
+          last,
+          change,
+          outside.shift,
+          origin,
+          visit,
+          visitIndex
+        );
+        measured = ranged.measured;
+        layoutChanged = ranged.layoutChanged || !samePlace(last.markOrigin, markOrigin);
+      }
     }
-
-    const change =
-      previous?.width === width ? changedSince(previous.doc, doc, transactions) : undefined;
-    const ranged =
-      change && previous
-        ? readChangedGroups(view, previous, change, origin, visit, visitIndex)
-        : undefined;
-    const measured = ranged?.measured ?? readEveryGroup(view, origin, visit, visitIndex);
-    const layoutChanged =
-      ranged === undefined || ranged.layoutChanged || previous?.markOrigin !== markOrigin;
-    previous = { doc, width, height, markOrigin, ...measured };
+    if (measured === undefined) drift = 0;
+    previous = {
+      doc,
+      width,
+      height,
+      markOrigin,
+      ...(measured ?? readEveryGroup(view, origin, visit, visitIndex)),
+    };
     published = {
       blocks: project(previous, "blocks", view.dom, 0),
       marks: project(previous, "marks", markRoot, markOrigin),
       layout: layoutChanged ? {} : published.layout,
-      readEveryBlock: ranged === undefined,
+      readEveryBlock: measured === undefined,
     };
     return published;
   }
 
-  return { note, plugin, read };
+  return { note, plugin, read, moved, forget, watch };
 }

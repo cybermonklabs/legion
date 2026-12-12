@@ -631,6 +631,9 @@ The audit row of that spec holds a Mod+A selection there and asserts that no box
 Its caret and Mod+A rows save a CDP CPU profile for each of twenty remote characters and print placement costs without reading an oracle.
 Its comparison row seeds a comment, suggestion and ask below the edit and compares the maps of every placement read against a fresh full read of the same layout (`readPlacementsAfresh`), made synchronously in that layout.
 It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
+Its seeded rows compare block and mark positions within half a pixel after edits, folds, picture loads, decision selection, a font swap and a diagram redraw, at desktop and phone widths.
+Short fixtures keep the editor at its minimum height, and consecutive caret moves between equal-size decisions keep its height unchanged, so a root resize alone cannot pass those cases.
+The pictures and the font load only when their step releases them.
 The placement report hook exists only when an init script opts in; the `selection-in-view-cost.e2e.ts` timing rows install no placement hook.
 Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
 

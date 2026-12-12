@@ -389,7 +389,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,97 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +354,105 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -487,12 +487,20 @@
 +  /** The same placements measured afresh from the current layout, every block read as a reader
 +   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
 +  readPlacementsAfresh(): EditorPlacements;
++  /** Calls `onMoved` each time the box of a top-level block resizes, a block drawn later
++   *  included, and tells the placement reader which blocks moved, so the host reads the
++   *  placements again. Answers the function that stops this watch. */
++  watchPlacements(onMoved: () => void): () => void;
++  /** Has the next `readPlacements` read every block, and calls the `onMoved` of each
++   *  `watchPlacements`: for a move that no block's resize shows, such as a font face that
++   *  arrives moving a mark to another line. */
++  forgetPlacements(): void;
 +  /** Changes what the reader may do with the document (`access`) post-construction. */
 +  setAccess(access: ProofEditorAccess): void;
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +453,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +461,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -604,7 +612,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +564,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +572,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -618,7 +626,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +595,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +603,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -635,7 +643,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +609,287 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +617,287 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -942,7 +950,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +899,116 @@ export async function createProofEditor(
+@@ -304,49 +907,116 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1072,7 +1080,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1016,214 @@ export async function createProofEditor(
+@@ -354,91 +1024,220 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1216,6 +1224,12 @@
 +    readPlacementsAfresh(): EditorPlacements {
 +      return createPlacementReader().read(view, root);
 +    },
++    watchPlacements(onMoved: () => void): () => void {
++      return placements.watch(view.dom, onMoved);
++    },
++    forgetPlacements(): void {
++      placements.forget();
++    },
 +    setAccess(access: ProofEditorAccess): void {
 +      if (view.isDestroyed) return;
 +      applyAccess(access);
@@ -1239,7 +1253,8 @@
 +      // document that has lost it (INFRA-2409).
 +      if (view.isDestroyed) return { refused: "missing" };
 +      return retypeRecordMark(view, markId, kind, opts.user.name);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    remarkMark(
 +      markId: string,
 +      kind: SelectionBarActionKind,
@@ -1248,8 +1263,7 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-     },
--    focusMark(markId: string): void {
++    },
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
@@ -1338,7 +1352,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1233,147 @@ export async function createProofEditor(
+@@ -448,16 +1247,147 @@ export async function createProofEditor(
        }
        return null;
      },

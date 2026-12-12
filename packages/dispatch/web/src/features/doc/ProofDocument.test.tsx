@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1587,30 +1586,35 @@ function MarkCard({ id }: { id: string }) {
   );
 }
 
-// A read whose layout is unchanged publishes nothing and has the margin's stacks place their
-// cards again (`placementsRead`): the editor's box, which each placement is measured from, can
-// move while every placement stays the same, and the card follows that box.
-test("a read with an unchanged layout moves a card after its editor's box moves", async () => {
+/** A read of the live editor that finds the mark "comment" `top` px down `root`, in a layout of
+ *  its own. */
+function markRead(root: HTMLElement, top: number) {
+  return {
+    blocks: Object.assign(new Map(), { root }),
+    layout: {},
+    marks: Object.assign(new Map([["comment", { pos: 5, top }]]), { root }),
+    readEveryBlock: false,
+  };
+}
+
+/**
+ * Draws a card stacked against the mark "comment", which the live editor's reader finds 120 px
+ * down the editor's box. The box stands 380 px down the page and the card's region 100 px, so the
+ * card stands at 400 px. The page has a font set, which the unit DOM has none of. It answers once
+ * the host has handed the editor its references, so that what the host does at the mount reads
+ * no place a row moves afterwards.
+ */
+async function drawCardBesideMark() {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const layout = {};
-  // The editor's box, which the mark's reported top, 120, is measured from, and the top of the
-  // card's region, 100.
   let editorTop = 380;
   const box = (top: number) =>
     ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
-  let editor: HTMLElement | undefined;
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    const dom = handle.view.dom;
-    editor = dom;
-    dom.getBoundingClientRect = () => box(editorTop);
-    handle.readPlacements = () => ({
-      blocks: Object.assign(new Map(), { root: dom }),
-      layout,
-      marks: Object.assign(new Map([["comment", { pos: 5, top: 120 }]]), { root: dom }),
-      readEveryBlock: false,
-    });
+    root.getBoundingClientRect = () => box(editorTop);
+    const editor = fake.editors.at(-1);
+    if (editor !== undefined) editor.placements = markRead(root, 120);
     return handle;
   };
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -1619,103 +1623,109 @@ test("a read with an unchanged layout moves a card after its editor's box moves"
     return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
   });
   const sizes = installResizeObserver();
-  const { margin, status, sync, view } = renderProofDocument({
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const { editors, margin, status, sync, view } = renderProofDocument({
     beside: <MarkCard id="comment" />,
     fake,
   });
+  const cleanup = () => {
+    view.unmount();
+    Reflect.deleteProperty(document, "fonts");
+    sizes.restore();
+    rect.mockRestore();
+  };
   try {
     await sync();
     act(() => status("connected"));
     const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
     await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
+    await waitFor(() => expect(editors[0]?.references).toBeTruthy());
+    await act(frameAndTasks);
+    const editor = editors[0];
+    if (card === null || editor === undefined) throw new Error("the document drew no card");
+    const moveEditor = (top: number) => {
+      editorTop = top;
+    };
+    return { card, cleanup, editor, fonts, margin, moveEditor, sizes };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+// A read whose layout is unchanged publishes nothing and has the margin's stacks place their
+// cards again (`placementsRead`): the editor's box, which each placement is measured from, can
+// move while every placement stays the same, and the card follows that box.
+test("a read with an unchanged layout moves a card after its editor's box moves", async () => {
+  const { card, cleanup, editor, margin, moveEditor, sizes } = await drawCardBesideMark();
+  try {
     const published = margin.current?.markPlacements;
-    if (editor === undefined) throw new Error("the document built no editor");
+    const layout = editor.placements?.layout;
+    if (layout === undefined) throw new Error("the editor read no places");
     // Content above the editor moves its box down the page. The editor's next read, at a resize
     // of its root, finds its layout as it was.
-    editorTop = 440;
-    sizes.resize(editor);
+    moveEditor(440);
+    editor.placements = { ...markRead(editor.root, 120), layout };
+    sizes.resize(editor.root);
     await act(frameAndTasks);
-    expect(card?.style.top).toBe(`${440 + 120 - 100}px`);
+    expect(card.style.top).toBe(`${440 + 120 - 100}px`);
     expect(margin.current?.markPlacements).toBe(published);
   } finally {
-    view.unmount();
-    sizes.restore();
-    rect.mockRestore();
+    cleanup();
   }
 });
 
-// A fold, which is the reader's own, and a picture that finishes loading move the blocks below
-// them with no edit, and where the document is shorter than the editor's minimum height with no
-// resize of its root either. The read after each finds a new layout, and the card follows it.
-test.each([
-  [
-    "a fold hides a block in the editor",
-    (block: HTMLElement, _picture: HTMLElement) => block.setAttribute(OUTLINE_HIDDEN_ATTR, ""),
-  ],
-  [
-    "a picture in the editor loads",
-    (_block: HTMLElement, picture: HTMLElement) => picture.dispatchEvent(new Event("load")),
-  ],
-] as const)(
-  "a card moves to the read after %s, with no resize and no edit",
-  async (_name, trigger) => {
-    const fake = fakeDocumentRuntime({ text: "The live document" });
-    let layout = {};
-    let markTop = 120;
-    // The editor's box, 380, which the mark's reported top is measured from, and the top of the
-    // card's region, 100, as in the row above.
-    const box = (top: number) =>
-      ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
-    const block = document.createElement("p");
-    const picture = block.appendChild(document.createElement("img"));
-    let editor: HTMLElement | undefined;
-    const createEditor = fake.runtime.createEditor;
-    fake.runtime.createEditor = async (root, options) => {
-      const handle = await createEditor(root, options);
-      const dom = handle.view.dom;
-      editor = dom;
-      dom.append(block);
-      dom.getBoundingClientRect = () => box(380);
-      handle.readPlacements = () => ({
-        blocks: Object.assign(new Map(), { root: dom }),
-        layout,
-        marks: Object.assign(new Map([["comment", { pos: 5, top: markTop }]]), { root: dom }),
-        readEveryBlock: false,
-      });
-      return handle;
-    };
-    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element
-    ): DOMRect {
-      return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
+// A block that changes size with no edit - a fold, which is the reader's own, a picture that
+// loads, a decision the caret enters - moves the marks below it, and where the document is
+// shorter than the editor's minimum height it resizes no root. The editor's watch of its blocks
+// reports that block's resize, which tells the reader the block moved.
+test("a card moves to the read after a block of the editor resizes, with no edit", async () => {
+  const { card, cleanup, editor } = await drawCardBesideMark();
+  try {
+    await act(async () => {
+      editor.placements = markRead(editor.root, 180);
+      for (const onMoved of editor.placementWatches) onMoved();
+      await frameAndTasks();
     });
-    const sizes = installResizeObserver();
-    const { status, sync, view } = renderProofDocument({
-      beside: <MarkCard id="comment" />,
-      fake,
-    });
-    try {
-      await sync();
-      act(() => status("connected"));
-      const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
-      await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
-      await act(frameAndTasks);
-      expect(editor?.contains(picture)).toBe(true);
-      // The next read finds the mark 60 px lower, in a layout of its own.
-      layout = {};
-      markTop = 180;
-      await act(async () => {
-        trigger(block, picture);
-        await frameAndTasks();
-      });
-      expect(card?.style.top).toBe(`${380 + 180 - 100}px`);
-    } finally {
-      view.unmount();
-      sizes.restore();
-      rect.mockRestore();
-    }
+    expect(card.style.top).toBe(`${380 + 180 - 100}px`);
+  } finally {
+    cleanup();
   }
-);
+});
+
+// A face that arrives can move a mark to another line inside a block whose box keeps its size,
+// which no block's resize reports.
+test("a card moves to the read after the page's fonts load, with no resize and no edit", async () => {
+  const { card, cleanup, editor, fonts } = await drawCardBesideMark();
+  try {
+    editor.movedPlacements = markRead(editor.root, 180);
+    await act(async () => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+      await frameAndTasks();
+    });
+    expect(card.style.top).toBe(`${380 + 180 - 100}px`);
+  } finally {
+    cleanup();
+  }
+});
+
+// A title the host has the editor draw in place of a reference's words changes no document, and
+// can move a mark to another line inside a block whose box keeps its size.
+test("a card moves to the read after the host hands the editor new reference targets", async () => {
+  const { card, cleanup, editor } = await drawCardBesideMark();
+  try {
+    editor.movedPlacements = markRead(editor.root, 180);
+    act(() => {
+      editor.references?.onKeys([{ key: "CORE-2", mention: false }]);
+    });
+    await waitFor(() => expect(editor.references?.targets.get("CORE-2")).toBeTruthy());
+    await act(frameAndTasks);
+    expect(card.style.top).toBe(`${380 + 180 - 100}px`);
+  } finally {
+    cleanup();
+  }
+});
 
 test.each(["block offsets", "ordered blocks", "read watermark", "version list"] as const)(
   "another version does not commit React for unchanged %s presentation",

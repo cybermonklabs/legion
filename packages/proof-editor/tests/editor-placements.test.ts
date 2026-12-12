@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState } from "@milkdown/kit/prose/state";
+import { EditorState, type Transaction } from "@milkdown/kit/prose/state";
+import { changedSince } from "../src/changed-document-range";
 import { createPlacementReader, type EditorPlacements } from "../src/editor-placements";
 import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { withDomWindow } from "./dom-window";
@@ -8,7 +9,7 @@ import { withDomWindow } from "./dom-window";
 const schema = new Schema({
   nodes: {
     doc: { content: "(paragraph | decision)+" },
-    paragraph: { attrs: { blockId: { default: null } }, content: "text*" },
+    paragraph: { attrs: { blockId: { default: null }, margin: { default: 0 } }, content: "text*" },
     decision: { attrs: { blockId: { default: null } }, content: "paragraph+" },
     text: {},
   },
@@ -21,7 +22,9 @@ const schema = new Schema({
  *  back to CSS px in single precision; `grid` rounds it to the nearest 1/`grid` px instead. The
  *  last block holds a comment, `below`; each block `asks` names holds an ask, `a<index>`; and
  *  each block `decisions` names is a decision whose option, `o<index>`, holds an ask, `ao<index>`,
- *  and has no box, as a decision's option list has while the caret is outside it. */
+ *  and has no box, as a decision's option list has while the caret is outside it. Each change of
+ *  a block's box that no transaction makes reaches the reader as the block observer reports it,
+ *  through `sizes`, else through the reader's `moved`. */
 function fixture(
   window: Window,
   blocks: number,
@@ -31,12 +34,14 @@ function fixture(
     grid = 0,
     asks = [],
     decisions = [],
+    sizes,
   }: {
     minHeight?: number;
     rounded?: boolean;
     grid?: number;
     asks?: readonly number[];
     decisions?: readonly number[];
+    sizes?: (elements: readonly Element[]) => void;
   } = {}
 ) {
   const noted = schema.marks.proofComment.create({ id: "below" });
@@ -167,6 +172,10 @@ function fixture(
     nodeDOM(pos: number) {
       return root.children.item(state.doc.resolve(pos).index());
     },
+    posAtDOM(node: Node) {
+      const index = Array.from(root.children).indexOf(node as Element);
+      return state.doc.resolve(0).posAtIndex(index) + 1;
+    },
   };
   const reader = createPlacementReader(
     () => {
@@ -176,10 +185,77 @@ function fixture(
       indexVisits++;
     }
   );
+  // What changed since the reader's last read, `readDoc`: the transactions, and the blocks whose
+  // box changed with no transaction. The browser reports a frame's sizes after its animation-frame
+  // callbacks, where the host reads, so the report of a block that the frame's transactions
+  // changed, which that read measures, can come after it, in the next frame (`nextFrame`); the
+  // report of any other block comes before the read it schedules.
+  let readDoc: EditorState["doc"] | undefined;
+  let held: Transaction[] = [];
+  const resized = new Set<Element>();
+  let delayed: Element[] = [];
+  let deferReports = false;
+  function note(tr: Transaction) {
+    held.push(tr);
+    reader.note(tr);
+  }
+  function report(indexes: Iterable<number>) {
+    const elements = [...indexes].flatMap((index) => root.children.item(index) ?? []);
+    for (const element of elements) resized.add(element);
+    sizes?.(elements);
+  }
   return {
-    read: () => reader.read(view, markRoot),
+    read: () => {
+      if (sizes === undefined) {
+        const change =
+          deferReports && readDoc !== undefined && held.length > 0
+            ? changedSince(readDoc, state.doc, held)
+            : undefined;
+        const immediate: Element[] = [];
+        for (const element of resized) {
+          const index = Array.from(root.children).indexOf(element);
+          if (change && index >= change.from && index < change.newEnd) delayed.push(element);
+          else immediate.push(element);
+        }
+        reader.moved(immediate);
+      }
+      const placements = reader.read(view, markRoot);
+      readDoc = state.doc;
+      held = [];
+      resized.clear();
+      return placements;
+    },
     /** What a reader that never read this editor before measures now: every block. */
     readAfresh: () => createPlacementReader().read(view, markRoot),
+    /** Delivers the last frame's late reports, then chooses when this frame reports the blocks
+     *  its transactions have the reader measure: before its read, or after it, at the next frame.
+     *  A late-reported block can grow again in that frame before the next read. */
+    nextFrame(late: boolean) {
+      reader.moved(delayed);
+      delayed = [];
+      deferReports = late;
+    },
+    /** Whether a read may keep every block it does not measure: each block whose box changed
+     *  with no transaction since the last read, of those the editor still holds, is one that the
+     *  transactions since then changed, and with no transaction there is none. A late report
+     *  names no such block unless it changed again, when this frame reports it too. */
+    changedOnly() {
+      if (readDoc === undefined) return false;
+      const change =
+        held.length === 0 ? { from: 0, newEnd: 0 } : changedSince(readDoc, state.doc, held);
+      if (change === undefined) throw new Error("the transactions since the last read name none");
+      const changed = Array.from(root.children).slice(change.from, change.newEnd);
+      return [...resized].every((block) => block.parentNode !== root || changed.includes(block));
+    },
+    /** The reader's block observer on the editor's root (`watch`). */
+    watch: (onMoved: () => void) => reader.watch(root, onMoved),
+    /** What the host does on `document.fonts` `loadingdone` (`forget`). */
+    forget: () => reader.forget(),
+    element(index: number) {
+      const element = root.children.item(index);
+      if (element === null) throw new Error(`no block at ${index}`);
+      return element;
+    },
     counts: () => ({ reads, visits, indexVisits }),
     clear: () => {
       reads = 0;
@@ -191,7 +267,7 @@ function fixture(
       const edit = state.tr.insertText("x", pos);
       const tr = remote ? state.tr.replaceWith(0, state.doc.content.size, edit.doc.content) : edit;
       state = state.apply(tr);
-      reader.note(tr);
+      note(tr);
     },
     insertBlock(index: number, remote = false) {
       const id = inserted++;
@@ -208,7 +284,9 @@ function fixture(
       heights.splice(index, 0, 20);
       margins.splice(index, 0, 0);
       layout();
-      reader.note(tr);
+      note(tr);
+      // The block observer's first report of a block it starts to watch.
+      report([index]);
     },
     deleteBlock(index: number) {
       const pos = state.doc.resolve(0).posAtIndex(index);
@@ -218,11 +296,12 @@ function fixture(
       heights.splice(index, 1);
       margins.splice(index, 1);
       layout();
-      reader.note(tr);
+      note(tr);
     },
     wrap(index: number) {
       heights[index] = 40;
       layout();
+      report([index]);
     },
     /** Gives block `index` a top margin, as a heading has: its own box starts lower, and the box
      *  of the block above stays. */
@@ -230,44 +309,56 @@ function fixture(
       margins[index] = margin;
       layout();
     },
+    /** Narrows the root and every block with it, and block `index` wraps onto two more lines. */
     resize(index: number) {
       width = 120;
       heights[index] = 60;
       layout();
+      report(heights.keys());
     },
     /** Folds blocks `from` to `to`, `to` left out, as an outline fold hides them: each a box of
      *  no height where its fold closes. */
     fold(from: number, to: number) {
+      const folded: number[] = [];
       for (let index = from; index < to; index++) {
         heights[index] = 0;
         root.children.item(index)?.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+        folded.push(index);
       }
       layout();
+      report(folded);
     },
     /** Opens every fold, each block it hid at its 20 px again, as a change inside a fold does. */
     unfold() {
+      const opened: number[] = [];
       Array.from(root.children).forEach((block, index) => {
         if (!block.hasAttribute(OUTLINE_HIDDEN_ATTR)) return;
         block.removeAttribute(OUTLINE_HIDDEN_ATTR);
         heights[index] = 20;
+        opened.push(index);
       });
       layout();
+      report(opened);
     },
     /** Grows block `index` by `px`, which may be a fraction of a pixel or below zero, with no
      *  transaction, as a picture, a diagram or a decision's option list does once it draws. */
     grow(index: number, px: number) {
       heights[index] += px;
       layout();
+      report([index]);
     },
-    /** A transaction on block `index` alone, its markup set to what it was, with a top margin of
-     *  `margin` in the same frame, as a paragraph turned into a heading has. */
+    /** A transaction on block `index` alone that gives it the markup of a block with a top margin
+     *  of `margin`, and that margin in the same frame, as a paragraph turned into a heading has. */
     retype(index: number, margin: number) {
       const pos = state.doc.resolve(0).posAtIndex(index);
-      const tr = state.tr.setNodeMarkup(pos, undefined, state.doc.child(index).attrs);
+      const tr = state.tr.setNodeMarkup(pos, undefined, {
+        ...state.doc.child(index).attrs,
+        margin,
+      });
       state = state.apply(tr);
       margins[index] = margin;
       layout();
-      reader.note(tr);
+      note(tr);
     },
     /** Moves mark `id` by `px` inside its block, with no transaction and no block's box resized,
      *  as a font face that arrives moves a mark's inline box or the line it stands on. */
@@ -441,9 +532,85 @@ test("an edit that wraps a line, every box read rounded, moves the block below w
   });
 });
 
+// A margin that changes with no resize, as a block's class can change it, moves every block below
+// it and resizes none, so no report names them. A move under half a pixel passes each read's
+// checks, and such moves add up over reads.
+test("moves under half a pixel that no report names, each passing a read's checks, have a read read every block once they add up past half a pixel", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.read();
+    document.topMargin(1, 0.4);
+    document.insertText(3);
+    expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
+    document.topMargin(1, 0.8);
+    document.insertText(6);
+    expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
+  });
+});
+
+// The browser reports a frame's sizes after its animation-frame callbacks, where the host reads,
+// so the report of a block that an edit added or wrapped comes after the read that measured it.
+test("the report of a block that an Enter added, after the read that measured it, has the next read read no other block, as a fresh read places them", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.read();
+    document.nextFrame(true);
+    document.insertBlock(3);
+    expect(document.read().readEveryBlock).toBe(false);
+    document.nextFrame(false);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect(placements.readEveryBlock).toBe(false);
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+  });
+});
+
+test("late reports of folded blocks match their zero-height boxes after a scroll without reading every block", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.read();
+    document.nextFrame(true);
+    document.insertText(2);
+    document.insertText(4);
+    document.fold(2, 5);
+    expect(document.read().readEveryBlock).toBe(false);
+    document.nextFrame(false);
+    document.scroll(100);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect(placements.readEveryBlock).toBe(false);
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+  });
+});
+
+// A block that grows at its foot keeps its top, so only its bottom shows that the blocks below it
+// moved; the margin below them, which changes with no resize, puts the last block back where it
+// was.
+test("a block reported after the read that measured it, which then grows at its foot, has the next read read every block, as a fresh read places them", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8);
+    document.topMargin(5, 20);
+    document.read();
+    document.nextFrame(true);
+    document.insertText(2);
+    document.wrap(2);
+    document.read();
+    document.nextFrame(false);
+    document.grow(2, 20);
+    document.topMargin(5, 0);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect(placements.readEveryBlock).toBe(true);
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+  });
+});
+
 // On a document shorter than the editor's minimum height the root keeps its box when a fold
-// closes, and a fold's transaction changes no document, so the reader holds no change and only
-// the last block's bottom shows that the blocks below the fold moved.
+// closes, and a fold's transaction changes no document, so the reader holds no change: the blocks
+// the fold hid resized, and the block observer reports them.
 test("a fold closed in a document shorter than the editor's minimum height places every block as a fresh read does", async () => {
   await withDomWindow((window) => {
     const document = fixture(window as unknown as Window, 8, { minHeight: 384 });
@@ -458,13 +625,14 @@ test("a fold closed in a document shorter than the editor's minimum height place
 });
 
 // A font face that arrives can move a mark's inline box, or the line it stands on, and leave every
-// block's box as it was: no transaction says that anything moved, and the last block's bottom
-// stays where the last read found it.
+// block's box as it was: no transaction says that anything moved, and no block observer reports
+// it, so the host has the reader forget its last read on `document.fonts` `loadingdone`.
 test("a mark that moves inside a block whose box keeps its size places as a fresh read does", async () => {
   await withDomWindow((window) => {
     const document = fixture(window as unknown as Window, 8, { minHeight: 384, asks: [3] });
     document.read();
     document.moveMark("a3", 6);
+    document.forget();
     const placements = document.read();
     const fresh = document.readAfresh();
     expect([...placements.blocks]).toEqual([...fresh.blocks]);
@@ -538,7 +706,12 @@ test("placements use the first run of a repeated record mark", async () => {
       span.getBoundingClientRect = () => ({ top: [40, 72, 90][index] }) as DOMRect;
     }
     const placement = createPlacementReader().read(
-      { dom: root, nodeDOM: () => root.firstChild, state: EditorState.create({ doc }) },
+      {
+        dom: root,
+        nodeDOM: () => root.firstChild,
+        posAtDOM: () => 1,
+        state: EditorState.create({ doc }),
+      },
       root
     );
     expect([...placement.marks]).toEqual([
@@ -606,7 +779,7 @@ test("a block or a mark inside a fold takes its hidden block's top, reading that
     root.append(visible, hidden);
 
     const placements = createPlacementReader().read(
-      { dom: root, nodeDOM: () => null, state: EditorState.create({ doc }) },
+      { dom: root, nodeDOM: () => null, posAtDOM: () => 1, state: EditorState.create({ doc }) },
       root
     );
     expect([...placements.blocks].map(([id, { top }]) => [id, top])).toEqual([
@@ -620,6 +793,124 @@ test("a block or a mark inside a fold takes its hidden block's top, reading that
     expect(alsoInsideBox).not.toHaveBeenCalled();
     expect(markBox).not.toHaveBeenCalled();
     expect(hiddenBox).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Installs a stand-in for `window`'s `ResizeObserver`, which in happy-dom never reports: it holds
+ *  what each observer observes, and refuses any box but the border box. Answers the report of a
+ *  layout that resized `elements`: each observer that observes some of them is called with
+ *  those, as the browser calls it once it has laid a frame out. */
+function reportedSizes(window: Window): (elements: readonly Element[]) => void {
+  const built: ReportedSizes[] = [];
+  class ReportedSizes {
+    readonly observed = new Set<Element>();
+    readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+      built.push(this);
+    }
+    observe(target: Element, options?: ResizeObserverOptions) {
+      if (options?.box !== "border-box") throw new Error("a block's size is its border box");
+      this.observed.add(target);
+    }
+    unobserve(target: Element) {
+      this.observed.delete(target);
+    }
+    disconnect() {
+      this.observed.clear();
+    }
+  }
+  Object.assign(window, { ResizeObserver: ReportedSizes });
+  return (elements) => {
+    for (const observer of built) {
+      const entries = elements
+        .filter((element) => observer.observed.has(element))
+        .map((target) => ({ target }) as ResizeObserverEntry);
+      if (entries.length > 0) observer.callback(entries, observer as unknown as ResizeObserver);
+    }
+  };
+}
+
+/** The records of a watch's `MutationObserver`, which happy-dom hands over in a microtask. */
+async function recorded(): Promise<void> {
+  await Promise.resolve();
+}
+
+test("a block added after the watch began is watched for its size, and its resize calls the watch", async () => {
+  await withDomWindow(async (window) => {
+    const sizes = reportedSizes(window as unknown as Window);
+    const document = fixture(window as unknown as Window, 8, { sizes });
+    let moves = 0;
+    document.watch(() => {
+      moves++;
+    });
+    document.read();
+    document.insertBlock(3);
+    await recorded();
+    document.read();
+    document.grow(3, 20);
+    expect(moves).toBe(1);
+    expect(firstDifference(document.read(), document.readAfresh())).toBeUndefined();
+  });
+});
+
+test("a block taken out of the editor is watched no more", async () => {
+  await withDomWindow(async (window) => {
+    const sizes = reportedSizes(window as unknown as Window);
+    const document = fixture(window as unknown as Window, 8, { sizes });
+    let moves = 0;
+    document.watch(() => {
+      moves++;
+    });
+    const taken = document.element(2);
+    document.deleteBlock(2);
+    await recorded();
+    // Drawn elsewhere, it resizes there.
+    sizes([taken]);
+    expect(moves).toBe(0);
+    document.grow(2, 20);
+    expect(moves).toBe(1);
+  });
+});
+
+test("the function a watch answers stops that watch alone: no resize, no block added later and no forgotten read reaches it", async () => {
+  await withDomWindow(async (window) => {
+    const sizes = reportedSizes(window as unknown as Window);
+    const document = fixture(window as unknown as Window, 8, { sizes });
+    const moves = { stopped: 0, kept: 0 };
+    const stop = document.watch(() => {
+      moves.stopped++;
+    });
+    document.watch(() => {
+      moves.kept++;
+    });
+    document.forget();
+    expect(moves).toEqual({ stopped: 1, kept: 1 });
+    stop();
+    document.grow(1, 20);
+    document.insertBlock(3);
+    await recorded();
+    document.grow(3, 20);
+    document.forget();
+    expect(moves).toEqual({ stopped: 1, kept: 4 });
+  });
+});
+
+test("two opposite resizes that leave the root's height as it was have the next read read every block, as a fresh read places them", async () => {
+  await withDomWindow((window) => {
+    const sizes = reportedSizes(window as unknown as Window);
+    const document = fixture(window as unknown as Window, 8, { sizes });
+    document.watch(() => {});
+    document.read();
+    // The second block grows by what the fifth shrinks: the root keeps its height, and every
+    // block below the fifth keeps its box.
+    document.grow(1, 20);
+    document.grow(4, -20);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect(placements.readEveryBlock).toBe(true);
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
   });
 });
 
@@ -655,19 +946,26 @@ function firstDifference(read: EditorPlacements, fresh: EditorPlacements) {
 }
 
 // Six blocks of at most 48 px below a margin of at most 12 px stay shorter than the 384 px
-// minimum height, so a short document's root keeps its box and only its last block's bottom
-// shows that a block moved.
+// minimum height, so a short document's root keeps its box whatever moves inside it.
 const documents = {
   short: { blocks: 4, fewest: 1, most: 6, asks: [0, 2] },
   long: { blocks: 40, fewest: 30, most: 50, asks: [0, 7, 14, 21, 28, 35] },
 } as const;
 type Shape = (typeof documents)[keyof typeof documents];
+/** Each model's box reads, and the step they round to: Chromium's 1/64 of a pixel of the page
+ *  zoomed to 1.25 is 1/80 px. */
 const roundings = {
-  "not rounded": {},
-  "rounded as Chromium at a zoom of 1.25": { rounded: true },
-  "rounded to a 1/4 px grid": { grid: 4 },
-  "rounded to a 1/64 px grid": { grid: 64 },
+  "not rounded": { options: {}, step: 0 },
+  "rounded as Chromium at a zoom of 1.25": { options: { rounded: true }, step: 1 / 80 },
+  "rounded to a 1/4 px grid": { options: { grid: 4 }, step: 1 / 4 },
+  "rounded to a 1/64 px grid": { options: { grid: 64 }, step: 1 / 64 },
 } as const;
+/** The deltas a read adds to the reader's drift sum (`outsideMove`): the larger of the moves of
+ *  the block above the change's top and bottom, the last bottom's move past the shift, and the
+ *  largest move of a reported block outside the change. With no move they can show, each is at
+ *  most one step of rounding, so the sum passes half a pixel no sooner than every
+ *  `Math.ceil(0.5 / (deltasPerRead * step))` reads. */
+const deltasPerRead = 3;
 const shortest = 4;
 const tallest = 48;
 const growths = [-20, -12, -1.5, -0.4, 0.25, 0.4, 0.6, 1.5, 12, 20];
@@ -692,35 +990,41 @@ function drawFrame(document: Fixture, random: () => number, shape: Shape): strin
     document.grow(index, px);
     steps.push(`grow(${index}, ${px})`);
   };
-  const count = document.blocks();
+  const late = random() < 0.5;
+  document.nextFrame(late);
+  steps.push(`nextFrame(${late})`);
   if (random() < 0.6) {
-    const kind = below(5);
-    if (kind === 0 || kind === 1) {
-      const remote = kind === 1;
-      const index = remote ? below(count) : someShown();
-      if (index !== undefined) {
-        document.insertText(index, remote);
-        steps.push(`insertText(${index}${remote ? ", remote" : ""})`);
-        const px = draw(lineGrowths);
-        const { height, hidden } = document.block(index);
-        if (random() < 0.5 && !hidden && height + px <= tallest) grow(index, px);
-      }
-    } else if (kind === 2 && count < shape.most) {
-      const index = random() < 0.25 ? count : below(count + 1);
-      const remote = random() < 0.5;
-      document.insertBlock(index, remote);
-      steps.push(`insertBlock(${index}${remote ? ", remote" : ""})`);
-    } else if (kind === 3 && count > shape.fewest) {
-      const index = random() < 0.25 ? count - 1 : below(count);
-      document.deleteBlock(index);
-      steps.push(`deleteBlock(${index})`);
-    } else if (kind === 4) {
-      const index = someShown();
-      if (index !== undefined) {
-        const { margin } = document.block(index);
-        const next = draw(headingMargins.filter((other) => other !== margin));
-        document.retype(index, next);
-        steps.push(`retype(${index}, ${next})`);
+    // A burst of a peer's keys, or fast typing, lands several transactions between two reads.
+    for (let transaction = 1 + below(3); transaction > 0; transaction--) {
+      const count = document.blocks();
+      const kind = below(5);
+      if (kind === 0 || kind === 1) {
+        const remote = kind === 1;
+        const index = remote ? below(count) : someShown();
+        if (index !== undefined) {
+          document.insertText(index, remote);
+          steps.push(`insertText(${index}${remote ? ", remote" : ""})`);
+          const px = draw(lineGrowths);
+          const { height, hidden } = document.block(index);
+          if (random() < 0.5 && !hidden && height + px <= tallest) grow(index, px);
+        }
+      } else if (kind === 2 && count < shape.most) {
+        const index = random() < 0.25 ? count : below(count + 1);
+        const remote = random() < 0.5;
+        document.insertBlock(index, remote);
+        steps.push(`insertBlock(${index}${remote ? ", remote" : ""})`);
+      } else if (kind === 3 && count > shape.fewest) {
+        const index = random() < 0.25 ? count - 1 : below(count);
+        document.deleteBlock(index);
+        steps.push(`deleteBlock(${index})`);
+      } else if (kind === 4) {
+        const index = someShown();
+        if (index !== undefined) {
+          const { margin } = document.block(index);
+          const next = draw(headingMargins.filter((other) => other !== margin));
+          document.retype(index, next);
+          steps.push(`retype(${index}, ${next})`);
+        }
       }
     }
   }
@@ -746,10 +1050,17 @@ function drawFrame(document: Fixture, random: () => number, shape: Shape): strin
   return steps;
 }
 
-// An animation frame applies at most one transaction and any changes of layout that no
-// transaction made, a fold or a picture that finishes drawing, then reads once. Two such moves in
-// one frame can cancel at the last block's bottom, and moves under half a pixel pass each read's
-// tolerance and add up over frames.
+// A frame applies the transactions that arrived since the last read and any changes of layout
+// that no transaction made, a fold or a picture that finishes drawing, then reads once. Two such
+// moves in one frame can cancel at the last block's bottom, and moves under half a pixel pass
+// each read's tolerance and add up over frames. Where every block that resized with no transaction
+// is one the frame's transactions changed, none where there is no transaction, a read of the
+// changed blocks alone places every block, and so does the read after a late report of a block
+// that the last read measured.
+// Such a read reads no other block where box reads are exact, and where they round the drift sum
+// has one read every block only as often as rounding alone can take the sum past half a pixel;
+// both hold until a read keeps the blocks around a resize outside its change, a move under half a
+// pixel that the drift sum then adds, and from the next read of every block again.
 test.each(
   Array.from({ length: 20 }, (_, index) => index + 1).flatMap((seed) =>
     (Object.keys(documents) as (keyof typeof documents)[]).flatMap((length) =>
@@ -763,21 +1074,46 @@ test.each(
   async (seed, length, rounding) => {
     await withDomWindow((window) => {
       const shape = documents[length];
+      const { options, step } = roundings[rounding];
       const document = fixture(window as unknown as Window, shape.blocks, {
         minHeight: 384,
         asks: shape.asks,
-        ...roundings[rounding],
+        ...options,
       });
       const random = seeded(seed);
       const steps: string[] = [];
+      let changedOnly = 0;
+      const readEveryBlock: number[] = [];
+      let absorbed = false;
       for (let frame = 0; frame < 40; frame++) {
         const changes = drawFrame(document, random, shape);
         steps.push(`frame ${frame}: ${changes.join(", ") || "no change"}`);
-        const difference = firstDifference(document.read(), document.readAfresh());
+        const explained = document.changedOnly();
+        const counted = explained && !absorbed;
+        const read = document.read();
+        const difference = firstDifference(read, document.readAfresh());
         expect(
           difference,
           `seed ${seed}, frame ${frame}: ${difference}\n${steps.join("\n")}`
         ).toBeUndefined();
+        if (read.readEveryBlock) absorbed = false;
+        else if (!explained) absorbed = true;
+        if (!counted) continue;
+        changedOnly++;
+        if (read.readEveryBlock) readEveryBlock.push(frame);
+        if (step === 0) {
+          expect(
+            read.readEveryBlock,
+            `seed ${seed}, frame ${frame}: every block that resized with no transaction since the last read is one the frame's transactions changed, and the read read every block\n${steps.join("\n")}`
+          ).toBe(false);
+        }
+      }
+      if (step > 0) {
+        const bound = Math.floor(changedOnly / Math.ceil(0.5 / (deltasPerRead * step))) + 1;
+        expect(
+          readEveryBlock.length,
+          `seed ${seed}: of the ${changedOnly} frames whose blocks resized with no transaction are ones the frame's transactions changed, frames ${readEveryBlock.join(", ")} read every block, more than ${bound}\n${steps.join("\n")}`
+        ).toBeLessThanOrEqual(bound);
       }
     });
   }

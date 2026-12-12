@@ -195,11 +195,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
-65. `src/lib.ts` installs the transaction observer of `./editor-placements` (`createPlacementReader`, legion's own) and the handle's new `readPlacements` answers what it read (`EditorPlacements`), in place of the handle's whole-document `markOffsets`; the handle's new `readPlacementsAfresh` answers the same placements measured by a new reader, every block read, and leaves the installed reader's snapshot as it is.
-    It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights; where the untouched block above the change moved, or the blocks below it did not move as one, by more than half a pixel, it reads every block.
-    The margin reads each placement from the published snapshot and measures the editor's origin once per layout pass.
-    An unchanged layout identity lets it keep its published snapshot when an edit changes absolute positions but leaves card order and offsets the same.
-    It measures a block or a mark that a fold hides at the fold's outermost hidden block (`foldAnchor` from `./fold-anchor`, 71), reading each fold's box once, so the read lays out none of what the fold hides.
+65. `src/lib.ts` installs the transaction observer of `./editor-placements` (`createPlacementReader`, legion's own), and the handle gains four members in place of its whole-document `markOffsets`: `readPlacements` answers what that reader read (`EditorPlacements`); `readPlacementsAfresh` answers the same placements measured by a new reader, every block read, and leaves the installed reader's snapshot as it is; `watchPlacements` watches the box of each top-level block for that reader and calls back when one resizes; and `forgetPlacements` has its next read read every block and calls each watch back.
+    `createPlacementReader`'s doc comment in `./editor-placements.ts` says how the reader reads and when it reads every block.
 
 66. `src/lib.ts` installs `indexedMarkDecorations` from `./indexed-mark-decorations`, legion's own, in place of the SDK's `marksPlugins`.
     The SDK still stores metadata and provides commands; the local decoration prop reads a mark-range index that walks only the changed blocks.

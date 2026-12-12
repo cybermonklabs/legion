@@ -290,8 +290,11 @@ export function DocumentReferences({
     () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
+  // A title drawn in place of a reference's words changes no document, and can move a mark to
+  // another line inside a block whose box keeps its size.
   useEffect(() => {
     editor?.setReferences(references);
+    editor?.forgetPlacements();
     return () => editor?.setReferences(null);
   }, [editor, references]);
 

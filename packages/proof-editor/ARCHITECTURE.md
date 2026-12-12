@@ -7,6 +7,9 @@
 
 - `src/lib.ts`: the Milkdown/ProseMirror entry point.
 
+- `src/editor-placements.ts`: the incremental reader of block and mark positions, with the block-size watches that invalidate those positions.
+  The editor handle exposes the watches and lets a host invalidate positions when a font or a reference changes without resizing a block.
+
 - `src/display.ts`: the collab-free display entry.
 
 - `src/transport.ts`: the document's live connection and its store of unsent edits.

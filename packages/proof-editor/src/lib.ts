@@ -443,6 +443,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   /** The same placements measured afresh from the current layout, every block read as a reader
    *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
   readPlacementsAfresh(): EditorPlacements;
+  /** Calls `onMoved` each time the box of a top-level block resizes, a block drawn later
+   *  included, and tells the placement reader which blocks moved, so the host reads the
+   *  placements again. Answers the function that stops this watch. */
+  watchPlacements(onMoved: () => void): () => void;
+  /** Has the next `readPlacements` read every block, and calls the `onMoved` of each
+   *  `watchPlacements`: for a move that no block's resize shows, such as a font face that
+   *  arrives moving a mark to another line. */
+  forgetPlacements(): void;
   /** Changes what the reader may do with the document (`access`) post-construction. */
   setAccess(access: ProofEditorAccess): void;
   /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
@@ -1119,6 +1127,12 @@ async function theConstruction(
     },
     readPlacementsAfresh(): EditorPlacements {
       return createPlacementReader().read(view, root);
+    },
+    watchPlacements(onMoved: () => void): () => void {
+      return placements.watch(view.dom, onMoved);
+    },
+    forgetPlacements(): void {
+      placements.forget();
     },
     setAccess(access: ProofEditorAccess): void {
       if (view.isDestroyed) return;

@@ -29,6 +29,8 @@ import type {
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
+type Placements = ReturnType<EditorHandle["readPlacements"]>;
+
 export interface FakeEditor {
   /** What the editor lets the reader do (`access`), as created or as the host last set it. */
   access: NonNullable<EditorOptions["access"]>;
@@ -54,6 +56,17 @@ export interface FakeEditor {
   resolvedPictures: [string, string][];
   resolvePictureResult: boolean;
   options: EditorOptions;
+  /** What the editor's placement reader answers (`readPlacements`): its last read, which a test
+   *  sets, or while unset an empty read in a layout of its own each time. */
+  placements: Placements | undefined;
+  /** Where a test moved the marks with no edit and no block's resize: the reader answers
+   *  `placements` until the host has it forget its last read (`forgetPlacements`), and this
+   *  from then, as the real reader answers its last read where nothing reports a move. */
+  movedPlacements: Placements | undefined;
+  /** The callback of each watch the host keeps of the editor's blocks (`watchPlacements`), until
+   *  the host stops it. A test calls them where the real editor reports a block's resize, and
+   *  `forgetPlacements` calls them. */
+  placementWatches: Set<() => void>;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
   /** What the host last handed the editor to draw its references with (`setReferences`), or
@@ -170,7 +183,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertPictureResult: false,
       insertions: [],
       markdown: undefined,
+      movedPlacements: undefined,
       options,
+      placements: undefined,
+      placementWatches: new Set(),
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
@@ -214,12 +230,26 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
           (element) => element.dataset.id === markId
         );
       },
+      forgetPlacements() {
+        if (editor.movedPlacements !== undefined) {
+          editor.placements = editor.movedPlacements;
+          editor.movedPlacements = undefined;
+        }
+        for (const onMoved of editor.placementWatches) onMoved();
+      },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
       readPlacements() {
-        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
+        return (
+          editor.placements ?? {
+            blocks: new Map(),
+            marks: new Map(),
+            layout: {},
+            readEveryBlock: true,
+          }
+        );
       },
-      readPlacementsAfresh() {
-        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
+      readPlacementsAfresh(): Placements {
+        return editor.movedPlacements ?? handle.readPlacements();
       },
       removeMark() {},
       remarkMark() {
@@ -273,6 +303,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
+      },
+      watchPlacements(onMoved: () => void) {
+        editor.placementWatches.add(onMoved);
+        return () => {
+          editor.placementWatches.delete(onMoved);
+        };
       },
       view: {
         dispatch() {},
