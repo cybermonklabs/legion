@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -455,6 +456,55 @@ describe("the mark of an agent's requests", () => {
     expect(matches(systemRequest(shared))).toBe(false);
   });
 
+  // A recursive listing names directories too, so a directory named *.md among the prompt files is
+  // left out rather than read, while a file under such a directory is still a prompt: the shared
+  // line is only in `core.md/nested.md`, so the matcher skips it only when that file is read.
+  test("a directory named *.md is no prompt, and a file inside it is one", () => {
+    const root = path.join(made, `prompt-directories-${randomUUID()}`);
+    const agents = path.join(root, "agents");
+    const roles = path.join(root, "roles");
+    mkdirSync(agents, { recursive: true });
+    mkdirSync(path.join(roles, "not-a-file.md"), { recursive: true });
+    mkdirSync(path.join(roles, "core.md"));
+    const shared = `a line of a role under a directory ${randomUUID()}`;
+    writeFileSync(
+      path.join(agents, "other-agent.md"),
+      `---\nname: other-agent\n---\nanother agent's line ${randomUUID()}\n`
+    );
+    writeFileSync(path.join(roles, "top-level.md"), `a top-level role's line ${randomUUID()}\n`);
+    writeFileSync(path.join(roles, "core.md", "nested.md"), `${shared}\n`);
+    const unique = `a line of its own ${randomUUID()}`;
+    const file = agentWithBody(shared, unique);
+    expect(() => isRequestOf(file, { agents, roles })).not.toThrow();
+    const matches = isRequestOf(file, { agents, roles });
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest(shared))).toBe(false);
+  });
+
+  // A runfiles tree, as Bazel builds one, holds each file as a symlink to it, so a symlink to a *.md
+  // file is a prompt: the shared line is only in a file outside both prompt directories, and the
+  // one entry of `roles/` is a symlink to that file.
+  test("a symlink to a *.md file is a prompt", () => {
+    const root = path.join(made, `prompt-directories-${randomUUID()}`);
+    const agents = path.join(root, "agents");
+    const roles = path.join(root, "roles");
+    const elsewhere = path.join(root, "elsewhere");
+    mkdirSync(agents, { recursive: true });
+    mkdirSync(roles);
+    mkdirSync(elsewhere);
+    const shared = `a line of a linked role ${randomUUID()}`;
+    writeFileSync(
+      path.join(agents, "other-agent.md"),
+      `---\nname: other-agent\n---\nanother agent's line ${randomUUID()}\n`
+    );
+    writeFileSync(path.join(elsewhere, "target.md"), `${shared}\n`);
+    symlinkSync(path.join(elsewhere, "target.md"), path.join(roles, "linked.md"));
+    const unique = `a line of its own ${randomUUID()}`;
+    const matches = isRequestOf(agentWithBody(shared, unique), { agents, roles });
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest(shared))).toBe(false);
+  });
+
   for (const directory of ["agents", "roles"] as const) {
     for (const contents of ["missing", "holding only a non-Markdown file"] as const) {
       test(`the ${
@@ -480,5 +530,23 @@ describe("the mark of an agent's requests", () => {
         expect(() => isRequestOf(file, { agents, roles })).toThrow(invalid);
       });
     }
+  }
+
+  // A directory named *.md is no prompt, so a prompt directory whose only *.md entry is one holds no
+  // prompt and is refused by name, as one holding only a non-Markdown file is, rather than failing
+  // on the read of a directory.
+  for (const directory of ["agents", "roles"] as const) {
+    test(`the ${directory} directory whose only *.md entry is a directory is refused by name`, () => {
+      const root = path.join(made, `prompt-directories-${randomUUID()}`);
+      const agents = path.join(root, "agents");
+      const roles = path.join(root, "roles");
+      const invalid = directory === "agents" ? agents : roles;
+      const valid = directory === "agents" ? roles : agents;
+      mkdirSync(path.join(invalid, "only-a-directory.md"), { recursive: true });
+      mkdirSync(valid);
+      writeFileSync(path.join(valid, "prompt.md"), `a prompt's line ${randomUUID()}\n`);
+      const file = agentWithBody(`a line of its own ${randomUUID()}`);
+      expect(() => isRequestOf(file, { agents, roles })).toThrow(invalid);
+    });
   }
 });
