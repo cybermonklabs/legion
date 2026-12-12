@@ -254,6 +254,7 @@ This release stores each key and its agent's name, and starts each named non-own
 A key keeps the name it held in an earlier version.
 Other agents take the name of their first step's role, with a number from 2 when another agent or key holds that name.
 When a keyed agent loses its session, its step starts fresh on the same claim, and the owner is told that its later steps use that fresh session too.
+So does a keyed agent whose next step runs on another backend than its session ran on, or on Claude Code as another role than its session ran as: neither backend resumes a session the other wrote, and a resumed Claude Code session keeps the system prompt of its earlier launch.
 The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
