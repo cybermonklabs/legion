@@ -68,6 +68,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
+- `internal/dispatch/store` owns the copied-project switches, source-locking triggers and bounded fills used by row security.
+  `cmd/dispatch` starts the leased content-row fill without holding readiness; an older build's registration or the last compatible process's graceful stop disables those copies.
+  `graphstore` repairs existing tuple and item-block copies as owner after a node gains scope, and `refs` orders dependent writes before block deletion.
+  Priority-member chain projects have their own unleased fill and owed-key drain because their triggers remain active with earlier builds.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.

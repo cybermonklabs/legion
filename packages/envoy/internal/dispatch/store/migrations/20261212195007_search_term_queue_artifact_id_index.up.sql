@@ -7,8 +7,7 @@
 -- the copies of the rows that name it, keyed by artifact_id, which no index of the table holds.
 --
 -- A concurrent build does not hold off the table's writers while it scans it, so the migration runs
--- outside a transaction, alone in its file, as the census admits a concurrent build of any table's
--- size (pgmigrate's ConcurrentIndex). No constraint depends on it, and the release before reads
+-- outside a transaction, alone in its file. No constraint depends on it, and the release before reads
 -- and writes the table as it did. A failed concurrent build leaves an INVALID index of this name,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
 create index concurrently if not exists search_term_queue_artifact_id

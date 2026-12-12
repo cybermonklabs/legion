@@ -245,7 +245,7 @@ begin
 	) v(name, columns) loop
 		base_columns := s.columns;
 		copy_columns := case when s.name in ('artifacts', 'asks', 'comments', 'messages', 'check_results', 'events', 'pull_request_heads', 'workflow_nodes') then array['rule_project'] else '{}'::text[] end;
-		if s.name='events' then copy_columns := copy_columns || 'source_rule_project'; end if;
+		if s.name='events' then copy_columns := array_append(copy_columns, 'source_rule_project'); end if;
 		select string_agg(quote_ident(c), ', '), string_agg(format('old.%I is distinct from new.%I', c, c), ' or ')
 			into columns, changed from unnest(base_columns || copy_columns) c;
 		select string_agg(format('old.%I is distinct from new.%I', c, c), ' or ') into base_changed from unnest(base_columns) c;

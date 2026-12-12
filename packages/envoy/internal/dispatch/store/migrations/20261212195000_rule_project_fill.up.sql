@@ -26,13 +26,8 @@
 -- section 7 guards tells this change's copy-only update from any other write; the pass at each
 -- start deletes the rows of transactions that are no longer in progress.
 --
--- Both tables are the owner's alone. #6138's role migration grants dispatch_app every right on each
--- table a later migration makes (its default privileges), so each gets row security and the
--- owner-only policy viewer, which passes every role but the request role: dispatch_app reads and
--- writes no row of either, and the owner, which bypasses row security that is not forced, fills
--- them. store.RowSecurityClasses classes both as RowSecurityOwnerOnly (OW). No GRANT or REVOKE: the
--- census reads neither, and either would take the size exemption from every later pending migration
--- (plan P10).
+-- The role migration's default privileges grant dispatch_app access to later tables, so these
+-- tables need owner-only row policies even though request code never names them.
 --
 -- Locks: each create table makes a new table, and the inserts write that table alone, so no table
 -- of the release before is locked or read. Rollback is an image rollback: the release before names

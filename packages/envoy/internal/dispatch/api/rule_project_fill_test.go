@@ -632,9 +632,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 						fmt.Sprintf("00000000-0000-4000-8000-%012d", index))
 				}
 				stale := "00000000-0000-4000-8000-000000000008"
-				w.exec(`alter table comments disable trigger a_rule_project_copy;
-					update comments set rule_project = 'BX' where id = $1::uuid;
-					alter table comments enable trigger a_rule_project_copy`, stale)
+				w.exec(`alter table comments disable trigger a_rule_project_copy`)
+				w.exec(`update comments set rule_project = 'BX' where id = $1::uuid`, stale)
+				w.exec(`alter table comments enable trigger a_rule_project_copy`)
 				w.age()
 				var watermark int64
 				var xmin string

@@ -80,10 +80,8 @@
 -- text, so its body names no relation: the copies of migration (1), and rule_project_writer of
 -- migration (0b). The triggers, the fill and the tests read the list from it.
 --
--- Each lookup's body takes ROW SHARE on each table it locks when PostgreSQL analyzes it at create
--- function, and the census reads no table from a function's body, so the file first locks those
--- tables in that mode itself, a statement the census admits at any size and reads as a touch of
--- each. Creating a function writes the catalog alone and reads no row, and nothing calls these yet.
+-- PostgreSQL takes ROW SHARE on each lookup source while analyzing its body at creation.
+-- Lock those tables explicitly first so the migration's first-lock audit covers them.
 -- Rollback is an image rollback: the release before calls none of them.
 
 lock table public.artifacts, public.asks, public.check_results, public.comments, public.document_blocks,
