@@ -330,12 +330,14 @@ class Fixture {
     put(join(this.checkout, "tools/input.txt"), "fixed producer input\n");
     mkdirSync(join(this.checkout, "scripts/e2e/lib"), { recursive: true });
     copyFileSync(helper, this.driver);
+    // As in the repository, scripts/nats-census declares `module census`, which the driver maps to
+    // its root path.
     const oldPaths = [
       "github.com/sjawhar/envoy",
       "github.com/sjawhar/legion/daemon",
       "github.com/sjawhar/envoy/infra",
       "github.com/sjawhar/legion/tools",
-      `${this.pins.root_module}/scripts/nats-census`,
+      "census",
     ];
     const originalFiles: Record<string, string> = {
       ".github/workflows/ci.yaml": "name: fixture\non: push\n",
@@ -708,8 +710,9 @@ async function makeFixture(): Promise<Fixture> {
 }
 
 // These rows run the repository's own driver, pins and batches file with python3 alone: a refusal
-// of the batch argument ends before any fetch, and the memory figures come from files a row writes.
-describe("carry-root-replay.py takes one known batch and reads its own memory figures", () => {
+// of the batch argument ends before any fetch, the memory figures come from files a row writes,
+// and the census module's mapping reads listing records a row builds.
+describe("carry-root-replay.py takes one known batch, reads its own memory figures and maps census", () => {
   test("exits 2 naming the batches its wrappers pass, for none, two, an unknown one and a sub-batch of an unsplit head", () => {
     requireHostTools("python3");
     const python = present(tools.python3, "python3");
@@ -834,6 +837,60 @@ describe("carry-root-replay.py takes one known batch and reads its own memory fi
       expect(String(legacy.record.failure)).toContain(
         `${name} unreadable at ${legacy.cgroupFile}: no single cgroup v2 line 0::<path>`
       );
+  });
+
+  test("maps the census module's package and diagnostics to scripts/nats-census's root path", () => {
+    requireHostTools("python3");
+    const python = present(tools.python3, "python3");
+    const census = "github.com/cybermonklabs/legion/scripts/nats-census";
+    // One listing record per layout, in the shape coverage_snapshot reads: the original layout's
+    // package is `census`, the module path scripts/nats-census declares in the repository.
+    const source =
+      loadDriver +
+      `import json\n` +
+      `pprime,tree='1'*40,'2'*40\n` +
+      `policy={name:'fixed' for name in replay.ENVIRONMENT if name!='GOWORK'}\n` +
+      `pins={'folded_modules':['scripts/nats-census'],'Pprime':pprime}\n` +
+      `def record(layout,module,package):\n` +
+      ` state={'HEAD':pprime,'tree':tree,'status':'','blobs':{'scripts/nats-census/go.mod':'3'*40}}\n` +
+      ` listing={'argv':['go','list','-e','-find','-f',replay.PACKAGE_FORMAT,'./...'],'cwd':module,\n` +
+      `  'start':'start','end':'end','exit':0,'stdout':package+'\\t/work/scripts/nats-census\\t\\n',\n` +
+      `  'stderr':'','env':{**policy,'GOWORK':'off'},'before':state,'after':dict(state)}\n` +
+      ` return {'id':layout,'tree':tree,'layout':layout,'modules':{module:{'listing':listing}}}\n` +
+      `original=replay.coverage_snapshot(record('original','scripts/nats-census','census'),pins,policy)\n` +
+      `root=replay.coverage_snapshot(record('root','.',sys.argv[2]),pins,policy)\n` +
+      `print(json.dumps({'original':original,'root':root,\n` +
+      ` 'coverage':replay.coverage_comparison(original,root),\n` +
+      ` 'diagnostics':replay.normalized(sys.argv[3],'.')}))\n`;
+    const nested = "scripts/nats-census/main.go:3:2: undefined: thing";
+    const diagnostics = `# census\n# [census]\n# ${census}\n${nested}\n`;
+    const run = Bun.spawnSync([python, "-B", "-c", source, helper, census, diagnostics], {
+      env: { PATH: process.env.PATH ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const text = run.stdout.toString() + run.stderr.toString();
+    console.log(`census-mapping: exit ${run.exitCode}; ${text.trim()}`);
+    expect(run.exitCode, text).toBe(0);
+    const result = object(JSON.parse(run.stdout.toString()));
+    expect(result.original).toEqual({
+      id: "original",
+      tree: "2".repeat(40),
+      state: "measured",
+      packages: [census],
+      failures: [],
+    });
+    expect(object(result.root).packages).toEqual([census]);
+    expect(result.coverage).toEqual({
+      before: "original",
+      after: "root",
+      state: "met",
+      missing_from_root: [],
+      root_only: [],
+      failures: [],
+    });
+    // `census` is rewritten where it is a whole token, never inside `nats-census`.
+    expect(result.diagnostics).toEqual([`# ${census}`, `# [${census}]`, `# ${census}`, nested]);
   });
 });
 

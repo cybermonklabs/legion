@@ -46,8 +46,12 @@ The chain lists them newest first, and each run slot's `stage_commit` identifies
 The parent cap does not establish publication timing; the producer measures each stage's publication checks separately.
 
 The slot rules, the policy, the records and the comparisons are those of [`carry-root-replay-<batch>.sh`'s document](../carry-root-replay.md).
-The driver's comparison is the one the PILOT comparator `compare-builds.py` made: the same module-path prefixes, the same file-path rewrite, the same aggregate exit, the same multiset of diagnostic lines.
+The driver's comparison is the one the PILOT comparator `compare-builds.py` made: the same file-path rewrite, the same aggregate exit, the same multiset of diagnostic lines.
 What it changed is where the records come from: a fresh command record with its source-state brackets, never a saved one, and a missing field fails the run.
+
+The module-path rewrites are the driver's own (`PREFIXES`): each of the four `github.com/sjawhar/…` module paths, and `census`, the module path `scripts/nats-census` declares, becomes its root path.
+A listed package is rewritten where it is one of those module paths or lies under one.
+In a diagnostic a module path is rewritten only where it starts a token, never after a letter, a digit, `_`, `.`, `-` or `/`, so `census` leaves `scripts/nats-census` as it is.
 
 ## One batch's record
 
@@ -112,6 +116,7 @@ Its overlong chain holds distinct well-formed IDs, so only the length bound can 
 One pinned head's message is multibyte UTF-8, so a `cat-file --batch` read frames a commit whose byte size differs from its character count.
 It also checks that ordinary modify/delete conflicts (`[1, 2]` and `[1, 3]`) pass while an empty stage inventory or a required patch-conflict path lacking stages `1, 2, 3` fails by name.
 It skips on a host that lacks a program it needs, or a cgroup v2 directory with a memory figure the driver can read, through the host-tool gate of `@legion/test-fixtures`; the driver itself does not skip: it fails naming a missing tool.
-Two rows need python3 alone and never skip.
+Three rows need python3 alone and never skip.
 One runs the repository's own driver with no batch, two, an unknown one and a sub-batch of a head it does not split, and requires exit 2, one line naming exactly the batches its wrappers pass, and no evidence.
-The other calls `memory_figures` on files of its own: both readable, one missing or no integer, neither readable, and no `0::` line.
+Another calls `memory_figures` on files of its own: both readable, one missing or no integer, neither readable, and no `0::` line.
+The third builds an original-layout listing record of the package `census` and a root one of `github.com/cybermonklabs/legion/scripts/nats-census`, and requires `coverage_snapshot` to map the first to the second, `coverage_comparison` to be `met`, and `normalized` to rewrite `# census` and `# [census]` and to leave each `nats-census` path as it is.

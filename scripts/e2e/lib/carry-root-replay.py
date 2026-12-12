@@ -35,6 +35,7 @@ PREFIXES = sorted([
     ("github.com/sjawhar/envoy", "github.com/cybermonklabs/legion/packages/envoy"),
     ("github.com/sjawhar/legion/daemon", "github.com/cybermonklabs/legion/packages/daemon"),
     ("github.com/sjawhar/legion/tools", "github.com/cybermonklabs/legion/tools"),
+    ("census", "github.com/cybermonklabs/legion/scripts/nats-census"),
 ], key=lambda pair: -len(pair[0]))
 FILE = re.compile(r'(?P<start>^|\s)(?P<path>(?:\.?\.?/)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.go)(?P<loc>:\d+(?::\d+)?:)')
 CONDITIONS = ("1_head_edit_overlaps_patch_hunk", "2_conflict_equals_reference",
@@ -350,8 +351,10 @@ def normalized(text, module, worktree=""):
     text = text.replace("/scratch/buildtree/", "")
     if worktree:
         text = text.replace(worktree.rstrip("/") + "/", "")
+    # A module path is rewritten only where it is a whole token or begins one, so `census` leaves
+    # `scripts/nats-census` and the rewritten `.../scripts/nats-census` as they are.
     for old, new in PREFIXES:
-        text = re.sub(re.escape(old) + r'(?=$|[/\s\]":])', lambda _: new, text)
+        text = re.sub(r'(?<![\w./-])' + re.escape(old) + r'(?=$|[/\s\]":])', lambda _: new, text)
 
     def path(match):
         value = match["path"]

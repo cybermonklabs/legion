@@ -222,4 +222,6 @@ An added conflict block of head 1 fails batch `pprime` too.
 With a memory reader that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
 Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it.
 It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records, and a cgroup v2 directory whose memory figures the driver can read.
-Two more rows need python3 alone: the repository's own driver refuses no batch, two, an unknown one and a sub-batch of a head it does not split, naming exactly the batches its wrappers pass, and its memory reader, given files of the row's own, records both figures, records one it cannot read, and fails naming both when it reads neither.
+Three more rows need python3 alone: the repository's own driver refuses no batch, two, an unknown one and a sub-batch of a head it does not split, naming exactly the batches its wrappers pass;
+its memory reader, given files of the row's own, records both figures, records one it cannot read, and fails naming both when it reads neither;
+and its rewrites, given a listing record of each layout and diagnostic text of the row's own, map `census`, the module path `scripts/nats-census` declares, to its root path, and leave each `nats-census` path as it is.
