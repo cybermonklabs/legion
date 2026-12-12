@@ -1834,7 +1834,7 @@
       ],
       "outcome": "result",
       "text": [
-        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way."
+        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2; no human is asked to approve a plan. The approval covers the version named, and a later version only when it stores that version's text again exactly."
       ]
     },
     {

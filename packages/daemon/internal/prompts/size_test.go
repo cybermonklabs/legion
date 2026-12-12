@@ -7,24 +7,23 @@ import (
 )
 
 // ceilings are the most bytes each composed role text may hold, as runtime.ComposePrompt joins its
-// parts before the addressing and the deployment's instructions: the size at the change that last
-// set it, plus 500 bytes. Each prompt an agent starts with costs every turn of every session of its
-// role, so a text grows only by a change that raises its number here, in the same change, where its
-// review sees the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its
-// own.
+// parts before the addressing and the deployment's instructions: the size at the rebuild plus 500
+// bytes. Each prompt an agent starts with costs every turn of every session of its role, so a text
+// grows only by a change that raises its number here, in the same change, where its review sees
+// the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
 var ceilings = map[string]int{
-	"architect of a root":                   53257,
-	"architect of a child":                  52418,
-	"planner":                               26481,
-	"implementer":                           30618,
-	"tester":                                29638,
-	"reviewer":                              36043,
-	"merger":                                26637,
-	"sub-owner of an architect's task":      51963,
-	"sub-owner of a planner's task":         59476,
-	"sub-owner of an implementer's task":    63655,
-	"sub-owner of a tester's task":          62655,
-	"sub-owner of a reviewer's task":        69068,
+	"architect of a root":                   53036,
+	"architect of a child":                  52197,
+	"planner":                               26843,
+	"implementer":                           30851,
+	"tester":                                30000,
+	"reviewer":                              36276,
+	"merger":                                26884,
+	"sub-owner of an architect's task":      51742,
+	"sub-owner of a planner's task":         59255,
+	"sub-owner of an implementer's task":    63434,
+	"sub-owner of a tester's task":          62434,
+	"sub-owner of a reviewer's task":        68847,
 	"controller in the operator's terminal": 18155,
 	"controller launched by the daemon":     18271,
 }

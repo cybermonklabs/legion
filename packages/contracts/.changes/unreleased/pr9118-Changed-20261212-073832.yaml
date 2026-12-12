@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-    The `dispatch plan-approve` description now says that the approval covers only the version
-    named. It no longer says that a later version makes the approval stale and that the review runs
-    again. The roles' prompts decide when a later plan version gets a new review.
+    The `dispatch plan-approve` description now says that the approval covers the version named,
+    and a later version only when it stores that version's text again exactly. It no longer says
+    that a later version makes the approval stale and that the review runs again. The roles'
+    prompts decide when a later plan version gets a new review.
 time: 2026-12-12T07:38:32Z
 custom:
     Issue: pr9118
