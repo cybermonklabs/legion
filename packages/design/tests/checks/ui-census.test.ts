@@ -385,6 +385,211 @@ describe("free-element props", () => {
       { rule: "free", file: "Card.tsx", line: 10, what: "free-element prop drawn" },
     ]);
   });
+
+  test("nested renderer container: two components that take one named object holding a node", () => {
+    const result = census({
+      "app/Composer.tsx": [
+        'import type { ReactNode } from "react";',
+        "interface SharedControls {",
+        "  readonly body: string;",
+        "  readonly deliveryNotices: ReactNode;",
+        "  readonly sending: boolean;",
+        "}",
+        "function OutlineControls({ controls }: {",
+        "  readonly controls: SharedControls;",
+        "}) { return controls.deliveryNotices; }",
+        "function ComposerControls({ controls, title }: {",
+        "  readonly controls: SharedControls;",
+        "  readonly title: string;",
+        "}) { return title ? controls.deliveryNotices : null; }",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Composer.tsx:8 free free-element prop controls",
+      "app/Composer.tsx:11 free free-element prop controls",
+    ]);
+  });
+
+  test("nested renderer container: an object-literal alias and a method that returns a node", () => {
+    const result = census({
+      "app/Card.tsx": [
+        'import type { ReactElement, ReactNode } from "react";',
+        "type Looks = { readonly tone: string; readonly badge: ReactElement };",
+        "interface Actions {",
+        "  readonly id: string;",
+        "  draw(open: boolean): ReactNode;",
+        "}",
+        "interface CardProps {",
+        "  looks: Looks;",
+        "  actions: Actions;",
+        "  tone: string;",
+        "}",
+        "export function Card(props: CardProps) { return props.actions.draw(true); }",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Card.tsx:8 free free-element prop looks",
+      "app/Card.tsx:9 free free-element prop actions",
+    ]);
+  });
+
+  test("nested renderer container: index signatures and getters hold nodes, setters and callbacks take them", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ReactNode } from "react";',
+        "interface Slots { readonly [name: string]: ReactNode }",
+        "interface Labels { get heading(): ReactNode }",
+        "interface Words { readonly [name: string]: string }",
+        "interface Sinks {",
+        "  set heading(value: ReactNode);",
+        "  take(node: ReactNode): void;",
+        "  readonly onDraw: (node: ReactNode) => void;",
+        "}",
+        "interface PanelProps {",
+        "  slots: Slots;",
+        "  labels: Labels;",
+        "  words: Words;",
+        "  sinks: Sinks;",
+        "  inline: { readonly [name: string]: ReactNode };",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Panel.tsx:11 free free-element prop slots",
+      "app/Panel.tsx:12 free free-element prop labels",
+      "app/Panel.tsx:15 free free-element prop inline",
+    ]);
+  });
+
+  test("nested renderer container: a named object reached through re-exports, aliases and a readonly array", () => {
+    const result = census({
+      "app/look.ts": [
+        'import type { ReactNode } from "react";',
+        "export interface OutlineKind {",
+        "  readonly kind: string;",
+        "  readonly label: ReactNode;",
+        "}",
+        "export interface OutlineLook {",
+        "  readonly names: readonly string[];",
+        "  readonly kinds: readonly OutlineKind[];",
+        "}",
+      ].join("\n"),
+      "app/shared.ts": [
+        'export type { OutlineLook as Look } from "./look";',
+        'export * from "./look";',
+      ].join("\n"),
+      "app/Outline.tsx": [
+        'import type { Look, OutlineKind } from "./shared";',
+        'import type { OutlineLook } from "./look.js";',
+        "type Neutral = OutlineLook;",
+        "interface OutlineProps {",
+        "  outline: Look;",
+        "  again: Neutral;",
+        "  many: ReadonlyArray<OutlineLook>;",
+        "  kind: OutlineKind;",
+        "  names: readonly string[];",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Outline.tsx:5 free free-element prop outline",
+      "app/Outline.tsx:6 free free-element prop again",
+      "app/Outline.tsx:7 free free-element prop many",
+      "app/Outline.tsx:8 free free-element prop kind",
+    ]);
+  });
+
+  test("nested renderer container: only a component's own children is exempt, not a prop that wraps children", () => {
+    const result = census({
+      "app/Frame.tsx": [
+        'import type { ReactNode } from "react";',
+        "interface Wrapper { readonly children: ReactNode }",
+        "interface FrameProps {",
+        "  children?: ReactNode;",
+        "  slot: Wrapper;",
+        "  inline: { readonly children: ReactNode };",
+        "}",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Frame.tsx:5 free free-element prop slot",
+      "app/Frame.tsx:6 free free-element prop inline",
+    ]);
+  });
+
+  test("nested renderer container: object cycles count by their members, whichever is read first", () => {
+    const findings = (members: readonly string[]) => {
+      const result = census({
+        "app/Tree.tsx": [
+          'import type { ReactNode } from "react";',
+          "interface Tree { readonly label: ReactNode; readonly parent?: Branch }",
+          "interface Branch { readonly tree: Tree; readonly items: readonly Branch[] }",
+          "interface Entry { readonly name: string; readonly next?: Link }",
+          "interface Link { readonly entry: Entry; readonly links: readonly Link[] }",
+          "interface TreeProps {",
+          ...members,
+          "}",
+        ].join("\n"),
+      });
+      return formatLintLines(result);
+    };
+    const nodeFirst = ["branch: Branch;", "tree: Tree;", "entry: Entry;", "link: Link;"];
+    expect(findings(nodeFirst)).toEqual([
+      "app/Tree.tsx:7 free free-element prop branch",
+      "app/Tree.tsx:8 free free-element prop tree",
+    ]);
+    const dataFirst = ["link: Link;", "entry: Entry;", "tree: Tree;", "branch: Branch;"];
+    expect(findings(dataFirst)).toEqual([
+      "app/Tree.tsx:9 free free-element prop tree",
+      "app/Tree.tsx:10 free free-element prop branch",
+    ]);
+  });
+
+  test("nested renderer container: a required project declaration after a node member still fails at its import", () => {
+    const result = census({
+      "app/parts.ts": [
+        'import type { ReactNode } from "react";',
+        'import type { Missing } from "./missing.js";',
+        "export interface Parts {",
+        "  readonly heading: ReactNode;",
+        "  readonly rest: Missing;",
+        "}",
+      ].join("\n"),
+      "app/Card.tsx": [
+        'import type { Parts } from "./parts";',
+        "interface CardProps { parts: Parts }",
+      ].join("\n"),
+    });
+    expect(formatLintLines(result)).toEqual([
+      "app/Card.tsx:2 free free-element prop parts",
+      'app/parts.ts:2 free unread required project declaration Missing from "./missing.js"',
+    ]);
+  });
+
+  test("nested renderer container: data, handlers, host refs, intrinsic props, unused data and hook inputs are not free", () => {
+    const result = census({
+      "app/Panel.tsx": [
+        'import type { ComponentProps, ReactNode, RefObject } from "react";',
+        "interface Meta { readonly id: string; readonly tags: readonly string[]; at?: Date }",
+        "interface Handlers {",
+        "  attach(element: HTMLDivElement | null): void | (() => void);",
+        "  readonly stop: () => void;",
+        "  readonly box: RefObject<HTMLDivElement | null>;",
+        '  readonly fieldset: ComponentProps<"fieldset">;',
+        "}",
+        "interface Drawn { readonly notice: ReactNode }",
+        "interface Unused { readonly drawn: Drawn }",
+        "function useDraft(options: { readonly drawn: Drawn }) { return options.drawn; }",
+        "const usePanel = (drawn: Drawn) => drawn.notice;",
+        "interface PanelProps {",
+        "  meta: Meta;",
+        "  handlers: Handlers;",
+        "}",
+        "export function Panel(props: PanelProps) { return props.meta.id; }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([]);
+  });
 });
 
 test("a plain button in an editor module is a control", () => {

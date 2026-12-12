@@ -736,6 +736,11 @@ function freeTypeResolver(
     if (answer || cuts === cutsBefore) answers.set(key, answer);
     return answer;
   };
+  /** What an object's members hold: a property's, an index signature's and a getter's value, and a
+   *  method's, call's or construct's result. A setter's value and every parameter are inputs, not
+   *  what the member draws. No member name is exempt here: `children` is exempt only as a
+   *  component's own prop (`props`), so a `children` inside another prop's object still counts.
+   *  Every member is read, also after a renderer, so a required import later still reports. */
   const signaturesFree = (
     members: ts.NodeArray<ts.TypeElement>,
     scope: TypeScope,
@@ -744,7 +749,12 @@ function freeTypeResolver(
     let free = false;
     for (const member of members) {
       if (
-        (ts.isCallSignatureDeclaration(member) || ts.isConstructSignatureDeclaration(member)) &&
+        (ts.isPropertySignature(member) ||
+          ts.isIndexSignatureDeclaration(member) ||
+          ts.isGetAccessorDeclaration(member) ||
+          ts.isMethodSignature(member) ||
+          ts.isCallSignatureDeclaration(member) ||
+          ts.isConstructSignatureDeclaration(member)) &&
         member.type !== undefined
       )
         free = freeIn(member.type, scope, visiting) || free;

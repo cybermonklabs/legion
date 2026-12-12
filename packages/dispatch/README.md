@@ -259,6 +259,9 @@ file or control, a re-export of a package entry, or a structural copy of package
 `bun run census:ui` (`web/scripts/census-ui.ts`) reads `web/src` and `../proof-editor/src` and
 counts each control, value and free element drawn without the design package's components, a
 header drawn by hand among them, and exits 1 while any count is above 0.
+A free element is a component prop whose type holds a node, an element or a function that returns
+one, also through the members of a named object, alias or array it names. Only the component's own
+`children` prop is exempt: a `children` member inside another prop still counts.
 `web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and
 exceptions. `check:font-hash` reads `web/dist` directly. `packages/design/README.md` ("Checks")
 says what each check refuses. `bun web/scripts/page-build-inputs.ts <scratch dir>` builds the
