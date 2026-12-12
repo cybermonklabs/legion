@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -255,7 +256,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	t.Parallel()
 	const project = "LEGION"
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_intake_commands"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_intake_commands"))
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
