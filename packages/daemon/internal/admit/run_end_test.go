@@ -476,17 +476,18 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimReady{}, intake.ClaimFailed{},
+		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
-		intake.LingerDeadline{},
+		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
+		intake.ForwardMergeComputed{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

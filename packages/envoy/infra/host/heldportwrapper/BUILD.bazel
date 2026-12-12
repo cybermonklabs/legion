@@ -29,6 +29,8 @@ go_binary(
 go_test(
     name = "heldportwrapper_test",
     srcs = [
+        "descendants_linux_test.go",
+        "descendants_other_test.go",
         "main_test.go",
         "receive_linux_test.go",
     ],
@@ -44,6 +46,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
     ],

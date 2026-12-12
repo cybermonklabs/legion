@@ -293,9 +293,11 @@ var p0IssueWrites = map[string]p0IssueWrite{
 // each with its reason. The list is closed: an operation found outside it and outside
 // p0IssueWrites fails TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero by name.
 var p0PriorityFilters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
-	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
-	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and no issue's priority",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
