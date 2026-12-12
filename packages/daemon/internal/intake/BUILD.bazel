@@ -169,6 +169,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -177,6 +178,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 

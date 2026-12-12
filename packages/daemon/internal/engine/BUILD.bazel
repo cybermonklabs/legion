@@ -26,6 +26,7 @@ go_test(
         "alone_route_test.go",
         "backoff_batch_test.go",
         "bounds_test.go",
+        "cancel_test.go",
         "export_test.go",
         "hooks_savepoint_test.go",
         "join_keys_test.go",

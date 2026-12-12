@@ -4,67 +4,85 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/tools/go/packages"
 
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// factTypesIn is the name of each type the files declare Fact's one method on, sorted.
-func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string {
+// factTypeNames uses Go's method sets, including promoted methods, to find concrete Fact types.
+func factTypeNames(t *testing.T, pkg *types.Package) []string {
 	t.Helper()
+	obj := pkg.Scope().Lookup("Fact")
+	if obj == nil {
+		t.Fatal("UNKNOWN: the package has no Fact type")
+	}
+	fact, ok := obj.Type().Underlying().(*types.Interface)
+	if !ok {
+		t.Fatal("UNKNOWN: Fact is not an interface")
+	}
 	var names []string
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List) != 1 || fn.Name.Name != "namedIssue" {
-				continue
-			}
-			receiver := fn.Recv.List[0].Type
-			if star, ok := receiver.(*ast.StarExpr); ok {
-				receiver = star.X
-			}
-			ident, ok := receiver.(*ast.Ident)
-			if !ok {
-				t.Fatalf("%s: namedIssue on a receiver this walk cannot name", fset.Position(fn.Pos()))
-			}
-			names = append(names, ident.Name)
+	for _, name := range pkg.Scope().Names() {
+		obj, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok || obj.IsAlias() {
+			continue
+		}
+		typ := obj.Type()
+		if _, isInterface := typ.Underlying().(*types.Interface); isInterface {
+			continue
+		}
+		if types.Implements(typ, fact) || types.Implements(types.NewPointer(typ), fact) {
+			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
 	return names
 }
 
-// packageSources parses this package's own sources, its test files left out.
-func packageSources(t *testing.T) (*token.FileSet, []*ast.File) {
+// factTypesIn type-checks a standalone, import-free fixture.
+func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string {
 	t.Helper()
-	paths, err := filepath.Glob("*.go")
+	pkg, err := (&types.Config{}).Check("fixture", fset, files, nil)
+	if err != nil {
+		t.Fatalf("type-check the fact fixture: %v", err)
+	}
+	return factTypeNames(t, pkg)
+}
+
+// loadFactTypes loads the package's actual Go types. An overlay plants a control in its source.
+func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string {
+	t.Helper()
+	cfg := &packages.Config{
+		Dir: dir, Overlay: overlay,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+			packages.NeedTypes | packages.NeedImports | packages.NeedDeps,
+	}
+	loaded, err := packages.Load(cfg, ".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
-	var files []*ast.File
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		files = append(files, file)
+	if len(loaded) != 1 || loaded[0].Types == nil || packages.PrintErrors(loaded) != 0 {
+		t.Fatalf("UNKNOWN: cannot load intake types: %d packages", len(loaded))
 	}
-	return fset, files
+	return factTypeNames(t, loaded[0].Types)
 }
 
 // vocabularyNames is the type name of each fact Vocabulary holds, sorted.
 func vocabularyNames() []string {
 	var names []string
 	for _, fact := range Vocabulary() {
-		names = append(names, reflect.TypeOf(fact).Name())
+		typ := reflect.TypeOf(fact)
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		names = append(names, typ.Name())
 	}
 	slices.Sort(names)
 	return names
@@ -74,8 +92,8 @@ func vocabularyNames() []string {
 // else. The walk finds a fact type planted in a source of its own, which the vocabulary lacks.
 func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
-	fset, files := packageSources(t)
-	declared := factTypesIn(t, fset, files)
+	dir := testcheckout.Dir(t)
+	declared := loadFactTypes(t, dir, nil)
 	if len(declared) == 0 {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
 	}
@@ -84,14 +102,31 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 		t.Fatalf("Vocabulary names %d types, the sources declare %d fact types:\n  only in the sources: %v\n  only in Vocabulary: %v",
 			len(named), len(declared), missingFrom(declared, named), missingFrom(named, declared))
 	}
-	planted, err := parser.ParseFile(fset, "planted.go", `package intake
-type Planted struct{}
-func (Planted) namedIssue() (string, bool) { return "", false }`, 0)
+	path := filepath.Join(dir, "facts.go")
+	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := missingFrom(factTypesIn(t, fset, append(files, planted)), named); !slices.Equal(got, []string{"Planted"}) {
+	source = append(source, []byte("\ntype Planted struct{}\nfunc (Planted) namedIssue() (string, bool) { return \"\", false }\n")...)
+	if got := missingFrom(loadFactTypes(t, dir, map[string][]byte{path: source}), named); !slices.Equal(got, []string{"Planted"}) {
 		t.Fatalf("the walk over a planted fact type found %v missing from Vocabulary, want [Planted]", got)
+	}
+}
+
+// Embedded types inherit methods. The vocabulary walk must see both concrete fact types.
+func TestVocabularyWalkFindsPromotedFactMethods(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture.go", `package intake
+type Fact interface { namedIssue() (string, bool) }
+type Leaf struct{}
+func (Leaf) namedIssue() (string, bool) { return "", false }
+type Promoted struct { Leaf }`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := factTypesIn(t, fset, []*ast.File{file}); !slices.Equal(got, []string{"Leaf", "Promoted"}) {
+		t.Fatalf("fact types = %v, want Leaf and Promoted", got)
 	}
 }
 
