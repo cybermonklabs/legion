@@ -1,19 +1,16 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
-job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
-restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
-jobs that ci-ok's accounting reads, with no `always()` in the job condition of a job that can carry
-ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action
-may run go test with, and what
-.github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
-a change touched.
+12, 14 and 17 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what
+the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores, what
+ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action may run go
+test with, and what .github/workflows/ci-results.yaml, the workflow that reports CI results, with
+ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec must hold. None of
+them reads which files a change touched.
 
-check() runs them all over the tree at the working directory, the repository root: the rules that
-hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
-its `changes` job, and the others over the workflow directory, which directory_workflows reads
-once for every rule that walks it. Each refusal is an Annotation naming the file it is about;
-check-workflow-files.sh prints each as a workflow command of its own.
+check() runs them all over the tree at the working directory, the repository root: the push and
+cache rules over ci.yaml and every workflow its jobs call, where the tree holds a ci.yaml, and the
+others over the workflow directory, which directory_workflows reads once for every rule that walks
+it. Each refusal is an Annotation naming the file it is about; check-workflow-files.sh prints each
+as a workflow command of its own.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
 workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
@@ -33,21 +30,16 @@ from pathlib import Path
 
 import yaml
 
-from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
-                                  interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
+from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, interpolate,
+                                  resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import UniqueKeyLoader, events, one_line
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
-# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
-# test's fixture of another rule) is held to none of ROUTER_RULES.
-ROUTER_JOB = "changes"
 
 
 @dataclass(frozen=True)
@@ -119,7 +111,7 @@ def load_workflow(path: Path) -> dict:
 
 # ---------------------------------------------------------------- the workflow documents
 # The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
-# that carries one keeps its id, its `needs: changes` and its whole if: condition and holds its
+# that carries one keeps its id, its `needs:` and its whole if: condition and holds its
 # steps in the called file, which runs them inside the caller's own run. So the rules that read a
 # job's steps or its cache restores read a set of documents - ci.yaml and every file its jobs call -
 # rather than ci.yaml alone, and each names the file it found a job in.
@@ -142,14 +134,6 @@ def called_workflows(document: dict) -> dict:
     """Every reusable workflow of this repository a job of `document` calls, as {its
     repository-relative path: the first job that calls it}, in the order the jobs name them."""
     return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
-
-
-def called_job_owners(callers: list, name: str) -> list:
-    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call (ci-job-test.yaml, which
-    `test` and `tooling-checks` call with their own ids as `job:`) runs a job named for one of
-    them under that one alone, and any other job under every caller."""
-    return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
 def workflow_documents(problems: list) -> dict:
@@ -358,30 +342,21 @@ def pin_difference(script: str, pinned: str) -> str:
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
 # ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
-# holds and `!= 'push'` always does). One comparing github.ref with a branch ref decides nothing on
-# a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
-# never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
-# the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
-# reads to tell whether the run is of main
-# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
-# comparison is read either way round, as a GitHub expression may be written; its strings are
-# single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
-# in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
-# a merge_group run does carry, among them - are left alone.
+# holds and `!= 'push'` always does). The comparison is read either way round, as a GitHub
+# expression may be written; its string is single-quoted, a double-quoted one being no expression
+# at all.
 def comparison(left: str, right: str) -> str:
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
-PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; "
                 f"a job that must run at main's tip runs in the workflow_dispatch "
                 f".github/workflows/main-bypass-check.yaml sends and in the daily scheduled run, "
                 f"which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
-# two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
-# module both walk.
+# two suffixes GitHub reads it in.
 WORKFLOW_CALL = "workflow_call"
 WORKFLOW_DIR = ".github/workflows"
 WORKFLOW_SUFFIXES = (".yaml", ".yml")
@@ -401,9 +376,9 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The five rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule, the merge-group rule, the report rule
-    (check_report_steps) and the results-workflow rule (check_ci_results_workflow) - read this
+    in path order. The four rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule, the report rule (check_report_steps) and the
+    results-workflow rule (check_ci_results_workflow) - read this
     one answer: parsing each file for each of them is a second read of every workflow in the
     repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
     reused directly without re-parsing from disk."""
@@ -437,102 +412,23 @@ def ci_only_documents(documents: dict) -> dict:
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
-    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
-    workflow has no push trigger. A github.ref one decides nothing on a pull request or
-    in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
-    never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
-    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
-    to tell whether the run is of main (the comment above). Dead code
-    that reads as live is worse than none - a step held back by `if: github.event_name ==
-    'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
-    request may not bring one back. Read off the if: text, one comparison at a time: a committer
-    who writes the same test as a function call is the review's to catch. Which files it reads,
-    and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
-    the file the condition is in."""
+    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event is
+    refused: the workflow has no push trigger, so the condition decides nothing. Dead code that
+    reads as live is worse than none - a step held back by `if: github.event_name == 'push'` runs
+    in no run of this workflow while its text says it runs on main - so a later pull request may
+    not bring one back. Read off the if: text, one comparison at a time: a committer who writes the
+    same test as a function call is the review's to catch. Which files it reads, and why it is not
+    every file ci.yaml calls, is ci_only_documents above; each refusal names the file the condition
+    is in."""
     for path, document in ci_only_documents(documents).items():
         for job_id, job in (document.get("jobs") or {}).items():
             job = job or {}
-            refs = conditions(job)
-            for step, condition in refs:
-                for found in dict.fromkeys(m.group(0) for m in PUSH_CONDITION.finditer(condition)):
-                    where = where_if(job_id, step)
+            for step, condition in conditions(job):
+                for found in dict.fromkeys(m.group(0) for m in PUSH_EVENT.finditer(condition)):
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
-                    if PUSH_EVENT.fullmatch(found):
-                        why = f"{runs} on no push"
-                    else:
-                        why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
-                               f"merge ref or the queue's branch and never the ref the comparison names, and "
-                               f"on a dispatch and the daily scheduled run, where whether the run is of main "
-                               f"is read by the changes job's ref step, whose shell test reads case where "
-                               f"`==` does not")
-                    problems.append(error(path, f"{where} has `if: {squash(condition)}`, which tests "
-                                                f"`{found}`: {why}; {PUSH_INSTEAD}"))
-
-
-# ------------------------------------------------------- the re-run of a merge-group run
-# A group is tested once, so every job of a re-run attempt of a merge-group run must skip. The
-# term that does it is a job's own: `gh run rerun --failed` leaves out a `changes` that
-# succeeded and hands the attempt that job's outputs again, so an `if:` testing only
-# `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
-# its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
-# term and never for both.
-#
-# A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
-# because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
-# job's check run is a passing required check, so the term that saves every other job from a dead
-# group would hand that group the check it merges on, concluded by nothing. Each of those jobs
-# runs on every attempt and refuses an attempt above the first in a step, which fails and makes
-# the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-# and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
-# A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
-# expression that is the required check only where a group's first attempt runs it
-# (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
-# the required name, and a re-run attempt leaves the first attempt's check standing.
-RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
-               re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
-                          r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
-MERGE_GROUP_ONLY = re.compile(r"github\.event_name\s*==\s*'merge_group'")
-ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
-
-
-def check_rerun_guard(document: dict, problems: list) -> None:
-    """Each job of ci.yaml but the REQUIRED_CHECKS ones must hold, in its own `if:`, the term that
-    skips it on a re-run attempt of a merge-group run: the disjunction RERUN_GUARD names, or, for a
-    merge-group-only job, `github.run_attempt == '1'`. A job that runs only where the run selects as
-    a pull request holds it too, though no merge group selects so: the term costs nothing there.
-    A job named for a required check must hold neither, for the reason above: its skip is a passing
-    required check. Read off the if: text, as check_push_conditions is: the same test written
-    another way is the review's to catch.
-
-    It reads ci.yaml alone, and no workflow ci.yaml calls: the `if:` this rule is about is the
-    caller job's, which stays in ci.yaml whatever file holds that job's steps, and a called
-    file's own jobs run or skip with the caller that started them."""
-    wanted, found = RERUN_GUARD
-    for job_id, job in (document.get("jobs") or {}).items():
-        condition = str((job or {}).get("if", ""))
-        if job_id in REQUIRED_CHECKS and job_id not in MERGE_GROUP_CHECKS:
-            if found.search(condition) or ATTEMPT_ONE.search(condition):
-                problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "
-                                                f"requires and its if: holds a term that skips it on a re-run attempt of a "
-                                                f"merge-group run: a skipped job's check run is a passing required check, so that "
-                                                f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
-                                                f"the attempt in a step of the job instead"))
-            continue
-        if found.search(condition):
-            continue
-        if MERGE_GROUP_ONLY.search(condition):
-            if not ATTEMPT_ONE.search(condition):
-                problems.append(error(WORKFLOW, f"job {job_id} runs on merge_group and its if: has no "
-                                                f"`github.run_attempt == '1'`, so a re-run attempt of a merge-group run runs it "
-                                                f"again on a group that is tested already"))
-            continue
-        problems.append(error(WORKFLOW, f"job {job_id}'s if: has no `{wanted}`, so a re-run attempt of a "
-                                        f"merge-group run runs it again on a group that is tested already; `gh run rerun --failed` "
-                                        f"does not re-run the `changes` that succeeded, so no job may lean on that job's skip for "
-                                        f"this"))
+                    problems.append(error(path, f"{where_if(job_id, step)} has `if: {squash(condition)}`, which "
+                                                f"tests `{found}`: {runs} on no push; {PUSH_INSTEAD}"))
 
 
 # ---------------------------------------------------------------- the cache round trip
@@ -657,8 +553,7 @@ def save_families(steps: list, where: str) -> tuple:
 def restores_of(documents: dict) -> dict:
     """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
     document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
-    dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
-    embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
+    ci-job-envoy-go.yaml's legs restore go-envoy-test for ci.yaml's envoy-go-legs job - it
     is every restore of ci.yaml's run;
     paired against ci.yaml alone, a save that only a called workflow restores would read as a fill
     nobody wants. Given the rest of the directory, it is the restores of the release builds and
@@ -727,10 +622,11 @@ def resolved(text: str, values: dict) -> str:
     return INPUT_EXPRESSION.sub(lambda read: text_of(values[read.group(1).lower()])
                                 if read.group(1).lower() in values else read.group(0), text)
 
-# Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
-# Its units reader also supplies the selector; this check never derives a second list of jobs.
+# The one dynamic cache matrix this check resolves: the read-only `platforms` verb of the fill
+# producer, which ci-caches.yaml's repository fill takes its matrix from. This check derives no
+# list of its own.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
-UNIT_PROGRAM = ".github/ci/configurations.json"
+CACHE_MATRIX_VERB = "platforms"
 MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
 
 
@@ -760,9 +656,8 @@ def cache_matrix_include(document: dict, expression: str):
             producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
             if len(producers) == 1:
                 lines = script_lines(str(producers[0].get("run", "")))
-                for verb in ("matrix", "platforms"):
-                    if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {verb})" >> "$GITHUB_OUTPUT"' in lines:
-                        return cache_matrix_output(verb)
+                if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {CACHE_MATRIX_VERB})" >> "$GITHUB_OUTPUT"' in lines:
+                    return cache_matrix_output(CACHE_MATRIX_VERB)
     return Unknown(f"cache matrix include {expression!r} has no statically known output-producing step")
 
 
@@ -802,33 +697,6 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
     return calls or [{name.lower(): value for name, value in workflow_inputs(document, {}, {}).items()}]
 
 
-@cache
-def cache_unit_runs() -> dict:
-    """Concrete catalog executor shapes for the retained cache-key obligation."""
-    if not any(any(str(key) == "CONFIGURED_GROUP" or str(key).startswith("CONFIGURED_GROUP_")
-                   for key in ((job or {}).get("env") or {}))
-               for document in directory_workflows().values()
-               for job in (document.get("jobs") or {}).values()):
-        return {}
-    try:
-        import sys
-        sys.path.insert(0, str(REPO / "bazel"))
-        from bazel_patterns import configured_units
-        units = configured_units(REPO)
-        found = defaultdict(list)
-        for by_unit in units.values():
-            for unit in by_unit.values():
-                for run in unit["runs"]:
-                    if not isinstance(run.get("matrix"), dict) or not isinstance(run.get("setup_bazel_calls"), list):
-                        raise ValueError("a unit run lacks matrix or setup_bazel_calls")
-                    key = run["workflow"], run["job"]
-                    if run not in found[key]:
-                        found[key].append(run)
-        return found
-    except Exception as failure:
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"configurations: {failure}")) from failure
-
-
 def cache_text(value, inputs: dict, matrix):
     """Resolve known input and matrix tokens, returning the text and unknown matrix reads.
     Resolving each token independently preserves a known family before an unknown key suffix."""
@@ -847,7 +715,6 @@ def cache_text(value, inputs: dict, matrix):
             return expression
 
     return substitute_embedded(text, matrix_value), unread
-
 
 
 def cache_condition_runs(holder: dict, values: dict) -> bool:
@@ -899,64 +766,38 @@ def matrix_needed(steps: list, values: dict) -> bool:
 def cache_jobs(documents: dict):
     """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
     expressions keep their text, so a runner's key still pairs with the fill on that runner."""
-    unit_runs = cache_unit_runs()
     for path, document in documents.items():
         for values in workflow_cache_inputs(path):
             for job_id, job in (document.get("jobs") or {}).items():
                 job = job or {}
                 if not cache_condition_runs(job, values):
                     continue
-                steps = job.get("steps") or []
-                for native in unit_runs.get((path, job_id), [None]):
-                    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
-                    shaped = []
+                steps = [step or {} for step in job.get("steps") or []]
+                relevant = [step for step in steps if cache_relevant(step, path, values)]
+                rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+                for row in rows:
+                    expanded = []
                     for step in steps:
-                        step = step or {}
-                        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
-                            call = next(setup_calls, None)
-                            if (call is None or "job" not in call
-                                    or not all(isinstance(call.get(flag), bool)
-                                               for flag in ("restore_cache", "restore_disk_cache"))):
-                                raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
-                            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
-                                                    "restore-cache": input_enabled(call["restore_cache"]),
-                                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
-                        shaped.append(step)
-                    if setup_calls is not None and next(setup_calls, None) is not None:
-                        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
-
-                    relevant = [step for step in shaped if cache_relevant(step, path, values)]
-                    if native is not None:
-                        runtime = native.get("unresolved_matrix") or {}
-                        rows = [Unknown(str(runtime["matrix"]))] if "matrix" in runtime else [
-                            {**native["matrix"], **{key: Unknown(f"matrix.{key} cannot be resolved: {raw}")
-                                                    for key, raw in runtime.items()
-                                                    if key not in ("include", "exclude") and key not in native["matrix"]}}]
-                    else:
-                        rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
-                    for row in rows:
-                        expanded = []
-                        for step in shaped:
-                            if step not in relevant:
-                                expanded.append(step)
-                                continue
-                            try:
-                                given, unread = {}, []
-                                for name, value in (step.get("with") or {}).items():
-                                    given[name], unknown = cache_text(value, values, row)
-                                    unread.extend(unknown)
-                            except Refused as failure:
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id}: {failure}")) from failure
-                            step = {**step, "with": given}
-                            if unread and cache_relevant(step, path, values, by_matrix=False):
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
-                                                                      f"cannot resolve cache inputs: {unread[0]}"))
-                            # Only a wholly runtime-selected family remains unread. A known
-                            # family, save or cache action must resolve every matrix input.
+                        if step not in relevant:
                             expanded.append(step)
-                        yield path, job_id, {**job, "steps": expanded}
+                            continue
+                        try:
+                            given, unread = {}, []
+                            for name, value in (step.get("with") or {}).items():
+                                given[name], unknown = cache_text(value, values, row)
+                                unread.extend(unknown)
+                        except Refused as failure:
+                            raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                                       ValueError(f"{path} job {job_id}: {failure}")) from failure
+                        step = {**step, "with": given}
+                        if unread and cache_relevant(step, path, values, by_matrix=False):
+                            raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                                       ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
+                                                                  f"cannot resolve cache inputs: {unread[0]}"))
+                        # Only a wholly runtime-selected family remains unread. A known
+                        # family, save or cache action must resolve every matrix input.
+                        expanded.append(step)
+                    yield path, job_id, {**job, "steps": expanded}
 
 
 def action_restores(documents: dict) -> dict:
@@ -1030,7 +871,8 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 def check_cache_round_trip(documents: dict, problems: list) -> None:
     """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
     ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
-    so each family's save must carry
+    and the entries other workflows restore (the nightly browser re-record, the release builds), so
+    each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
     COMMIT_SUFFIX: a key or a path that drifts apart makes every restore miss, and nothing fails -
     each job just rebuilds from nothing what the fill already built. A save under the key and the
@@ -1053,7 +895,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     action of .github/actions (save_families says how a key's family is read). A save whose family
     cannot be read leaves the refusal unable to say that
     no save writes the family, so the refusal then names each such save rather than saying none
-    exists. The other way round is one too, a family nothing restores being a fill nobody reads.
+    exists. The other way round is one too, a family no workflow but a fill workflow restores being
+    a fill nobody reads.
 
     A fill workflow's own restores of a family it saves under the commit are what the fill builds
     on, and have one shape: no lookup-only at all (an expression can evaluate to true), so the
@@ -1073,10 +916,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     The key and the paths are held for every other workflow of the directory too: a release
     build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
     browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
-    and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
-    the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
-    another workflow restores is still a fill ci.yaml does not read. A family a composite action
-    restores for a job of ci.yaml's run counts as read there. Each call of such an action, in
+    and a restore there that drifts from the save misses as silently as one of ci.yaml's. A family
+    one of those workflows restores is read, as one ci.yaml's run restores is; a fill workflow's own
+    restores of what it saves read nothing, so they count for no family. A family a composite action
+    restores for a job of any of those workflows counts as read there. Each call of such an action, in
     ci.yaml's run or in another workflow, is held to the fill workflows' saves of the family by its
     own key and paths, as its inputs make them (action_restores, check_action_restores).
 
@@ -1099,6 +942,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restores = restores_of(documents)
     read_by_actions = action_restores(documents)
     elsewhere = restores_of(others)
+    # The families a workflow but the fill workflows restores, which make a fill one somebody reads.
+    readers = {path: document for path, document in others.items() if path not in fills}
+    read_elsewhere = restores_of(readers).keys() | action_restores(readers).keys()
     # Each call's restores of a composite action, by family: ci.yaml's run's, then every other
     # workflow's.
     action_calls = defaultdict(list)
@@ -1148,12 +994,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                               f"restore as an exact match, so the fills under the commit reach nobody"))
     for where, job_id, family, key, given in saves:
         paths = path_lines(given.get("path", ""))
-        if family not in restores and family not in read_by_actions:
+        if family not in restores and family not in read_by_actions and family not in read_elsewhere:
             problems.append(error(where, f"job {job_id} saves cache family {family}, which no "
-                                         f"actions/cache/restore of {WORKFLOW} or of a workflow it calls "
-                                         f"reads; this workflow exists to fill what {WORKFLOW} restores, so a "
-                                         f"family nothing restores is a fill nobody reads: restore it there, "
-                                         f"or drop the save"))
+                                         f"actions/cache/restore of a workflow of this repository but the fill "
+                                         f"workflows reads, so it is a fill nobody reads: restore it where it is "
+                                         f"read, or drop the save"))
             continue
         for restore_where, restored in restores[family] + elsewhere.get(family, []):
             restored_key = str(restored.get("key", "")).rstrip()
@@ -1711,38 +1556,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                    f"entry and that step's own packages miss on every run, with nothing "
                                                    f"failing; add it to BINARIES_FILLS and run its text in the fill, or "
                                                    f"move it out of this job"))
-
-
-# ------------------------------------------------- the one workflow a merge group runs
-MERGE_GROUP = "merge_group"
-
-
-def check_one_merge_group_workflow(problems: list) -> None:
-    """ci.yaml is the only workflow of this repository that runs on a merge group.
-
-    What holds it there is ci-ok-report.sh: it POSTs the failing ci-ok of a merge-group run the
-    reporting job's own result decides, rather than waiting for the ci-ok job, so the queue
-    learns the group is doomed while the rest of the run is still going. A POSTed check run
-    joins the Actions App's first check suite at that commit rather than the posting run's
-    (measured on pull request #2860 at 57182d42), and a ci-ok in a suite the queue does not read
-    is a ci-ok the queue does not have: #2847 was refused with `Required status check "ci-ok" is
-    expected` while a green ci-ok sat in PR Title's suite. That POST therefore lands where the
-    queue reads it only because ci.yaml is
-    the one workflow a merge group starts, which makes its suite the first one. A second
-    merge_group workflow puts the early POST back in another suite, and nothing in ci.yaml would
-    say so: the workflow that broke it is the new file. So the rule is about every other
-    workflow, and names the file it found."""
-    for name, document in directory_workflows().items():
-        if name == WORKFLOW or MERGE_GROUP not in events(document):
-            continue
-        problems.append(error(name, f"{name} runs on {MERGE_GROUP}, which only {WORKFLOW} may: "
-                                    f"ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own "
-                                    f"result decides, and a POSTed check run joins the Actions App's first check suite at that "
-                                    f"commit rather than the posting run's, so a second {MERGE_GROUP} workflow can hold that "
-                                    f"first suite and the queue never reads the POST - measured on pull request #2847, which "
-                                    f"the queue refused to enqueue with `Required status check \"ci-ok\" is expected` while a "
-                                    f"green ci-ok sat in another workflow's check suite. Run this work on pull_request, or "
-                                    f"move it into {WORKFLOW}"))
 
 
 # ------------------------------------------------- the jobs that run the results action
@@ -2451,382 +2264,13 @@ def check_ci_results_workflow(problems: list) -> None:
                                                     f"{CI_RESULTS}", name)
 
 
-# ------------------------------------------------- the jobs ci-ok's accounting reads
-# Rule 16. ci-ok.sh fails a job its classes say the first job selected unless the job succeeded,
-# and ci-ok-report.sh reads every selected job's result for the verdict it posts; both read each
-# job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
-# keep the shape below.
-#
-# Lists of ci-ok's four classes, one name for each, which nothing reads: ci-ok-classes.jq reads
-# each job's class off its own if:. A list of every job beside the jobs is the line two pull
-# requests that each add a job both edit, and a list nothing reads would stand beside the jobs
-# unremarked.
-OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_GROUP_ONLY", "CI_OK_ALWAYS_RUN")
-# The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
-# rule refuses. Read from the tree checked, as every other input of the check is.
-CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
-# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
-# fixed.
-REPORT_ACTION = "./.github/actions/ci-ok-report"
-REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
-REPORT_STATUS = "${{ job.status }}"
-# A report step's `job:` that reads an input of its file rather than naming the caller outright,
-# resolved through the calling job's `with:`.
-CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
-# The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
-# check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
-# joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
-# pr-title runs check-pr-text.sh on a pull request and a merge group. No other job of ci.yaml may
-# carry one of these names, since a job posts the check its display name gives and a skipped job
-# posts a passing one.
-#
-# Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
-# refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
-# that sets it, which runs formal-models alone. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
-# branch's own tree, not its merge with the base, and its check runs land on the branch's head,
-# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
-# another tree's verdict.
-#
-# Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
-# expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
-# for the branches refs/heads/Main and refs/heads/MAIN, which git accepts. The step writes
-# is_main=true only for exactly refs/heads/main, and the changes job hands it on as REF_OUTPUT.
-# pr-title needs no job, so it cannot read that output, and its name carries the event alone.
-#
-# A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
-# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
-# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
-# that attempt alone.
-VERDICT_JOB = "ci-ok"
-REF_OUTPUT = "ref_is_main"
-REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
-REF_STEP_ID = "ref"
-REF_STEP_NAME = "Read whether this run's ref is exactly refs/heads/main"
-REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi '
-                '>> "$GITHUB_OUTPUT"')
-
-
-def limited_dispatch(deep_dispatch: bool) -> str:
-    """The expression true on a dispatch whose ci-ok must not be the required check's: one of a ref
-    other than exactly refs/heads/main, and, where the dispatch takes formal-models-deep, one that
-    sets it, which runs formal-models alone at the depth deep."""
-    off_main = f"needs.changes.outputs.{REF_OUTPUT} != 'true'"
-    scope = f"(inputs.formal-models-deep || {off_main})" if deep_dispatch else off_main
-    return f"github.event_name == 'workflow_dispatch' && {scope}"
-
-
-def dispatch_name(job_id: str, limited: str) -> str:
-    """The required check's name expression; a limited dispatch names its verdict separately."""
-    if job_id == VERDICT_JOB:
-        return f"${{{{ {limited} && 'ci-ok (dispatch)' || 'ci-ok' }}}}"
-    return ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
-            "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
-
-
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
-# The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
-# `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
-# dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
-# not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
-# where every ci-ok posted on the head is failure already and the hold must be the job's last
-# step (.github/scripts/ci-ok-hold.sh's header).
-RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
-HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
-
-
-def reconcile_condition(limited: str) -> str:
-    return f"${{{{ always() && !({limited}) && !({HOLD_TERM}) }}}}"
-
-
-# ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
-# doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
-# REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
-# that no merge group waits for (changelog-fragments).
-EXEMPT_LIST = "CI_OK_EXEMPT"
-
-
-def quoted_names(named: str) -> set:
-    """The single-quoted strings of a `name:` that is an expression, which are the names it can
-    evaluate to, and nothing for a plain name."""
-    return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
-
-
-# A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
-# Only job conditions are read: the verdict's reconcile step still needs always(). A
-# single-quoted string calls nothing; workflow_expressions.STRING reads one ('' is a quote inside it).
-STRING_LITERAL = re.compile(STRING)
-ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
-
-
-def check_ci_ok_cancellation(document: dict, problems: list) -> None:
-    """Refuse always() in the job-level `if:` of a job that can carry VERDICT_JOB: one whose id is
-    that name with no `name:`, one whose plain `name:` is that name, or one whose `name:`
-    expression holds it among quoted_names' literals. always() is true on a cancelled run too,
-    which would start the verdict on a runner after the whole run is cancelled. It reads neither a
-    step's condition nor a call inside a quoted string, and it checks the workflow's structure, not
-    how GitHub ends a cancelled run."""
-    for job_id, job in (document.get("jobs") or {}).items():
-        job = job or {}
-        named = str(job.get("name", job_id))
-        if named != VERDICT_JOB and VERDICT_JOB not in quoted_names(named):
-            continue
-        condition = str(job.get("if", ""))
-        if ALWAYS_FUNCTION.search(STRING_LITERAL.sub("''", condition)):
-            problems.append(error(WORKFLOW, f"job {job_id} can carry {VERDICT_JOB} (`name: {squash(named)}`) and its "
-                                            f"`if:` calls `always()` (`if: {squash(condition)}`), which is true on a "
-                                            f"cancelled run too: use `!cancelled()` so failures and skips still reach "
-                                            f"the verdict without starting it after the whole run is cancelled"))
-
-
-def check_ci_ok(documents: dict, problems: list) -> None:
-    """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
-    tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
-    and fails a job in no class; this rule refuses each such job, and works no class out again.
-    The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
-    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
-    the verdict job has waited for every other job, and a job that calls a workflow must hand that
-    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
-    file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
-    merge_group_check_name gives it, no other job carries it or a name expression that can
-    evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
-    VERDICT_JOB must need every job of the file but itself and the exempt ones: a job outside its
-    needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
-    all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
-    fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
-    workflow's report step reads. A job that can carry VERDICT_JOB, by any of the three names
-    check_ci_ok_cancellation reads, must not call always() in its job-level `if:`.
-
-    It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
-    its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
-    one the report step of the called file names. What that called file owes is checked from here
-    all the same, through the caller's `uses:`, read out of the document set."""
-    import ci_ok_classes
-
-    document = documents[WORKFLOW]
-    check_ci_ok_cancellation(document, problems)
-    dispatch = events(document).get("workflow_dispatch") or {}
-    deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
-    limited = limited_dispatch(deep_dispatch)
-    reconcile_if = reconcile_condition(limited)
-    jobs = document.get("jobs") or {}
-    env = document.get("env") or {}
-    for name in OLD_CLASS_LISTS:
-        if name in env:
-            problems.append(error(WORKFLOW, f"the env binds {name}, a list of ci-ok's classes, which ci-ok reads off "
-                                            f"each job's if: ({CLASSES_PROGRAM}): delete it"))
-    try:
-        exempt = json.loads(str(env.get(EXEMPT_LIST, "[]")) or "[]")
-    except json.JSONDecodeError as json_error:
-        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not JSON: {json_error}"))
-        return
-    if not (isinstance(exempt, list) and all(isinstance(j, str) for j in exempt)):
-        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not a JSON array of job names"))
-        return
-    for job_id in sorted(set(exempt) - set(jobs)):
-        problems.append(error(WORKFLOW, f"{EXEMPT_LIST} names {job_id}, which is no job of this file; "
-                                        f"drop it, or name the job it was meant for"))
-    try:
-        read = ci_ok_classes.classes(document, REPO / CLASSES_PROGRAM)
-    except ci_ok_classes.Unreadable as refusal:
-        problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq cannot read ci.yaml's jobs, so no reader of ci-ok's "
-                                               f"classes can: {one_line(str(refusal))}"))
-        return
-    for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
-        if len(outputs) > 1:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
-                                            f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "
-                                            f"fails its result; gate it on one"))
-        else:
-            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output {', '.join(outputs)} of changes for not "
-                                            f"'true', which skips the job on a run that output selects, so ci-ok cannot "
-                                            f"judge it by a class and ci-ok.sh fails its result; gate it on an output "
-                                            f"tested for 'true', or name it in {EXEMPT_LIST}"))
-    for job_id, job in jobs.items():
-        named = str((job or {}).get("name", job_id))
-        if job_id in REQUIRED_CHECKS:
-            merge_group = job_id in MERGE_GROUP_CHECKS
-            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id, limited)
-            if named != want_name:
-                carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
-                kind = " that another workflow posts on a pull request's head" if merge_group else ""
-                others = (f"every other run that runs the job reports {job_id}" if job_id == VERDICT_JOB else
-                          f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
-                          f"and a scheduled run, which carry no pull request's text to check, report "
-                          f"{job_id} (dispatch) and {job_id} (schedule)")
-                dispatched = ("a workflow_dispatch run of any ref but exactly refs/heads/main, or any formal-models-deep "
-                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and deep_dispatch
-                              else "a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's "
-                                   "tree rather than a merge with the base,")
-                why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
-                       f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
-                       f"expression's text, never a passing {job_id}" if merge_group else
-                       f"{dispatched} reports under a name of its own and never sits beside "
-                       f"the pull request's {job_id} on the branch's head, while {others}")
-                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
-                                                f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
-            continue
-        if named in REQUIRED_CHECKS:
-            problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
-                                            f"requires, and is not the {named} job: a job posts its own check, and a skipped one "
-                                            f"posts a pass, so the job of that name is the only one that may carry it"))
-            continue
-        for check in sorted(quoted_names(named) & set(REQUIRED_CHECKS)):
-            problems.append(error(WORKFLOW, f"job {job_id} carries `name: {named}`, which evaluates to {check} on "
-                                            f"some run, a check main's ruleset requires, and is not the {check} job: a "
-                                            f"job posts its own check, and a skipped one posts a pass, so the job of "
-                                            f"that name is the only one that may carry it"))
-    verdict_steps = (jobs.get(VERDICT_JOB) or {}).get("steps") or []
-    for step in verdict_steps:
-        if isinstance(step, dict) and step.get("name") == RECONCILE_STEP and str(step.get("if", "")) != reconcile_if:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB}'s step \"{RECONCILE_STEP}\" carries `if: "
-                                            f"{squash(str(step.get('if', '')))}`: give it `if: {reconcile_if}`, so that "
-                                            f"it runs after a failed verdict, on no limited workflow_dispatch run (one of "
-                                            f"a ref other than exactly refs/heads/main, or one that runs formal-models "
-                                            f"alone), since such a dispatch's verdict is no pull request's and must set "
-                                            f"none of a pull request's ci-ok check runs, and not after the hold step, "
-                                            f"which must end the job"))
-    # The output the name and the reconcile step read, and the one step that writes it.
-    changes = jobs.get(ROUTER_JOB) or {}
-    have_output = (changes.get("outputs") or {}).get(REF_OUTPUT)
-    why_shell = ("the shell's `=` is case-sensitive, where an expression's `==` and `!=` ignore case and read "
-                 "refs/heads/Main as main")
-    if str(have_output) != REF_OUTPUT_VALUE:
-        carried = f"has no output {REF_OUTPUT}" if have_output is None else \
-            f"carries `{REF_OUTPUT}: {squash(str(have_output))}`"
-        problems.append(error(WORKFLOW, f"the changes job {carried}: give it `{REF_OUTPUT}: {REF_OUTPUT_VALUE}`, the "
-                                        f"output job {VERDICT_JOB}'s name and its step \"{RECONCILE_STEP}\" read to tell "
-                                        f"a dispatch of exactly refs/heads/main from one of any other ref"))
-    ref_steps = [s for s in changes.get("steps") or [] if isinstance(s, dict) and s.get("id") == REF_STEP_ID]
-    exact = (len(ref_steps) == 1 and ref_steps[0].get("name") == REF_STEP_NAME and "if" not in ref_steps[0]
-             and str(ref_steps[0].get("run", "")).strip() == REF_STEP_RUN)
-    if not exact:
-        problems.append(error(WORKFLOW, f"the changes job holds {len(ref_steps)} step(s) with id {REF_STEP_ID}, and "
-                                        f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
-                                        f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
-    for check in REQUIRED_CHECKS:
-        if check in MERGE_GROUP_CHECKS and check not in jobs:
-            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset requires "
-                                            f"that another workflow posts on a pull request's head: its own check run "
-                                            f"is that check on a merge group, and the queue cannot merge a group nothing "
-                                            f"reports it on"))
-        elif check != VERDICT_JOB and check not in jobs:
-            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset "
-                                            f"requires: its own check run is that check on a pull request and on a merge group, "
-                                            f"and the queue cannot merge a group nothing reports it on"))
-    title = jobs.get("pr-title")
-    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
-        problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
-    for check in MERGE_GROUP_CHECKS:
-        merge_job = jobs.get(check)
-        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
-            problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
-                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
-                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
-                                            f"run, and nowhere else"))
-    verdict = jobs.get(VERDICT_JOB)
-    if verdict is None:
-        problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
-                                        f"requires: it needs every other job, fails when ci-ok.sh's verdict over their results "
-                                        f"is failure, and so carries that verdict in this run's own check suite, where a posted "
-                                        f"check run joins the first suite at the commit"))
-    else:
-        needed = verdict.get("needs") or []
-        needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
-        want = set(jobs) - {VERDICT_JOB} - set(exempt)
-        if VERDICT_JOB not in exempt:
-            problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
-                                            f"verdict to itself: every other job ends with the report step and is judged through "
-                                            f"this one's needs:, so add it there"))
-        for job_id in sorted(want - set(needed)):
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
-                                            f"verdict while that job is still running and says nothing about it; add {job_id} to "
-                                            f"its needs:"))
-        for job_id in sorted(set(needed) - want):
-            why = (f"{EXEMPT_LIST} holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job "
-                   f"in none of ci-ok's classes" if job_id in exempt else "it is no job of this file")
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {job_id}, but {why}; drop it from "
-                                            f"its needs:"))
-    for job_id, job in jobs.items():
-        job = job or {}
-        if job_id == ROUTER_JOB:
-            continue
-        if job_id in exempt:
-            # An exempt job must report nothing: ci-ok.sh fails a result for a job in no class,
-            # and the job is in none.
-            hands_changes = str((job.get("with") or {}).get("ci-ok-changes", "")) != ""
-            if hands_changes or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or []):
-                problems.append(error(WORKFLOW, f"job {job_id} is in {EXEMPT_LIST}, yet it reports to "
-                                                f"ci-ok, which fails a result for a job in none of its classes; drop the "
-                                                f"{REPORT_ACTION} step and any `ci-ok-changes`, or drop {job_id} from "
-                                                f"{EXEMPT_LIST}"))
-            continue
-        if "uses" in job:
-            if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
-                problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
-                                                f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))
-            # The called file is the set's: workflow_documents parsed every workflow ci.yaml calls,
-            # and a `uses:` the set does not hold is either a workflow of another repository or a
-            # path this repository has not got, which workflow_documents has already refused.
-            path = str(job["uses"]).removeprefix("./")
-            called = documents.get(path) or {}
-            callers = workflow_callers(document).get(path, [job_id])
-            # Only the jobs of that file this caller runs (called_job_owners): a file several
-            # jobs call holds one job per caller, each reporting under its own caller's id.
-            called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
-                           if job_id in called_job_owners(callers, name)}
-            # The job that reports is the called workflow's job whose last step is the report:
-            # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
-            # `job:` is the
-            # caller's id, written out or read from an input this caller passes it, which is how
-            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
-            passed = job.get("with") or {}
-
-            def reported_job(value: str) -> str:
-                named = CALLER_VALUE.fullmatch(value.strip())
-                return str(passed.get(named.group(1), "")) if named else value
-
-            reports = [((j or {}).get("steps") or [])[-1] for j in called_jobs.values() if (j or {}).get("steps")]
-            if not any(s.get("uses") == REPORT_ACTION and str(s.get("if", "")).startswith("always()")
-                       and reported_job(str((s.get("with") or {}).get("job", ""))) == job_id
-                       and str((s.get("with") or {}).get("changes", "")) == "${{ inputs.ci-ok-changes }}"
-                       and str((s.get("with") or {}).get("job-status", "")) == REPORT_STATUS for s in reports):
-                problems.append(error(WORKFLOW, f"{job['uses']}, which job {job_id} calls, has no job "
-                                                f"whose last step is `uses: {REPORT_ACTION}` with an `if:` that starts with "
-                                                f"`always()`, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
-                                                f"`job-status: {REPORT_STATUS}`, so a merge-group run {job_id}'s own result "
-                                                f"decides gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
-                                                f"other job of the run"))
-            continue
-        steps = job.get("steps") or []
-        last = steps[-1] if steps else {}
-        given = last.get("with") or {}
-        if (last.get("uses") != REPORT_ACTION or str(last.get("if", "")) != "always()"
-                or str(given.get("changes", "")) != REPORT_CHANGES or str(given.get("job-status", "")) != REPORT_STATUS):
-            problems.append(error(WORKFLOW, f"job {job_id}'s last step is not `uses: {REPORT_ACTION}` with "
-                                            f"`if: always()`, `changes: {REPORT_CHANGES}` and `job-status: {REPORT_STATUS}`, so a "
-                                            f"merge-group run {job_id}'s own result decides gets no failing ci-ok until the "
-                                            f"{VERDICT_JOB} job has waited for every other job of the run"))
-
-
 # ------------------------------------------------- what check-workflow-files.sh runs
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None,
           refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
-    ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
-    others (15, 18 and 19) read the workflow directory, and run on every tree. When `documents` is
+    report lines). Rules 12 and 14 read ci.yaml and every workflow its jobs call (workflow_documents),
+    and run where the tree holds a ci.yaml; the others (17, 18 and 19) read the workflow
+    directory, and run on every tree. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
     `refused_workflows` names the workflow files check-workflow-files.sh's rules 3 and 4 refused
@@ -2845,12 +2289,11 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
         _PRELOADED_WORKFLOWS = {path: normalize_workflow(doc) for path, doc in documents.items()}
     try:
         workflows = directory_workflows()
-        router = workflows.get(WORKFLOW)
-        if isinstance(router, dict) and ROUTER_JOB in (router.get("jobs") or {}):
-            router_docs = workflow_documents(problems)
-            for rule in ROUTER_RULES:
-                rule(router_docs, problems)
-        check_one_merge_group_workflow(problems)
+        if WORKFLOW in workflows:
+            run_documents = workflow_documents(problems)
+            check_push_conditions(run_documents, problems)
+            check_cache_round_trip(run_documents, problems)
+        check_binaries_fill(BINARIES_FILLS, problems)
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
     except RepositoryInputError as refusal:
@@ -2861,11 +2304,3 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
     finally:
         _PRELOADED_WORKFLOWS = previous
     return list(dict.fromkeys(problems)), report
-
-ROUTER_RULES = (
-    check_push_conditions,
-    lambda documents, problems: check_rerun_guard(documents[WORKFLOW], problems),
-    check_cache_round_trip,
-    check_ci_ok,
-    lambda documents, problems: check_binaries_fill(BINARIES_FILLS, problems),
-)

@@ -83,10 +83,8 @@ step_test(
 
 # The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
 # run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
-# proof that envoy-infra-build's job `unit envoy-infra-build/component-inputs` judged
-# (.github/workflows/ci-job-envoy-infra-go.yaml), over the target's own test.xml.
-# component-inputs.json holds each target's required cases, as .github/ci/stable-proofs.json
-# declared them for that job.
+# proof, over the target's own test.xml. component-inputs.json declares each target's required
+# cases.
 sh_binary(
     name = "component_inputs_check",
     srcs = ["component-inputs-check.sh"],
