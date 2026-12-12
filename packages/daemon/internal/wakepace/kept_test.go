@@ -317,3 +317,21 @@ func TestSavedPositionCountsTurnsAcrossRepeatedReturnsInTheNewBoot(t *testing.T)
 		t.Fatalf("the returned position's let-out = %+v, out %t; want three turns", let, out)
 	}
 }
+
+func TestSavedPositionDoesNotReplaceASameBootPlace(t *testing.T) {
+	t.Parallel()
+	p, _ := newPacer(rate, 1)
+	p.SetBoot(1)
+	p.Join(Second)
+	kept, waiting := p.Join(Second).Keep()
+	if !waiting {
+		t.Fatal("the old position did not wait")
+	}
+	carried := p.Join(Second)
+	if _, replaced := kept.ReplaceLaterBootPlace(carried, Second); replaced {
+		t.Fatal("the saved position replaced a carried place from the same boot")
+	}
+	if carried.Estimate().IsZero() || kept.Save() == nil {
+		t.Fatal("the refusal lost the carried place or the saved position")
+	}
+}
