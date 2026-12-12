@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // InboxVariable names the inbox socket in Claude Code's environment, which its MCP servers inherit:
@@ -166,7 +168,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 		}
 		_ = conn.SetReadDeadline(time.Now())
 		select {
-		case <-clock.After(inboxFlushTimeout):
+		case <-clock.After(programbound.Of(&inboxFlushTimeoutBound)):
 			_ = conn.SetWriteDeadline(time.Now())
 		case <-served:
 		}

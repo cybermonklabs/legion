@@ -13,6 +13,10 @@ import (
 // the legion binary has no such variable.
 const testDeadlineEnv = "LEGION_CMD_TEST_DEADLINE"
 
+// productBoundsEnv keeps the product's timers in a copy that would otherwise inherit this
+// test binary's deadline. Tests that read a timer's own stop pass it explicitly.
+var productBoundsEnv = testDeadlineEnv + "=" + (time.Time{}).Format(time.RFC3339Nano)
+
 // testBoundMargin is how long before the test binary's deadline a wait of a test here gives up:
 // the time a row whose fact never came has to fail by name, and its cleanups to run, before go
 // test's alarm panics the binary. It is testwait.Receive's, and programbound's.
