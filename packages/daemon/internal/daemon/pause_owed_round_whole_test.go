@@ -1,14 +1,23 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -30,7 +39,30 @@ func owedRoundKeepsPod(t *testing.T, earlierHold bool) {
 	first.UpdateSignalledAt = &answered
 	second := inPodRound(r.released(issue, claim.RoleReviewer), opened)
 	second.UpdateTaskedAt = nil
+	head := strings.Repeat("a", 40)
+	upstream, err := url.Parse(r.o.githubAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+liveRepo+"/pulls/1" {
+			fmt.Fprintf(w, `{"number":1,"head":{"sha":%q},"base":{"sha":%q}}`, head, strings.Repeat("b", 40))
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(github.Close)
+	r.o.githubAPI = github.URL
 	r.seed(r.root(issue, phase.Implementing), first, second)
+	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: issue, Repo: liveRepo, Number: 1, Branch: claim.IssueBranch(issue),
+			HeadSHA: head, State: record.PullRequestOpen,
+		})
+	}); err != nil {
+		t.Fatalf("seed reviewer's pull request: %v", err)
+	}
 	pod := "pod-" + strings.ToLower(issue)
 	r.rt.ScriptIssuePod(issue, pod)
 
