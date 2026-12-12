@@ -181,14 +181,16 @@ begin older-binary
 # does; no fetch with --depth makes the checkout shallow under the history it read.
 no_install_old_stamp=$(bash "$root/scripts/daemon-contract-order.sh" --stamp "$old") ||
   fail "could not read the contract-order stamp of $old"
-mkdir -p "$work/old-tree"
+mkdir -p "$work/old-tree" "$work/old-bin"
 git -C "$root" archive "$old" | tar -x -C "$work/old-tree" ||
   fail "could not archive the whole older tree $old"
+# The binary is named legion: `legion stop` signals the registered pid only while that process's
+# argv[0] is named legion (registry.Alive), and otherwise drops the entry and signals nothing.
 CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
   -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$no_install_old_stamp" \
-  -o "$work/old-legion" ./cmd/legion >"$evidence/build-older.log" 2>&1 ||
+  -o "$work/old-bin/legion" ./cmd/legion >"$evidence/build-older.log" 2>&1 ||
   fail "could not build the older legion from $old; see $evidence/build-older.log"
-no_install_old_contracts=$("$work/old-legion" version --contracts) ||
+no_install_old_contracts=$("$work/old-bin/legion" version --contracts) ||
   fail "the older binary could not report its contract"
 read -r no_install_contract_label no_install_binary_contract <<<"${no_install_old_contracts%%$'\n'*}"
 [ "$no_install_contract_label" = contract ] && [ "$no_install_binary_contract" = "$old_contract" ] ||
@@ -260,7 +262,7 @@ driven=0
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" \
-  -e LEGION_E2E_OLD_LEGION="$work/old-legion" \
+  -e LEGION_E2E_OLD_LEGION="$work/old-bin/legion" \
   -e LEGION_E2E_HEAD_CONTRACT="$head_contract" -e LEGION_E2E_OLD_CONTRACT="$old_contract" -e LEGION_E2E_WORK="$work" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_NATS_URL="nats://$nats_address:4222" -- \

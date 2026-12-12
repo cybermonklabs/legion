@@ -559,8 +559,14 @@ func (r *noInstallKind) stopOlder() error {
 	defer cancel()
 	stop := exec.CommandContext(ctx, r.oldLegion, "stop", "--config", r.oldConfig)
 	stop.Dir, stop.Env = r.oldCmd.Dir, r.oldEnv
-	if out, err := stop.CombinedOutput(); err != nil {
+	out, err := stop.CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("older legion stop: %w: %s", err, out)
+	}
+	// `legion stop` exits 0 without signalling when it judges the registered pid gone, which its
+	// registry.Alive does for any argv[0] not named legion; only its "stopped" answer is a stop.
+	if !strings.Contains(string(out), ": stopped (pid ") {
+		return fmt.Errorf("older legion stop signalled no daemon: %s", strings.TrimSpace(string(out)))
 	}
 	select {
 	case <-r.oldExited:
