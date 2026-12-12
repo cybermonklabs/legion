@@ -30,9 +30,12 @@ export function capturedEventObjects(
         continue;
       const matches =
         kind === "artifact"
-          ? ["artifact.created", "artifact.renamed", "artifact.removed", "artifact.restored"].includes(
-              event.type
-            )
+          ? [
+              "artifact.created",
+              "artifact.renamed",
+              "artifact.removed",
+              "artifact.restored",
+            ].includes(event.type)
           : event.type.startsWith(`${kind}.`) ||
             (kind === "comment" && event.type.startsWith("suggestion."));
       if (!matches) continue;
