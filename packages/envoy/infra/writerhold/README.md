@@ -672,6 +672,7 @@ It covers each of these 13 cases on both deployed releases, 2.15.1 and 2.15.3:
 
 When the writer-hold group is planned, the `forced-order` leg runs the existing forced-order commands concurrently in one step.
 The profiles are linked 2.15.3 (no `-server` flag), 2.15.1 and 2.10.29, each over `./writerhold/ ./streams/` in `packages/envoy/infra`.
+Each command passes `-noskip`, so one skipped forced-order test fails the leg, as a skipped test fails each Bazel leg.
 Each child has private temporary work and event directories.
 The commands retain every forced row and its control:
 
@@ -719,6 +720,8 @@ Retain the complete evidence directory before expiry for parser-only offline rea
 The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
 It reads `configured-plan/configured-plan.json` and its digest-bound label files.
 It binds each selected leg to its own successful producer job, that job's attempt and interval, and the leg's artifact and native Bazel invocation times.
+Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one.
+A rerun of failed jobs alone leaves the legs that passed at their earlier attempt, so the proof then needs those producer jobs rerun with the failed ones, or the whole run rerun.
 The runner records each forced-order invocation in `writer-hold-forced-order.json` of the forced-order leg's own `go-test-events-<check-run-id>/` artifact.
 That manifest binds the head, run and attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
 Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.

@@ -114,7 +114,7 @@ def job(name, identifier, attempt=2):
 
 
 def fixture(folder):
-    dump(folder / "run.json", {"head_sha": HEAD, "id": int(RUN), "run_attempt": 3,
+    dump(folder / "run.json", {"head_sha": HEAD, "id": int(RUN), "run_attempt": 2,
          "path": hold.WORKFLOW, "event": "pull_request", "status": "completed"})
     changes = job("changes", 100, 1)
     writers = [job(hold.JOB_PREFIX + str(leg) + ")", 100 + leg) for leg in range(1, 6)]
@@ -245,13 +245,36 @@ for defect, mutate, refusal in (
     ("wrong-head", lambda jobs: jobs[5].update(head_sha="b" * 40), "another head or run"),
     ("wrong-run", lambda jobs: jobs[5].update(run_id=10), "another head or run"),
     ("future-attempt", lambda jobs: jobs[5].update(run_attempt=4), "later than"),
-    ("wrong-attempt", lambda jobs: jobs[5].update(run_attempt=1), "differs from producer job attempt"),
     ("skipped-producer", lambda jobs: jobs[5].update(conclusion="skipped"), "expected completed/success"),
     ("outside-producer", lambda jobs: jobs[5].update(completed_at="2026-12-12T00:00:30Z"), "outside exact job/attempt"),
 ):
     folder = variant(defect)
     change_json(folder / "jobs.json", mutate)
     cli_case(defect, folder, refusal=refusal)
+
+# A rerun of failed jobs leaves the jobs it did not rerun at their earlier attempt. The configured
+# plan may come from that earlier attempt (the fixture's changes job is at attempt 1); a proof's
+# producers may not.
+folder = variant("producers-before-current-attempt")
+change_json(folder / "run.json", lambda run: run.update(run_attempt=3))
+for check in hold.CHECKS:
+    cli_case(f"{check}: producers of attempt 2 refuse when the run's current attempt is 3", folder, check,
+             refusal="earlier than the current run attempt")
+
+folder = variant("leg-producer-two-attempts")
+change_json(folder / "jobs.json", lambda jobs: jobs[5].update(run_attempt=1))
+change_json(folder / f"{WRITER_ARTIFACT}-5/invocation.json", lambda item: item.update(run_attempt="1"))
+for check in hold.CHECKS:
+    cli_case(f"{check}: one leg's producer and invocation from attempt 1 beside attempt 2 refuse",
+             folder, check, refusal="earlier than the current run attempt")
+
+folder = variant("forced-producer-two-attempts")
+change_json(folder / "jobs.json", lambda jobs: jobs[7].update(run_attempt=1))
+change_json(folder / "go-test-events-1107/writer-hold-forced-order.json",
+            lambda item: item.update(run_attempt="1"))
+for check in ("writer-hold", "streams-operator-made"):
+    cli_case(f"{check}: the forced-order producer and receipt from attempt 1 beside attempt 2 refuse",
+             folder, check, refusal="earlier than the current run attempt")
 
 folder = variant("missing-artifact")
 shutil.rmtree(folder / f"{WRITER_ARTIFACT}-5")
@@ -320,13 +343,29 @@ for defect, update, refusal in (
         event["testResult"].update(update) for event in events if "testResult" in event])
     cli_case(defect, folder, refusal=refusal)
 
+# A FAILED Bazel target, in each form its native BEP carries: an attempt's result, the target's
+# summary and the invocation's exit code (3: the build passed and a test failed).
+for defect, mutate, refusal in (
+    ("failed-result", lambda events: [event["testResult"].update(status="FAILED")
+                                      for event in events if "testResult" in event],
+     "a test result is not PASSED"),
+    ("failed-summary", lambda events: [event["testSummary"].update(overallStatus="FAILED")
+                                       for event in events if "testSummary" in event],
+     "terminal summary is not PASSED"),
+    ("failed-exit-code", lambda events: events[-1]["finished"]["exitCode"].update(code=3),
+     "did not finish successfully"),
+):
+    folder = variant(defect)
+    change_bep(folder, f"{WRITER_ARTIFACT}-5", mutate)
+    cli_case(defect, folder, refusal=refusal)
+
 folder = variant("borrowed-invocation-window")
 change_bep(folder, f"{WRITER_ARTIFACT}-5", lambda events:
            events[0]["started"].update(startTime="2026-12-11T00:00:00Z"))
 cli_case("an invocation from outside its actual producer refuses", folder, refusal="outside its exact producer interval")
 
 for check, label in (("writer-hold", hold.WRITER), ("runtime-exclusion", hold.DRIVER)):
-    for defect in ("missing", "duplicate", "skipped"):
+    for defect in ("missing", "duplicate", "skipped", "failure"):
         folder = variant(check + "-row-" + defect)
         path = next(path for path in folder.glob("bazel-bep-*/testlogs/**/test.xml")
                     if label[2:].replace(":", "/") + "/" in str(path))
@@ -338,11 +377,11 @@ for check, label in (("writer-hold", hold.WRITER), ("runtime-exclusion", hold.DR
         elif defect == "duplicate":
             suite.append(ET.fromstring(ET.tostring(row)))
         else:
-            ET.SubElement(row, "skipped")
+            ET.SubElement(row, defect)
         tree.write(path, encoding="unicode")
         cli_case(f"{check}: {defect} required row refuses", folder, check,
                  "repeated testcase" if defect == "duplicate" else
-                 "skipped testcase" if defect == "skipped" else "required xml row")
+                 f"{defect} testcase" if defect in ("skipped", "failure") else "required xml row")
 
 for profile in hold.FORCED_STEPS:
     folder = variant("missing-forced-" + profile)
@@ -356,6 +395,12 @@ change_json(folder / "go-test-events-1107/writer-hold-forced-order.json", lambda
             item["invocations"][1].update(profile="linked"))
 cli_case("a duplicated forced profile refuses", folder, refusal="duplicate profile")
 
+for profile in hold.FORCED_STEPS:
+    folder = variant("forced-exit-code-" + profile)
+    change_json(folder / "go-test-events-1107/writer-hold-forced-order.json", lambda item: next(
+        receipt for receipt in item["invocations"] if receipt["profile"] == profile).update(exit_code=1))
+    cli_case("forced " + profile + ": a non-zero exit_code refuses", folder, refusal="child exit_code is not 0")
+
 for index, required in enumerate(hold.CHECKS["runtime-exclusion"]["xml"][hold.DRIVER]):
     folder = variant(f"runtime-required-{index}")
     path = next((folder / RUNTIME_ARTIFACT).glob("testlogs/**/test.xml"))
@@ -367,7 +412,7 @@ for index, required in enumerate(hold.CHECKS["runtime-exclusion"]["xml"][hold.DR
              refusal="required xml row " + required + ":")
 
 for index, profile in enumerate(hold.FORCED_STEPS):
-    for defect in ("missing-row", "duplicate-row", "skip", "cached"):
+    for defect in ("missing-row", "duplicate-row", "skip", "fail", "cached"):
         folder = variant("forced-" + profile + "-" + defect)
         path = folder / f"go-test-events-1107/forced-order-TEST0{index}.jsonl"
         events = [json.loads(line) for line in path.read_text().splitlines()]
@@ -379,9 +424,9 @@ for index, profile in enumerate(hold.FORCED_STEPS):
         elif defect == "duplicate-row":
             events.append(dict(terminal))
             refusal = "expected one run and pass"
-        elif defect == "skip":
-            terminal["Action"] = "skip"
-            refusal = "has a skip event"
+        elif defect in ("skip", "fail"):
+            terminal["Action"] = defect
+            refusal = f"has a {defect} event"
         else:
             terminal["Cached"] = True
             refusal = "cached Go events"

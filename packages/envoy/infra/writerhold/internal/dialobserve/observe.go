@@ -178,10 +178,14 @@ func (d *Dialer) Dial(network, addr string) (net.Conn, error) {
 	if d.outside.Load() {
 		a.Unattributed = "reconnect URL outside declared literal-IP topology"
 	}
-	w := &window{}
+	// Start is optional. Without it the window still bounds the dial and ends
+	// with no result to deliver.
+	w := &window{end: func(Result) {}}
 	d.pending = w
 	d.mu.Unlock()
-	w.end = d.observer.Start(a)
+	if d.observer.Start != nil {
+		w.end = d.observer.Start(a)
+	}
 	// A TCP dial and its subsequent handshake each have nats.Timeout. One extra
 	// second lets a deadline error finish first; it is not extra socket time.
 	w.arm(d.timeout)

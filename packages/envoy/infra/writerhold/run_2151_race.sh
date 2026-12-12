@@ -30,9 +30,8 @@ fi
 # -mod=mod beside -modfile, as forced-order.sh builds its copy: the replace above names a module
 # version whose sum the temporary go.sum lacks, and go may add it only to the temporary file.
 export GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod"
-# 12 minutes stays under the writer-hold step's 900 s --test_timeout; the envoy-infra-build
-# timeout comment derives the shard estimate. Listing and execution share the module, build and
-# test settings.
+# 12 minutes stays under the writer-hold step's 900 s --test_timeout. Listing and execution share
+# the module, build and test settings.
 test_flags=(-race -count=1 -v -timeout 12m)
 # Bazel starts the four shards at once. The lock lets one of them compile the shared race build
 # while the others wait, and then they reuse its cache.

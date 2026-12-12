@@ -54,6 +54,9 @@ A secret-named literal `NAME=` followed by an expansion is a finding, including 
 A setting whose value is written wholly as literal text is not a finding, whether that value is empty or not: the repository holds it already.
 A write of an empty `NAME=` still carries the name, since a later join can give it its value.
 A variable, array or function argument carries the findings and unread words of every write the reader sees, and each argument that expands it reports the carrier (`NAME (through $x)`) or the unread word.
+A function's argument is read by its position: `$N` carries what each call gives at position N, and `${@:K}` what each call gives at K and past it.
+A call's word at or past one that may make no word or more than one stands at no known position, so it is read at every position.
+`$@`, `$*` and the last argument `${!#}` carry every argument, and so does every argument of a function that moves its arguments with `shift` or `set`.
 One word reader serves both writes and process arguments.
 The writes include assignments, declarations (`typeset` included), `for` variables, `${x:=word}`, `${x=word}`, `read`, `mapfile`, `readarray`, `printf -v`, `set --`, namerefs and function arguments.
 The reader parses builtin option clusters to find the variables that `read`, `mapfile` and `readarray` fill.
@@ -64,20 +67,6 @@ The same walk reads literal shell programs after `bash -c` or `sh -c`, after the
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
 A function argument that names a shell keeps that fact even beside `-c`, since the function may reorder its arguments.
-A quoted scalar argument binds one word to its own positional parameter, with that word's taint.
-Splits, `"$@"` and `"${@:N}"` remain argument lists, never single-word positional bindings.
-In a function, a plain `${@:N}` (quoted or unquoted) with a positive decimal safe-integer literal `N` (1 through 9007199254740991, with no leading zero) and no length carries only the arguments from that position onward when every scanned call's preceding words each have a known width of one.
-The included words keep their findings and unread origins, even when a splice makes the suffix's width unknown.
-A zero, negative, out-of-range or computed offset, a slice length, a preceding split or splice of unknown width, or a function with no known call keeps the combined argument taint instead.
-A function containing `shift` or a `set` that may reset its arguments, including through `builtin` or `command`, also keeps their combined taint rather than using stale call positions.
-For `set`, only literal option-only words or one `-o`/`+o` option with a single-word operand are known not to reset arguments; other forms carry their words into the combined argument taint.
-If one call cannot bind the suffix, its taint remains in the combined fallback even beside precise calls.
-A by-name positional read (`"${!N}"`, including its `-` and `:-` defaults) reads each variable whose literal name a call binds to `N`, carrying that variable's own findings and unread words.
-A computed or absent name remains refused even when another call supplies a literal name.
-`printf -v "$N"` writes the variable when that call supplies its literal name; a computed destination still refuses a tainted write.
-A by-name target uses the callee's local first, then the nearest local along each known caller path, otherwise the global variable.
-A caller path whose scope cannot be established, including an uncalled or recursive function, remains refused.
-The reader settles these bindings before carrying taint, so one unread quoted argument does not become every other positional parameter.
 Parameter defaults and array splices carry the variable's settings.
 Case operators also carry names that upper-casing makes secret-named; `${NAME@A}` reports a secret-named variable's assignment, and replacement words are read as words.
 These commands put no arguments in a new process because bash runs them itself: assignments before commands, declarations, `read`, `echo`, `printf -v`, and `printf` written as the bare command word.
@@ -114,6 +103,7 @@ It refuses expansion-built setting names, including names built in a write, and 
 It refuses `eval`, prompt expansion (`@P`), escape decoding (`@E`), replacements that write an `=` or can join one to a secret-named name, and words with more than 64 texts.
 A secret-named name followed by an expansion that can supply its `=` is refused, including a name a variable holds and an array's `[*]` join with IFS.
 An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in writes as well as arguments.
+An indirect expansion of a function's own argument, `${!N}`, is the variable that argument names where every call of the function gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, the function moves no argument, and its name is no other word of a scanned file, where a command the reader cannot place could run it: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
 A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
@@ -124,11 +114,9 @@ Behind a runner word the reader cannot place, such as an option it cannot read o
 
 A row matches every real-tree refusal to its named exception by file, unread word and reason, not line.
 The reason either explains why no secret-named setting reaches process arguments or identifies a value outside this `NAME=` rule.
-`psql_env` passes its caller's DSN to `pg_url_run`, which gives psql the URL without its password and sets `PGPASSWORD` for that command alone.
-The scan reads these functions' writes and arguments as it reads any other function; it treats none as a sanitizer.
-Its `NAME=value` rule does not detect a password carried only inside a bare DSN.
+A DSN in a process's arguments is not a `NAME=value` setting, so this check does not find one that holds a password.
+`psql_env` gives psql its DSN without the password, which goes in `PGPASSWORD` for that command alone (`packages/envoy/scripts/lib/pg-url.sh`).
 A new refusal or an exception no longer refused fails the row.
-Resolving a reviewed write's destination moves its named exception to the reads that now carry the same origin, under the same reason; it does not make the value clean.
 Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
 The source scan reads scripts in name order.
 Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
@@ -169,7 +157,7 @@ The row that asks for no finding matches this table by file and finding, not by 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | The reader combines a function's positional arguments, so `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
+| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1498` | `JJ_RANDOMNESS_SEED` | `$seed` is `shim_rows`'s fifth argument (`:1493`), which its two callers give as `104` (`:1530`) and `203` (`:1635`). |
 | `scripts/e2e/pack-memory-probe.sh:1501` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1498`. |
