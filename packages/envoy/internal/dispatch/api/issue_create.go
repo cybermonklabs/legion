@@ -168,9 +168,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if err := checkIssueCreateAccess(r.Context(), s.deps.Store.Pool, callerProject, input.Project, parentKey, blockers); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if callerProject != "" {
+		if err := checkIssueCreateAccess(r.Context(), s.deps.Store.Pool, callerProject, input.Project, parentKey, blockers); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if input.External != "" {
 		existingKey, err := s.resolveIssueRef(r.Context(), input.External)

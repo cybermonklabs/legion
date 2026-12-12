@@ -1,10 +1,6 @@
 package writingcheck
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/legion"
 
 // The reasons a write is not checked, as Exemption answers them.
 const (
@@ -24,7 +20,7 @@ const (
 func Exemption(kind, id, actSession string) string {
 	switch kind {
 	case "session":
-		if strings.HasPrefix(id, ciphertoken.LegionDaemonSessionPrefix) {
+		if legion.DaemonSession(id) {
 			return ExemptDaemon
 		}
 		return ""
@@ -32,7 +28,7 @@ func Exemption(kind, id, actSession string) string {
 		switch {
 		case actSession == "":
 			return ExemptPerson
-		case strings.HasPrefix(actSession, ciphertoken.LegionDaemonSessionPrefix):
+		case legion.DaemonSession(actSession):
 			return ExemptDaemon
 		}
 		return ""

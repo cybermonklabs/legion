@@ -10,7 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/writingcheck/candidates",
         "//packages/envoy/internal/dispatch/writingcheck/prose",
         "//packages/envoy/internal/dispatch/writingcheck/reader",
