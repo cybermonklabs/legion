@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,6 +108,108 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("%s's reply to the role mention: status=%d body=%s, want 201", stoppedNewest, answered.Code, answered.Body.String())
+	}
+}
+
+// A role publish may reach a stopped session its writer cannot see. Its stored receipt keeps
+// the reached session and its title, but each event feed and the live socket's relay and replay
+// answer them only to a reader who sees that session, as they answer every other delivery receipt.
+func TestARolePublishReceiptNamesOnlyAReachedSessionItsReaderSees(t *testing.T) {
+	t.Parallel()
+	const title = "The stopped planner of OTHER"
+	w := newRolePublishWorld(t)
+	w.privateProject(t, "OTHER")
+	placeSessions(t, w.database, "OTHER", stoppedNewest)
+	if _, err := w.database.Pool.Exec(t.Context(), `insert into session_projects_filled default values on conflict do nothing`); err != nil {
+		t.Fatalf("mark the session projects filled: %v", err)
+	}
+	if _, err := w.database.Pool.Exec(t.Context(),
+		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, stoppedNewest, title,
+	); err != nil {
+		t.Fatalf("record %s's title: %v", stoppedNewest, err)
+	}
+	if response := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/projects/OTHER", nil, rlsMember); response.Code != http.StatusNotFound {
+		t.Fatalf("the writer reads OTHER with status %d, want 404: the row proves nothing: %s", response.Code, response.Body.String())
+	}
+	readers := []struct {
+		login, session, title string
+	}{
+		{login: rlsMember},
+		{login: rlsOwner, session: stoppedNewest, title: title},
+	}
+	readerServer := &rlsServer{handler: w.handler, served: w.served, deps: w.deps, database: w.database}
+	origin, _ := serveSockets(t, readerServer)
+	since := eventHead(t, w.database)
+	live := map[string]*socketClient{}
+	for _, reader := range readers {
+		live[reader.login] = openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern+"?web_build=dev", asUser(reader.login)).servedBy(w.database).read()
+		subscribeEvents(t, live[reader.login], "e", nil)
+	}
+
+	message := createIssueMessage(t, w.handler, w.issue, map[string]any{
+		"body": "Who planned this?", "target": "role:" + handedOffRole, "delivery": "aside",
+	}, rlsMember)
+	requireHandedOffTo(t, w.listener, stoppedNewest, 1)
+	attempt := readAttemptOne(t, w.database, "message_deliveries", "message_id", message.ID)
+	if attempt.state != model.DeliveryStateSent || attempt.session != stoppedNewest {
+		t.Fatalf("the role publish's stored attempt = %+v, want sent to %s: the row proves nothing", attempt, stoppedNewest)
+	}
+	if state, session, named := messageReceipt(t, w.database, message.ID); state != model.DeliveryStateSent || session != stoppedNewest || named != title {
+		t.Fatalf("the stored role-publish receipt names %s to %q titled %q, want sent to %s titled %q", state, session, named, stoppedNewest, title)
+	}
+
+	marker := readerServer.retitleIssue(t, w.issue, "The role publish has its receipt")
+	for _, reader := range readers {
+		check := func(what, session, named string) {
+			if session != reader.session || named != reader.title {
+				t.Errorf("%s as %s: role-publish receipt session_id=%q title=%q, want session_id=%q title=%q",
+					what, reader.login, session, named, reader.session, reader.title)
+			}
+		}
+		relayed := feedUntil(t, live[reader.login], "e", marker)
+		requireMarker(t, "the role-publish receipt relayed to "+reader.login, relayed)
+		replay := openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern+"?web_build=dev", asUser(reader.login)).servedBy(w.database).read()
+		subscribeEvents(t, replay, "e", &since)
+		replayed := feedUntil(t, replay, "e", marker)
+		requireMarker(t, "the role-publish receipt replayed to "+reader.login, replayed)
+		for _, socket := range []struct {
+			name string
+			read feedRead
+		}{{"the live socket's relay", relayed}, {"the live socket's replay", replayed}} {
+			receipts := payloadsOf(t, socket.read.events, "message.delivery", message.ID)
+			if len(receipts) != 1 {
+				t.Fatalf("%s to %s carries %d role-publish receipts, want one", socket.name, reader.login, len(receipts))
+			}
+			var receipt model.MessageDeliveryEventPayload
+			if err := json.Unmarshal(receipts[0], &receipt); err != nil {
+				t.Fatalf("decode %s's receipt: %v", socket.name, err)
+			}
+			check(socket.name, receipt.SessionID, receipt.Title)
+		}
+		for _, list := range []sightList{
+			{version: "v1", target: "/api/v1/issues/" + w.issue + "/events"},
+			{version: "v2", target: "/api/v2/issues/" + w.issue + "/events"},
+			{version: "v1", target: "/api/v1/events/log"},
+			{version: "v2", target: "/api/v2/events"},
+		} {
+			response := dispatchRequest(t, w.handler, http.MethodGet, list.target, nil, reader.login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s: status %d body %s, want 200", list.target, reader.login, response.Code, response.Body.String())
+			}
+			receipts := payloadsAbout(feedEvents(t, list, response), "message.delivery", "message_id", message.ID)
+			if len(receipts) != 1 {
+				t.Fatalf("GET %s as %s answers %d role-publish receipts, want one: %s", list.target, reader.login, len(receipts), response.Body.String())
+			}
+			session, _ := receipts[0]["session_id"].(string)
+			named, _ := receipts[0]["title"].(string)
+			check("GET "+list.target, session, named)
+		}
+	}
+	if state, session, named := messageReceipt(t, w.database, message.ID); state != model.DeliveryStateSent || session != stoppedNewest || named != title {
+		t.Errorf("the reader masks changed the stored role-publish receipt to %s, %q, %q", state, session, named)
+	}
+	if after := readAttemptOne(t, w.database, "message_deliveries", "message_id", message.ID); after != attempt {
+		t.Errorf("the reader masks changed the stored role-publish attempt from %+v to %+v", attempt, after)
 	}
 }
 

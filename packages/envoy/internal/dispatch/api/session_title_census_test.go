@@ -443,6 +443,21 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			row:    "TestTheCollaboratorsOfAnIssueNameNoSessionItsReaderDoesNotSee",
 		}},
 	},
+	"internal/dispatch/api/message_delivery.go server.storedSessionTitle delivery.ResolveSessionTitles#1": {
+		reads: "the stored title of the one session the listener says a role publish reached, read as the owner for the attempt's receipt",
+		answers: []titleCensusAnswer{
+			{
+				answer: "GET /api/v1/issues/{key}/events, GET /api/v2/issues/{key}/events, GET /api/v1/events/log and GET /api/v2/events: a role-publish message.delivery receipt's payload.title",
+				mask:   "api.server.maskDeliveryEvents",
+				row:    "TestARolePublishReceiptNamesOnlyAReachedSessionItsReaderSees",
+			},
+			{
+				answer: "the live events socket's relay and replay: the same message.delivery receipt's payload.title",
+				mask:   "api.server.maskDeliveryEvents",
+				row:    "TestARolePublishReceiptNamesOnlyAReachedSessionItsReaderSees",
+			},
+		},
+	},
 	"internal/dispatch/api/replies.go server.readMyReplies delivery.QueueSessionTitles#1": {
 		reads: "the title of the session of each Agent row on the cut page of a person's replies, queued on the page's batch in the read's own transaction",
 		answers: []titleCensusAnswer{{
