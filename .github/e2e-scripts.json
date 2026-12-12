@@ -296,7 +296,7 @@
       "evidence_variable": "FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
