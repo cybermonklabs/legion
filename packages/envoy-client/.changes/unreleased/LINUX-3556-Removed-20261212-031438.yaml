@@ -4,6 +4,10 @@ body: |-
   blocked-by links and dropped each link the list left out, or `--clear-blocked-by`. Either flag
   exits 2, sends nothing, and names `dispatch issue blocker add` and `dispatch issue blocker remove`.
   `dispatch issue --blocked-by` still sets the first list of a new issue.
+  A command no longer takes a `--clear-<field>` flag for a list that must hold an item, which its
+  schema refused every time: `--clear-images` of `dispatch message`, `dispatch comment` and
+  `dispatch ask`, `--clear-priority` of `dispatch issues`, `--clear-kind` of `dispatch search` and
+  `--clear-findings` of `dispatch lens` exit 2 as unknown flags.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556

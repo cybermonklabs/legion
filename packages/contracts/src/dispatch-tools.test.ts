@@ -1200,8 +1200,6 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
   });
 
-  // blocked_by replaced the issue's whole list, so dispatch_issue_update no longer takes it: the
-  // two blocker tools change the named links alone, each from one key to MAX_ISSUE_BLOCKERS.
   test("dispatch_issue_update takes no blocked_by, and the blocker tools take one key to the bound", () => {
     const update = schemaFor("dispatch_issue_update");
     for (const blocked_by of [["DSP-2"], []]) {

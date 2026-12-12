@@ -616,6 +616,9 @@ answer over 1 MiB, or a success holding a comment or an issue message deleted be
 a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
+`dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.
+Without `needs_change`, they cannot tell whether the server changed the links.
+Read the issue's links with `dispatch read --issue <KEY>`.
 A call that writes nothing (`dispatch related`, `dispatch result --dry-run`, the check an upload runs
 first) whose repeat reads `ANSWER_NOT_KEPT` is asked once more under a new key.
 If Dispatch keeps no answer again, `dispatch related` and `dispatch result --dry-run` exit 1.

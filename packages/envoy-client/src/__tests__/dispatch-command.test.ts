@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchToolSchema, dispatchToolSpecs, zodSchemaApi } from "@legion/contracts";
+import {
+  type DispatchToolSpec,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  zodSchemaApi,
+} from "@legion/contracts";
 import { z } from "zod";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
@@ -414,6 +419,67 @@ describe("the dispatch command surface", () => {
       expect(parsed.problems, argv.join(" ")).toHaveLength(1);
       expect(parsed.problems[0], argv.join(" ")).toContain("dispatch issue blocker add");
       expect(parsed.problems[0], argv.join(" ")).toContain("dispatch issue blocker remove");
+    }
+  });
+
+  // A clear flag sends the value that stands for none: null for a nullable field, an empty list
+  // for a list. It is a flag only where the field's own schema takes that value, so a list that
+  // must hold an item, as each blocker command's --blocked-by must, has none: every call that gave
+  // one was refused.
+  test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
+    const kept: string[] = [];
+    const dropped: string[] = [];
+    const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
+    for (const spec of specs) {
+      const fields = spec.arguments(zodSchemaApi(z)) as unknown as Record<string, z.ZodType>;
+      const words = commandName(spec.name).split(" ");
+      const flags = commandFlags(spec.name);
+      for (const [field, schema] of Object.entries(fields)) {
+        const flag = `--clear-${flagName(field)}`;
+        const named = `${spec.name} ${flag}`;
+        if (!schema.safeParse(null).success && !schema.safeParse([]).success) {
+          expect(flags, named).not.toContain(flag);
+          dropped.push(named);
+        } else if (flags.includes(flag)) {
+          const parsed = parseCommand([...words, flag], noFiles);
+          if (parsed.kind !== "call") throw new Error(`${named} was not a call: ${parsed.kind}`);
+          expect(schema.safeParse(parsed.args[field]).success, named).toBe(true);
+          kept.push(named);
+        }
+      }
+    }
+    expect(dropped).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_blocker_add --clear-blocked-by",
+        "dispatch_issue_blocker_remove --clear-blocked-by",
+        "dispatch_message --clear-images",
+        "dispatch_issues --clear-priority",
+        "dispatch_search --clear-kind",
+        "dispatch_lens --clear-findings",
+      ])
+    );
+    expect(kept).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_update --clear-priority",
+        "dispatch_issue_update --clear-parent",
+        "dispatch_issue_update --clear-labels",
+        "dispatch_issue_update --clear-external-links",
+        "dispatch_comment --clear-mentions",
+        "dispatch_ask --clear-options",
+        "dispatch_answer --clear-options",
+      ])
+    );
+  });
+
+  test("issue blocker add and remove refuse --clear-blocked-by as a flag they do not take", () => {
+    for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
+      const argv = [...commandName(tool).split(" "), "--issue", "ACME-1", "--clear-blocked-by"];
+      expect(parseCommand(argv, noFiles)).toEqual({
+        kind: "refused",
+        tool,
+        problems: ["unknown flag --clear-blocked-by"],
+      });
+      expect(commandHelp(tool)).not.toContain("--clear-");
     }
   });
 

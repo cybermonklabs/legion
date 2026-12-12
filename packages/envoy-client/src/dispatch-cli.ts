@@ -961,10 +961,10 @@ export async function runDispatchCli(
     // command's caller does next (`parentStatusConflictLines`), as a near copy's refusal names
     // each open issue.
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // The command's write landed but its answer was lost: it is done, so the call succeeded, and
-    // its one line says to read back what it made. The executor turns a landing of a write that
-    // was only a step of its command (a picture, a closing reason) into a failure of its own. A
-    // call that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
+    // A write that landed without its answer succeeds here and says to read back what it made.
+    // The executor turns a landing of only one step (a picture, a closing reason), or a blocker
+    // write that needs its answer to confirm a link change, into a failure of its own. A call
+    // that writes nothing whose answer Dispatch kept no copy of (`DispatchAnswerNotKeptError`)
     // made nothing, so it is no landing: it exits 1 below, its line saying to run it again.
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };

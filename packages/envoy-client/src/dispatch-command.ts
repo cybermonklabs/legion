@@ -30,12 +30,13 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` or `null` is null; an
+ *   sends an empty list where the schema admits one (no `minItems` above 0); in an array of
+ *   numbers that admits null, `none` or `null` is null; an
  *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
  *   there count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
- *   writes for such a list so every list round-trips;
+ *   writes for such a list so every list round-trips; `--clear-options` as for an array of scalars;
  * - any other object or array: `--<field>-json <json>` and `--<field>-json-file <path>`.
  * A file's or stdin's text is `io.readText`'s, which the `dispatch` entry reads as bytes that must
  * be UTF-8 (`readFileText`): bytes that are not refuse the command in Dispatch's own words (an
@@ -76,6 +77,14 @@ interface FieldInfo {
   readonly values?: readonly string[];
   /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
   readonly shape: readonly string[];
+  /**
+   * What `--clear-<field>` sends, a value the field's schema admits: null for a nullable field,
+   * else an empty list for a list or `options` field whose schema has no `minItems` above 0.
+   * Absent where the schema admits neither, and then the field has no clear flag: a list that
+   * must hold an item (`dispatch issue blocker add --blocked-by`) refuses every value one could
+   * send.
+   */
+  readonly clears?: "null" | "empty list";
 }
 
 type FlagAction =
@@ -138,6 +147,7 @@ interface JsonSchemaNode {
   readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
   readonly required?: readonly string[];
   readonly description?: string;
+  readonly minItems?: number;
 }
 
 export type ParsedCommand =
@@ -333,6 +343,12 @@ function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
     const kind = inner === undefined ? "json" : kindOf(field, inner);
     const values = inner?.enum?.map(String);
     const description = node.description ?? inner?.description;
+    const list = typeof kind === "object" || kind === "options";
+    const clears = nullable
+      ? "null"
+      : list && (inner?.minItems ?? 0) === 0
+        ? "empty list"
+        : undefined;
     fields.set(field, {
       kind,
       nullable,
@@ -340,6 +356,7 @@ function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
       ...(description === undefined ? {} : { description }),
       ...(values === undefined ? {} : { values }),
       shape: inner === undefined ? [] : shapeLines(inner, ""),
+      ...(clears === undefined ? {} : { clears }),
     });
   }
   return fields;
@@ -531,12 +548,9 @@ function flagTable(
         });
       }
     }
-    if (info.nullable || typeof kind === "object" || kind === "options") {
-      add(`--clear-${name}`, {
-        field,
-        action: "clear",
-        text: info.nullable ? `Sends ${field} as null.` : `Sends ${field} as an empty list.`,
-      });
+    if (info.clears !== undefined) {
+      const sent = info.clears === "null" ? "null" : "an empty list";
+      add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
     }
   }
   add("--help", { action: "help", text: "Prints this help." });
@@ -727,7 +741,7 @@ export function parseCommand(
     const info = surface.fields.get(field) as FieldInfo;
     if (action === "clear") {
       if (inline !== undefined) problems.push(`${flag} takes no value`);
-      else if (claim(field, flag, false)) args[field] = info.nullable ? null : [];
+      else if (claim(field, flag, false)) args[field] = info.clears === "null" ? null : [];
       continue;
     }
     let value = inline;

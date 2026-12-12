@@ -3,6 +3,9 @@ body: |-
   The `dispatch issue-update` of Claude Code and Codex no longer takes `--blocked-by` or
   `--clear-blocked-by`: either flag exits 2, sends nothing, and names `dispatch issue blocker add`
   and `dispatch issue blocker remove`.
+  The bundled CLI also omits clear flags for lists that require an item: `--clear-images` on
+  `message`, `comment` and `ask`, `--clear-priority` on `issues`, `--clear-kind` on `search`, and
+  `--clear-findings` on `lens`.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556
