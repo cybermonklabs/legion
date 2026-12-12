@@ -202,5 +202,4 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
-    tags = ["x86_64"],
 )

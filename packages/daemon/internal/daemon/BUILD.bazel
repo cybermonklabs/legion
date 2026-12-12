@@ -1123,7 +1123,6 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
-    tags = ["x86_64"],
 )
 
 # keep
@@ -1134,7 +1133,6 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    tags = ["x86_64"],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -1168,7 +1166,6 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
-    tags = ["x86_64"],
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
@@ -1191,7 +1188,6 @@ go_test_part(
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
-    tags = ["x86_64"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -307,7 +307,13 @@ go_test_part(
         "--check",
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
-    tags = ["x86_64"],
+    # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
+    # does not take x86_64. The rest are pmdoc_test's.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
@@ -321,7 +327,13 @@ go_test_part(
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
     gc_goopts = ["-l"],
-    tags = ["x86_64"],
+    # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
+    # does not take x86_64. The rest are pmdoc_test's.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
