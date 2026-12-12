@@ -48,6 +48,17 @@ const maxClientDraws = 3
 // draws another client and speculates again (maxClientDraws).
 var errClientCollided = errors.New("the document already holds the write's client")
 
+// errMovedPastReadPoint ends a speculation on the room's own document when the room has committed
+// past the write's read point by the time the speculation holds the document's write lock. The
+// check that chose the room (operationDocument, committedSince) and the speculation take that lock
+// one after the other, never together, so a browser's commit can land between them, and a
+// speculation run then reads a document holding a commit the write's state lacks: a rendering or
+// a token taken from it describes no state the write stores. The speculation ends before the
+// change runs, so nothing of it is kept. It never leaves speculateWrite, which chooses the
+// document again: the write's stored state, where a commit landed before the check would have
+// sent the operation. It is ErrServiceUnavailable all the same, so it could never answer a 500.
+var errMovedPastReadPoint = fmt.Errorf("%w: the room committed past the write's read point before the write's speculation", ErrServiceUnavailable)
+
 // speculationDocument is the document write's operations stand on before this operation's own
 // decision: the write's stored state once it has one, the private document a cold write decoded
 // from the store (coldFork), and otherwise the room resident for the document, which is the one
@@ -93,6 +104,24 @@ func (s *Service) releasedSinceReadPoint(write *liveWrite, doc *crdt.Doc) error 
 		return errForkReleased
 	}
 	return nil
+}
+
+// readPointRoom is the rendering state whose commit position a speculation of write on doc checks:
+// doc's own, where doc is the room's document a warm write stands on - one that has read the room
+// and holds no stored state, the write releasedSinceReadPoint asks about. The room's commit note
+// moves that position under the document's write lock, which the speculation holds while it reads
+// it (speculateOperation). room is nil for every other write: neither a cold write's document nor
+// a stored state takes a commit of the room. moved is committedSince's answer where it needs no
+// lock: doc is another room instance's document, or one no load listed a rendering state for.
+func (s *Service) readPointRoom(write *liveWrite, doc *crdt.Doc) (room *roomRendering, moved bool) {
+	if write.cold || !write.opened || write.storedState != nil {
+		return nil, false
+	}
+	if write.point.cursor == nil || write.point.cursor != s.cursorOf(doc) {
+		return nil, true
+	}
+	room = s.renderingOf(doc)
+	return room, room == nil
 }
 
 // operationDocument is the document this operation, or a read joined to the write's transaction,
@@ -538,25 +567,45 @@ type speculation struct {
 // nothing, as ygo emits an update only for a transaction that changes the document - and what
 // the speculation read of the document (speculation).
 //
-// The first speculation of a write also takes what only a read inside a transaction can see of
-// the read point: whether the document held no pending delete range there
-// (forkReadMark.noPendingDeletes, which the room's commit note leads its proof with) and the
-// bytes of what it held parked, kept owned for the shadow's rebuild (roomShadow.rebuilt). It
-// also reads whether the document already holds the write's client, before the change writes
-// anything: a collision ends that speculation, the write draws another client and the operation
-// speculates again, so every speculation that writes runs under a client chosen before it, and
-// after maxClientDraws collisions the operation is released. Once that first speculation has
-// returned, and so let go of ygo's write lock, a test's hook runs
-// (SetAfterFirstSpeculationForTest): it is where a commit is landed between the read point and
-// everything the write does after it.
+// The first speculation of a write at its read point - the first once the write has read the
+// document (openWrite) - also takes what only a read inside a transaction can see of that read
+// point: whether the document held no pending delete range there (forkReadMark.noPendingDeletes,
+// which the room's commit note leads its proof with) and the bytes of what it held parked, kept
+// owned for the shadow's rebuild (roomShadow.rebuilt) and for the write's stored state
+// (writeStoredState). A speculation before the read stands at no read point, and takes neither:
+// an edit's table-anchor prevalidation (prevalidateLiveOperations) speculates on the room before
+// the write reads it, and a browser commit between the two can change both. Each speculation
+// until that first one also reads whether the document already holds the write's client, before
+// the change writes anything: a collision ends that speculation, the write draws another client
+// and the operation speculates again, so every speculation that writes runs under a client chosen
+// before it, and after maxClientDraws collisions the operation is released. Once that first
+// speculation at the read point has returned, and so let go of ygo's write lock, a test's hook
+// runs (SetAfterFirstSpeculationForTest): it is where a commit is landed between the read point
+// and everything the write does after it.
+//
+// A speculation on the room's own document runs only on the room as the write's read point found
+// it: it reads the room's commit position under the write lock it holds, before anything else,
+// and a room that committed since - after the check that chose it - ends the speculation with
+// errMovedPastReadPoint before the change runs (readPointRoom). Only speculateWrite's callers
+// meet it, and their operations take the write's stored state instead.
 func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change func(txn *crdt.Transaction) error) ([]byte, speculation, error) {
+	room, moved := s.readPointRoom(write, doc)
+	if moved {
+		return nil, speculation{}, errMovedPastReadPoint
+	}
 	priors := write.priors()
-	first := len(priors) == 0 && !write.pointInside
+	// unread: no speculation of this write has read the document at its read point yet. first:
+	// and the write has one, so this speculation reads it.
+	unread := len(priors) == 0 && !write.pointInside
+	first := unread && write.opened
 	for draw := 0; ; draw++ {
 		var read speculation
 		collided := false
 		update, err := doc.Speculate(write.clientID, priors, func(txn *crdt.Transaction) error {
-			if first && txn.StateVector()[write.clientID] != 0 {
+			if room != nil && room.seq != write.point.seq {
+				return errMovedPastReadPoint
+			}
+			if unread && txn.StateVector()[write.clientID] != 0 {
 				collided = true
 				return errClientCollided
 			}
@@ -596,6 +645,25 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 	}
 }
 
+// speculateWrite is speculateOperation on doc, the document operationDocument chose for write,
+// answered with the document the speculation ran on. Where the room committed past the write's
+// read point after that choice and before the speculation took the document's write lock
+// (errMovedPastReadPoint), the document is chosen again and the speculation runs there: the
+// write's stored state, or the operation's release, as a commit landed before the choice would
+// have had it. The second choice meets the commit the first missed, since a room's commit
+// position only moves on, so it is never the room again.
+func (s *Service) speculateWrite(ctx context.Context, write *liveWrite, doc *crdt.Doc, change func(txn *crdt.Transaction) error) (*crdt.Doc, []byte, speculation, error) {
+	update, read, err := s.speculateOperation(write, doc, change)
+	if !errors.Is(err, errMovedPastReadPoint) {
+		return doc, update, read, err
+	}
+	if doc, err = s.operationDocument(ctx, write); err != nil {
+		return nil, nil, speculation{}, err
+	}
+	update, read, err = s.speculateOperation(write, doc, change)
+	return doc, update, read, err
+}
+
 // priors are the updates the write's speculations apply before their change: the write's own
 // updates, so each operation sees what the operations before it left. A write whose transaction
 // replaced the document's stored history speculates on the seed that replaced it, so its priors
@@ -619,7 +687,7 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 		return pmdoc.ValidDocument{}, err
 	}
 	var valid pmdoc.ValidDocument
-	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		var readErr error
 		valid, readErr = treeInTransaction(txn)
 		return readErr

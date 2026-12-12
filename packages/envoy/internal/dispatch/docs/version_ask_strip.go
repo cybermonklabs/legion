@@ -209,7 +209,7 @@ func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree
 		return nil, err
 	}
 	read := make(map[int]*pmdoc.Node, len(tops))
-	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		wanted := make(map[int]int, len(tops))
 		for top := range tops {
 			live, stands := tree.Children[top].LiveIndex()

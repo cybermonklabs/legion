@@ -1334,6 +1334,101 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 	})
 }
 
+// TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor is a parity test, a pass in
+// both trees: the base's write reads the room afresh at its fork (forkPoint) and takes the room's
+// pending state from the fork it copies there, after the table edit's prevalidation, whose own
+// read of the room records nothing of the write's.
+//
+// A table edit's anchor prevalidation (prevalidateLiveOperations) speculates on a warm room before
+// the write has read it. The read point's pending state - whether the room held a pending delete
+// range, and the work it held parked - is for the first speculation after that read to record,
+// never for the prevalidation's. Recorded at the prevalidation, it was the state of a room the
+// write had not read yet: the read then set the write's mark afresh, with no pending-delete check
+// on it, and no later speculation took the check again, so the room's commit note took the
+// write's own rendering for no warm table edit; and work a browser parked between the two was in
+// none of the write's stored state.
+//
+// Two rows: a conditional delete_row, whose prevalidation runs just before the write reads the
+// room; and a table edit the prevalidation refuses, then a browser's commit of another block, then
+// a conditional delete_row, so a browser commit lands between the write's first prevalidation and
+// its read point. In each, the room's commit note takes the write's own rendering for its one
+// publish (NoteReusedForTest rises by one), and the room's rendering is then a fresh render of
+// the room's state, which is this tree's own operations' text.
+func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testing.T) {
+	t.Parallel()
+	for _, browserBetween := range []bool{false, true} {
+		name := "a conditional delete_row"
+		if browserBetween {
+			name = "a refused table edit, a browser commit, then a conditional delete_row"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := readPointWarmService(t, readPointTableDoc)
+			tableID := readPointBlockOfType(t, service, artifactID, "table")
+			paragraphID := readPointBlockHolding(t, service, artifactID, "Charlie paragraph holds")
+			op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
+			reusedBefore := service.NoteReusedForTest()
+			var want string
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				if browserBetween {
+					// The paragraph is no table: the prevalidation speculates on the room and then
+					// refuses the edit, before the write has read the document.
+					_, err := service.ApplyOps(ctx, artifactID,
+						[]model.EditOp{{Op: "delete_row", Block: paragraphID, Index: []byte("1")}}, readPointAgent, nil)
+					if !isEditRefusal(err) {
+						return fmt.Errorf("the table edit of a paragraph answered %v, want its refusal", err)
+					}
+					editAsPeer(t, service, artifactID, replaceRun("Charlie paragraph holds", "Charlie paragraph as the browser holds"))
+				}
+				var err error
+				if want, err = readPointAnswerOf(t, service, artifactID, op); err != nil {
+					return fmt.Errorf("this tree's own operations refused the delete: %w", err)
+				}
+				_, err = service.ApplyOps(ctx, artifactID, []model.EditOp{op}, readPointAgent,
+					&model.EditPrecondition{Document: readPointStoredToken(t, service, artifactID)})
+				return err
+			}); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if got := service.NoteReusedForTest() - reusedBefore; got != 1 {
+				t.Errorf("the room's commit note took %d of the write's renderings, want its one publish's: "+
+					"the write's read point vouches for a room that held no pending delete range", got)
+			}
+			live := service.srv.GetDoc(artifactID)
+			if live == nil {
+				t.Fatal("the document's room is not resident after the write's publish")
+			}
+			rendering := service.renderingOf(live)
+			if rendering == nil {
+				t.Fatal("the resident room holds no rendering state")
+			}
+			var held, fresh string
+			var holds bool
+			var readErr error
+			live.View(func(view *crdt.ApplyView) {
+				if rendering.rendering != nil {
+					held, holds = rendering.rendering.markdown, true
+				}
+				tree, err := pmdoc.ReadInView(view, rendering.fragment)
+				if err != nil {
+					readErr = err
+					return
+				}
+				fresh, readErr = documentMarkdown(tree)
+			})
+			if readErr != nil {
+				t.Fatalf("render the room's state afresh: %v", readErr)
+			}
+			if !holds || held != fresh {
+				t.Errorf("the room's rendering is\n%s\n(held: %t), want a fresh render of its state\n%s", held, holds, fresh)
+			}
+			if fresh != want {
+				t.Errorf("the room renders\n%s\nwant this tree's own operations' text\n%s", fresh, want)
+			}
+		})
+	}
+}
+
 // readPointRequireActiveAnchorRefusal fails the test unless err is the refusal a table edit that
 // would remove a row or column holding an open ask's or an unresolved comment's anchor answers
 // (rejectLiveTableAnchors, checkTableAnchorRows, validateTableEditAnchors).

@@ -202,7 +202,9 @@ func topLevelSize(block *pmdoc.Node) int {
 // hook alone: a speculation on the document they ran on with the write's own updates as priors
 // (speculateOperation), which counts nothing, so the counts the cases assert stay the write's
 // own (forkTreeCounts). It answers no tree where the room has committed since the read point,
-// which leaves the write's state in no document (renderingProblem says what follows).
+// which leaves the write's state in no document (renderingProblem says what follows): one seen
+// before the speculation (releasedSinceReadPoint), and one that lands between that check and the
+// speculation's lock (errMovedPastReadPoint).
 func writeStateTreeForCheck(service *Service, write *liveWrite) (*pmdoc.Node, error) {
 	doc, err := service.speculationDocument(write)
 	if err != nil {
@@ -217,6 +219,9 @@ func writeStateTreeForCheck(service *Service, write *liveWrite) (*pmdoc.Node, er
 		tree, readErr = treeOfTransaction(txn, txn.GetXmlFragment(fragmentName))
 		return readErr
 	}); err != nil {
+		if errors.Is(err, errMovedPastReadPoint) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return tree, nil

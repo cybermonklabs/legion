@@ -472,7 +472,7 @@ func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (strin
 		return "", err
 	}
 	var token string
-	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		currentBlockWork().streamedPass("token")
 		var streamErr error
 		token, streamErr = pmdoc.StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)

@@ -81,9 +81,12 @@ type liveWrite struct {
 	// opened says the write has taken its read point, so the room is read once per write and
 	// every later operation runs against the point that read found (readFork, writeDocument).
 	opened bool
-	// pointInside says the write's first speculation has run, which is where the read point's
-	// pending delete ranges and parked bytes were read: the one read of them that takes no lock
-	// of the room's (speculateOperation).
+	// pointInside says the write's first speculation at its read point has run, the first once
+	// opened is set, which is where the read point's pending delete ranges and parked bytes were
+	// read: the one read of them that takes no lock of the room's (speculateOperation). A
+	// speculation before the write's read - an edit's table-anchor prevalidation
+	// (prevalidateLiveOperations) - sets none of them, since the room it reads is not yet the
+	// read point's.
 	pointInside bool
 	// point is the room the transaction's read of the document found, at an exact commit position
 	// (Service.readPoint): its cursor, the durable version the fork's basis stands at, which

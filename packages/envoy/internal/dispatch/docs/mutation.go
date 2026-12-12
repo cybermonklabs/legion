@@ -166,7 +166,8 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	}
 	// writeDocument answered the document this operation runs on: the room's own while no
 	// commit has landed since the write's read point, and the write's stored state otherwise
-	// (operationDocument).
+	// (operationDocument). A commit that lands after this answer and before the operation's
+	// speculation sends the operation to the stored state there (speculateWrite).
 	// Each operation starts holding no result of its own: what the batch of the operation
 	// before it computed is that operation's and never this one's (keepBatchResult,
 	// operationRendering).
@@ -202,10 +203,12 @@ func (op *liveOperation) abandon() {
 // the update the record appends, and the state vector and struct count the refusals read. A
 // panic in mutate is the operation's error (recoverMutation), and marks the operation panicked;
 // the speculation restores the document before the panic leaves it, so nothing of the change
-// stands anywhere.
-func (op *liveOperation) change(s *Service, mutate func(txn *crdt.Transaction) error) (err error) {
+// stands anywhere. The speculation runs on the document openLiveOperation chose unless the room
+// committed past the read point since (speculateWrite), and the operation then runs on the one
+// chosen again.
+func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn *crdt.Transaction) error) (err error) {
 	defer recoverMutation(op.logger, op.write.artifactID, &err, &op.panicked)
-	update, read, err := s.speculateOperation(op.write, op.doc, func(txn *crdt.Transaction) error {
+	doc, update, read, err := s.speculateWrite(ctx, op.write, op.doc, func(txn *crdt.Transaction) error {
 		if err := mutate(txn); err != nil {
 			return err
 		}
@@ -220,6 +223,7 @@ func (op *liveOperation) change(s *Service, mutate func(txn *crdt.Transaction) e
 	if err != nil {
 		return err
 	}
+	op.doc = doc
 	op.spec = read
 	// The mark the operation opened with was copied before the write's first speculation, which
 	// is where the read point's pending-delete flag is read (speculateOperation): a first
@@ -460,7 +464,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// (refuseStoredStateConflict) and for the write's own record of the blocks its version holds
 	// its text of (liveWrite.foldTouched).
 	var touched operationTouch
-	mutateErr := op.change(s, func(txn *crdt.Transaction) error {
+	mutateErr := op.change(ctx, s, func(txn *crdt.Transaction) error {
 		if batch != nil {
 			start, left, watch, wrote, err := batch(txn)
 			if err != nil {
@@ -491,14 +495,16 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		// A failed sparse batch may not have returned its input tree. With no
 		// trusted rendering, classify the restored input rather than a nil tree.
 		// A known rendering already proves the input was readable.
-		if _, _, err := s.speculateOperation(write, op.doc, func(txn *crdt.Transaction) error {
+		doc, _, _, err := s.speculateWrite(ctx, write, op.doc, func(txn *crdt.Transaction) error {
 			done := wholeRenderAt("ReadInTransaction", wholeCauseNoRendering)
 			before, startErr = s.readOperationTree(txn)
 			done()
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		op.doc = doc
 		if startErr != nil {
 			// An edit batch cannot repair content the input reader refuses.
 			return startErr
@@ -821,7 +827,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	rendered, reused := s.reuseRendering(op.write, "margin")
 	var outsideSchema error
 	var margin *marginWatch
-	changeErr := op.change(s, func(txn *crdt.Transaction) error {
+	changeErr := op.change(ctx, s, func(txn *crdt.Transaction) error {
 		marks := txn.GetMap(marksMapName)
 		if !reused {
 			s.forkTrees.read.Add(1)
@@ -2449,7 +2455,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	}
 	checks := &tableAnchorChecks{}
 	var batchErr error
-	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write), false)
 		if err != nil {
 			return err
