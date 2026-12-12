@@ -217,8 +217,10 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	// The store's read of a claim names the columns of two later migrations, so they run here too,
+	// in their order, before the reads below.
 	for _, migration := range all {
-		if migration.Version != stepRunWaitsVersion {
+		if migration.Version != claimProcessLifetimeVersion && migration.Version != stepRunWaitsVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
