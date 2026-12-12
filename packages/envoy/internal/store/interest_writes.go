@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -69,13 +70,14 @@ func rowOf(sessionID string) func(value []byte) bool {
 // cache's rows and a bucket read's both decode through decodeRecord, which gives a layout only to a
 // record boundInterest binds to its key), whose chunks a delete the bucket took deletes after
 // it (deleteChunks): the delete landing at revision is what proves that record was the one the
-// bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn). A delete ctx abandoned
-// may still land after this answer, and that is safe: it deletes the one revision it names, so a
-// write that landed since is kept, and the chunks of the record it deleted are left to the
-// reaper's collection. sent counts each delete it sends, the row's inside its bus.BoundedOn call
-// once the handle's own preflight takes the key (kvchunk.SentDelete) and each chunk's: the
-// reaper's delete passes its Deleted counter, and every other
-// caller nil.
+// bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn), and the delete is sent
+// under it (bus.KeyValue.DeleteWithin), so no part of it is sent once ctx has ended, while the lag
+// of a deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after
+// this answer, and that is safe: it deletes the one revision it names, so a write that landed
+// since is kept, and the chunks of the record it deleted are left to the reaper's collection.
+// sent counts each delete it sends, the row's inside its bus.BoundedOn call once the handle's own
+// preflight takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its
+// Deleted counter, and every other caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
@@ -89,7 +91,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
 		kvchunk.SentDelete(sent, kv, sessionID)
-		return struct{}{}, kv.Delete(sessionID, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
 		return false, fmt.Errorf("delete %s's interest record at revision %d: %w", sessionID, revision, err)

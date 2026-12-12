@@ -51,6 +51,42 @@ func TestEveryNativeEnvoyFamilyHasASubjectProjectRow(t *testing.T) {
 	}
 }
 
+// The context records' subjects, a context's head subject, the sync subject and a
+// retirement-request subject, each lie under a family native.Families lists and that a row of
+// contracts.SubjectProject holds, and answer no project, a head subject whose session id is a
+// project key among them.
+//
+// Negative control, run when this was written: delete the notifications.envoy.retire.> row from
+// subjectProjectRows (internal/contracts/subject_project.go) and this test fails naming that family.
+func TestContextRecordFamiliesAnswerNoProject(t *testing.T) {
+	t.Parallel()
+	head, err := native.ContextSubject("INFRA", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	familyOf := map[string]string{
+		head:                                native.ContextPrefix + ">",
+		native.ContextSyncSubject:           native.ContextPrefix + ">",
+		native.RetirementRequestSubject(17): native.RetirePrefix + ">",
+	}
+	families := native.Families()
+	rows := contracts.SubjectProjectFamilies()
+	for subject, family := range familyOf {
+		if !SubjectContains(family, subject) {
+			t.Errorf("%q is not under its family %q", subject, family)
+		}
+		if !slices.Contains(families, family) {
+			t.Errorf("native.Families() names no %q, the family of %q", family, subject)
+		}
+		if !slices.Contains(rows, family) {
+			t.Errorf("contracts.SubjectProject has no row %q, so %q reads as no project by default rather than by decision", family, subject)
+		}
+		if project, repo, ok := contracts.SubjectProject(subject); project != contracts.NoProject || repo != "" || !ok {
+			t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", subject, project, repo, ok)
+		}
+	}
+}
+
 // No session may register an interest reaching the daemon's agent-input family, nor
 // notifications.legion.>, whichever session asks and whatever controller role it holds: the family
 // is under the private stream subject notifications.legion.>, so the legacy path never relays it

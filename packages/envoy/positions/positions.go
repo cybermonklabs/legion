@@ -3,7 +3,6 @@ package positions
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -51,20 +50,14 @@ func DeleteLegacy(ctx context.Context, conn *nats.Conn, sid string, revision uin
 }
 
 // UpdateNative writes a native context's position under the key its mailbox subject names,
-// <sid>.<ctx>, only while the key's last revision is revision, the one the caller read, 0 for a
-// key whose subject holds nothing, by a publish to the key's subject
-// (native.NativePositionKeySubject) on conn with revision as its
+// n.<pkey> of its session and context (native.NativePositionKey), only while the key's last
+// revision is revision, the one the caller read, 0 for a key whose subject holds nothing, by a
+// publish to the key's subject (native.NativePosition.KeySubject) on conn with revision as its
 // Nats-Expected-Last-Subject-Sequence (kvpublish.Update), and returns the revision the bucket
 // stored it at. It is the one write of a native position: a first write is at revision 0.
 func UpdateNative(ctx context.Context, conn *nats.Conn, position native.NativePosition, revision uint64) (uint64, error) {
 	op := fmt.Sprintf("write the native position of %s at revision %d", position.MailboxSubject, revision)
-	key, err := position.Key()
-	if err != nil {
-		return 0, &Refused{Op: op, Err: err}
-	}
-	// The key is <sid>.<ctx>, and a session id holds no dot.
-	sid, contextID, _ := strings.Cut(key, ".")
-	subject, err := native.NativePositionKeySubject(sid, contextID)
+	subject, err := position.KeySubject()
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}

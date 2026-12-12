@@ -3,7 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { CATCHUP_LIMITS } from "./envoy-catchup";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
-import { isEnvoySessionId, roleMailboxSubject, underSessionContext } from "./envoy-native-subjects";
+import { isNativeSessionId, roleMailboxSubject, underSessionContext } from "./envoy-native-subjects";
 import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-text";
 
 /**
@@ -339,7 +339,7 @@ function holderOf(value: unknown): RoleLeaseHolder | null | undefined {
   const fields = asObject(value);
   if (fields === undefined) return undefined;
   const { session, client_instance_id: id, holder_state: state } = fields;
-  if (typeof session !== "string" || !isEnvoySessionId(session)) return undefined;
+  if (typeof session !== "string" || !isNativeSessionId(session)) return undefined;
   if (!isClientInstanceId(id) || !isWord(ROLE_HOLDER_STATES, state)) return undefined;
   return { session, client_instance_id: id, holder_state: state };
 }

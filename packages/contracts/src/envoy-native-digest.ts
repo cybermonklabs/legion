@@ -3,9 +3,11 @@ import { sha256Hex } from "./sha256";
 
 /**
  * The digests of Envoy's native delivery: the publication digest every mailbox copy carries, the
- * copy id fan-out stores a copy under, the id of a marker fan-out writes, and the gap digest that
- * names a role gap, in its scalar form and in the range form of a retention descriptor. The Go
- * twins are in packages/envoy/listenerwire/native (digest.go, gap.go and header.go), and
+ * copy id fan-out stores a copy under, the id of a marker fan-out writes, the gap digest that
+ * names a role gap, in its scalar form and in the range form of a retention descriptor, and the
+ * digest a key names its texts by (`textDigest`, which the native position key and the
+ * predecessor-progress key of envoy-native-records.ts take). The Go twins are in
+ * packages/envoy/listenerwire/native (digest.go, gap.go and header.go), and
  * fixtures/envoy-native/digest.json and fixtures/envoy-native/frames.json are the vectors both run.
  *
  * Every digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal characters.
@@ -113,6 +115,18 @@ function domainDigest(tag: string, inputs: readonly DigestInput[]): string {
     at += part.length;
   }
   return sha256Hex(all);
+}
+
+/**
+ * SHA-256 over `tag` and `texts`, each a text input as the module's header says, in lowercase hex:
+ * the digest a key names its inputs by, so that the key's length is the same whatever the inputs'
+ * lengths, and two tuples whose plain concatenations are equal get two keys.
+ */
+export function textDigest(tag: string, texts: readonly string[]): string {
+  return domainDigest(
+    tag,
+    texts.map((text) => ({ text }))
+  );
 }
 
 /**

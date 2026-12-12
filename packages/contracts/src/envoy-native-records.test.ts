@@ -14,12 +14,21 @@ import {
   encodeEnvoyPresence,
   envoyLegacyPositionKey,
   envoyNativePositionKey,
+  envoyPredecessorProgressKey,
   envoyPresenceKey,
   envoyTransferKey,
   envoyTransitionReason,
+  legacyPositionKeySubject,
+  nativePositionDirectGetSubject,
+  nativePositionKeySubject,
   parseEnvoyTransitionReason,
+  predecessorProgressKeySubject,
 } from "./envoy-native-records";
-import { ENVOY_SESSION_MAILBOX_PREFIX, transferKeySubject } from "./envoy-native-subjects";
+import {
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_SESSION_MAILBOX_PREFIX,
+  transferKeySubject,
+} from "./envoy-native-subjects";
 import { NO_PROJECT } from "./subject";
 import { subjectProject } from "./subject-project";
 
@@ -50,8 +59,38 @@ function vectors<T>(name: string): T {
   ) as T;
 }
 
+interface NativeKey {
+  name: string;
+  sid: string;
+  ctx: string;
+  key: string;
+  subject: string;
+  direct_get: string;
+}
+
+interface PredecessorKey {
+  name: string;
+  sid: string;
+  ctx: string;
+  predecessor: string;
+  key: string;
+  subject: string;
+}
+
 const presence = vectors<{ valid: Valid[]; refused: Refused[] }>("presence");
-const position = vectors<{ legacy: Valid[]; native: Valid[]; refused: Refused[] }>("position");
+
+const position = vectors<{
+  legacy: Valid[];
+  native: Valid[];
+  refused: Refused[];
+  registration_stream_refused: Refused[];
+  native_keys: NativeKey[];
+  native_key_refused: { name: string; sid: string; ctx: string }[];
+  legacy_key_refused: { name: string; sid: string }[];
+  predecessor_keys: PredecessorKey[];
+  predecessor_keys_distinct: string[][];
+  predecessor_key_refused: Omit<PredecessorKey, "key" | "subject">[];
+}>("position");
 const transfer = vectors<{
   valid: Valid[];
   refused: Refused[];
@@ -67,6 +106,13 @@ test("the shared record vectors hold every section", () => {
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
   expect(position.native.length).toBeGreaterThanOrEqual(9);
   expect(position.refused.length).toBeGreaterThanOrEqual(33);
+  expect(position.registration_stream_refused.length).toBeGreaterThanOrEqual(3);
+  expect(position.native_keys.length).toBeGreaterThanOrEqual(5);
+  expect(position.native_key_refused.length).toBeGreaterThanOrEqual(1);
+  expect(position.legacy_key_refused.length).toBeGreaterThanOrEqual(1);
+  expect(position.predecessor_keys.length).toBeGreaterThanOrEqual(15);
+  expect(position.predecessor_keys_distinct.length).toBeGreaterThanOrEqual(3);
+  expect(position.predecessor_key_refused.length).toBeGreaterThanOrEqual(2);
   expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
   expect(transfer.refused.length).toBeGreaterThanOrEqual(40);
   expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
@@ -106,6 +152,126 @@ test("each position decodes to its record, every sequence in its own field", () 
   for (const row of position.refused) {
     const decode = row.kind === "legacy" ? decodeEnvoyLegacyPosition : decodeEnvoyNativePosition;
     expect(() => decode(row.value), row.name).toThrow();
+  }
+});
+
+// A native context's key is n.<pkey>, the length-prefixed digest of envoy-position-key-v1, the
+// session id and the context id: 94 bytes as a subject and 140 as a direct get at a one-byte, a
+// 254-byte and a bound-length session id, two contexts of one session apart. A session id a byte
+// past the native bound is refused; the legacy key, <sid>.legacy, refuses a 254-byte one.
+test("a native position key is n.<pkey>, 94 bytes as a subject and 140 as a direct get", () => {
+  const built = position.native_keys.map((row) => ({
+    name: row.name,
+    key: envoyNativePositionKey(row.sid, row.ctx),
+    subject: nativePositionKeySubject(row.sid, row.ctx),
+    direct_get: nativePositionDirectGetSubject(row.sid, row.ctx),
+  }));
+  for (const row of built) {
+    expect({
+      name: row.name,
+      n: row.key.startsWith("n."),
+      subject: row.subject.length,
+      direct_get: row.direct_get.length,
+    }).toEqual({ name: row.name, n: true, subject: 94, direct_get: 140 });
+  }
+  expect(new Set(built.map((row) => row.key)).size).toBe(built.length);
+  expect(built).toEqual(
+    position.native_keys.map(({ name, key, subject, direct_get }) => ({
+      name,
+      key,
+      subject,
+      direct_get,
+    }))
+  );
+  expect([...new Set(position.native_keys.map((row) => row.sid.length))]).toEqual(
+    expect.arrayContaining([1, 254, ENVOY_NATIVE_SESSION_ID_MAX_BYTES])
+  );
+  for (const row of position.native_key_refused) {
+    expect(() => envoyNativePositionKey(row.sid, row.ctx), row.name).toThrow();
+    expect(() => nativePositionKeySubject(row.sid, row.ctx), row.name).toThrow();
+    expect(() => nativePositionDirectGetSubject(row.sid, row.ctx), row.name).toThrow();
+  }
+  for (const row of position.legacy_key_refused) {
+    expect(() => envoyLegacyPositionKey(row.sid), row.name).toThrow();
+    expect(() => legacyPositionKeySubject(row.sid), row.name).toThrow();
+  }
+  for (const row of position.legacy) {
+    expect(legacyPositionKeySubject(row.sid ?? "")).toBe(`$KV.envoy_session_positions.${row.key}`);
+  }
+});
+
+// Each native position holds registration_stream, the SHA-256 of ENVOY_NOTIFICATIONS's identity
+// its registration landed under, beside its registration_seq: a registration-time position and a
+// later registration's among them, each apart from its source_stream_id. A position with none,
+// with one in upper case or with one of 63 characters is refused.
+test("each native position decodes its registration_stream, and a malformed one is refused", () => {
+  let firstRegistrations = 0;
+  let laterRegistrations = 0;
+  for (const row of position.native) {
+    const decoded = decodeEnvoyNativePosition(row.value);
+    expect<unknown>({ name: row.name, stream: decoded.registration_stream }).toEqual({
+      name: row.name,
+      stream: row.record.registration_stream,
+    });
+    expect(decoded.registration_stream).toMatch(/^[0-9a-f]{64}$/);
+    expect(decoded.registration_stream).not.toBe(decoded.source_stream_id);
+    if (decoded.outcome === "registered") {
+      if (decoded.source_stream_id === "") firstRegistrations++;
+      else laterRegistrations++;
+    }
+  }
+  expect(firstRegistrations).toBeGreaterThan(0);
+  expect(laterRegistrations).toBeGreaterThan(0);
+  for (const row of position.registration_stream_refused) {
+    expect(() => decodeEnvoyNativePosition(row.value), row.name).toThrow(/registration_stream/);
+  }
+});
+
+// The predecessor-progress key is p.<pred>, the length-prefixed digest of envoy-pred-progress-v1,
+// the successor's session id and context id and the predecessor's session id: a 94-byte subject for
+// every pair of a one-byte, a 254-byte and a bound-length successor and predecessor. Two contexts of
+// one successor, a pair and the same pair swapped, and two triples whose plain concatenations are
+// equal each get two keys; a successor or a predecessor a byte past the native bound is refused.
+test("a predecessor-progress key is p.<pred>, 94 bytes as a subject, apart for each triple", () => {
+  const keyOf = new Map<string, string>();
+  for (const row of position.predecessor_keys) {
+    const key = envoyPredecessorProgressKey(row.sid, row.ctx, row.predecessor);
+    const subject = predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor);
+    expect({ name: row.name, p: key.startsWith("p."), bytes: subject.length }).toEqual({
+      name: row.name,
+      p: true,
+      bytes: 94,
+    });
+    keyOf.set(row.name, key);
+  }
+  for (const names of position.predecessor_keys_distinct) {
+    const keys = names.map((name) => keyOf.get(name));
+    expect(keys).not.toContain(undefined);
+    expect({ names, distinct: new Set(keys).size }).toEqual({ names, distinct: names.length });
+  }
+  for (const row of position.predecessor_keys) {
+    expect({
+      name: row.name,
+      key: keyOf.get(row.name),
+      subject: predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor),
+    }).toEqual({ name: row.name, key: row.key, subject: row.subject });
+  }
+  const pairs = new Set(
+    position.predecessor_keys.map((row) => `${row.sid.length}:${row.predecessor.length}`)
+  );
+  const sizes = [1, 254, ENVOY_NATIVE_SESSION_ID_MAX_BYTES];
+  for (const successor of sizes) {
+    for (const predecessor of sizes) expect(pairs).toContain(`${successor}:${predecessor}`);
+  }
+  for (const row of position.predecessor_key_refused) {
+    expect(
+      () => envoyPredecessorProgressKey(row.sid, row.ctx, row.predecessor),
+      row.name
+    ).toThrow();
+    expect(
+      () => predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor),
+      row.name
+    ).toThrow();
   }
 });
 
