@@ -63,7 +63,7 @@ const (
 	trafficHookB = "530187644"
 	trafficOwner = "traffic-org"
 	trafficRepo  = "traffic-repo"
-	// The three W2 denies (D15): an API subject, a stream publish and a NEXT request.
+	// The three W2 denies: an API subject, a stream publish and a NEXT request.
 	trafficDeniedAPI   = "$JS.API.CONSUMER.INFO." + bus.Stream + ".denied"
 	trafficDeniedTopic = "notifications.team.traffic_denied"
 	trafficDeniedNext  = "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".denied"
@@ -92,10 +92,10 @@ type trafficPlugin struct{ name, version string }
 // with a 10-second maximum window, their webhook routes and Dispatch's server with a Postgres of its
 // own, one JetStream API recorder started before either program, and each program's own inbox
 // prefix. Each step reads every program's /metrics and the recorder at its completion barrier
-// against a cut before it, so the JetStream API bounds of D5 hold across each step too. Then D15 W1
+// against a cut before it, so the counter bank's interval bounds hold across each step too. Then W1
 // (one delivery, several envelopes), the publication rows of t-publishes through the real
 // producers with native acknowledgements and deterministic faults, the deregistrations by result
-// and caller, D15 W2 (the denied sets) and W3 (the counted migration pages), the windows of the
+// and caller, W2 (the denied sets) and W3 (the counted migration pages), the windows of the
 // maximum gauges, and the label bound over ten times the sessions.
 func TestEachTrafficSeriesChangesByItsScriptedEvents(t *testing.T) {
 	t.Parallel()
@@ -321,10 +321,11 @@ func (r *trafficRig) apiCut(t *testing.T, p trafficProgram) trafficCut {
 	return trafficCut{cut: cut, before: before, after: after}
 }
 
-// requireAPIWindow holds p's window from opening to closing to D5: a complete interval of one
-// lifetime, and requests the recorder holds in the window, S, which the two brackets bound from
-// both sides, that meet max(0, dR-B0) <= S <= dR+B1 = B0+dA-dF in each family. A family the
-// recorder saw requests of in the window that the bank never counted fails too.
+// requireAPIWindow holds p's window from opening to closing to the counter bank's interval bounds
+// (docs/architecture.md, "The counter bank"): a complete interval of one lifetime, and requests the
+// recorder holds in the window, S, which the two brackets bound from both sides, that meet
+// max(0, dR-B0) <= S <= dR+B1 = B0+dA-dF in each family. A family the recorder saw requests of in
+// the window that the bank never counted fails too.
 func requireAPIWindow(t *testing.T, what string, p trafficProgram, opening, closing trafficCut) {
 	t.Helper()
 	bounds, err := listenertest.APIInterval(opening.cut, closing.cut)
@@ -351,7 +352,8 @@ func requireAPIWindow(t *testing.T, what string, p trafficProgram, opening, clos
 }
 
 // measured runs work between two bracketed cuts of each of programs, work ending at its own
-// completion barrier, and holds each program's window to D5.
+// completion barrier, and holds each program's window to the counter bank's interval bounds
+// (requireAPIWindow).
 func (r *trafficRig) measured(t *testing.T, what string, programs []trafficProgram, work func()) {
 	t.Helper()
 	opening := make([]trafficCut, len(programs))
@@ -1194,7 +1196,7 @@ func (r *trafficRig) awaitPublished(t *testing.T, ids ...int64) {
 	})
 }
 
-// oneDeliveryManyEnvelopes is D15 W1: one signed issue comment that mentions the trigger and one
+// oneDeliveryManyEnvelopes is W1: one signed issue comment that mentions the trigger and one
 // pull-request comment, each making three envelopes the normalizer computes, are one logical
 // webhook publish each, with a record for each envelope the stream stored; the stream holds those
 // envelopes' subjects; and the same pull-request delivery again is another handling, one logical
@@ -1411,7 +1413,7 @@ func (r *trafficRig) signedDelete(t *testing.T, listener *listenertest.Listener,
 	return response.StatusCode
 }
 
-// deniedSets is D15 W2: the listener runs under the rendered listener grant with its three denies,
+// deniedSets is W2: the listener runs under the rendered listener grant with its three denies,
 // held at its periodic work and its census fetch from its start, as l-v-jsapi's listener is, and
 // its restricted fixture client, on the same grant, makes accepted and denied API requests, denied
 // stream publishes and denied NEXT requests. Each set is fenced by the server's permission

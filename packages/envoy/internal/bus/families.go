@@ -21,10 +21,10 @@ import (
 var subjectFamilyRows = []struct{ family, prefix string }{
 	{"agent", contracts.AgentTopicPrefix},
 	{"dispatch", DispatchTopicPrefix},
-	{"github", "notifications.github."},
+	{"github", contracts.GithubTopicPrefix},
 	{"slack", "notifications.slack."},
 	{"legion", contracts.LegionNoticeTopicPrefix},
-	{"ghostwispr", "notifications.ghostwispr."},
+	{"ghostwispr", contracts.GhostWisprTopicPrefix},
 	{"whatsapp", "notifications.whatsapp."},
 	{"team", "notifications.team."},
 	{"envoy_exceptions", ExceptionTopicPrefix},

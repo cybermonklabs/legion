@@ -175,7 +175,7 @@ func Load(defaultPort int) (Service, error) {
 		return Service{}, err
 	}
 	return Service{
-		InboxPrefix:              os.Getenv("ENVOY_INBOX_PREFIX"),
+		InboxPrefix:              os.Getenv(InboxPrefixEnvVar),
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,
@@ -244,6 +244,9 @@ func HostName(host string) string {
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
 }
+
+// InboxPrefixEnvVar names the listener's NATS inbox prefix (Service.InboxPrefix).
+const InboxPrefixEnvVar = "ENVOY_INBOX_PREFIX"
 
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"

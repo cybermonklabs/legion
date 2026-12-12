@@ -310,12 +310,13 @@ func zeroCut(of bracketed) bracketed {
 	return bracketed{cut: apiCut{start: of.cut.start, at: of.cut.start, lifetime: of.cut.lifetime}}
 }
 
-// requireEndpointBounds holds two cuts of one lifetime to D5's bounds: with B0 and B1 their
-// balances and dA, dR and dF what moved between them, the requests S the program's sends delivered
-// between the cuts lie in max(0, dR-B0) <= S <= dR+B1, and dR+B1 is B0+dA-dF. The recorder bounds S
-// from below by the later cut's earlier read less the earlier cut's later read, and from above by
-// the later cut's later read less the earlier cut's earlier read; never an equality after
-// subtracting operation counts.
+// requireEndpointBounds holds two cuts of one lifetime to the counter bank's interval bounds
+// (docs/architecture.md, "The counter bank"): with B0 and B1 their balances and dA, dR and dF what
+// moved between them, the requests S the program's sends delivered between the cuts lie in
+// max(0, dR-B0) <= S <= dR+B1, and dR+B1 is B0+dA-dF. The recorder bounds S from below by the
+// later cut's earlier read less the earlier cut's later read, and from above by the later cut's
+// later read less the earlier cut's earlier read; never an equality after subtracting operation
+// counts.
 func requireEndpointBounds(t *testing.T, what string, opening, closing bracketed) {
 	t.Helper()
 	o, c := opening.cut, closing.cut
