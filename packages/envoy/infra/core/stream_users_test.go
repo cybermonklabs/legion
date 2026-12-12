@@ -187,6 +187,8 @@ type recordedSet struct {
 
 // The entries the sets gained after the record was written, around which sinceRecord adds them.
 const (
+	accountInfo       = "$JS.API.INFO"
+	streamNames       = "$JS.API.STREAM.NAMES"
 	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
 	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
 	deliveryJobsAck   = "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>"
@@ -209,15 +211,16 @@ func streamWritesCut(dispatch bool) []string {
 
 // sinceRecord is a publish list of the record with what its set gained and lost after the record
 // was written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds and removes it, so the list
-// is still compared element for element: every set built on natsgrant's listener grant gained the
-// listener state and last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just
-// before the interest bucket's purge and the known-session bucket's purge just after it, and lost
-// every stream create and update the record holds (streamWritesCut), each of which the record
-// must hold; the listener's two sets (selection) end with the session consumers' selection
-// bucket's leader read and key writes (selectionBucketPublish, spelled out, so a narrowing of
-// natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch) gained the Legion
-// state intake's durable, legion-state-events, after delivery-jobs' acknowledgement, then
-// dispatch.rooms.> at its end.
+// is still compared element for element: every set built on natsgrant's listener grant gained
+// JetStream's stream names right after the account info, which the record must hold and must not
+// hold the names already, the listener state and last-seen buckets' subjects
+// (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest bucket's purge and the
+// known-session bucket's purge just after it, and lost every stream create and update the record
+// holds (streamWritesCut), each of which the record must hold; the listener's two sets (selection)
+// end with the session consumers' selection bucket's leader read and key writes
+// (selectionBucketPublish, spelled out, so a narrowing of natsgrant.KVRecordStore fails here), and
+// Dispatch's publish set (dispatch) gained the Legion state intake's durable, legion-state-events,
+// after delivery-jobs' acknowledgement, then dispatch.rooms.> at its end.
 func sinceRecord(t *testing.T, recorded []string, machineID string, selection, dispatch bool) []string {
 	t.Helper()
 	cut := streamWritesCut(dispatch)
@@ -225,6 +228,10 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, selection, d
 		require.Contains(t, recorded, entry, "the record's set holds no %s for the cut to remove", entry)
 	}
 	recorded = slices.DeleteFunc(slices.Clone(recorded), func(entry string) bool { return slices.Contains(cut, entry) })
+	infoAt := slices.Index(recorded, accountInfo)
+	require.NotEqual(t, -1, infoAt, "the record's set holds no %s to add %s after", accountInfo, streamNames)
+	require.NotContains(t, recorded, streamNames, "the record's set already holds %s", streamNames)
+	recorded = slices.Insert(recorded, infoAt+1, streamNames)
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),

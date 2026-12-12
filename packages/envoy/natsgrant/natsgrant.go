@@ -70,10 +70,17 @@ const ciEventsLane = topology.CIEventsSubjectPrefix + ">"
 //     notification topic the listener publishes over core NATS, a role lane's forward among them
 //     (/v1/messages/publish refuses by name a notifications. topic no stream subject captures);
 //   - the stream's info and stored-message get, its durable's (bus.ListenerDurable) info and
-//     create, the durable's acknowledgements, and JetStream's account info. The stored-message get
-//     reads one stored message at a time and can create, change or delete nothing; SessionPattern
-//     does not hold it, so no session reads the stream's stored messages itself and each takes its
-//     own from the consumer its listener relays;
+//     create, the durable's acknowledgements, JetStream's account info, and JetStream's stream
+//     names ($JS.API.STREAM.NAMES). The stored-message get reads one stored message at a time and
+//     can create, change or delete nothing; SessionPattern does not hold it, so no session reads
+//     the stream's stored messages itself and each takes its own from the consumer its listener
+//     relays. $JS.API.STREAM.NAMES is answered by the meta leader alone from its applied
+//     assignments, and lists streams without creating or changing one: a bucket write
+//     (bus.KeyValue, writtenOn and writtenWithin) and a stored publish (bus.Client.sendStored)
+//     read it after a stream-not-found answer to STREAM.INFO so a lagging assigned member is
+//     distinguished from a deleted stream. Every set built on listenerGrant holds it — Listener,
+//     ListenerHost, WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host (the host user
+//     its listener shares with sessions) — and no session-only or daemon set does;
 //   - for each bucket of bus.ListenerBuckets in turn (the buckets the listener opens), the calls
 //     nats.go's KV makes on a bucket it finds (KVWrite): the bucket's stream info, direct and
 //     stream message gets, writes to its keys, its watchers' consumer create and delete, and their
@@ -129,6 +136,7 @@ func listenerGrant(machineID string) Permissions {
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
 		jsAck + bus.Stream + "." + durable + ".>",
 		jsAPI + "INFO",
+		jsAPI + "STREAM.NAMES",
 	}
 	// Each bucket named here is granted to every user built on this grant: the listener's own,
 	// the host user a host's sessions share (Host) and Dispatch's. What that lets a session on a
@@ -326,16 +334,17 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // (topology.Declared) before a listener starts. It holds no call of the listener state bucket
 // (ListenerState) or of the last-seen bucket (LastSeen), so a listener under this grant cannot open
 // either bucket. The rest of Listener's publish list stays as it is: the stream's info and
-// stored-message get, its durable's calls, JetStream's account info, the KV calls of every bucket
-// of bus.ListenerBuckets but its direct get, the purges of the interest bucket and of the
-// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the
-// session consumers' calls, and the session consumers' selection bucket's leader read
-// (KVRecordStore of bus.SessionConsumersBucket), which the fixed naming mode's read of the cutover
-// marker and the fresh mode's selection records take, and which holds no direct get. Its writes to
-// that bucket are narrowed (edgeSelectionWrites): a session's record, under a key of one token, and
-// its own durable's record alone, so it writes neither the sentinel (consumernames.SentinelKey) nor
-// another listener's durable record. A shared listener's sweep ends the bucket's replay mode, which
-// rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// stored-message get, its durable's calls, JetStream's account info and stream names
+// ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its direct get,
+// the purges of the interest bucket and of the known-session bucket (the edge's known-session
+// store runs the chunk-marker pass too), the session consumers' calls, and the session consumers'
+// selection bucket's leader read (KVRecordStore of bus.SessionConsumersBucket), which the fixed
+// naming mode's read of the cutover marker and the fresh mode's selection records take, and which
+// holds no direct get. Its writes to that bucket are narrowed (edgeSelectionWrites): a session's
+// record, under a key of one token, and its own durable's record alone, so it writes neither the
+// sentinel (consumernames.SentinelKey) nor another listener's durable record. A shared listener's
+// sweep ends the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does
+// not (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
@@ -556,10 +565,10 @@ func KVRecordStore(bucket string) []string {
 // bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
 // read it allows is of a key this machine's user may write. It holds no create or update of the
 // bucket's stream either: the topology's provisioning makes the bucket (topology.Declared), and
-// an open that finds it missing, or a raise of its copies or its age, sends a create or an update
-// (internal/bus/kv_create.go, createBucketStream; ensureKeyValue to raiseStream to updateStream;
-// the keeper's keepBuckets), which the server refuses. The other call the open needs is
-// listenerGrant's own: the reply inboxes every answer arrives on.
+// the open sends neither: one that finds the bucket missing answers bus.ErrBucketMissing and
+// creates nothing, and one that finds it changes nothing of it (internal/bus/kv_open_start.go,
+// openKeyValueAtStart). The other call the open needs is listenerGrant's own: the reply inboxes
+// every answer arrives on.
 //
 // What this set holds is a subject's reach, and a NATS grant acts on subjects alone, not on a
 // message's headers. So a machine's user cannot write another machine's keys by a key write, nor
@@ -607,9 +616,8 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // client's connection, and reads and writes its records with nats.go's KeyValue calls through the
 // handle that open returns.
 //
-//   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookups and its read of a found bucket,
-//     the copy and leader waits, the handle's open, the read of an age raise, an update's
-//     read-back and the keeper's raise, as for the listener state bucket.
+//   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookup and its read of a found bucket,
+//     its leader wait and the handle's open, as for the listener state bucket.
 //   - $JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.* (bus.LastSeenPrefix), one
 //     token after the prefix, the session token: read by Get, for every session whichever machine
 //     registered it.

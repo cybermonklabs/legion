@@ -194,14 +194,19 @@ declared consumers by name, and a create or update carries a configuration of it
 choosing ([Permission sets](../README.md#permission-sets) says what that reaches). It is the one
 identity outside a hold that makes a stream or a bucket.
 
-`ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, holds the notification stream's stored-message get,
-`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
-It can create, change or delete nothing. `SessionPermissions` does not hold it, so no session
-reads the stream's stored messages itself; each takes its own from the consumer its listener
-relays. The same sets hold, for each key-value bucket they open, the bucket's stream's info and
-no create or update of it, nor of the notification stream: the topology makes each of them, so
-apply it (`envoy-infra topology apply`) before a program on this hub starts.
+`ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
+stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (a read-only read of one stored
+message at a time; it can create, change or delete nothing), and `$JS.API.STREAM.NAMES` (read from
+the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket write or stored
+publish so a lagging assigned member is distinguished from a deleted stream). `SessionPermissions`
+holds neither, so a session holding that set alone reads no stored message itself and takes its
+own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
+`legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
+`ListenerPermissions` and every set built on it hold, for each key-value bucket they open, the
+bucket's stream's info and no create or update of it, nor of the notification stream: the
+topology makes each of them, so apply it (`envoy-infra topology apply`) before a program on this
+hub starts.
 This hub is one standalone server, so the apply makes every store at one copy.
 The programs read existing stores and never create them or raise their copies.
 They log `ENVOY_NATS_REPLICAS` as retired and ignore it.
@@ -949,6 +954,13 @@ This changes the rendered users of every hub with a `listener` or a `listenerMac
 Upgrading such a hub replaces its VM once, with the outage below.
 A hub with neither keeps its VM.
 A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that subject to
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, while `SessionPermissions` and
+`DaemonPermissions` gain nothing of it; that changes the rendered users of every hub with a
+`listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
+hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that takes every stream create and update out of the sets built on the listener grant
 (the notification stream's and each bucket's, and in `DispatchPermissions` the webhook redelivery
 bucket's) changes the rendered users of every hub with a `listener`, a `machineId`, a

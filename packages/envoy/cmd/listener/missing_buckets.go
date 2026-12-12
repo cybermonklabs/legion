@@ -286,8 +286,10 @@ func (r bucketReads) err() error {
 // readBuckets asks the server for every bucket's stream at once, within bucketCheckTimeout each
 // and never past ctx, so the shutdown's monitorCancel ends a tick's reads on a hub that does not
 // answer and a stalled hub costs one read's timeout, not one per bucket. The listener client's
-// JetStream context turns a refused StreamInfo request into bus.ErrPublishDenied and shares
-// backoff with the keeper and store. A skipped read stays unread. Results follow buckets' order.
+// JetStream context turns a refused StreamInfo request into bus.ErrPublishDenied, and the backoff
+// after such a refusal is the client's (bus.ProbeCopiedBucket), which the known-session store
+// reads too (bus.CopiedBucketGrantWait). A skipped read stays unread. Results follow buckets'
+// order.
 func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string) bucketReads {
 	errs := make([]error, len(buckets))
 	var wg sync.WaitGroup

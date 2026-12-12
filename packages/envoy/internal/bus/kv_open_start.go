@@ -135,6 +135,9 @@ func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) || streamNotFound(err)
 }
 
+// streamNotFound reports whether err is a read's answer that the stream is not there, from
+// nats.go's legacy JetStream (nats.ErrStreamNotFound) or its jetstream package
+// (jetstream.ErrStreamNotFound).
 func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }

@@ -644,11 +644,11 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 //
 // The row narrows the agent subjects once, before the claim, as a hub move's quiesce narrows them
 // (bustest.NarrowStream): notifications.agent.> becomes notifications.agent.__envoy_move_frozen.>,
-// and the stream is stamped with a generation above every build's. The binary's stream keeper
-// leaves a stream of a higher generation as it is, and would put none of the binary's own subjects
-// back anyway, since the binary's notifications.agent.> overlaps the narrowed subject
-// (bus.keptSubjects). So from the narrowing to the row's end the stream captures no holder's agent
-// subject and stores no copy of the forward: no acknowledgement of a stored copy can come, and the
+// and the stream is stamped with a generation above every build's. No serving program of this
+// build changes the stream (internal/topology's
+// TestNoServingPackageChangesAStreamOrBucketConfiguration), so nothing puts the agent subjects
+// back. So from the narrowing to the row's end the stream captures no holder's agent subject and
+// stores no copy of the forward: no acknowledgement of a stored copy can come, and the
 // forward's window is how the forward ends. The stream is the row's own (testnats.URL gives each
 // test a JetStream account of its own, whose streams it deletes when the test ends), so the row
 // leaves it narrowed.

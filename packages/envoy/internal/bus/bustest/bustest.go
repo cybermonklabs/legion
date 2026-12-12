@@ -1,8 +1,9 @@
 // Package bustest holds the fill the full-stream tests begin from, the narrowing of a hub move's
 // quiesce with its restore (narrow.go), the clients whose bounds run on a test's clock (client.go),
-// and the close of a client through the shared wait. The bus's own tests cannot import it (it
-// imports the bus) and keep their own copies: narrowedAsTheQuiesce in
-// internal/bus/adhoc_topic_test.go, and answered and movedAtTheGiveUp in
+// the naming of a bucket's jetstream answer as its legacy handle names it, for a test's jetstream
+// twin of a legacy wrapper (legacy.go), and the close of a client through the shared wait. The
+// bus's own tests cannot import it (it imports the bus) and keep their own copies:
+// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and answered and movedAtTheGiveUp in
 // internal/bus/clock_options_test.go. Their full-stream tests use
 // testnats.FillStream, except TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a
 // single-server stream, where nats-server checks the store with no clustered in-flight count, and

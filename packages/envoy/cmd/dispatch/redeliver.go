@@ -75,6 +75,27 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
 // NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
 // user needs NATS_NKEY_SEED_FILE.
+//
+// Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
+// (webhookSweeper, redeliver.OpenState): the bucket the provisioning step made
+// (`envoy-infra topology apply`), opened through bus.OpenKeyValueAtStart, which makes and changes
+// nothing, so the command reads no ENVOY_NATS_REPLICAS. A bucket the server does not hold ends
+// the command with exit 1, and the error it prints carries
+// `redeliver-webhooks: open envoy_webhook_redelivery KV bucket: ` and then
+// `KV_envoy_webhook_redelivery STREAM.INFO: bucket is missing; no listener creates it: ` and the
+// commands that make it (bus.ErrBucketMissing).
+//
+// An open that the NATS grant refuses, a grant without
+// $JS.API.STREAM.INFO.KV_envoy_webhook_redelivery, ends at once with exit 1, and the error the
+// command prints carries `KV_envoy_webhook_redelivery STREAM.INFO: ` and then
+// `bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery": `
+// (bus.ErrPublishDenied), `nats: permissions violation: ` (nats.ErrPermissionViolation) and the
+// server's refusal:
+// `Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery"`.
+// A lookup the server leaves unanswered is a timeout, not a refusal: it is sent again until the
+// open's hang guard passes, 36 s, and then ends naming
+// `KV_envoy_webhook_redelivery STREAM.INFO: <n> sends drew no answer when the wait ended` and
+// the guard, `the start's hang guard passed after 36s`.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)

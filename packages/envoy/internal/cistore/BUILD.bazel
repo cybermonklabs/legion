@@ -49,6 +49,7 @@ go_test(
         "heap_bound_test.go",
         "held_head_test.go",
         "hold_barrier_skip_test.go",
+        "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",
         "marks_test.go",

@@ -21,12 +21,13 @@ import (
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
 // (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the
 // lanes listenerDeny names, the stream (its info and its stored-message get,
-// `bus.Client.NextStoredMessage`) and its own durable, then each bucket in turn, then the listener
-// state bucket's stream info and its reads and writes of the machine's own lease, hand-back marks
-// and ledger alone, then the last-seen bucket's stream info and its reads and writes of every
-// session's last-seen record, then the interest bucket's purge and the known-session bucket's. It
-// holds no create or update of the stream or of any bucket's stream: the topology's provisioning
-// makes each of them. HostPermissions and DispatchPermissions are built on it, so neither
+// `bus.Client.NextStoredMessage`), its own durable, JetStream's account info and stream names
+// (`$JS.API.STREAM.NAMES`), then each bucket in turn, then the listener state bucket's stream info
+// and its reads and writes of the machine's own lease, hand-back marks and ledger alone, then the
+// last-seen bucket's stream info and its reads and writes of every session's last-seen record,
+// then the interest bucket's purge and the known-session bucket's. It holds no create or update of
+// the stream or of any bucket's stream: the topology's provisioning makes each of them.
+// HostPermissions and DispatchPermissions are built on it, so neither
 // holds a session consumer's call; the edge set (EdgePermissions) and the auth service's edge
 // answers (natsgrant.Edge) hold both purges too. TestSessionPermissions's exact list holds none of
 // it: no session gets the stored-message read or a consumer.
@@ -38,6 +39,7 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-host-a.>",
 	"$JS.API.INFO",
+	"$JS.API.STREAM.NAMES",
 	"$JS.API.STREAM.INFO.KV_envoy_interests",
 	"$JS.API.DIRECT.GET.KV_envoy_interests.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_interests",

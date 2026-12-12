@@ -27,9 +27,9 @@ import (
 // whole -- `$KV.envoy_webhook_redelivery.>` and
 // `$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>` (infra/core/permissions.go) -- so a new
 // key prefix and a consumer over several filter subjects need nothing added to it. An entry lives
-// in the same bucket as the records, under its 72-hour TTL, its file storage and its
-// ENVOY_NATS_REPLICAS copies (OpenState), so an entry a sweeper died before deleting expires with
-// them.
+// in the same bucket as the records, under its 72-hour TTL, its file storage and its copies, all
+// set by the bucket's row in the provisioning step's table (topology.DeclaredFor) and left as they
+// are by OpenState, so an entry a sweeper died before deleting expires with them.
 const pendingPrefix = "pending."
 
 const (

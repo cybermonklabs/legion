@@ -203,13 +203,14 @@ func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 }
 
 // useKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches through
-// the handle's own jetstream one, so the store writes through kv from here on. The replaced watcher
-// is stopped first.
+// the handle's own jetstream one, so the store writes through kv from here on. A write the store
+// sends under its caller's context goes through the jetstream handle, so kv's jetstream twin is
+// installed there when kv has one (watchHandleFor). The replaced watcher is stopped first.
 func useKV(t testing.TB, s *Store, kv natsgo.KeyValue) {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), ciCache{s})
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), ciCache{s})
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)

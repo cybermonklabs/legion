@@ -81,7 +81,7 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	var heads atomic.Int64
 	write := func(ctx context.Context, key string) (kvchunk.Written, error) {
-		return kvchunk.Write(ctx, kv, key, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+		return kvchunk.Write(ctx, kv, key, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 			heads.Add(1)
 			return kv.Put(key, head)
 		}, time.Now, slog.Default(), "record", nil)

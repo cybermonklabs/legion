@@ -12,14 +12,15 @@ import (
 
 // connectedAnswerWithin is how long Connected may take while nats.go holds its connection's lock.
 // The answer is the load of one atomic, so this is scheduling alone, and the callers it stands for
-// are its readers - /healthz, the keeper's pass and dispatch/outbox's lease checks.
+// are its readers - /healthz, the listener's self-health monitor and dispatch/outbox's lease
+// checks.
 const connectedAnswerWithin = 100 * time.Millisecond
 
 // nats.go holds its connection's lock across every reconnect dial and the connect init that
 // follows it, up to the connect timeout each time, so a hub that accepts the connection and never
 // answers holds that lock for seconds on end. Connected must answer through it: its readers -
-// /healthz, the keeper's pass and dispatch/outbox's lease checks - read it on their own loops, so a
-// read that waits for the dial stalls them with it.
+// /healthz, the listener's self-health monitor and dispatch/outbox's lease checks - read it on
+// their own loops, so a read that waits for the dial stalls them with it.
 func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// Not parallel: each Connected read must answer within connectedAnswerWithin (100 ms), a
 	// wall-clock bound.

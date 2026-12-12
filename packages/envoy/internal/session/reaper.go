@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -243,7 +244,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		revision = judged
 	}
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-		return struct{}{}, kv.Delete(candidate.sessionID, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
 		return false, fmt.Errorf("delete session %s's record at revision %d: %w", candidate.sessionID, revision, err)
