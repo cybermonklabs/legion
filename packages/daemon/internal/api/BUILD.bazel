@@ -495,6 +495,13 @@ exports_files(
     ],
 )
 
+# The Dispatch settings projection checks the typed roles beside the published state fixture.
+# keep
+exports_files(
+    ["settings.go"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
 # worker-image's contract_order step reads version.go to detect pre-cutover heads
 # (//.github/ci/jobs:worker-image_steps).
 # keep

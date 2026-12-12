@@ -1966,6 +1966,7 @@ go_test(
         "//packages/contracts:schemas/dispatch-frame.schema.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
+        "//packages/daemon/internal/api:settings.go",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep

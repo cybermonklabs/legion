@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -201,11 +202,16 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 			return legionIssueResponse{}, err
 		}
 		if current.Recorded {
-			if current.Admission, err = maskLegionAdmission(ctx, tx, current.Admission); err != nil {
+			population, err := readLegionPopulation(ctx, tx, current.Admission, legionReferenceKeys{issues: []string{key}}, current.State.WaitingOn)
+			if err != nil {
 				return legionIssueResponse{}, err
 			}
+			current.Admission = population.admission(current.Admission)
+			// Decode the original known members once, before filtering references can omit one.
+			// A malformed member must keep the existing nil answer and warning.
+			answer.State = legionIssueStateOf(key, current)
+			maskLegionDecodedWait(population, answer.State.WaitingOn)
 		}
-		answer.State = legionIssueStateOf(key, current)
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
 		return legionIssueResponse{}, err
@@ -216,49 +222,143 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	return answer, nil
 }
 
-// maskLegionAdmission gives every projection the same visible blockers and waiting keys before
-// it computes a column, place, child count or waiting reason. The stored snapshot stays whole:
-// only lists that change are copied, and kept keys retain their order.
-func maskLegionAdmission(ctx context.Context, q queryer, admission *legion.Admission) (*legion.Admission, error) {
+// legionPopulation is the one visibility boundary for a request's Legion rows. Every projection
+// uses its sight; a viewer that sees every project keeps the stored rows without another read.
+type legionPopulation struct {
+	restricted bool
+	sight      referenceSight
+	judged     referenceSight
+	viewer     model.Viewer
+}
+
+type legionReferenceKeys struct {
+	issues, asks, artifacts []string
+}
+
+func (keys *legionReferenceKeys) add(kind, key string) {
+	switch kind {
+	case "issue":
+		keys.issues = append(keys.issues, key)
+	case "ask":
+		keys.asks = append(keys.asks, key)
+	case "artifact":
+		keys.artifacts = append(keys.artifacts, key)
+	}
+}
+
+// readLegionPopulation judges every collected reference and current wait in one existing batch.
+// Current and historical waits read their reference paths from the same declaration.
+func readLegionPopulation(ctx context.Context, q queryer, admission *legion.Admission, keys legionReferenceKeys, waits ...json.RawMessage) (legionPopulation, error) {
 	viewer, ok := store.ViewerFrom(ctx)
-	if admission == nil || !ok || viewer.SeesEveryProject() {
-		return admission, nil
+	if !ok || viewer.SeesEveryProject() {
+		return legionPopulation{}, nil
 	}
-	count := len(admission.Waiting)
-	for _, blocked := range admission.Blocked {
-		count += len(blocked.BlockedBy)
+	keys.issues = legionAdmissionKeys(keys.issues, admission)
+	for _, wait := range waits {
+		named, err := legionObservationKeys(legionObservationItem{Field: legion.FieldWaitingOn, Value: wait})
+		if err != nil {
+			return legionPopulation{}, err
+		}
+		keys.asks = append(keys.asks, named.asks...)
+		keys.artifacts = append(keys.artifacts, named.artifacts...)
 	}
-	if count == 0 {
-		return admission, nil
+	sight, err := hiddenReferences(ctx, q, keys.issues, keys.asks, keys.artifacts)
+	if err != nil {
+		return legionPopulation{}, err
 	}
-	keys := make([]string, 0, count)
+	judged := referenceSight{}
+	for _, key := range keys.issues {
+		if key != "" {
+			judged.issues = markHidden(judged.issues, key)
+		}
+	}
+	for _, key := range keys.asks {
+		if key != "" {
+			judged.asks = markHidden(judged.asks, key)
+		}
+	}
+	for _, key := range keys.artifacts {
+		if key != "" {
+			judged.artifacts = markHidden(judged.artifacts, key)
+		}
+	}
+	return legionPopulation{restricted: true, sight: sight, judged: judged, viewer: viewer}, nil
+}
+
+// hidesReference fails closed when the one batch did not judge a key.
+func (p legionPopulation) hidesReference(kind, key string) bool {
+	if !p.restricted {
+		return false
+	}
+	var judged, hidden bool
+	switch kind {
+	case "issue":
+		judged, hidden = p.judged.issues[key], p.sight.issues[key]
+	case "ask":
+		judged, hidden = p.judged.asks[key], p.sight.asks[key]
+	case "artifact":
+		judged, hidden = p.judged.artifacts[key], p.sight.artifacts[key]
+	}
+	return !judged || hidden
+}
+
+func (p legionPopulation) hidesIssue(key string) bool {
+	return key != "" && p.hidesReference("issue", key)
+}
+
+// legionAdmissionKeys adds every issue named by an admission block to the request's batch.
+func legionAdmissionKeys(keys []string, admission *legion.Admission) []string {
+	if admission == nil {
+		return keys
+	}
 	keys = append(keys, admission.Waiting...)
+	keys = append(keys, admission.Active...)
+	keys = append(keys, admission.Trees...)
+	if admission.Rank != nil {
+		keys = append(keys, admission.Rank.Order...)
+	}
 	for _, blocked := range admission.Blocked {
+		keys = append(keys, blocked.Issue)
 		keys = append(keys, blocked.BlockedBy...)
 	}
-	sight, err := hiddenReferences(ctx, q, keys, nil, nil)
-	if err != nil {
-		return nil, err
+	return keys
+}
+
+// admission projects a copy of the block over the population, preserving list order and the
+// stored snapshot. The viewer, not whether a key was removed, chooses this projection.
+func (p legionPopulation) admission(admission *legion.Admission) *legion.Admission {
+	if admission == nil || !p.restricted || len(p.sight.issues) == 0 {
+		return admission
 	}
-	if len(sight.issues) == 0 {
-		return admission, nil
-	}
+	sight := p.sight
 	masked := *admission
-	if slices.ContainsFunc(admission.Waiting, sight.hidesIssue) {
-		masked.Waiting = slices.DeleteFunc(slices.Clone(admission.Waiting), sight.hidesIssue)
+	masked.Waiting = visibleLegionKeys(admission.Waiting, sight)
+	masked.Active = visibleLegionKeys(admission.Active, sight)
+	masked.Trees = visibleLegionKeys(admission.Trees, sight)
+	if admission.Rank != nil && slices.ContainsFunc(admission.Rank.Order, sight.hidesIssue) {
+		rank := *admission.Rank
+		rank.Order = visibleLegionKeys(rank.Order, sight)
+		masked.Rank = &rank
 	}
-	copiedBlocked := false
-	for index, blocked := range admission.Blocked {
-		if !slices.ContainsFunc(blocked.BlockedBy, sight.hidesIssue) {
-			continue
+	if slices.ContainsFunc(admission.Blocked, func(blocked legion.BlockedIssue) bool {
+		return sight.hidesIssue(blocked.Issue) || slices.ContainsFunc(blocked.BlockedBy, sight.hidesIssue)
+	}) {
+		masked.Blocked = slices.DeleteFunc(slices.Clone(admission.Blocked), func(blocked legion.BlockedIssue) bool {
+			return sight.hidesIssue(blocked.Issue)
+		})
+		for index, blocked := range masked.Blocked {
+			masked.Blocked[index].BlockedBy = visibleLegionKeys(blocked.BlockedBy, sight)
 		}
-		if !copiedBlocked {
-			masked.Blocked = slices.Clone(admission.Blocked)
-			copiedBlocked = true
-		}
-		masked.Blocked[index].BlockedBy = slices.DeleteFunc(slices.Clone(blocked.BlockedBy), sight.hidesIssue)
 	}
-	return &masked, nil
+	return &masked
+}
+
+// visibleLegionKeys preserves an unchanged list, and copies only a list that loses a key.
+func visibleLegionKeys(keys []string, sight referenceSight) []string {
+	if !slices.ContainsFunc(keys, sight.hidesIssue) {
+		return keys
+	}
+	return slices.DeleteFunc(slices.Clone(keys), sight.hidesIssue)
 }
 
 // legionIssueStateOf is the answer's state of key as legion.ReadIssue read it, nil where the daemon
@@ -315,4 +415,32 @@ func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn
 	slog.Warn("dispatch: an issue's Legion read answers waiting_on null for a stored waitingOn it cannot read",
 		"issue", key, "reason", reason)
 	return nil
+}
+
+// maskLegionDecodedWait bridges a successfully decoded current wait to the same reference
+// filter historical waits use. Its other facts and the decoder's rejection semantics stay put.
+func maskLegionDecodedWait(population legionPopulation, wait *legionIssueWaitingOn) {
+	if !population.restricted || wait == nil {
+		return
+	}
+	fields := map[string]any{}
+	if wait.Ask != "" {
+		fields["ask"] = wait.Ask
+	}
+	if wait.ArtifactID != "" {
+		fields["artifactId"] = wait.ArtifactID
+	}
+	if wait.GateVersion != nil {
+		fields["gateVersion"] = wait.GateVersion
+	}
+	projectLegionObservationReferences(population, legionObservationKindOf(legion.FieldWaitingOn), fields)
+	if _, kept := fields["ask"]; !kept {
+		wait.Ask = ""
+	}
+	if _, kept := fields["artifactId"]; !kept {
+		wait.ArtifactID = ""
+	}
+	if _, kept := fields["gateVersion"]; !kept {
+		wait.GateVersion = nil
+	}
 }

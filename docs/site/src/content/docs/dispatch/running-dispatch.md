@@ -1454,9 +1454,25 @@ A row that row security hides gets the answer a missing row gets from the same c
 A read that finds no row takes the route's answer for a missing object, and a write whose row a policy refuses, PostgreSQL's `42501` naming a row-level security policy, answers as a missing object too.
 Any other `42501` is a privilege `dispatch_app` lacks, a broken deployment rather than a missing object, so it answers `500 INTERNAL` and the log names its table (`dispatch: API handler met a privilege the request role lacks`).
 A write's project check answers a target the caller does not see as a target that resolves to nothing, and `409 FOREIGN_CHILD_OPEN` and `409 PARENT_STATUS_CONFLICT` list only the keys the caller sees.
-The Legion issue and board reads remove unseen blockers and waiting keys from a copy of the daemon's admission block before the shared waiting-line rule counts places, places cards or counts unstarted children on their ancestor.
-Both `blocked_by` and `needs`, including the card's waiting lists, use those same visible blockers.
-If that filtering changes an issue's waiting inputs, its board facts' `waiting_reason` is recomputed with the shared card-waiting rule and the same filtered line; otherwise the stored reason stays unchanged.
+`SeesEveryProject()` selects the unchanged fast path for an open viewer while no project is private, or for an explicit full-system viewer.
+Once any project is private, every HTTP viewer uses the restricted projection, including owners and people listed on every private project.
+For a reader that does not see every project, each Legion board, issue or observation read collects its named issue keys and wait targets into one `hiddenReferences` batch.
+Cards, facts, admission lists, observation subjects, places and counts use that same visible population; a missing key is hidden too.
+On the current board, a tree chain ends before its first hidden ancestor: no tree root, tree depth or unstarted-child count crosses that boundary.
+On every restricted read, waiting reasons use the newest filtered line, and the header counts visible holders and trees; `queue_length` remains the number of Queue cards.
+`p0_holders` counts visible active issues whose current resolved priority is 0, without a cap at the daemon's number, and can differ from that number until the daemon's next read.
+It is 0 rather than null when a recorded admission block has no visible P0 holder, and stays null with no block.
+The current wait and historical `waiting_on` use the same reference filter: a hidden or missing ask id is omitted, and a hidden or missing gate document's id and version are omitted together.
+For a restricted reader, observation history rebuilds declared field kinds from their declared members, omits unknown kinds and members, and filters the lists in `admission`, including `rank.order`.
+A historical `p0Holders` is always null for that reader, because no recorded input gives its historical visible count; a hidden historical tree root is null, never a replacement from the current tree.
+History omits a row whose filtered value equals its filtered predecessor in the full history of the same issue and field, even before or between the requested windows.
+Before the first row that value is null; null still ends a previously recorded value, including a deployment-defined `claim.<role>` string.
+Restricted history reads distinct reference keys, judges them in one batch, then streams the indexed windows and keyed predecessors, counting kept rows and retaining only the requested page.
+Those reads share one repeatable-read, read-only request-store transaction and its viewer; a reference the batch did not judge is hidden.
+Current and historical settings use declared paths from the daemon's typed settings shape, with unknown members omitted.
+`runtime.kubernetes.sandbox.canary_issues` uses the same issue sight batch, and the `projects` map keeps only entries the request's existing project-sight rule permits.
+Declared maps keyed by role, GitHub owner or other names keep their entries; they are not Dispatch object references.
+A reader that sees every project skips the population check and keeps the daemon's values and stored facts unchanged, including their nulls.
 The daemon's snapshot and the stored facts are never rewritten for a reader.
 `/auth/*` and the dashboard's files read no project's row.
 

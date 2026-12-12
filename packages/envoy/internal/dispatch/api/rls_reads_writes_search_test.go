@@ -1642,16 +1642,15 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	})
 	// Both versions of a project's Legion observations read the project as every Legion route of
 	// one project does (legionProject: loadProject on the request store, under the caller's
-	// viewer), and their two statements read legion_observations under that viewer too. Bob reads
-	// HUSH's history on each version as the 404 PROJECT_NOT_FOUND of a project nobody holds, and
-	// OPEN's observation; alice reads HUSH's. Each observation has a field of this row's alone, which
-	// the reads filter on.
+	// viewer), and their history reads use that viewer too. Bob reads HUSH's history on each
+	// version as the 404 PROJECT_NOT_FOUND of a project nobody holds, and OPEN's observation;
+	// alice reads HUSH's. The fixture uses a known scalar field, which the reads filter on.
 	//
 	// Control: legionProject reading the project on the system store (s.deps.System.Pool) fails the
 	// row: bob's read of HUSH passes the project check and answers 200 with an empty page, the
 	// table's policy hiding HUSH's observation, where a project nobody holds answers 404.
 	t.Run("legion_observations_hold_no_hidden_project", func(t *testing.T) {
-		const field = "rls_observation_probe"
+		const field = legion.FieldStepRole
 		at := time.Now().UTC().Truncate(time.Microsecond)
 		seedLegionObservation(t, w.database, rlsHush, hush.issue, field, `"hushed"`, at)
 		seedLegionObservation(t, w.database, rlsOpen, open.issue, field, `"open"`, at)

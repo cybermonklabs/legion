@@ -11,13 +11,10 @@
 // the project's issues. A board that called the daemon would read its whole state once per open
 // page and once per event burst.
 //
-// The per-issue facts the answer carries are read and never computed. issue_facts holds one row
-// per issue Legion worked, written by the facts consumer (internal/dispatch/legionfacts), and the
-// board serves as they stand the rows of every open issue and of every issue it shows: the issue
-// of each card and every issue of a tree a card stands in. A board that computed them would read
-// the whole metrics population once per open page, which is what the stored rows exist to
-// prevent, and a board that served every row of the project would grow with every issue its
-// Legion work ever covered; a closed issue is in the answer only through a tree the board shows.
+// The per-issue measurements are stored by the facts consumer (internal/dispatch/legionfacts),
+// never recomputed here. A restricted viewer's issue population, tree placement and waiting
+// reasons are projected from those rows and the newest daemon inputs. A viewer that sees every
+// project receives the stored rows as they stand.
 //
 // Two disciplines, as in the metrics package:
 //
@@ -116,8 +113,8 @@ type legionBoardResponse struct {
 
 // legionBoardFacts is one issue's stored Legion facts on the wire: the issue_facts row
 // legionfacts.Row holds, less the project the board names and the issue the map is keyed by,
-// closed at the moment of the read (legionfacts.Row.At). Values are the facts consumer's stored
-// values, except for a waiting reason whose line the viewer's sight changed. The board adds growth
+// closed at the moment of the read (legionfacts.Row.At). For a restricted viewer, tree placement
+// and waiting reasons are computed over that viewer's population. The board adds growth
 // of the facts that still grow, from the newest input they read to the moment of the read, which
 // is what the computation itself answers at that moment: an open issue's, and the slot hours of a
 // closed issue for a slot it never gave up.
@@ -339,12 +336,11 @@ func appendKeptMoment(form []byte, at *time.Time) []byte {
 // daemon that reports its live trees does (dispatch://INFRA-980), and ReadAt is null for a project
 // whose daemon has never answered at all, which shows the board with empty columns.
 //
-// P0Holders is the daemon's own number of P0 holders, copied from the newest admission block
-// Dispatch recorded, from a whole read of the daemon's state or from its state events
-// (dispatch://INFRA-5636): a P0 issue holds its slot outside the cap, so this is what tells a
-// reader why SlotsInUse can be more than SlotCap. The board counts none itself. It is null, never
-// 0, where that block gives no number (a daemon before that change sends none) and where nothing
-// has recorded a block: 0 would say no P0 issue holds a slot, which nothing recorded says.
+// P0Holders is the daemon's own number for a viewer that sees every project, null where the
+// admission block gives none or no block is recorded. For a restricted viewer with a recorded
+// block it is the board's count of visible Active issues whose resolved priority is 0, uncapped.
+// That count can differ from the daemon's number until the daemon's next read. With no block it
+// stays null.
 //
 // The two facts fields are read apart, the first of this project's own rows and the second of the
 // deployment's one consumer, so a reader can tell a project with no Legion work (rows: none,
@@ -454,7 +450,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	population, err := s.readLegionBoard(r.Context(), project, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
@@ -480,6 +476,10 @@ type legionBoardPopulation struct {
 	// admission is the daemon's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, and for a daemon that sends none.
 	admission *legion.Admission
+	// visibility is shared by every projection; activeListed keeps the daemon's fallback choice
+	// even when filtering removes its last active issue.
+	visibility   legionPopulation
+	activeListed bool
 	// settings is the daemon's own settings block as the newest read recorded it, nil while no
 	// read has recorded one.
 	settings map[string]json.RawMessage
@@ -499,9 +499,8 @@ type legionBoardPopulation struct {
 	// cards is every card the board draws, by column id, placed once the daemon's state and the
 	// project's issues are read (placeCards): what the stored facts the answer carries follow.
 	cards map[string][]legionBoardCard
-	// facts is the stored Legion facts the answer carries, by key, joined (legionfacts.Join):
-	// the open issues and those the board shows. A waiting reason whose line the viewer's sight
-	// changed is recomputed from that same filtered line; every other stored value stays whole.
+	// facts is the stored Legion measurements the answer carries, by key (legionfacts.Join).
+	// Restricted readers get tree placement and waiting reasons from their visible population.
 	facts map[string]legionfacts.Row
 	// cursorAge is the facts consumer's age (legionfacts.CursorAge, FactsCursorAgeSeconds), in
 	// seconds, measured when this population was read; nil where the consumer holds no cursor row.
@@ -588,10 +587,9 @@ type legionBoardIssue struct {
 // through the primary key. So the read and the body follow the open work and what the daemon runs
 // rather than the project's history. The two are transactions of their own, and an issue that
 // closed or opened again between them stands in both: legionfacts.Join keeps its row with the
-// newer updated_at, the row written last. Nothing here computes a fact: no metrics function is
-// called and no population is held between calls. The one computation of the read is
-// legionfacts.Row.At, which closes each part of an open issue still running at now, the moment the
-// body is answered as of (legionBoardCompute).
+// newer updated_at, the row written last. Stored measurements are not recomputed: no metrics
+// function is called and no population is held between calls. legionfacts.Row.At closes growing
+// measurements at now; projectVisible derives restricted tree placement and waiting reasons.
 func (s *server) readLegionBoard(ctx context.Context, project string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.deps.Store.Pool
 	started := time.Now()
@@ -662,11 +660,6 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 	if err := population.readPhaseWork(ctx, pool); err != nil {
 		return nil, err
 	}
-	var err error
-	unmaskedAdmission := population.admission
-	if population.admission, err = maskLegionAdmission(ctx, pool, population.admission); err != nil {
-		return nil, err
-	}
 	line := legion.NewWaitingLine(legion.WaitingLineInput{
 		Admission: population.admission, Issue: population.lineIssue, Tree: population.treeNode,
 	})
@@ -680,31 +673,88 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 	}
 	population.times.grow, population.times.facts = grow, time.Since(reading)-grow
 	population.facts = legionfacts.Join(open, closed)
-	if population.admission != unmaskedAdmission {
-		population.maskFactWaitingReasons(unmaskedAdmission, line)
+	if err := population.projectVisible(ctx, pool); err != nil {
+		return nil, err
 	}
 	population.times.wait = pool.Stat().AcquireDuration() - acquired
 	return population, nil
 }
 
-// maskFactWaitingReasons changes only the stored reason of an issue whose waiting inputs changed
-// when hidden keys left the admission block. CardWaiting reads the same filtered line as placement
-// and the cards, including the empty column of a child counted on its ancestor rather than drawn.
-func (p *legionBoardPopulation) maskFactWaitingReasons(admission *legion.Admission, line *legion.WaitingLine) {
-	if len(p.facts) == 0 {
-		return
+// projectVisible collects every named key before one reference batch, then makes cards, facts,
+// tree references and counts read only that population. The initial cards select the same stored
+// closed rows as the full read, so projection adds no facts query and rewrites no stored row.
+func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) error {
+	viewer, ok := store.ViewerFrom(ctx)
+	if !ok || viewer.SeesEveryProject() {
+		return nil
 	}
-	before := legion.NewWaitingLine(legion.WaitingLineInput{
-		Admission: admission, Issue: p.lineIssue, Tree: p.treeNode,
-	})
+	var keys []string
+	var waits []json.RawMessage
+	for key, issue := range p.issues {
+		keys = append(keys, key)
+		waits = append(waits, issue.state.WaitingOn)
+	}
+	for key, tree := range p.reported {
+		keys = append(keys, key, tree)
+	}
+	for key, parent := range p.parents {
+		keys = append(keys, key, parent)
+	}
 	for key, fact := range p.facts {
-		oldPlace, place := before.Place(key), line.Place(key)
-		samePlace := oldPlace == nil && place == nil ||
-			oldPlace != nil && place != nil && *oldPlace == *place
-		if samePlace && before.Column(key) == line.Column(key) &&
-			slices.Equal(before.BlockedBy(key), line.BlockedBy(key)) {
-			continue
+		keys = append(keys, key, fact.Tree)
+	}
+	settingsRaw, err := json.Marshal(p.settings)
+	if err != nil {
+		return err
+	}
+	references, err := legionObservationKeys(legionObservationItem{Field: legion.FieldSettings, Value: settingsRaw})
+	if err != nil {
+		return err
+	}
+	references.issues = append(keys, references.issues...)
+	visibility, err := readLegionPopulation(ctx, q, p.admission, references, waits...)
+	if err != nil {
+		return err
+	}
+	p.visibility = visibility
+	projectedSettings, err := projectLegionObservationValue(visibility, legion.FieldSettings, settingsRaw)
+	if err != nil {
+		return err
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(projectedSettings, &settings); err != nil {
+		return err
+	}
+	p.settings = settings
+	p.activeListed = p.admission != nil && len(p.admission.Active) > 0
+	p.admission = visibility.admission(p.admission)
+	for key := range p.issues {
+		if visibility.sight.hidesIssue(key) {
+			delete(p.issues, key)
 		}
+	}
+	for key := range p.facts {
+		if visibility.sight.hidesIssue(key) {
+			delete(p.facts, key)
+		}
+	}
+	// Card waits expose only ParseWait's three non-reference facts. Keep that narrower decoder
+	// unchanged; the batch above still judges all targets of the original waits.
+	line := legion.NewWaitingLine(legion.WaitingLineInput{
+		Admission: p.admission, Issue: p.lineIssue, Tree: p.treeNode,
+	})
+	p.cards = p.placeCards(line)
+	p.maskFactWaitingReasons(line)
+	return nil
+}
+
+// maskFactWaitingReasons computes every restricted reader's reason from the newest filtered
+// line, even where no key was removed and a stored row lags that line. Tree depth and root use
+// the same visible chain the cards and their child counts read.
+func (p *legionBoardPopulation) maskFactWaitingReasons(line *legion.WaitingLine) {
+	for key, fact := range p.facts {
+		chain := legion.TreeChain(key, p.treeNode)
+		fact.Tree, fact.TreeDepth = chain[len(chain)-1], len(chain)-1
 		fact.WaitingReason = ""
 		if issue := p.issues[key]; issue != nil {
 			wait, _ := legion.ParseWait(issue.state.WaitingOn)
@@ -714,7 +764,7 @@ func (p *legionBoardPopulation) maskFactWaitingReasons(admission *legion.Admissi
 				since = &at
 			}
 			if waiting := legion.CardWaiting(legion.WaitingInput{
-				Phase: issue.state.Phase, Column: line.Column(key), WaitingPlace: place,
+				Phase: issue.state.Phase, Column: line.Column(key), WaitingPlace: line.Place(key),
 				BlockedBy: line.BlockedBy(key), PhaseSince: since, WaitingOn: wait,
 			}); waiting != nil {
 				fact.WaitingReason = waiting.Reason
@@ -911,8 +961,15 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
+	viewer, hasViewer := store.ViewerFrom(ctx)
+	restricted := hasViewer && !viewer.SeesEveryProject()
 	climb := func(key string) (legion.TreeNode, bool) {
 		node, known := p.treeNode(key)
+		// A restricted tree walk must inspect parent links even where the daemon names a root
+		// directly, because a hidden parent cuts that path before the reported root.
+		if restricted && node.Parent != "" && node.Tree != key {
+			node.Tree = ""
+		}
 		if known && !node.Legion {
 			if !taken[key] {
 				taken[key] = true
@@ -970,10 +1027,33 @@ func (p *legionBoardPopulation) treeRoot(key string) string {
 func (p *legionBoardPopulation) treeNode(key string) (legion.TreeNode, bool) {
 	tree, reported := p.reported[key]
 	parent, held := p.parents[key]
+	isLegion := legion.IsLegionIssue(key, p.reported, p.phaseWork)
+	if p.visibility.restricted {
+		if p.visibility.sight.hidesIssue(key) {
+			return legion.TreeNode{}, false
+		}
+		if fact, known := p.facts[key]; known {
+			isLegion = true
+			if !reported {
+				tree = fact.Tree
+				held = true
+			}
+		}
+		switch {
+		case p.visibility.sight.hidesIssue(parent):
+			// End here, rather than exposing a link to a visible grandparent.
+			tree, parent = key, ""
+		case parent != "" && tree != key:
+			// Inspect the actual chain, so a daemon shortcut cannot jump a hidden parent.
+			tree = ""
+		case p.visibility.sight.hidesIssue(tree):
+			tree = ""
+		}
+	}
 	if !reported && !held {
 		return legion.TreeNode{}, false
 	}
-	return legion.TreeNode{Tree: tree, Parent: parent, Legion: legion.IsLegionIssue(key, p.reported, p.phaseWork)}, true
+	return legion.TreeNode{Tree: tree, Parent: parent, Legion: isLegion}, true
 }
 
 // lineIssue is what the waiting line reads of one issue the daemon reports (legion.LineIssue),
@@ -1132,7 +1212,7 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 	// authority; before that release the daemon lists roots there and only a root carries a slot,
 	// so the two agree. A read that recorded no admission block falls back to the issues whose own
 	// slot Dispatch observed.
-	if p.admission != nil && len(p.admission.Active) > 0 {
+	if p.admission != nil && (len(p.admission.Active) > 0 || p.visibility.restricted && p.activeListed) {
 		header.SlotsInUse = len(p.admission.Active)
 	} else {
 		for _, issue := range p.issues {
@@ -1143,9 +1223,16 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 	}
 	if p.admission != nil {
 		header.SlotCap = p.admission.Cap
-		// The daemon's own count, copied as it sent it: nil, and so null, where its block gives
-		// none, never a 0 the board made up.
 		header.P0Holders = p.admission.P0Holders
+		if p.visibility.restricted {
+			holders := 0
+			for _, key := range p.admission.Active {
+				if issue := p.issues[key]; issue != nil && issue.resolvedPriority != nil && *issue.resolvedPriority == 0 {
+					holders++
+				}
+			}
+			header.P0Holders = &holders
+		}
 		// Trees is the live trees' roots, which only a daemon on dispatch://INFRA-980 reports; it
 		// is 0 for an older one, where the view shows no tree count rather than a wrong one.
 		header.Trees = len(p.admission.Trees)
