@@ -46,10 +46,10 @@ control_mutation() {
       mutation_mark='// the negative control: replace keeps the role text'
       mutation_count=2
       ;;
-    replace-drops-working-with-legion)
-      mutation_file=packages/daemon/internal/prompts/sections.go
-      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
-      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
+    replace-drops-the-shared-parts)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treplaced, err := write(issueParts)$#\treplaced, err := write(issueParts[1:]) // the negative control: replace keeps no pod part#'
+      mutation_mark='// the negative control: replace keeps no pod part'
       mutation_count=1
       ;;
     overlay-differs)

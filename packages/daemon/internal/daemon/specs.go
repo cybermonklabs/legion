@@ -65,8 +65,6 @@ type specs struct {
 	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
 	// literal leaves it out, and such a specs knows no role of the deployment.
 	roleOf func(name claim.Role) (config.Role, bool)
-	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
-	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -752,20 +750,22 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 // ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
 // and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
-// whole text under prompts.Overlay, and under prompts.Replace only its Working with Legion
-// section, which the file takes the rest's place of. `legion controller start` reads it too.
+// whole text under prompts.Overlay, and under prompts.Replace the parts the controller shares, the
+// common part and the part that says how it runs (prompts.Composer.ControllerReplacedPromptPaths),
+// the file taking the place of the controller's own part. `legion controller start` reads it too.
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
 
-// rolePromptPaths keeps an explicit operator prompt as a narrow test override. Deployment roles
-// and configured built-in step roles use the daemon's copy of the prompt file. Other roles use
-// their default composition. A role of Legion's whose repository role file says `mode: replace`
-// keeps only its composition's Working with Legion section (prompts.Composer.WorkingWithLegion),
-// configured or not: the file takes the place of the job text, `role_prompt_files`' included.
+// rolePromptPaths keeps an explicit operator prompt as a narrow test override. A role the
+// deployment defines uses the daemon's copy of its prompt file. A role of Legion's uses its
+// default composition, and where its repository role file says `mode: replace` the parts every
+// role in an issue shares (prompts.Composer.ComposeReplaced): the file takes the place of the
+// role's own parts, and the launch keeps the pod part and the common part, which hold the role's
+// task rules, its handoff and its `legion` operations.
 func (s specs) rolePromptPaths(c supervise.Claim, defined bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	override := rolePromptPath(s.stateDir, c.Token)
 	if _, err := os.Stat(override); err == nil {
@@ -779,13 +779,11 @@ func (s specs) rolePromptPaths(c supervise.Claim, defined bool, mode prompts.Rep
 	if defined {
 		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
-	compose := s.prompts.Compose
 	if mode == prompts.Replace {
-		compose = s.prompts.WorkingWithLegion
-	} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-		return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+		parts, err := s.prompts.ComposeReplaced(c.Role)
+		return parts.RolePromptPaths, err
 	}
-	parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+	parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 	if err != nil {
 		return nil, err
 	}

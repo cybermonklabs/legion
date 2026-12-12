@@ -138,10 +138,12 @@ mode: replace
 
 - `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
   Legion's role text, as above.
-- `mode: replace` puts the file in place of Legion's role text. Legion keeps only the part of its
-  text that tells the role how it works with Legion: its task, its handoff and its `legion`
-  commands, the role's `Working with Legion` section. The file follows that part, and it applies
-  except where it would change them.
+- `mode: replace` puts the file in place of the role's own text. Legion keeps the parts of its
+  text that the role shares with other roles, which tell it its task rules, its handoff and its
+  `legion` commands: for a role of an issue, the pod part and the common part; for the controller,
+  the common part and the part that says how it runs. The file follows those parts, and it applies
+  except where it would change them. A replace file does not get the role's own notes on how it
+  works with Legion, which are part of the role's own text.
 - Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
   launch uses the copy the daemon last read, or fails when there is none. The model never sees the
   front matter.

@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// partSections are the sections of a role's text, in the order the assembler writes them.
+// partSections are the headings each stand-in part holds (syntheticParts): the headings the role
+// files hold, which no composition reads.
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
 
 // composeRow is the parts Compose joins for a role, in the order its text joins them.
@@ -68,8 +69,9 @@ var controllerRows = []struct {
 // syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
 // then each of partSections under a heading, holding one line that names the part and the section.
 // The pod part and the common part head their sections one level down, as the embedded ones do. The
-// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins, in
-// which section and in what order, and nothing of what a part says.
+// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins and
+// in what order, and nothing of what a part says; and they hold headings, so a composition that
+// read one and moved a line fails.
 func syntheticParts(t *testing.T) map[string][]byte {
 	t.Helper()
 	source := make(map[string][]byte)
@@ -103,26 +105,10 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
-// sectionLines are the lines of a composed text that are neither blank nor a heading, each after the
-// name of the section it stands in.
-func sectionLines(text string) []string {
-	var lines []string
-	section := ""
-	for _, line := range strings.Split(text, "\n") {
-		if heading, ok := strings.CutPrefix(line, "## "); ok {
-			section = heading
-		} else if line != "" && !strings.HasPrefix(line, "#") {
-			lines = append(lines, section+": "+line)
-		}
-	}
-	return lines
-}
-
-// checkJoins fails t unless paths names one text, made from source (syntheticParts), that opens with
-// the title of the part titled, then holds in each section the line of each of parts there, in the
-// order of parts, and no other line, its chunks meeting at one blank line and the text ending with
-// one newline.
-func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, titled string, parts []string) {
+// checkJoins fails t unless paths names one text, made from source (syntheticParts), that is each of
+// parts whole, in the order of parts, with one blank line between two of them and one newline at
+// its end.
+func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("compose = %q, %v; want the one assembled text", paths, err)
@@ -131,24 +117,12 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	if err != nil {
 		t.Fatalf("read the assembled text: %v", err)
 	}
-	text := string(body)
-	title, _, _ := strings.Cut(string(source[titled]), "\n")
-	if got, _, _ := strings.Cut(text, "\n"); got != title {
-		t.Errorf("the text's title is %q, want the title of %s, %q", got, titled, title)
+	texts := make([]string, len(parts))
+	for i, part := range parts {
+		texts[i] = strings.TrimRight(string(source[part]), "\n")
 	}
-	got := sectionLines(text)
-	var want []string
-	for _, name := range partSections {
-		for _, part := range parts {
-			want = append(want, name+": "+part+" in "+name)
-		}
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the text holds, by section:\n\t%s\nwant each section to hold the parts %q, in that order:\n\t%s",
-			strings.Join(got, "\n\t"), parts, strings.Join(want, "\n\t"))
-	}
-	if strings.Contains(text, "\n\n\n") || !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
-		t.Errorf("the text's chunks do not meet at one blank line, or it does not end with one newline:\n%s", text)
+	if want := strings.Join(texts, "\n\n") + "\n"; string(body) != want {
+		t.Errorf("the text is:\n%s\nwant the parts %q, each whole and in that order, with one blank line between two of them:\n%s", body, parts, want)
 	}
 }
 
@@ -204,8 +178,8 @@ func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
 				parts = shared
 			}
 			var want []string
-			for _, section := range partSections {
-				for _, part := range parts {
+			for _, part := range parts {
+				for _, section := range partSections {
 					want = append(want, part+" in "+section)
 				}
 			}
@@ -216,11 +190,10 @@ func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
 	}
 }
 
-// Each role's text Compose gives is the parts its row of composeRows names, under the title of the
-// first: each section holds each part's chunk in that order, so a part dropped, added, repeated or
-// moved, or an architect's part for the other place in the tree, fails the row. Every role Compose
-// takes has a row, an architect one at a root and one at a child, so a role added to Compose with no
-// row fails by its name.
+// Each role's text Compose gives is the parts its row of composeRows names, each whole and in that
+// order, so a part dropped, added, repeated or moved, or an architect's part for the other place in
+// the tree, fails the row. Every role Compose takes has a row, an architect one at a root and one
+// at a child, so a role added to Compose with no row fails by its name.
 func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -238,71 +211,15 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	for _, row := range composeRows {
 		t.Run(row.name, func(t *testing.T) {
 			parts, err := composer.Compose(row.role, row.isRoot)
-			checkJoins(t, source, parts.RolePromptPaths, err, row.parts[0], row.parts)
+			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
 		})
 	}
 }
 
-// An own part's `## In Legion` line heads no section of any composed text. The part's
-// `### Principles` and `### Workflow` after it join the Principles and Workflow sections, each after
-// the part's text above that line and before the pod part and the common part, as a second own part
-// would, and its `## Working with Legion` holds that section's text alone.
-func TestAnOwnPartsInLegionPartJoinsThePrinciplesAndWorkflowSections(t *testing.T) {
-	t.Parallel()
-	source := syntheticParts(t)
-	own := string(claim.RoleImplementer) + ".md"
-	legion := own + "'s Legion part"
-	var part strings.Builder
-	part.WriteString("# " + own + "\n")
-	for _, section := range partSections[:workingWithLegion] {
-		fmt.Fprintf(&part, "\n## %s\n\n%s in %s\n", section, own, section)
-	}
-	part.WriteString("\n## " + inLegion + "\n")
-	for _, section := range partSections[:workingWithLegion] {
-		fmt.Fprintf(&part, "\n### %s\n\n%s in %s\n", section, legion, section)
-	}
-	fmt.Fprintf(&part, "\n## %[1]s\n\n%[2]s in %[1]s\n", partSections[workingWithLegion], own)
-	source[own] = []byte(part.String())
-	composer, err := newComposer(t.TempDir(), source)
-	if err != nil {
-		t.Fatalf("snapshot and assemble the parts: %v", err)
-	}
-	for _, row := range everyComposition() {
-		paths, err := row.compose(composer)
-		if err != nil || len(paths) != 1 {
-			t.Fatalf("compose the %s = %q, %v; want one assembled text", row.name, paths, err)
-		}
-		body, err := os.ReadFile(paths[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := strings.Split(string(body), "\n")
-		for _, heading := range []string{"## " + inLegion, "### Principles", "### Workflow"} {
-			if slices.Contains(lines, heading) {
-				t.Errorf("the %s's text holds the line %q", row.name, heading)
-			}
-		}
-		if row.name != string(claim.RoleImplementer) {
-			continue
-		}
-		var want []string
-		for i, section := range partSections {
-			want = append(want, section+": "+own+" in "+section)
-			if i != workingWithLegion {
-				want = append(want, section+": "+legion+" in "+section)
-			}
-			want = append(want, section+": "+podPart+" in "+section, section+": "+commonPart+" in "+section)
-		}
-		if got := sectionLines(string(body)); !slices.Equal(got, want) {
-			t.Errorf("the %s's text holds, by section:\n\t%s\nwant:\n\t%s", row.name, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
-		}
-	}
-}
-
-// The text of the sub-owner of a task is the parts its row of subOwnerRows names, under the
-// sub-owner's own title: its task role's own parts, then the architect's part whatever that role,
-// then the sub-owner's part, then the pod part and the common part. Every role subOwnerRoles names
-// has a row, so a sub-owner's role added there with no row fails by its name.
+// The text of the sub-owner of a task is the parts its row of subOwnerRows names, each whole: its
+// task role's own parts, then the architect's part whatever that role, then the sub-owner's part,
+// then the pod part and the common part. Every role subOwnerRoles names has a row, so a sub-owner's
+// role added there with no row fails by its name.
 func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -314,7 +231,7 @@ func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *tes
 	for _, row := range subOwnerRows {
 		t.Run(string(row.role), func(t *testing.T) {
 			parts, err := composer.ComposeSubOwner(row.role)
-			checkJoins(t, source, parts.RolePromptPaths, err, "sub-owner.md", row.parts)
+			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
 		})
 	}
 }
@@ -328,7 +245,7 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 	for _, row := range controllerRows {
 		t.Run(row.name, func(t *testing.T) {
 			paths, err := composer.ControllerPromptPaths(row.headless)
-			checkJoins(t, source, paths, err, row.parts[0], row.parts)
+			checkJoins(t, source, paths, err, row.parts)
 		})
 	}
 }
@@ -377,7 +294,9 @@ func TestEveryRoleHasThePartsItJoins(t *testing.T) {
 	}
 }
 
-// Parts need heading titles for assembly and one trailing newline for readers that join raw parts.
+// Each part opens with its heading, so that a text that joins it reads it under its own title, and
+// ends with one newline, so that joined to the next part with one newline more the two meet at one
+// blank line.
 func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {

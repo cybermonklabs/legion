@@ -541,11 +541,12 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 // file after its role text and before its addressing: a worker's from its issue's repository at the
 // default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
 // role's own name (`architect` for a tree's root architect and a child's alike), and the
-// controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
-// role text, only its Working with Legion section, a configured job text's place taken too. A
-// repository holding no file adds nothing. A read that fails, which the reader answers only when
-// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
-// the sub-owner read nothing.
+// controller's through the controller's own read. A file whose mode is replace takes the place of
+// the role's own parts, and the launch keeps the parts its role shares
+// (prompts.Composer.ComposeReplaced, prompts.Composer.ControllerReplacedPromptPaths). A repository
+// holding no file adds nothing. A read that fails, which the reader answers only when it holds no
+// earlier copy, fails the launch naming the claim. A deployment-defined role and the sub-owner
+// read nothing.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -665,36 +666,34 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
-		s := specsOf(t)
-		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
-		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+	t.Run("a worker's file whose mode is replace keeps only the parts the role shares", func(t *testing.T) {
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.WorkingWithLegion(claim.RoleReviewer, false)
+		want, err := composer.ComposeReplaced(claim.RoleReviewer)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the pod part and the common part in place of the reviewer's whole text, and the reviewer's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
 	})
-	t.Run("the controller's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+	t.Run("the controller's file whose mode is replace keeps only the parts the controller shares", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
 		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.ControllerWorkingWithLegion(true)
+		want, err := composer.ControllerReplacedPromptPaths(true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the controller's Working with Legion section, and the controller's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the common part and the headless part in place of the controller's whole text, and the controller's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")

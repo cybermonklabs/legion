@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "prompts.go",
         "repository_role.go",
-        "sections.go",
     ],
     embedsrcs = [
         "roles/architect-root.md",

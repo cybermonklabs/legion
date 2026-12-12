@@ -444,7 +444,7 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped, os.ReadFile)
+	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped)
 	return string(words), err
 }
 
@@ -454,7 +454,7 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 // Boot reads it beside the hooks' (internal/daemon's readBoot), and so `legion config check` and
 // `legion probe-boot` do too.
 func ReadRolePrompt(role Role) ([]byte, error) {
-	return readPromptFile(definedRolePromptField(role.Name), role.PromptFile, role.promptUnshaped, os.ReadFile)
+	return readPromptFile(definedRolePromptField(role.Name), role.PromptFile, role.promptUnshaped)
 }
 
 func definedRolePromptField(role claim.Role) string {
@@ -465,11 +465,9 @@ func definedRolePromptField(role claim.Role) string {
 // path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
 // no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
 // the path. It is the one reader of hook and role prompt files.
-func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
-	contents, err := read(path)
+func readPromptFile(key, path string, unshaped bool) ([]byte, error) {
+	contents, err := os.ReadFile(path)
 	switch {
-	case err == errPromptNotRegular && unshaped:
-		return nil, fmt.Errorf("%s names a file that could not be read: %w", key, err)
 	case err != nil && unshaped:
 		return nil, unreadable(key, err)
 	case err != nil:
@@ -483,26 +481,6 @@ func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, 
 		return nil, fmt.Errorf("%s names a file that is empty", key)
 	}
 	return nil, fmt.Errorf("%s %s is empty", key, path)
-}
-
-var errPromptNotRegular = errors.New("not a regular file")
-
-// readRegularPromptFile follows symlinks but does not wait for a writer on a named pipe.
-// Check and read the same descriptor so the source cannot change type between those operations.
-func readRegularPromptFile(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errPromptNotRegular
-	}
-	return io.ReadAll(f)
 }
 
 // WriteVariantInstructions writes the copy of contents ReadVariantInstructions answered (or, for
@@ -551,9 +529,8 @@ func variantCopyNamed(experiment string, variant Variant) string {
 // rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
 const rolePromptsDir = "role-prompts"
 
-// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the
-// deployment defines. The two cannot collide: `roles` reserves every built-in name, and role
-// names cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
+// RolePromptCopy is the daemon's copy of the prompt file of a role the deployment defines, whose
+// name cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
 func RolePromptCopy(stateDir string, name claim.Role) string {
 	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
 }

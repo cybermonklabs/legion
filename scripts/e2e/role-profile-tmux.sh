@@ -40,7 +40,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts overlay-differs unread-controller-skills guidance-in-generic-prompt unfiltered-community-skills'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -63,7 +63,7 @@ case $control in
   wrong-composition) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
   unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file ;;
   precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
-  replace-keeps-role-text | replace-drops-working-with-legion) expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text ;;
+  replace-keeps-role-text | replace-drops-the-shared-parts) expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text ;;
   overlay-differs) expected_failure=rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter ;;
   unread-controller-skills | skill-without-reference)
     expected_failure=rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
