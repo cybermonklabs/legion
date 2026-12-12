@@ -31,13 +31,6 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 	for _, c := range change {
 		c(&p)
 	}
-	p.ApprovalReads = slices.Clone(p.Approvals)
-	for i := range p.ApprovalReads {
-		p.ApprovalReads[i].Proof = mergewindow.Readiness{}
-	}
-	if len(p.Approvals) > 0 {
-		p.FirstApproved = p.Approvals[0].Commit
-	}
 	return p
 }
 
