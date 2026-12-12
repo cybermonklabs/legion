@@ -476,11 +476,21 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 
 	// The second boot. The second generation's architect asked its question while the daemon was
 	// down, so its root waits on it, and the boot's catch-up reads that generation from its
-	// re-admission.
+	// re-admission: the record says the architect was handed nothing past it (handout_seq 10). A
+	// first boot that runs ten seconds longer before the restart has already recorded a handout of
+	// 11, and a catch-up from 11 reads nothing (catchUpFrom), so without this the test would hold
+	// only for a restart that came soon enough. PutIssue keeps the stored handout, so it is set
+	// on its own.
 	r.restart(func() {
 		root := r.recorded(later)
 		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-" + later, Since: record.EventMark{Seq: 10}}
-		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(ctx, tx, root) })
+		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.records.PutIssue(ctx, tx, root); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "update issues set handout_seq = 10 where key = $1", later)
+			return err
+		})
 		r.openQuestion(later, "ask-"+later, 10)
 	})
 
