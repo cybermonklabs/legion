@@ -4025,6 +4025,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PodReleases:             st,
 		IssuePods:               issuePods,
 	})
+	// The answer to Dispatch's snapshot requests reads the observed state through this server's own
+	// handler, so a snapshot carries what the state route's one writer writes, and keeps its stream
+	// budget's count in the daemon's store (answerStateRequests). It is named to the consumers here,
+	// before the workflow's run starts them.
+	if workflow != nil {
+		workflow.answerStateRequests(server.Handler, st)
+	}
 
 	group, serving := errgroup.WithContext(ctx)
 	serverStarted := make(chan struct{})

@@ -129,6 +129,10 @@ type workflowRuntime struct {
 	// detector").
 	conn      atomic.Pointer[nats.Conn]
 	consumers *intake.Consumers
+	// snapshots is the answer to Dispatch's snapshot requests (answerStateRequests), which serve
+	// builds over the API server's handler before run starts; nil in a runtime a test builds by
+	// hand, which answers no request.
+	snapshots *stateSnapshots
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
 	// w.consumers.SetRepositories: the boot opens the consumers (connect) before anything that
@@ -3461,6 +3465,15 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		}
 		return nil
 	})
+	if w.snapshots != nil {
+		// An answer to a snapshot request reads and publishes its body beside the intake's loop
+		// (stateSnapshots.Answer); the stop ends it through running, and run returns once it has.
+		group.Go(func() error {
+			<-running.Done()
+			w.snapshots.wait()
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.outbox.Run(store.ForConcurrentWorker(running))
 		return nil

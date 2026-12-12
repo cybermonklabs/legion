@@ -31,6 +31,7 @@ go_library(
         "release_records.go",
         "role_holders.go",
         "state_events.go",
+        "state_snapshot_parts.go",
         "store.go",
         "tree_lifecycle.go",
         "update_asks.go",

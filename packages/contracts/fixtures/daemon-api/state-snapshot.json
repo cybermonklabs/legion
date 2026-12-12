@@ -1,0 +1,72 @@
+{
+  "messages": [
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "part": 0
+      }
+    },
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "part": 1,
+        "parts": 2,
+        "bytes": 95,
+        "seq": 43,
+        "gzip": "H4sIAAAAAAAA/wBfAKD/eyJkYWVtb24iOnsicHJvamVjdCI6IkxFR0lPTiIsInN0YXRlU2VxIjo0Mywic3RhdGVJZCI6IjdjMWU5YTRkLTNiNTItNGYwOC1hNmQxLTJlOWIwYzVmOGEzNyJ9fQoDABf0"
+      }
+    },
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "part": 2,
+        "parts": 2,
+        "bytes": 95,
+        "seq": 43,
+        "gzip": "AK5fAAAA"
+      }
+    },
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "error": "busy"
+      }
+    },
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "error": "budget"
+      }
+    },
+    {
+      "project": "LEGION",
+      "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+      "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+      "at": "2026-12-11T21:04:12.345678Z",
+      "snapshot": {
+        "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+        "error": "the state route answered 500 Internal Server Error: the store is unreachable"
+      }
+    }
+  ]
+}

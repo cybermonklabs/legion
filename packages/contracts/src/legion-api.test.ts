@@ -221,6 +221,14 @@ const schemas: Record<string, z.ZodType> = {
   "state-controller-claim.json": LegionStateResponse,
   // Written by internal/daemon's own golden test (`stateEventsGolden` above).
   "state-events.json": stateEventsGolden,
+  // Written by internal/daemon's TestTheStateSnapshotIsTheContracts from the daemon's own types:
+  // the messages of its answers to a snapshot request, part 0, the body's two parts, and an error
+  // of each kind (`busy`, `budget` and a reason), each of which `legionStateSnapshot` reads.
+  "state-snapshot.json": z.strictObject({ messages: z.array(legionStateSnapshot).min(1) }),
+  // Written by internal/intake's TestTheSnapshotRequestIsTheContracts from the payload the daemon
+  // decodes a snapshot request into: the request schema refuses a member it does not name, so a
+  // name the daemon reads and the contract does not write fails here.
+  "state-snapshot-request.json": legionStateRequest,
   // Written by internal/api's TestStateNarrowedRepositoriesGolden: the state route's body for a
   // caller whose plugin is at the contract before 202, its repositories block in contract 152's
   // shape.

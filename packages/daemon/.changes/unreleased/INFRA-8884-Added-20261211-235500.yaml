@@ -1,0 +1,16 @@
+kind: Added
+body: >-
+  The daemon answers Dispatch's snapshot request (daemon API entry 20261211230120
+  state-snapshot). It opens a fourth durable, `legion-go-<KEY>-state-requests`, on
+  `notifications.dispatch.project.<KEY>.legion_state.requested`, which the server
+  deletes after an hour with no daemon pulling from it. For a request from Dispatch
+  of its own project and younger than 70 s, it publishes part 0 at once on its state
+  lane, then the body of `GET /legion/v1/state?view=observed`, gzipped, in parts under
+  the state lane's message bound; a second request while one answer runs is answered
+  `busy`, and a failed answer names its reason. It publishes no more than 128 MiB of
+  body parts for its project in any 72 hours, counted in the new table
+  `state_snapshot_parts` across its restarts, and answers `budget` with no body part
+  where an answer would pass that.
+time: 2026-12-11T23:55:00Z
+custom:
+    Issue: INFRA-8884
