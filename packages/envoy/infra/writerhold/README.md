@@ -283,6 +283,38 @@ The production prepare grant still lacks the mailbox's info and the complete lis
 Owner-supplied capacity, a provisionable topology row derived from the fixed declaration and the corresponding grants remain prerequisites for the full command route.
 Account blocks remain refused.
 
+### A row's exact consumer source
+
+A row may declare one `topology.ConsumerSource`.
+The writer hold admits only that source at the epoch its durable names, with the origin's consumer in the declared shape, its declared filters and an explicit positive start sequence.
+Another origin, consumer, filter, transform, start setting, second source, mirror or schedule remains refused.
+Both the destination and origin enter the protected inventory, including the stream reads before and after a held change.
+The census still refuses every other push consumer delivering onto a protected subject.
+
+The preflight, census and postcheck compare the source's destination languages with `$KV.>`, every other declared stream and every other listed stream.
+Each language must fit inside its destination row's declared subjects.
+Only that route into its own destination is exempt; the destination's complete subject inventory stays protected against every other writer.
+The epoch consumer's delivery subjects may be captured by no stream.
+These checks require the complete `STREAM.LIST` inventory checked against `STREAM.NAMES`; an unreadable configuration or incomplete inventory supplies no proof.
+
+Immediately before the held change callback, `readBeforeChange` requires the destination's leader to report zero lag, no source error and source activity within nats-server's 10 s stale bound.
+It then captures the origin's `envoy_stream_id`, creation time and last sequence.
+For each declared filter, it reads every stored origin record from the epoch consumer's explicit start through that captured sequence with `STREAM.MSG.GET` and `next_by_subj`.
+The largest eligible sequence is the filtered-origin boundary; an excluded tail does not extend it.
+For each eligible origin record, the proof finds its copy among the destination's messages on the transformed subject, read with `STREAM.MSG.GET`, which the stream's leader answers: the subject's last message where one record maps to the subject, else every message on it.
+The copy must hold the record's payload, its other headers and the exact `Nats-Stream-Source` nats-server writes.
+That header binds the copy to its origin sequence, the origin's server incarnation, this epoch's consumer and the declared filters and transforms.
+A lag reading or a last copied sequence alone cannot conceal a missing earlier copy.
+Closing reads require the origin's identity and state, and the destination's leader, incarnation, state and source epoch, to stay unchanged.
+An unproved boundary stops the command before its callback, and an unreadable answer stops it UNKNOWN.
+The proof changes no consumer or stream.
+
+`TestMailboxRepublishHoldContract` exercises the same path with `testnats.SourceRows`, a stamped test origin and fixture-only read permissions.
+No production row or grant declares this source here.
+A production row needs the origin's identity and the operator's reads: both streams' info, the origin's consumer list and epoch consumer info, and `STREAM.MSG.GET` on both streams for the drain proof.
+The prepare phase also needs the complete stream inventory and source admission reads.
+The existing postcheck keeps exact sequence and count accounting: a source copy stored during the change is still an unaccounted write unless the command accounts for it.
+
 ### Every exit after an intent writes its stop
 
 Every command's exit after its intent, an UNKNOWN included, writes the command's stop, which ends

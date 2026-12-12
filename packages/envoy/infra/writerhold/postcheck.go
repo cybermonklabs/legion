@@ -81,10 +81,10 @@ type Change struct {
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
 //     stream is absent.
 //
-// Each present stream passes serverWriters again, with only the declared mailbox's exact
-// republish admitted, and then the writer census runs again over the account, read again while
-// its answer is not whole, as the hold's own census is (wholeCensusIn). The mailbox destination
-// must still be disjoint from every protected and listed subject, including its own. Any other
+// Each present stream passes serverWriters again, with only the declared mailbox republish and
+// consumer source admitted, and then the writer census runs again over the account, read again
+// while its answer is not whole (wholeCensusIn). Both routes must still pass their disjointness
+// checks. Sequence and count accounting makes no allowance for an unaccounted source copy. Any other
 // difference stops the command naming the stream. The readings, in protectedStreamNames' order
 // and then in step 1's order for the streams outside it, are returned.
 func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, changes map[string]Change) ([]StreamReading, error) {
@@ -152,7 +152,7 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			}
 			return nil, refusef(StepPostcheck, "%s is absent after the command, which states it %s it with %d writes", name, change.Kind, change.Writes)
 		}
-		if err := serverWriters(ctx, StepPostcheck, info); err != nil {
+		if err := serverWriters(ctx, nc, StepPostcheck, info); err != nil {
 			return nil, err
 		}
 		now := readingOf(info)

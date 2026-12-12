@@ -108,7 +108,15 @@ func mailboxCraftedReadings(ctx context.Context) []StreamReading {
 //     subject_delete_marker_ttl, a sealed mailbox and an undeclared allow_msg_ttl are refused at
 //     all three readings;
 //   - an inventory that is absent, unreadable or not whole stops a held command before its change
-//     runs, and at its postcheck refuses it with the hold still held and release refused.
+//     runs, and at its postcheck refuses it with the hold still held and release refused;
+//   - on the row model's test declaration of a consumer source (testnats.SourceRows), the exact
+//     source passes the preflight, the census, the drain proof before the callback and the
+//     postcheck; another origin, consumer, filter, transform, start, a second source, a mirror and
+//     schedules are refused at all three readings; a destination language that meets a protected
+//     or listed subject is refused at all three; lag above zero, unreadable lag, an unproved
+//     boundary, a missing earlier copy, a source error, an inactive source and copies of another
+//     incarnation or epoch are refused before the callback; and a copy made during the change
+//     is an unaccounted write at the postcheck.
 //
 // The runtime-exclusion proofs and every other planted republish refusal keep their own rows.
 func TestMailboxRepublishHoldContract(t *testing.T) {
@@ -122,6 +130,17 @@ func TestMailboxRepublishHoldContract(t *testing.T) {
 		t.Run("an undeclared mailbox is refused whatever the server holds", mailboxUndeclared)
 		t.Run("refused settings at preflight census and postcheck", mailboxRefusedSettings)
 		t.Run("inventory failure prevents callback and keeps postcheck held", mailboxInventoryFailures)
+		t.Run("exact declared source at every reading", sourceHoldExact)
+		for _, change := range []string{"origin", "consumer", "filter", "transform", "second source", "start", "mirror", "schedule"} {
+			t.Run("another source "+change+" at every reading", func(t *testing.T) { sourceHoldMismatch(t, change) })
+		}
+		for _, collision := range []string{"protected", "other"} {
+			t.Run("source "+collision+" destination collision at every reading", func(t *testing.T) { sourceHoldCollision(t, collision) })
+		}
+		for _, fault := range []string{"lag above zero", "unreadable lag", "unproved boundary", "missing earlier copy", "source error", "inactive source", "wrong incarnation", "wrong epoch"} {
+			t.Run("source "+fault+" before callback", func(t *testing.T) { sourceHoldDrainFailure(t, fault) })
+		}
+		t.Run("source copy during change remains unaccounted", sourceHoldUnaccountedCopy)
 	})
 }
 
@@ -250,13 +269,13 @@ func mailboxUndeclared(t *testing.T) {
 	seedProtected(t, legacy)
 	seedMailbox(t, admin, mailboxTestRow())
 	held := hub.operator(t, natsgrant.OperatorPhaseHeld)
-	require.True(t, isProtectedStream(streamset.MailboxStream), "the mailbox left the protected inventory")
+	require.True(t, isProtectedStream(t.Context(), streamset.MailboxStream), "the mailbox left the protected inventory")
 	_, err := TakeCensus(t.Context(), held, streamset.HoldStreams(), nil)
 	requireRefusal(t, err, StepCensus, streamset.MailboxStream, "no mailbox declaration")
 	info, found, err := StreamInfo(t.Context(), held, streamset.MailboxStream)
 	require.NoError(t, err)
 	require.True(t, found)
-	requireRefusal(t, serverWriters(t.Context(), StepPostcheck, info), StepPostcheck, streamset.MailboxStream, "no mailbox declaration")
+	requireRefusal(t, serverWriters(t.Context(), held, StepPostcheck, info), StepPostcheck, streamset.MailboxStream, "no mailbox declaration")
 }
 
 func mailboxRefusedSettings(t *testing.T) {
@@ -302,7 +321,7 @@ func mailboxRefusedSettings(t *testing.T) {
 			_, err = ReadProtectedStreams(ctx, nc, nil)
 			requireRefusal(t, err, StepPreflight, streamset.MailboxStream)
 			requireRefusal(t, writersInside(ctx, StepCensus, &Census{Streams: []streamset.Info{info}}), StepCensus, streamset.MailboxStream)
-			requireRefusal(t, serverWriters(ctx, StepPostcheck, info), StepPostcheck, streamset.MailboxStream)
+			requireRefusal(t, serverWriters(ctx, nil, StepPostcheck, info), StepPostcheck, streamset.MailboxStream)
 		})
 	}
 	t.Run("an undeclared allow_msg_ttl", func(t *testing.T) {
@@ -310,9 +329,9 @@ func mailboxRefusedSettings(t *testing.T) {
 		declared[len(declared)-1].Config.AllowMsgTTL = false
 		ctx := context.WithValue(t.Context(), declaredStreamsKey{}, declared)
 		info := streamset.Info{StreamInfo: nats.StreamInfo{Config: mailboxTestRow().Config}}
-		requireRefusal(t, serverWriters(ctx, StepPreflight, info), StepPreflight, "allow_msg_ttl")
+		requireRefusal(t, serverWriters(ctx, nil, StepPreflight, info), StepPreflight, "allow_msg_ttl")
 		requireRefusal(t, writersInside(ctx, StepCensus, &Census{Streams: []streamset.Info{info}}), StepCensus, "allow_msg_ttl")
-		requireRefusal(t, serverWriters(ctx, StepPostcheck, info), StepPostcheck, "allow_msg_ttl")
+		requireRefusal(t, serverWriters(ctx, nil, StepPostcheck, info), StepPostcheck, "allow_msg_ttl")
 	})
 }
 

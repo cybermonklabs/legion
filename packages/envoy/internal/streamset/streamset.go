@@ -16,8 +16,10 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 
@@ -188,14 +190,26 @@ func Find(streams []Stream, name string) (Stream, bool) {
 // blind to it. The preflight refuses one that the server writes with no client, so the census
 // (envoy-infra streams census) updates none of them back; a declared stream outside them that the
 // server writes, MeasureStream or the Legion task bucket, the census updates back to the build's
-// configuration. Each call returns a fresh slice.
+// configuration. The destination and the origin of each consumer source the table declares
+// (SourceStreams) follow, so a row that declares one puts both streams' STREAM.INFO in what the
+// prepare grant must hold; no row declares one today. Each call returns a fresh slice.
 func HoldStreams() []string {
 	names := []string{bus.Stream, "KV_" + bus.SessionConsumersBucket}
 	for _, bucket := range bus.CopiedBuckets() {
 		names = append(names, "KV_"+bucket)
 	}
-	return append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
+	names = append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
+	for _, name := range tableSourceStreams() {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
+
+// tableSourceStreams are the table's SourceStreams, read once: the table does not change while a
+// program runs.
+var tableSourceStreams = sync.OnceValue(func() []string { return SourceStreams(Declared(Settings{})) })
 
 // BucketConfig is bucket's configuration under s, its declared row's (Declared): its row of
 // topology.DeclaredFor at s's session age, at the deployment's copies. It is the configuration the
@@ -226,6 +240,9 @@ type Info struct {
 	// declared consumer source by it, and each update keeps it (UpdateConfig). It is not
 	// StreamInfo's Sources, the answer's state of each source.
 	ConfigSources []topology.WireSource
+	// SourceStatusReadable records explicit lag and active fields on every top-level source.
+	// Omitted/null counters are not a zero-lag drain proof.
+	SourceStatusReadable bool
 	// TimeStamp is the answer's top-level ts: the answering server's clock when it gathered the
 	// info (nats-server's StreamInfo.TimeStamp). It is zero when the answer carries none. A restore's
 	// verification (infra/internal/restoreverify) takes its expiry bounds from it.
@@ -241,6 +258,10 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 			AllowAtomicPublish bool                  `json:"allow_atomic"`
 			Sources            []topology.WireSource `json:"sources"`
 		} `json:"config"`
+		Sources []struct {
+			Lag    *uint64        `json:"lag"`
+			Active *time.Duration `json:"active"`
+		} `json:"sources"`
 		TimeStamp time.Time `json:"ts"`
 	}
 	if err := json.Unmarshal(raw, &newer); err != nil {
@@ -252,6 +273,10 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
 	i.AllowAtomicPublish = newer.Config.AllowAtomicPublish
 	i.ConfigSources = newer.Config.Sources
+	i.SourceStatusReadable = len(newer.Sources) > 0
+	for _, source := range newer.Sources {
+		i.SourceStatusReadable = i.SourceStatusReadable && source.Lag != nil && source.Active != nil
+	}
 	i.TimeStamp = newer.TimeStamp
 	return nil
 }
@@ -688,6 +713,129 @@ func SourceFamily(declared []Stream, stream, consumer string) bool {
 		_, ok := s.Source.Epoch(consumer)
 		return ok
 	})
+}
+
+// SourceStreams are the destination and the origin of each consumer source a stream of declared
+// declares (Stream.Source), in declared's order, each once. The writer hold protects both: the
+// source writes the destination with no client, and every write to the origin is a record the
+// source copies.
+func SourceStreams(declared []Stream) []string {
+	var names []string
+	for _, stream := range declared {
+		if stream.Source == nil {
+			continue
+		}
+		for _, name := range []string{stream.Name, stream.Source.Origin} {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// AdmitsSource reports whether info's sources are the one source the writer hold admits on
+// stream, a stream whose row declares a consumer source (Stream.Source): JudgeSource finds
+// nothing, with consumers the origin's consumers on an origin of originReplicas copies, so info
+// holds the declared source alone at the epoch its consumer names and that epoch's consumer has
+// the declared shape and filter subjects; and that consumer delivers from an explicit start
+// sequence of 1 or more. It proves no disjointness (SourceDisjoint) and no drain: ServerWrites
+// still names the sources, and each caller drops them by this answer.
+func AdmitsSource(stream Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) bool {
+	if stream.Source == nil || len(JudgeSource(stream, info, consumers, originReplicas)) != 0 {
+		return false
+	}
+	epoch, _ := stream.Source.JudgeSources(info.wireSources())
+	return slices.ContainsFunc(consumers, func(consumer *nats.ConsumerInfo) bool {
+		return consumer != nil && consumer.Name == stream.Source.ConsumerName(epoch) && consumer.Config.OptStartSeq > 0
+	})
+}
+
+// SourceDisjoint proves each consumer source of declared (Stream.Source) writes only into its
+// own stream's declared subjects. Each transform's destination language, its destination with
+// each {{wildcard(n)}} or $n token read as *, must lie within one of the stream's declared
+// subjects, and a destination holding any other mapping function, whose output's tokens its
+// spelling does not bound, is refused. Each language must also be disjoint from $KV.>, every
+// declared subject of every other stream, and every subject of every other stream of inventory,
+// every protected stream's among them. The deliver subjects of every epoch's consumer
+// (<deliver prefix>.*) must be disjoint from all of those and from the stream's own subjects:
+// no stream stores a delivery. Only the source's route into its own stream is exempt; the
+// stream's own subjects stay protected against every other writer. inventory must come from a
+// complete ListStreams reading.
+func SourceDisjoint(declared []Stream, inventory []Info) error {
+	for _, stream := range declared {
+		if stream.Source == nil {
+			continue
+		}
+		// check refuses language where it meets $KV.> or another stream's subject, or, for a
+		// deliver subject (own), the stream's own subjects too.
+		check := func(what, language string, own bool) error {
+			if natsserver.SubjectsCollide(language, "$KV.>") {
+				return fmt.Errorf("%s's source %s %q overlaps the protected subject %q", stream.Name, what, language, "$KV.>")
+			}
+			collides := func(name, scope string, subjects []string) error {
+				if name == stream.Name && !own {
+					return nil
+				}
+				for _, subject := range subjects {
+					if natsserver.SubjectsCollide(language, subject) {
+						return fmt.Errorf("%s's source %s %q overlaps %s's %s subject %q", stream.Name, what, language, name, scope, subject)
+					}
+				}
+				return nil
+			}
+			for _, other := range declared {
+				if err := collides(other.Name, "declared", other.Config.Subjects); err != nil {
+					return err
+				}
+			}
+			for _, other := range inventory {
+				if err := collides(other.Config.Name, "listed", other.Config.Subjects); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		for _, transform := range stream.Source.Transforms {
+			language, err := destinationLanguage(transform)
+			if err != nil {
+				return fmt.Errorf("%s's source destination: %w", stream.Name, err)
+			}
+			if !slices.ContainsFunc(stream.Config.Subjects, func(subject string) bool { return natsserver.SubjectMatchesFilter(language, subject) }) {
+				return fmt.Errorf("%s's source destination %q lies outside its declared subjects %q", stream.Name, language, stream.Config.Subjects)
+			}
+			if err := check("destination", language, false); err != nil {
+				return err
+			}
+		}
+		if err := check("deliver subject", stream.Source.DeliverPrefix+".*", true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// destinationLanguage is the subject pattern of every subject transform stores under: its
+// destination, or its source for an empty destination, with each token nats-server fills with
+// one token of the source subject, a {{wildcard(n)}} function or a $n reference, read as *. Any
+// other mapping function is an error: split and its kind can fill a token with several.
+func destinationLanguage(transform nats.SubjectTransformConfig) (string, error) {
+	destination := cmp.Or(transform.Destination, transform.Source)
+	tokens := strings.Split(destination, ".")
+	for i, token := range tokens {
+		switch {
+		case strings.HasPrefix(token, "{{wildcard(") && strings.HasSuffix(token, ")}}"),
+			len(token) > 1 && token[0] == '$' && strings.Trim(token[1:], "0123456789") == "":
+			tokens[i] = "*"
+		case strings.Contains(token, "{{"):
+			return "", fmt.Errorf("%q holds a mapping function whose output the hold cannot bound", destination)
+		}
+	}
+	language := strings.Join(tokens, ".")
+	if !natsserver.IsValidSubject(language) {
+		return "", fmt.Errorf("%q is no subject pattern", destination)
+	}
+	return language, nil
 }
 
 // sourceNames are the names of sources, in their order, passing over an entry that holds none.

@@ -26,30 +26,37 @@ func streamDeclarations(ctx context.Context) []streamset.Stream {
 
 func protectedStreamNames(ctx context.Context) []string {
 	names := streamset.HoldStreams()
-	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok {
+	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok && !slices.Contains(names, streamset.MailboxStream) {
 		names = append(names, streamset.MailboxStream)
+	}
+	for _, name := range streamset.SourceStreams(streamDeclarations(ctx)) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }
 
-// mailboxInventory is a fresh proof before a held callback, and at preflight.
-// ListStreams keeps its LIST totals/missing/NAMES checks. Expected absence does
-// not excuse an unreadable listed stream: its subjects are needed for this proof.
-func mailboxInventory(ctx context.Context, nc *nats.Conn, step string, present []string) error {
+// disjointInventory proves the admitted routes disjoint before a held callback and at preflight.
+// Expected absence does not excuse an unreadable listed configuration.
+func disjointInventory(ctx context.Context, nc *nats.Conn, step string, present []string) error {
 	declared := streamDeclarations(ctx)
-	if _, ok := streamset.Find(declared, streamset.MailboxStream); !ok {
+	if _, ok := streamset.Find(declared, streamset.MailboxStream); !ok && len(streamset.SourceStreams(declared)) == 0 {
 		return nil
 	}
 	listed, _, err := streams.ListStreams(ctx, nc, nil)
 	if err != nil {
-		return unknownf(step, err, "the mailbox republish's complete stream inventory")
+		return unknownf(step, err, "the admitted server routes' complete stream inventory")
 	}
 	for _, name := range present {
 		if !slices.ContainsFunc(listed, func(info streamset.Info) bool { return info.Config.Name == name }) {
 			return unknownf(step, nil, "STREAM.LIST does not hold %s, which its STREAM.INFO read found present", name)
 		}
 	}
-	if err := streamset.MailboxDisjoint(declared, listed, protectedSubjects(listed)); err != nil {
+	if err := streamset.MailboxDisjoint(declared, listed, protectedSubjects(ctx, listed)); err != nil {
+		return refusef(step, "%v", err)
+	}
+	if err := streamset.SourceDisjoint(declared, listed); err != nil {
 		return refusef(step, "%v", err)
 	}
 	return nil

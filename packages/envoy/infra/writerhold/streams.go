@@ -38,14 +38,16 @@ var declaredStoreStreams = func() []string {
 
 // isProtectedStream reports whether name is a stream the hold protects: the notification stream,
 // every KV bucket's stream and every object store's (topology.ObjectStoreStreamPrefix), the ones
-// the build names and any other, and the backing stream of every other store topology.Declared
-// names, ENVOY_CI_REVISIONS and ENVOY_MEASURE among them. The writer census and the postcheck's
-// census refuse a server write aimed at any of them or at its subjects. It is wider than
-// streamset.HoldStreams, the streams the preflight and the postcheck read by name, beside the
-// extra streams a held command names, each one of these (heldStreamNames).
-func isProtectedStream(name string) bool {
+// the build names and any other, the backing stream of every other store topology.Declared
+// names, ENVOY_CI_REVISIONS and ENVOY_MEASURE among them, and every stream the steps read by name
+// under ctx's declarations (protectedStreamNames), the destination and the origin of each
+// declared consumer source among them. The writer census and the postcheck's census refuse a
+// server write aimed at any of them or at its subjects. It is wider than streamset.HoldStreams,
+// the streams the preflight and the postcheck read by name, beside the extra streams a held
+// command names, each one of these (heldStreamNames).
+func isProtectedStream(ctx context.Context, name string) bool {
 	return name == bus.Stream || name == streamset.MailboxStream || strings.HasPrefix(name, kvStreamPrefix) || strings.HasPrefix(name, topology.ObjectStoreStreamPrefix) ||
-		slices.Contains(declaredStoreStreams, name)
+		slices.Contains(declaredStoreStreams, name) || slices.Contains(protectedStreamNames(ctx), name)
 }
 
 // StreamReading is one protected stream as a step read it by name. Absent is true only for a
@@ -71,8 +73,8 @@ type StreamReading struct {
 // since a listener holding STREAM.UPDATE on a copied bucket could have set any of them before the
 // hold, and each makes the server write the stream with no client. Such a stream stops the hold
 // naming the stream, each setting and how to remove it before the hold (removeServerWrites). The
-// one exception is the declared mailbox's exact republish (serverWriters), which also needs the
-// complete inventory's disjointness proof (mailboxInventory). The
+// exceptions are the declared mailbox's exact republish and a row's exact consumer source, both
+// requiring the complete inventory's disjointness proof (disjointInventory). The
 // readings, in streamset.HoldStreams' order, are what the postcheck compares against.
 func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []string) ([]StreamReading, error) {
 	return readStreams(ctx, nc, protectedStreamNames(ctx), expectedAbsent)
@@ -88,7 +90,7 @@ func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []s
 func heldStreamNames(ctx context.Context, extra []string) ([]string, error) {
 	names := protectedStreamNames(ctx)
 	for _, name := range extra {
-		if !isProtectedStream(name) {
+		if !isProtectedStream(ctx, name) {
 			return nil, unknownf(StepPreflight, nil, "the command names %s among the streams only the held grant reads, which is not a protected stream", name)
 		}
 		if slices.Contains(names, name) {
@@ -127,12 +129,12 @@ func readStreams(ctx context.Context, nc *nats.Conn, names, expectedAbsent []str
 			readings = append(readings, StreamReading{Name: name, Absent: true})
 			continue
 		}
-		if err := serverWriters(ctx, StepPreflight, info); err != nil {
+		if err := serverWriters(ctx, nc, StepPreflight, info); err != nil {
 			return nil, err
 		}
 		readings = append(readings, readingOf(info))
 	}
-	if err := mailboxInventory(ctx, nc, StepPreflight, presentStreams(readings)); err != nil {
+	if err := disjointInventory(ctx, nc, StepPreflight, presentStreams(readings)); err != nil {
 		return nil, err
 	}
 	return readings, nil
@@ -154,9 +156,9 @@ var classifyServerWrites = streamset.ServerWrites
 // client (classifyServerWrites): one that sources or mirrors another stream, republishes,
 // transforms its subjects, allows message schedules or stores subject delete markers. The
 // preflight and the postcheck run it. A seal and an enabled message TTL without a declaration are
-// refused too. Only the exactly declared mailbox republish is left out of the server-write
-// refusal (streamset.AdmitsMailboxRepublish); no other republish gains an exception.
-func serverWriters(ctx context.Context, step string, info streamset.Info) error {
+// refused too. Only the exactly declared mailbox republish and consumer source are left out;
+// sourceAdmission reads the origin and its epoch consumer without changing either.
+func serverWriters(ctx context.Context, nc *nats.Conn, step string, info streamset.Info) error {
 	if err := mailboxSettings(ctx, step, info); err != nil {
 		return err
 	}
@@ -170,6 +172,15 @@ func serverWriters(ctx context.Context, step string, info streamset.Info) error 
 	writes := classifyServerWrites(info)
 	if streamset.AdmitsMailboxRepublish(declared, info) {
 		writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingRePublish })
+	}
+	if declared.Source != nil && len(info.Config.Sources) > 0 {
+		admitted, err := sourceAdmission(ctx, nc, step, declared, info)
+		if err != nil {
+			return err
+		}
+		if admitted {
+			writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingSources })
+		}
 	}
 	return refuseServerWrites(step, info.Config.Name, writes)
 }
