@@ -438,8 +438,10 @@ export const WRITTEN_ASK_GLUE = {
 /** The layout glue, a commit's docs package's render of the text an upload stores, its refusal of
  *  an edit's precondition, and whether its writes hold a check block's own attributes to a rule
  *  at all (refuseCICheckBlocks, in either of the two signatures it was declared with):
- *  dispatch-blocks-docs-with-layout.go calls renderTreeWithLayout and
- *  adviseRemovedPreconditionBlock and says the rule is held;
+ *  dispatch-blocks-docs-with-layout.go calls renderTreeWithLayout, where it answers the markdown,
+ *  offsets and layout as four results, and adviseRemovedPreconditionBlock, and says the rule is
+ *  held; dispatch-blocks-docs-with-rendered-layout.go does the same where renderTreeWithLayout
+ *  answers one renderedTree and its error, and takes the rendering's markdown;
  *  dispatch-blocks-docs-without-layout.go, for a package that declares none of the three, calls
  *  renderTree and leaves out the advice on a precondition's block the document no longer holds
  *  and the rule, which such a package neither gives nor makes (dispatch-blocks.ts DispatchParser
@@ -458,6 +460,17 @@ export const LAYOUT_GLUE = {
       declares: {
         renderTreeWithLayout:
           /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
+        adviseRemovedPreconditionBlock:
+          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
+        refuseCICheckBlocks:
+          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+      },
+    },
+    rendered: {
+      source: "dispatch-blocks-docs-with-rendered-layout.go",
+      declares: {
+        renderTreeWithLayout:
+          /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(renderedTree, error\)/,
         adviseRemovedPreconditionBlock:
           /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
         refuseCICheckBlocks:
