@@ -1,7 +1,12 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_BUDGET_ENTRIES_MAX,
+  CATCHUP_BUDGET_ENTRY_MAX_BYTES,
+  CATCHUP_BUDGET_KEY_DIGEST_TAG,
+  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CONTEXT_CHANGE_KINDS,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
@@ -20,12 +25,14 @@ import {
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_REFUSAL_CODES,
+  CATCHUP_REFUSAL_REASONS,
   CATCHUP_REPLAY_HEADER,
   CATCHUP_REPLAY_VERB,
   CATCHUP_REQUEST_MAX_BYTES,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
+  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
@@ -73,6 +80,13 @@ const LISTS: Record<
     all: "AllCatchupRefusalCodes",
     words: CATCHUP_REFUSAL_CODES,
     doc: "CatchupRefusalCode is why the service refuses a request, each cause once; CATCHUP_REFUSAL_CODES's comment gives each one's cause. Generated from CATCHUP_REFUSAL_CODES.",
+  },
+  refusal_reason: {
+    type: "CatchupRefusalReason",
+    prefix: "CatchupReason",
+    all: "AllCatchupRefusalReasons",
+    words: CATCHUP_REFUSAL_REASONS,
+    doc: "CatchupRefusalReason is why an unavailable refusal is answered, where a word names its cause: the refusal's reason, which only unavailable carries; CATCHUP_REFUSAL_REASONS's comment gives each one's cause. Generated from CATCHUP_REFUSAL_REASONS.",
   },
   context_record_kind: {
     type: "CatchupContextRecordKind",
@@ -168,6 +182,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   body: "catchupBody",
   record: "catchupRecord",
   context_value: "catchupContextValue",
+  budget_record: "catchupBudgetRecord",
   record_part: "catchupRecordPart",
 };
 
@@ -203,8 +218,10 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: it carries protocol CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
+  budget_record:
+    "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   record_part:
-    "Compatibility: that of the record or context value that holds it, which refuses a field it does not know.",
+    "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
 };
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
@@ -378,13 +395,15 @@ const (
 )
 
 // CatchupRecordProtocol is the protocol version every catch-up record carries,
-// CatchupContextValueVersion the v every value of a context's records carries, and
+// CatchupContextValueVersion the v every value of a context's records carries,
+// CatchupBudgetRecordVersion the v a sender's budget record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
-// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION and
-// CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
+// CATCHUP_BUDGET_RECORD_VERSION and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = ${CATCHUP_RECORD_PROTOCOL}
 	CatchupContextValueVersion     = ${CATCHUP_CONTEXT_VALUE_VERSION}
+	CatchupBudgetRecordVersion     = ${CATCHUP_BUDGET_RECORD_VERSION}
 	CatchupUnavailableRetryAfterMs = ${CATCHUP_UNAVAILABLE_RETRY_AFTER_MS}
 )
 
@@ -407,6 +426,20 @@ ${Object.entries(LIMIT_NAMES)
 const (
 	CatchupBudgetRecordMaxBytes  = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
 	CatchupQueuedRequestMaxBytes = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
+)
+
+// The sender budget's bounds: the largest effective burst, which every writer refuses a setting
+// past at start; the most entries a budget record holds; the bytes one entry and the record's own
+// fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
+// of CatchupBudgetKeyDigest. Generated from CATCHUP_SENDER_BURST_MAX, CATCHUP_BUDGET_ENTRIES_MAX,
+// CATCHUP_BUDGET_ENTRY_MAX_BYTES, CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES and
+// CATCHUP_BUDGET_KEY_DIGEST_TAG, whose comments give each derivation.
+const (
+	CatchupSenderBurstMax             = ${CATCHUP_SENDER_BURST_MAX}
+	CatchupBudgetEntriesMax           = ${CATCHUP_BUDGET_ENTRIES_MAX}
+	CatchupBudgetEntryMaxBytes        = ${CATCHUP_BUDGET_ENTRY_MAX_BYTES}
+	CatchupBudgetRecordFieldsMaxBytes = ${CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES}
+	CatchupBudgetKeyDigestTag         = ${JSON.stringify(CATCHUP_BUDGET_KEY_DIGEST_TAG)}
 )
 
 // The encoded maxima of the values of a context's records, each the encoding with every field at

@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { utf8Bytes } from "./dispatch-text-rules";
 import {
   legacyPositionKeySubject,
+  nativePositionDirectGetSubject,
   nativePositionKeySubject,
+  predecessorProgressKeySubject,
   presenceKeySubject,
 } from "./envoy-native-records";
 import {
@@ -15,11 +18,14 @@ import {
   daemonReplyPrefix,
   deadLetterSubject,
   ENVOY_AUTHORITY_PASS_SUBJECT,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
+  ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_TRANSFERS_BUCKET,
   envoyNativeFamilies,
-  isEnvoySessionId,
+  isLegacySessionId,
+  isNativeSessionId,
   mailboxFenceSubject,
   parseAgentInputSubject,
   projectWakeSubject,
@@ -32,7 +38,7 @@ import {
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
-import { agentSubject, NO_PROJECT } from "./subject";
+import { agentSubject, NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 
 // The native subject and agent-input vectors, fixtures/envoy-native/subjects.json and
@@ -48,12 +54,28 @@ function vectors<T>(name: string): T {
 
 type Args = readonly (string | number)[];
 
+/** A builder of the session_id_bound section: its arguments hold `{sid}`, a session id of `fill`
+ *  repeated, and its want, where it has one, holds it the same way. */
+interface BoundCase {
+  fn: string;
+  args: string[];
+  want?: string;
+  refuses?: false;
+}
+
 const subjects = vectors<{
   families: string[];
   builders: { fn: string; args: Args; want: string }[];
   refused: { fn: string; args: Args }[];
-  sessionIds: { sid: string; valid: boolean }[];
+  sessionIds: { sid: string; native: boolean; legacy: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
+  session_id_bound: {
+    native_max_bytes: number;
+    legacy_max_bytes: number;
+    fill: string;
+    native: BoundCase[];
+    legacy: BoundCase[];
+  };
 }>("subjects");
 
 const agentInput = vectors<{
@@ -97,14 +119,19 @@ const builders: Record<string, (args: Args) => string> = {
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
+  nativePositionDirectGetSubject: (a) => nativePositionDirectGetSubject(text(a, 0), text(a, 1)),
+  predecessorProgressKeySubject: (a) =>
+    predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
+  agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
 };
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(28);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(27);
-  expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(20);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(31);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(30);
+  expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
+  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(14);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
@@ -174,9 +201,97 @@ test("each native family's names answer no project even where a token is a proje
   }
 });
 
-test("a session id of the native path is one subject token of at most 253 bytes", () => {
-  for (const { sid, valid } of subjects.sessionIds) {
-    expect({ sid, valid: isEnvoySessionId(sid) }).toEqual({ sid, valid });
+test("a session id is one subject token of at most 3,926 bytes on the native path and 253 on the legacy path", () => {
+  for (const { sid, native, legacy } of subjects.sessionIds) {
+    expect({ sid, native: isNativeSessionId(sid), legacy: isLegacySessionId(sid) }).toEqual({
+      sid,
+      native,
+      legacy,
+    });
+  }
+});
+
+// Every builder that takes a session id, each in the session_id_bound section: a builder added
+// here without a case there, or a case of a builder gone, fails.
+const SESSION_ID_BUILDERS = [
+  "sessionMailboxSubject",
+  "sessionLiveSubject",
+  "contextSubject",
+  "deadLetterSubject",
+  "sessionReplyPrefix",
+  "sessionServiceSubject",
+  "transferKeySubject",
+  "presenceKeySubject",
+  "nativePositionKeySubject",
+  "nativePositionDirectGetSubject",
+  "predecessorProgressKeySubject",
+  "agentInputSubject",
+  "agentSubject",
+  "legacyPositionKeySubject",
+];
+
+const bound = subjects.session_id_bound;
+
+/** `row`'s builder called with a session id of `bytes` bytes of the fill. */
+function buildAt(row: BoundCase, bytes: number): string {
+  const build = builders[row.fn];
+  if (build === undefined) throw new Error(`the vectors name a builder, ${row.fn}, with no twin`);
+  const sid = bound.fill.repeat(bytes);
+  return build(row.args.map((arg) => arg.replaceAll("{sid}", sid)));
+}
+
+// The native session-id bound is computed from the builders: each subject's length at a one-byte
+// session id and at a two-byte one gives how many bytes each byte of the id adds, and so the
+// longest id for which it fits SUBJECT_MAX_BYTES; a digest key adds none and bounds nothing. The
+// least of those is the bound, so a builder whose subject grows lowers it and fails here, and a
+// bound taken from the session mailbox subject alone, 3,931, fails as well.
+test("the native session-id bound is the largest session id for which every session subject fits", () => {
+  expect(ENVOY_NATIVE_SESSION_ID_MAX_BYTES).toBe(bound.native_max_bytes);
+  expect(ENVOY_SESSION_ID_MAX_BYTES).toBe(bound.legacy_max_bytes);
+  expect(ENVOY_NATIVE_SESSION_ID_MAX_BYTES).toBeLessThanOrEqual(3926);
+  expect([...new Set([...bound.native, ...bound.legacy].map((row) => row.fn))].sort()).toEqual(
+    [...SESSION_ID_BUILDERS].sort()
+  );
+  let computed = Number.POSITIVE_INFINITY;
+  for (const row of bound.native) {
+    const one = buildAt(row, 1).length;
+    const perByte = buildAt(row, 2).length - one;
+    if (perByte > 0) {
+      computed = Math.min(computed, Math.floor((SUBJECT_MAX_BYTES - one) / perByte) + 1);
+    }
+  }
+  expect(computed).toBe(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+});
+
+// Each native builder takes a 254-byte session id, past the legacy bound, and one at the native
+// bound, to a subject of at most SUBJECT_MAX_BYTES, the presence key of the longest instance id
+// among them, and refuses one a byte past the bound; the legacy key takes the legacy bound and
+// refuses a byte more. Today's agentSubject checks no session id, so it is only built.
+test("each native builder takes a session id up to the native bound and refuses a longer one", () => {
+  for (const row of bound.native) {
+    for (const bytes of [ENVOY_SESSION_ID_MAX_BYTES + 1, ENVOY_NATIVE_SESSION_ID_MAX_BYTES]) {
+      const got = buildAt(row, bytes);
+      expect(utf8Bytes(got), `${row.fn} at ${bytes} bytes`).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
+      if (row.want !== undefined) {
+        expect({ fn: row.fn, bytes, got }).toEqual({
+          fn: row.fn,
+          bytes,
+          got: row.want.replaceAll("{sid}", bound.fill.repeat(bytes)),
+        });
+      }
+    }
+    if (row.refuses !== false) {
+      expect(
+        () => buildAt(row, ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1),
+        `${row.fn} one byte past the native bound`
+      ).toThrow();
+    }
+  }
+  for (const row of bound.legacy) {
+    expect(buildAt(row, ENVOY_SESSION_ID_MAX_BYTES)).toBe(
+      (row.want ?? "").replaceAll("{sid}", bound.fill.repeat(ENVOY_SESSION_ID_MAX_BYTES))
+    );
+    expect(() => buildAt(row, ENVOY_SESSION_ID_MAX_BYTES + 1), row.fn).toThrow();
   }
 });
 

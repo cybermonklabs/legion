@@ -13,18 +13,18 @@ import (
 // the constant to its length.
 
 // PresenceMaxBytes is the encoded maximum of a presence (EncodePresence): the session id at
-// SessionIDMaxBytes, every other text field at its Presence*MaxBytes bound, each byte one JSON
-// writes as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax
+// NativeSessionIDMaxBytes, every other text field at its Presence*MaxBytes bound, each byte one
+// JSON writes as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax
 // capability words of PresenceCapabilityMaxBytes, and a tmux place at every bound, zoomed false,
 // its indexes at PresenceTmuxIndexMax and its layout at PresenceTmuxLayoutMaxBytes.
-const PresenceMaxBytes = 20548
+const PresenceMaxBytes = 24221
 
 // PositionMaxBytes is the encoded maximum of a native position (EncodeNativePosition), above the
-// legacy position's: both stream identities at StreamIDMaxBytes and the mailbox subject of a
-// session id at SessionIDMaxBytes, whose characters JSON writes as they are, every sequence and
-// count at JSONSequenceMax, an accounted_at with nine fractional digits, and the longest outcome,
-// OutcomeRegistered.
-const PositionMaxBytes = 818
+// legacy position's: both stream identities at StreamIDMaxBytes, the mailbox subject of a session
+// id at NativeSessionIDMaxBytes, whose characters JSON writes as they are, a registration_stream
+// of 64 hexadecimal characters, every sequence and count at JSONSequenceMax, an accounted_at with
+// nine fractional digits, and the longest outcome, OutcomeRegistered.
+const PositionMaxBytes = 4580
 
 // TransferMaxBytes is the encoded maximum of a transfer value (EncodeTransfer):
 // TransferValueMaxBytes, whose derivation is in packages/contracts' ENVOY_TRANSFER_VALUE_MAX_BYTES.

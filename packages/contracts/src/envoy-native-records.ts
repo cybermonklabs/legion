@@ -1,12 +1,16 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   isContextId,
-  isEnvoySessionId,
+  isLegacySessionId,
+  isNativeSessionId,
+  JETSTREAM_DIRECT_GET_PREFIX,
+  KV_STREAM_PREFIX,
   parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
 import {
@@ -25,15 +29,15 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 /**
  * The records of Envoy's native delivery that services, Dispatch, the daemon and the client
  * libraries share: a client instance's presence in `envoy_presence`, a session's positions in
- * `envoy_session_positions` and a session's transfer key in `envoy_transfers`. Each is a JSON
- * object with snake_case names. A decoder here refuses an unknown protocol version, a missing
- * field, a field it does not know and a value past its bound; the Go twins in
- * `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`) encode the
- * same objects in one fixed field order, and the presence and native position encoders here write
- * the same bytes, for a client that writes its own presence and positions.
- * `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold both languages
- * to the same bytes. Every constant here is written into Go by
- * `scripts/gen-go-envoy-native-records.ts`.
+ * `envoy_session_positions` and a session's transfer key in `envoy_transfers`, with their keys and
+ * the predecessor-progress key of `envoy_session_positions`. Each is a JSON object with snake_case
+ * names. A decoder here refuses an unknown protocol version, a missing field, a field it does not
+ * know and a value past its bound; the Go twins in `packages/envoy/listenerwire/native`
+ * (`presence.go`, `position.go`, `transfer.go`) encode the same objects in one fixed field order,
+ * and the presence and native position encoders here write the same bytes, for a client that
+ * writes its own presence and positions. `fixtures/envoy-native/presence.json`, `position.json`
+ * and `transfer.json` hold both languages to the same bytes. Every constant here is written into Go
+ * by `scripts/gen-go-envoy-native-records.ts`.
  */
 
 /** The protocol version each record carries; a decoder refuses any other. */
@@ -46,6 +50,16 @@ export const ENVOY_TRANSFER_PROTOCOL = 1;
 export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
 /** The position key of a session's legacy path, `<sid>.legacy`; a context id is never this. */
 export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
+/** The first token of a native context's position key, `n.<pkey>`, and of a predecessor-progress
+ *  key, `p.<pred>`, each followed by a digest of 64 lowercase hexadecimal characters. A legacy key
+ *  is `<sid>.legacy`, and `legacy` is no digest, so no legacy key is one of these. */
+export const ENVOY_NATIVE_POSITION_KEY_TOKEN = "n" as const;
+export const ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN = "p" as const;
+/** The domain tags of the digests those keys hold (`textDigest`): `<pkey>` over the session id and
+ *  the context id, and `<pred>` over the successor's session id and context id and the
+ *  predecessor's session id. */
+export const ENVOY_POSITION_KEY_TAG = "envoy-position-key-v1" as const;
+export const ENVOY_PREDECESSOR_PROGRESS_KEY_TAG = "envoy-pred-progress-v1" as const;
 
 /** Why the last write of a native position advanced it: a handled copy, a repeat answered
  *  `already-applied`, a refusal after its dead letter, a gap, a transfer, the context's
@@ -258,8 +272,9 @@ class RecordReader {
     return this.matching(key, isStreamId, "a stream identity");
   }
 
+  /** A session id of the native path, which presence and a transfer name. */
   session(key: string): string {
-    return this.matching(key, isEnvoySessionId, "a session id");
+    return this.matching(key, isNativeSessionId, "a session id of the native path");
   }
 
   /** A whole number from 0 to max. */
@@ -295,9 +310,18 @@ class RecordReader {
   }
 }
 
+/** `sid`, refused unless it is a session id of the native path. */
 function sessionId(sid: string): string {
-  if (!isEnvoySessionId(sid)) throw new Error(`not a session id: ${JSON.stringify(sid)}`);
+  if (!isNativeSessionId(sid)) {
+    throw new Error(`not a session id of the native path: ${JSON.stringify(sid)}`);
+  }
   return sid;
+}
+
+/** `ctx`, refused unless it is a context id. */
+function contextId(ctx: string): string {
+  if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
+  return ctx;
 }
 
 /** A tmux place as a presence carries it, in the names every side of the listener's hop uses. */
@@ -494,11 +518,14 @@ export interface EnvoyLegacyPosition {
 /**
  * A native context's position, each field as the parent design's "Context admission and
  * eligibility" gives it: the mailbox stream's identity and the context's mailbox subject, the last
- * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`), the merged
- * view's cursor (`read_seq`), the highest source handled (`source_stream_id`, `source_seq`: empty
- * and 0 together before the context handles its first copy, and neither alone), the retention
- * watermark (`accounted_seq`, and `accounted_at`, a catch-up service time, absent until the first
- * watermark), why the last write advanced it (`outcome`) and the repeats it counted.
+ * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`, the
+ * sequence its commit's record landed at in ENVOY_NOTIFICATIONS, and `registration_stream`, the
+ * SHA-256 of the identity of ENVOY_NOTIFICATIONS it landed under, 64 lowercase hexadecimal
+ * characters), the merged view's cursor (`read_seq`, valid only for that registration), the
+ * highest source handled (`source_stream_id`, `source_seq`: empty and 0 together before the
+ * context handles its first copy, and neither alone), the retention watermark (`accounted_seq`, and
+ * `accounted_at`, a catch-up service time, absent until the first watermark), why the last write
+ * advanced it (`outcome`) and the repeats it counted.
  */
 export interface EnvoyNativePosition {
   readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
@@ -506,6 +533,7 @@ export interface EnvoyNativePosition {
   readonly mailbox_subject: string;
   readonly mailbox_seq: number;
   readonly registration_seq: number;
+  readonly registration_stream: string;
   readonly read_seq: number;
   readonly source_stream_id: string;
   readonly source_seq: number;
@@ -515,13 +543,40 @@ export interface EnvoyNativePosition {
   readonly repeats: number;
 }
 
+/** A session's legacy position key, `<sid>.legacy`, of a session id of the legacy path, at most
+ *  ENVOY_SESSION_ID_MAX_BYTES bytes. */
 export function envoyLegacyPositionKey(sid: string): string {
-  return `${sessionId(sid)}.${ENVOY_LEGACY_POSITION_TOKEN}`;
+  if (!isLegacySessionId(sid)) {
+    throw new Error(`not a session id of the legacy path: ${JSON.stringify(sid)}`);
+  }
+  return `${sid}.${ENVOY_LEGACY_POSITION_TOKEN}`;
 }
 
+/**
+ * A native context's position key, `n.<pkey>`, where `<pkey>` is `textDigest` of
+ * ENVOY_POSITION_KEY_TAG over the session id and the context id: 66 bytes, and 94 as a subject
+ * (`nativePositionKeySubject`), whatever the session id's length. A reader computes it from the
+ * session and context it reads for.
+ */
 export function envoyNativePositionKey(sid: string, ctx: string): string {
-  if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
-  return `${sessionId(sid)}.${ctx}`;
+  const pkey = textDigest(ENVOY_POSITION_KEY_TAG, [sessionId(sid), contextId(ctx)]);
+  return `${ENVOY_NATIVE_POSITION_KEY_TOKEN}.${pkey}`;
+}
+
+/**
+ * The predecessor-progress key of a successor's context through one predecessor, `p.<pred>`, where
+ * `<pred>` is `textDigest` of ENVOY_PREDECESSOR_PROGRESS_KEY_TAG over the successor's session id
+ * `sid`, its context id `ctx` and the predecessor's session id `predecessor`, in that order: 66
+ * bytes, and 94 as a subject (`predecessorProgressKeySubject`), whatever the two session ids'
+ * lengths. A reader computes it from the successor's session and context and the predecessor.
+ */
+export function envoyPredecessorProgressKey(sid: string, ctx: string, predecessor: string): string {
+  const pred = textDigest(ENVOY_PREDECESSOR_PROGRESS_KEY_TAG, [
+    sessionId(sid),
+    contextId(ctx),
+    sessionId(predecessor),
+  ]);
+  return `${ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN}.${pred}`;
 }
 
 /** The subject of a session's legacy position key in the `envoy_session_positions` bucket,
@@ -531,9 +586,28 @@ export function legacyPositionKeySubject(sid: string): string {
 }
 
 /** The subject of a native context's position key in the `envoy_session_positions` bucket,
- *  `$KV.envoy_session_positions.<sid>.<ctx>`. The Go twin is `native.NativePositionKeySubject`. */
+ *  `$KV.envoy_session_positions.n.<pkey>`, 94 bytes. The Go twin is
+ *  `native.NativePositionKeySubject`. */
 export function nativePositionKeySubject(sid: string, ctx: string): string {
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyNativePositionKey(sid, ctx)}`;
+}
+
+/** The direct get a session reads its own native position by,
+ *  `$JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.<pkey>`, 140 bytes.
+ *  The Go twin is `native.NativePositionDirectGetSubject`. */
+export function nativePositionDirectGetSubject(sid: string, ctx: string): string {
+  return `${JETSTREAM_DIRECT_GET_PREFIX}${KV_STREAM_PREFIX}${ENVOY_POSITIONS_BUCKET}.${nativePositionKeySubject(sid, ctx)}`;
+}
+
+/** The subject of a predecessor-progress key in the `envoy_session_positions` bucket,
+ *  `$KV.envoy_session_positions.p.<pred>`, 94 bytes. The Go twin is
+ *  `native.PredecessorProgressKeySubject`. */
+export function predecessorProgressKeySubject(
+  sid: string,
+  ctx: string,
+  predecessor: string
+): string {
+  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
 }
 
 export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
@@ -558,6 +632,7 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
       "mailbox_subject",
       "mailbox_seq",
       "registration_seq",
+      "registration_stream",
       "read_seq",
       "source_stream_id",
       "source_seq",
@@ -598,6 +673,11 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
     mailbox_subject: mailbox,
     mailbox_seq: reader.integer("mailbox_seq"),
     registration_seq: reader.integer("registration_seq"),
+    registration_stream: reader.matching(
+      "registration_stream",
+      isDigestHex,
+      "a SHA-256 digest of 64 lowercase hexadecimal characters"
+    ),
     read_seq: reader.integer("read_seq"),
     source_stream_id: sourceStreamId,
     source_seq: sourceSeq,
@@ -621,6 +701,7 @@ export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string
     mailbox_subject: position.mailbox_subject,
     mailbox_seq: position.mailbox_seq,
     registration_seq: position.registration_seq,
+    registration_stream: position.registration_stream,
     read_seq: position.read_seq,
     source_stream_id: position.source_stream_id,
     source_seq: position.source_seq,

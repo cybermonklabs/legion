@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,11 +28,11 @@ import (
 // escaped lone surrogate, digits alone for a number, each name matched exactly), refuses a missing
 // or malformed field and a value past its bound, and keeps its shape's compatibility rule: a body
 // ignores a field it does not know, a record refuses one and any other protocol, and a context
-// value one and any other v. The encoder writes each field in table order as ECMAScript's
-// JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one of native's
-// shapes (the catch-up gap, the transfer registration, the stored-read page), native's type and
-// codec read and write it. Two values of a context's records are bytes rather than JSON, and have
-// codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
+// value and a budget record one and any other v. The encoder writes each field in table order as
+// ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
+// of native's shapes (the catch-up gap, the transfer registration, the stored-read page), native's
+// type and codec read and write it. Two values of a context's records are bytes rather than JSON,
+// and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
 // (DecodeCatchupAuthorityParts).
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
@@ -61,14 +62,15 @@ const (
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
-// record carries protocol and refuses an unknown field; a context value carries v and refuses one;
-// a record part refuses one, as the record or context value that holds it.
+// record carries protocol and refuses an unknown field; a context value and a budget record carry
+// v and refuse one; a record part refuses one, as the value that holds it.
 type catchupShapeKind int
 
 const (
 	catchupBody catchupShapeKind = iota
 	catchupRecord
 	catchupContextValue
+	catchupBudgetRecord
 	catchupRecordPart
 )
 
@@ -168,7 +170,7 @@ func CatchupReplaySubject(identity string) (string, error) {
 // of each context, however many times its intake runs.
 func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidLegacySessionID(sid):
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case !native.ValidContextID(ctx):
 		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
@@ -176,6 +178,28 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 		return "", fmt.Errorf("listenerwire: %q is not a publication digest", digest)
 	}
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
+}
+
+// CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
+// sending session sid and the logical publication's id, so a long publication id cannot make the
+// record larger: SHA-256, in lowercase hexadecimal, over CatchupBudgetKeyDigestTag, sid and
+// publicationID, each as its byte length (an unsigned 64-bit big-endian integer) followed by its
+// bytes, as native's digests are written. It refuses a session id that is not one of the native
+// path and a publication id that is empty or not UTF-8: the twin of catchupBudgetKeyDigest in
+// src/envoy-catchup.ts.
+func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
+	switch {
+	case !native.ValidLegacySessionID(sid):
+		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
+	case publicationID == "" || !utf8.ValidString(publicationID):
+		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
+	}
+	input := make([]byte, 0, 3*8+len(CatchupBudgetKeyDigestTag)+len(sid)+len(publicationID))
+	for _, part := range []string{CatchupBudgetKeyDigestTag, sid, publicationID} {
+		input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
+	}
+	sum := sha256.Sum256(input)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // checkCatchupJSON refuses JSON text that the TypeScript twin reads as other text than
@@ -311,6 +335,8 @@ func catchupVersion(kind catchupShapeKind) (string, uint64, bool) {
 		return "protocol", CatchupRecordProtocol, true
 	case catchupContextValue:
 		return "v", CatchupContextValueVersion, true
+	case catchupBudgetRecord:
+		return "v", CatchupBudgetRecordVersion, true
 	}
 	return "", 0, false
 }
@@ -449,7 +475,7 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupDigest:
 		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
 	case catchupSession:
-		return "a session id", native.ValidSessionID(text)
+		return "a session id", native.ValidLegacySessionID(text)
 	case catchupContext:
 		return "a context id", native.ValidContextID(text)
 	case catchupStreamID:
@@ -651,9 +677,14 @@ func catchupRule(what string, v any) error {
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(
 			onlyWhen(what, "retry_after_ms", v.RetryAfterMs != nil, retry, retry),
+			onlyWhen(what, "reason", v.Reason != "", v.Code == CatchupRefusalUnavailable, false),
 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
 		)
+	case *CatchupReserveResult:
+		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
+	case *CatchupBudgetEntry:
+		return exactlyOne(what, "o, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
@@ -894,7 +925,7 @@ func catchupAuthorityText(sid, scope string, readOnly bool, projects []string) (
 func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
 	const what = "CatchupAuthorityParts"
 	switch {
-	case !native.ValidSessionID(sid):
+	case !native.ValidLegacySessionID(sid):
 		return "", false, nil, catchupFail(what, "not a session id of the native path")
 	case !native.ValidContextID(ctx):
 		return "", false, nil, catchupFail(what, "not a context id")

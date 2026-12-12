@@ -287,14 +287,15 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// leaderBytes is stream's stored bytes, as its leader answers js.
+// leaderBytes is stream's stored bytes, as its leader answers js's information request of the
+// stream.
 func leaderBytes(t *testing.T, js jetstream.JetStream, stream string) uint64 {
 	t.Helper()
-	bytes, err := softlimit.LeaderBytes(js, stream)(testnats.Context(t))
+	s, err := js.Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s's bytes: %v", stream, err)
 	}
-	return bytes
+	return s.CachedInfo().State.Bytes
 }
 
 // startStreams starts a three-server cluster that holds ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS,

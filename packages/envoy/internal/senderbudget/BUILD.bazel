@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -18,7 +19,6 @@ go_test(
     srcs = [
         "budget_live_test.go",
         "export_test.go",
-        "record_test.go",
     ],
     embed = [":senderbudget"],
     # Under --config=natslive its live tests start an in-process NATS cluster and dial it.

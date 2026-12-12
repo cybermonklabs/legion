@@ -21,6 +21,18 @@ const (
 	LegacyPositionToken     = "legacy"
 )
 
+// NativePositionKeyToken opens a native context's position key, n.<pkey>, and
+// PredecessorProgressKeyToken a predecessor-progress key, p.<pred>, each before a digest whose
+// domain tag is PositionKeyTag or PredecessorProgressKeyTag. Generated from
+// ENVOY_NATIVE_POSITION_KEY_TOKEN, ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN, ENVOY_POSITION_KEY_TAG and
+// ENVOY_PREDECESSOR_PROGRESS_KEY_TAG.
+const (
+	NativePositionKeyToken      = "n"
+	PredecessorProgressKeyToken = "p"
+	PositionKeyTag              = "envoy-position-key-v1"
+	PredecessorProgressKeyTag   = "envoy-pred-progress-v1"
+)
+
 // PositionOutcome is why the last write of a native position advanced it. Generated from
 // ENVOY_POSITION_OUTCOMES.
 type PositionOutcome string

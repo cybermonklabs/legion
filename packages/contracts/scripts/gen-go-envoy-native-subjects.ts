@@ -14,11 +14,14 @@ import {
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CATCHUP_VERB_MAX_BYTES,
+  ENVOY_CATCHUP_VERB_PATTERN,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_ROLE_MAILBOX_PREFIX,
@@ -28,6 +31,8 @@ import {
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  JETSTREAM_DIRECT_GET_PREFIX,
+  KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
 import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
@@ -74,13 +79,37 @@ const (
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
 )
 
-// SessionIDMaxBytes is the most bytes a session id of the native path holds. Generated from
-// ENVOY_SESSION_ID_MAX_BYTES, whose comment gives its derivation.
-const SessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
+// kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
+// get's subject is jetStreamDirectGetPrefix, that stream's name, a dot and the subject it reads.
+// Generated from KV_STREAM_PREFIX and JETSTREAM_DIRECT_GET_PREFIX.
+const (
+	kvStreamPrefix = ${JSON.stringify(KV_STREAM_PREFIX)}
+	jetStreamDirectGetPrefix = ${JSON.stringify(JETSTREAM_DIRECT_GET_PREFIX)}
+)
 
-// sessionIDPattern is the characters of a session id of the native path, which a NATS KV key
-// token holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
+// NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
+// session id for which every session subject the builders of this package make fits
+// SubjectMaxBytes, which the presence key subject of the longest instance token holds to 4,032 -
+// 19 - 1 - 86 bytes. LegacySessionIDMaxBytes is the most a session id of the legacy path holds,
+// which <sid>.legacy and the legacy consumer's name hold. Generated from
+// ENVOY_NATIVE_SESSION_ID_MAX_BYTES and ENVOY_SESSION_ID_MAX_BYTES, whose comments give their
+// derivations.
+const (
+	NativeSessionIDMaxBytes = ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES}
+	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
+)
+
+// sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
+// holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
 var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
+
+// CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
+// is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
+// is a verb: one lowercase word of at most that many bytes. Generated from
+// ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
+const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
+
+var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

@@ -168,7 +168,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 	var envelope listenerwire.Envelope
 	if json.Unmarshal(msg.Data, &envelope) == nil {
 		refused.eventID = envelope.EventID
-		if envelope.Sender != nil && native.ValidSessionID(envelope.Sender.SessionID) {
+		if envelope.Sender != nil && native.ValidLegacySessionID(envelope.Sender.SessionID) {
 			refused.sender = envelope.Sender.SessionID
 		}
 	}

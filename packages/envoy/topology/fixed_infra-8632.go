@@ -120,20 +120,22 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 // is: the stream nats.go makes for a bucket of one version per key with no age limit
 // (bucketStream), allowing a TTL on each message. One key holds each sender's record, which the
 // catch-up and role services update by compare-and-set on its revision. The bucket has no age
-// limit of its own: every write of a record carries a per-message TTL of the time its sender's
-// empty budget takes to refill to the burst (internal/senderbudget), so a key leaves one refill
-// time after its sender's last write, and the bucket holds a key only for each sender that wrote
-// within one refill time. It places no subject delete marker when a record's TTL runs out
-// (SubjectDeleteMarkerTTL 0), so an expired key holds no message, reads as one never written and
-// takes its next write conditional on 0. nats.go v1.55.0's KeyValueConfig has no per-message TTL,
-// and its jetstream package's allows the TTLs only beside LimitMarkerTTL, which places those
-// markers (jetstream/kv.go:659-671). So the store is created as this stream, and a client opens the
-// bucket on it by name, as it opens the positions bucket (jetstream/kv.go:509-532 takes any stream
-// KV_<bucket> that keeps at least one version per subject). It is not a row of Declared: its byte
-// limit is capacity sized from the senders that wrote within one refill time, at ten times, and
-// the write rate of their reservations, inputs not yet measured, so production provisions none of
-// it until the provisioning table's owner adds a row derived from this value. Each call returns
-// fresh values, which a caller may change.
+// limit of its own: every write of a record carries a per-message TTL of two refill times, a
+// refill time being the time its sender's empty budget takes to refill to the burst
+// (internal/senderbudget), so a key leaves two refill times after its sender's last write, once
+// its record would read as a full budget, and the bucket holds a key only for each sender that
+// wrote within two refill times.
+// It places no subject delete marker when a record's TTL runs out (SubjectDeleteMarkerTTL 0), so an
+// expired key holds no message, reads as one never written and takes its next write conditional on
+// 0. nats.go v1.55.0's KeyValueConfig has no per-message TTL, and its jetstream package's allows
+// the TTLs only beside LimitMarkerTTL, which places those markers (jetstream/kv.go:659-671). So the
+// store is created as this stream, and a client opens the bucket on it by name, as it opens the
+// positions bucket (jetstream/kv.go:509-532 takes any stream KV_<bucket> that keeps at least one
+// version per subject). It is not a row of Declared: its byte limit is capacity sized from the
+// senders that wrote within two refill times, at ten times, each record at most
+// listenerwire.CatchupBudgetRecordMaxBytes, and the write rate of their reservations, inputs not
+// yet measured, so production provisions none of it until the provisioning table's owner adds a
+// row derived from this value. Each call returns fresh values, which a caller may change.
 func SenderBudgetFixedSettings() Store {
 	budget := bucketStream(&nats.KeyValueConfig{
 		Bucket:   SenderBudgetBucket,
@@ -145,7 +147,7 @@ func SenderBudgetFixedSettings() Store {
 	return Store{
 		Stream: &budget,
 		Owner:  "INFRA-8632",
-		Source: "dispatch://INFRA-8632/spec#b-catchup-budget (R4); dispatch://INFRA-7053/spec, Sender budget (one compare-and-set record per sender in envoy_sender_budget, in the store account; each write carries a per-message TTL of one refill time, and the bucket allows message TTLs and places no subject delete marker), as dispatch://INFRA-8632/comment/d982869a-42c6-43b9-bfd0-63b294651da0 decides; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source: "dispatch://INFRA-8632/spec#b-catchup-budget (R4); dispatch://INFRA-7053/spec, Sender budget (one compare-and-set record per sender in envoy_sender_budget, in the store account; each write carries a per-message TTL of two refill times, and the bucket allows message TTLs and places no subject delete marker), as dispatch://INFRA-8632/comment/84654f24-f0c7-43d8-bb68-6ffb8a1b3391 decides; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 

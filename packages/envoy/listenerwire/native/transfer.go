@@ -98,7 +98,7 @@ type transferWire struct {
 
 // TransferKey is the key of a session's transfer: the session id alone, never a project token.
 func TransferKey(sid string) (string, error) {
-	if err := checkSessionID(sid); err != nil {
+	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
 	return sid, nil

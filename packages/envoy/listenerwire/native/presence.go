@@ -72,7 +72,7 @@ type presenceWire struct {
 // the base64url encoding without padding of the id's bytes, and <sid>._ for a client that sent no
 // id, which no encoding produces.
 func PresenceKey(sid, clientInstanceID string) (string, error) {
-	if err := checkSessionID(sid); err != nil {
+	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
 	if clientInstanceID == "" {

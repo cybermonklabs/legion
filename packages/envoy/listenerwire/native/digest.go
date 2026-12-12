@@ -81,6 +81,18 @@ func (w *digestWriter) hexSum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// textDigest is SHA-256 over tag and texts, each a text input, in lowercase hexadecimal: the digest
+// a key names its inputs by, so that the key's length is the same whatever the inputs' lengths,
+// and two tuples whose plain concatenations are equal get two keys. The TypeScript twin is
+// textDigest in packages/contracts/src/envoy-native-digest.ts.
+func textDigest(tag string, texts ...string) (string, error) {
+	w := newDigestWriter(tag)
+	for _, text := range texts {
+		w.text(text)
+	}
+	return w.hexSum()
+}
+
 // PublicationID is a publication's id as its digest takes it: its kind and its text.
 type PublicationID struct {
 	Kind PublicationIDKind

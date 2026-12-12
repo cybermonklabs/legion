@@ -1,5 +1,5 @@
 {
-  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence and position key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (at most 253 bytes of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds), and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence or position key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid).",
+  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence and position key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (native: at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 3,926 bytes) and of the legacy path (legacy: at most ENVOY_SESSION_ID_MAX_BYTES, 253 bytes), each of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence or position key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid). A catch-up verb is at most 15 bytes. session_id_bound: native_max_bytes is the native session-id bound and legacy_max_bytes the legacy one. Each case names a builder whose arguments hold {sid}, a session id of fill repeated; each native case builds for a session id of 254 bytes and one at native_max_bytes, to its want with {sid} put back where it names one and to at most 4,032 bytes, and refuses one a byte longer, but for refuses false, today's agentSubject, which checks no session id. The largest session id for which every native case fits 4,032 bytes is native_max_bytes: the presence key subject of the longest instance id, 64 bytes whose base64url is 86 characters, sets it, and the service subject of a 15-byte verb is as long. The legacy case builds at legacy_max_bytes and refuses a byte more.",
   "families": [
     "notifications.envoy.mailbox.session.>",
     "notifications.envoy.mailbox.role.>",
@@ -76,21 +76,41 @@
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
-    { "fn": "copyFenceSubject", "args": [0], "want": "notifications.envoy.fanout.owner.0" },
-    { "fn": "copyFenceSubject", "args": [17], "want": "notifications.envoy.fanout.owner.17" },
-    { "fn": "mailboxFenceSubject", "args": [3], "want": "notifications.envoy.mailbox.fence.3" },
+    {
+      "fn": "copyFenceSubject",
+      "args": [0],
+      "want": "notifications.envoy.fanout.owner.0"
+    },
+    {
+      "fn": "copyFenceSubject",
+      "args": [17],
+      "want": "notifications.envoy.fanout.owner.17"
+    },
+    {
+      "fn": "mailboxFenceSubject",
+      "args": [3],
+      "want": "notifications.envoy.mailbox.fence.3"
+    },
     {
       "fn": "deadLetterSubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
-    { "fn": "transferKeySubject", "args": ["ses_a"], "want": "$KV.envoy_transfers.ses_a" },
+    {
+      "fn": "transferKeySubject",
+      "args": ["ses_a"],
+      "want": "$KV.envoy_transfers.ses_a"
+    },
     {
       "fn": "presenceKeySubject",
       "args": ["ses_a", "6f1c0d8a2b3e4f5061728394a5b6c7d8"],
       "want": "$KV.envoy_presence.ses_a.NmYxYzBkOGEyYjNlNGY1MDYxNzI4Mzk0YTViNmM3ZDg"
     },
-    { "fn": "presenceKeySubject", "args": ["ses_a", ""], "want": "$KV.envoy_presence.ses_a._" },
+    {
+      "fn": "presenceKeySubject",
+      "args": ["ses_a", ""],
+      "want": "$KV.envoy_presence.ses_a._"
+    },
     {
       "fn": "legacyPositionKeySubject",
       "args": ["ses_a"],
@@ -104,18 +124,61 @@
     {
       "fn": "nativePositionKeySubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
-      "want": "$KV.envoy_session_positions.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      "want": "$KV.envoy_session_positions.n.56057d224f214bd103499391561c51322ba4eb93dc719ece0c1dc55a874d36d6"
     },
-    { "fn": "daemonReadSubject", "args": ["infra"], "want": "envoy.catchup.v1.read.daemon.infra" },
+    {
+      "fn": "daemonReadSubject",
+      "args": ["infra"],
+      "want": "envoy.catchup.v1.read.daemon.infra"
+    },
     {
       "fn": "daemonReadSubject",
       "args": ["cybermonklabslegion"],
       "want": "envoy.catchup.v1.read.daemon.cybermonklabslegion"
     },
-    { "fn": "daemonReplyPrefix", "args": ["infra"], "want": "_INBOX_envoy.daemon.infra" },
-    { "fn": "agentSubject", "args": ["_", "ses_a"], "want": "notifications.agent._.ses_a" },
-    { "fn": "authorityPassSubject", "args": [], "want": "notifications.envoy.authority.pass" },
-    { "fn": "agentInputCutSubject", "args": [], "want": "notifications.envoy.agentinput.cut" }
+    {
+      "fn": "daemonReplyPrefix",
+      "args": ["infra"],
+      "want": "_INBOX_envoy.daemon.infra"
+    },
+    {
+      "fn": "agentSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.agent._.ses_a"
+    },
+    {
+      "fn": "authorityPassSubject",
+      "args": [],
+      "want": "notifications.envoy.authority.pass"
+    },
+    {
+      "fn": "agentInputCutSubject",
+      "args": [],
+      "want": "notifications.envoy.agentinput.cut"
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": [
+        "abcdefghijklmno",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.catchup.v1.abcdefghijklmno.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "nativePositionDirectGetSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "$JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.56057d224f214bd103499391561c51322ba4eb93dc719ece0c1dc55a874d36d6"
+    },
+    {
+      "fn": "predecessorProgressKeySubject",
+      "args": [
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "ses_b"
+      ],
+      "want": "$KV.envoy_session_positions.p.ebf4e69fcaf331e2d8d2b41f6b21dce8c76d5aa954075c3a21b1bf6688009711"
+    }
   ],
   "refused": [
     {
@@ -134,24 +197,38 @@
       "fn": "sessionMailboxSubject",
       "args": ["ses_*", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
     },
-    { "fn": "sessionMailboxSubject", "args": ["ses_a", "C20B9F"] },
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses_a", "C20B9F"]
+    },
     {
       "fn": "sessionMailboxSubject",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
     },
     {
-      "fn": "contextSubject",
-      "args": [
-        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
-      ]
+      "fn": "roleMailboxSubject",
+      "args": ["infra", "legion-infra-infra-12-architect"]
     },
-    { "fn": "roleMailboxSubject", "args": ["infra", "legion-infra-infra-12-architect"] },
-    { "fn": "roleMailboxSubject", "args": ["INFRA", "lead.reviewer"] },
-    { "fn": "roleMailboxSubject", "args": ["INFRA", "*"] },
-    { "fn": "roleMailboxSubject", "args": ["INFRA", ""] },
-    { "fn": "repositoryAuthoritySubject", "args": ["", "widgets"] },
-    { "fn": "repositoryAuthoritySubject", "args": ["acme", "wid\u00a0gets"] },
+    {
+      "fn": "roleMailboxSubject",
+      "args": ["INFRA", "lead.reviewer"]
+    },
+    {
+      "fn": "roleMailboxSubject",
+      "args": ["INFRA", "*"]
+    },
+    {
+      "fn": "roleMailboxSubject",
+      "args": ["INFRA", ""]
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["", "widgets"]
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["acme", "wid gets"]
+    },
     {
       "fn": "sessionServiceSubject",
       "args": ["READ", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
@@ -164,13 +241,34 @@
         "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       ]
     },
-    { "fn": "copyFenceSubject", "args": [-1] },
-    { "fn": "mailboxFenceSubject", "args": [1.5] },
-    { "fn": "transferKeySubject", "args": ["ses>a"] },
-    { "fn": "transferKeySubject", "args": ["INFRA.ses_a"] },
-    { "fn": "presenceKeySubject", "args": ["ses.a", "6f1c0d8a2b3e4f5061728394a5b6c7d8"] },
-    { "fn": "presenceKeySubject", "args": ["ses_a", "pi\u0001a"] },
-    { "fn": "legacyPositionKeySubject", "args": ["ses>a"] },
+    {
+      "fn": "copyFenceSubject",
+      "args": [-1]
+    },
+    {
+      "fn": "mailboxFenceSubject",
+      "args": [1.5]
+    },
+    {
+      "fn": "transferKeySubject",
+      "args": ["ses>a"]
+    },
+    {
+      "fn": "transferKeySubject",
+      "args": ["INFRA.ses_a"]
+    },
+    {
+      "fn": "presenceKeySubject",
+      "args": ["ses.a", "6f1c0d8a2b3e4f5061728394a5b6c7d8"]
+    },
+    {
+      "fn": "presenceKeySubject",
+      "args": ["ses_a", "pi\u0001a"]
+    },
+    {
+      "fn": "legacyPositionKeySubject",
+      "args": ["ses>a"]
+    },
     {
       "fn": "nativePositionKeySubject",
       "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
@@ -179,60 +277,311 @@
       "fn": "nativePositionKeySubject",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
     },
-    { "fn": "daemonReadSubject", "args": ["INFRA"] },
-    { "fn": "daemonReadSubject", "args": ["_"] },
-    { "fn": "daemonReplyPrefix", "args": ["infra.x"] }
+    {
+      "fn": "daemonReadSubject",
+      "args": ["INFRA"]
+    },
+    {
+      "fn": "daemonReadSubject",
+      "args": ["_"]
+    },
+    {
+      "fn": "daemonReplyPrefix",
+      "args": ["infra.x"]
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": [
+        "abcdefghijklmnop",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    {
+      "fn": "nativePositionDirectGetSubject",
+      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "predecessorProgressKeySubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace", "ses.b"]
+    },
+    {
+      "fn": "predecessorProgressKeySubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE", "ses_b"]
+    }
   ],
   "sessionIds": [
-    { "sid": "ses_a", "valid": true },
-    { "sid": "01a2672e-af01-788a-8b88-caa4ee824007", "valid": true },
-    { "sid": "ses-a/b_c=d", "valid": true },
-    { "sid": "SES_A", "valid": true },
-    { "sid": "s\u00e9ssion", "valid": false },
-    { "sid": "\"quoted\"", "valid": false },
-    { "sid": "a\ufeffb", "valid": false },
-    { "sid": "ses_<a", "valid": false },
-    { "sid": "ses_&a", "valid": false },
-    { "sid": "ses_\\a", "valid": false },
-    { "sid": "ses+a", "valid": false },
-    { "sid": "ses:a", "valid": false },
+    {
+      "sid": "ses_a",
+      "native": true,
+      "legacy": true
+    },
+    {
+      "sid": "01a2672e-af01-788a-8b88-caa4ee824007",
+      "native": true,
+      "legacy": true
+    },
+    {
+      "sid": "ses-a/b_c=d",
+      "native": true,
+      "legacy": true
+    },
+    {
+      "sid": "SES_A",
+      "native": true,
+      "legacy": true
+    },
+    {
+      "sid": "séssion",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "\"quoted\"",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "a﻿b",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses_<a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses_&a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses_\\a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses+a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses:a",
+      "native": false,
+      "legacy": false
+    },
     {
       "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "valid": true
+      "native": true,
+      "legacy": true
     },
     {
       "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "valid": false
+      "native": true,
+      "legacy": false
     },
-    { "sid": "", "valid": false },
-    { "sid": "ses.a", "valid": false },
-    { "sid": "ses*", "valid": false },
-    { "sid": "ses>", "valid": false },
-    { "sid": "ses a", "valid": false },
-    { "sid": "ses\ta", "valid": false },
-    { "sid": "ses\u00a0a", "valid": false },
-    { "sid": "ses\u0085a", "valid": false },
-    { "sid": "ses\u2028a", "valid": false },
-    { "sid": "ses\u3000a", "valid": false },
-    { "sid": "ses\u0000a", "valid": false },
-    { "sid": "ses\u007fa", "valid": false },
-    { "sid": "ses\u0090a", "valid": false }
+    {
+      "sid": "",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses.a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses*",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses>",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses\ta",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "sesa",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses　a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ses\u0000a",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "sesa",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "sesa",
+      "native": false,
+      "legacy": false
+    },
+    {
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "native": true,
+      "legacy": false
+    },
+    {
+      "sid": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "native": false,
+      "legacy": false
+    }
   ],
   "wakes": [
-    { "project": "INFRA", "private": false, "want": "notifications.legion.infra.wake" },
+    {
+      "project": "INFRA",
+      "private": false,
+      "want": "notifications.legion.infra.wake"
+    },
     {
       "project": "cybermonklabs/legion",
       "private": false,
       "want": "notifications.legion.cybermonklabslegion.wake"
     },
-    { "project": "PRIV", "private": true, "want": "private.PRIV.notifications.legion.priv.wake" },
+    {
+      "project": "PRIV",
+      "private": true,
+      "want": "private.PRIV.notifications.legion.priv.wake"
+    },
     {
       "project": "cybermonklabs/legion",
       "private": true,
       "want": "private.cybermonklabs/legion.notifications.legion.cybermonklabslegion.wake"
     },
-    { "project": "-/_ ", "private": false, "refused": true },
-    { "project": "a.b", "private": true, "refused": true },
-    { "project": "PRIV QA", "private": true, "refused": true }
-  ]
+    {
+      "project": "-/_ ",
+      "private": false,
+      "refused": true
+    },
+    {
+      "project": "a.b",
+      "private": true,
+      "refused": true
+    },
+    {
+      "project": "PRIV QA",
+      "private": true,
+      "refused": true
+    }
+  ],
+  "session_id_bound": {
+    "native_max_bytes": 3926,
+    "legacy_max_bytes": 253,
+    "fill": "s",
+    "native": [
+      {
+        "fn": "sessionMailboxSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "notifications.envoy.mailbox.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "sessionLiveSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "envoy.live.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "contextSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "notifications.envoy.context.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "deadLetterSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "notifications.envoy.deadletter.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "sessionReplyPrefix",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "_INBOX_envoy.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "sessionServiceSubject",
+        "args": [
+          "abcdefghijklmno",
+          "{sid}",
+          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        ],
+        "want": "envoy.catchup.v1.abcdefghijklmno.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      },
+      {
+        "fn": "transferKeySubject",
+        "args": ["{sid}"],
+        "want": "$KV.envoy_transfers.{sid}"
+      },
+      {
+        "fn": "presenceKeySubject",
+        "args": ["{sid}", "6f1c0d8a2b3e4f5061728394a5b6c7d86f1c0d8a2b3e4f5061728394a5b6c7d8"],
+        "want": "$KV.envoy_presence.{sid}.NmYxYzBkOGEyYjNlNGY1MDYxNzI4Mzk0YTViNmM3ZDg2ZjFjMGQ4YTJiM2U0ZjUwNjE3MjgzOTRhNWI2YzdkOA"
+      },
+      {
+        "fn": "presenceKeySubject",
+        "args": ["{sid}", ""],
+        "want": "$KV.envoy_presence.{sid}._"
+      },
+      {
+        "fn": "nativePositionKeySubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+      },
+      {
+        "fn": "nativePositionDirectGetSubject",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+      },
+      {
+        "fn": "predecessorProgressKeySubject",
+        "args": [
+          "{sid}",
+          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+          "{sid}"
+        ]
+      },
+      {
+        "fn": "agentInputSubject",
+        "args": ["a123456789", "{sid}", "instruction"],
+        "want": "notifications.legion.a123456789.input.v1.{sid}.instruction"
+      },
+      {
+        "fn": "agentSubject",
+        "args": ["_", "{sid}"],
+        "want": "notifications.agent._.{sid}",
+        "refuses": false
+      }
+    ],
+    "legacy": [
+      {
+        "fn": "legacyPositionKeySubject",
+        "args": ["{sid}"],
+        "want": "$KV.envoy_session_positions.{sid}.legacy"
+      }
+    ]
+  }
 }

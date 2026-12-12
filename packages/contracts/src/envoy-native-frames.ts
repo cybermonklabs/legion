@@ -13,11 +13,11 @@ import {
 } from "./envoy-native-digest";
 import {
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_ROLE_MAILBOX_PREFIX,
-  ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
-  isEnvoySessionId,
+  isNativeSessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
@@ -400,10 +400,10 @@ function republishLinesBytes(subjectBytes: number): number {
  *  at SUBJECT_MAX_BYTES (`republishLinesBytes`). */
 export const REPUBLISH_HEADER_GROWTH_BYTES = republishLinesBytes(SUBJECT_MAX_BYTES);
 
-/** The longest session mailbox subject: the prefix, a session id at its longest, a dot and a
- *  context id. */
+/** The longest session mailbox subject: the prefix, a session id at the native path's longest,
+ *  ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a dot and a context id. */
 const SESSION_MAILBOX_SUBJECT_MAX_BYTES =
-  ENVOY_SESSION_MAILBOX_PREFIX.length + ENVOY_SESSION_ID_MAX_BYTES + 1 + DIGEST_HEX_LENGTH;
+  ENVOY_SESSION_MAILBOX_PREFIX.length + ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1 + DIGEST_HEX_LENGTH;
 
 /** What stands between two context ids of an `Envoy-Session-Contexts` value. */
 export const SESSION_CONTEXTS_SEPARATOR = ",";
@@ -418,9 +418,9 @@ function sessionContextsLineBytes(ids: number): number {
   );
 }
 
-/** The longest role holder a role frame's request names: a role lease's holder is a session, whose
- *  id is at most ENVOY_SESSION_ID_MAX_BYTES bytes. */
-const ROLE_HOLDER_MAX_BYTES = ENVOY_SESSION_ID_MAX_BYTES;
+/** The longest role holder a role frame's request names: a role lease's holder is a session of the
+ *  native path, whose id is at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES bytes. */
+const ROLE_HOLDER_MAX_BYTES = ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
 
 function serviceFrameHeaderMax(
   kind: ServiceFrameKind,
@@ -1077,7 +1077,7 @@ function parseRoleRequest(value: string): RoleFrameRequest | undefined {
   const [holder, generation, epoch] = parts as [string, string, string];
   const holderGeneration = parseSequence(generation);
   const holderEpoch = parseSequence(epoch);
-  if (!isEnvoySessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
+  if (!isNativeSessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
     return undefined;
   }
   return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };

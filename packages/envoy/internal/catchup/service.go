@@ -125,9 +125,6 @@ type Service struct {
 	// of another message, under the nonce their record held, and which were stored again under a
 	// new nonce.
 	noticeNonceTaken *metrics.Counter
-	// reservationsDropped counts the open reservations the reserve endpoint's reservations dropped
-	// to keep a sender's budget record within senderbudget.MaxOpenReservations.
-	reservationsDropped *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -200,7 +197,6 @@ func New(cfg Config) (*Service, error) {
 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
-	s.reservationsDropped = s.registry.NewCounter("envoy_catchup_sender_reservations_dropped_total", "Open sender reservations dropped, oldest first, to keep a sender's budget record within its bound; each dropped charge stays spent.")
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {

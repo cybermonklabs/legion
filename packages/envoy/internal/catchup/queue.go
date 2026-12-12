@@ -42,7 +42,7 @@ func sessionContext(subject string, verb listenerwire.CatchupVerb) (sid, ctx str
 		return "", "", false
 	}
 	sid, ctx, found := strings.Cut(rest, ".")
-	return sid, ctx, found && native.ValidSessionID(sid) && native.ValidContextID(ctx)
+	return sid, ctx, found && native.ValidLegacySessionID(sid) && native.ValidContextID(ctx)
 }
 
 // queueSubject is the context's own subject of the work queue, which only the service writes.
