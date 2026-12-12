@@ -37,7 +37,8 @@ import (
 // registration it can give no consumer is refused, since nothing else delivers to a session.
 const sessionDeliveryConsumer = "consumer"
 
-// The headers of a relay frame and the replies to it (packages/envoy/cmd/listener/session_relay.go).
+// The headers of a relay frame (packages/envoy/cmd/listener/session_relay.go); the replies to it
+// are bus.RelayReplyReceived and bus.RelayReplyDone.
 const (
 	relayHeaderSubject   = "Envoy-Subject"
 	relayHeaderStreamSeq = "Envoy-Stream-Seq"
@@ -48,8 +49,8 @@ const (
 )
 
 var (
-	relayReplyReceived = []byte("received")
-	relayReplyDone     = []byte("done")
+	relayReplyReceived = []byte(bus.RelayReplyReceived)
+	relayReplyDone     = []byte(bus.RelayReplyDone)
 )
 
 // relayFrameRec is one relay frame a session got, as relay-frames.csv lists it.

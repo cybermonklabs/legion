@@ -333,7 +333,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	// instant the token stops being live, which tells its expiry from a revoke once it is over.
 	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
 	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, err)
+		// A relay socket is no registration, so its refusal counts under no cause.
+		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{
@@ -660,7 +661,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
+// relay's reply words (bus.RelayReplyReceived, Progress, Done, Nak; the relay ignores any other),
 // published on the sockets' connection and flushed before the reader reads on. A pub of another
 // subject or another body is refused publish_not_granted, so a client publishes nothing but
 // receipts, each a word long.
@@ -683,7 +684,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 // read as onReply reads it.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 		return true
 	}
 	return false
@@ -722,11 +723,16 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // no relay awaits, and that answer reaches nobody. A frame withheld for want of an answer is logged
 // only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
 // rising to 30 s apart, for as long as this replica has no fresh answer.
+//
+// The answer carries relayHeaderAnswer, relayAnswerWithheld, and the verdict's reason in
+// relayHeaderAnswerReason, so the owning relay counts it as its refusal of the message, under that
+// reason, and never as the session's receipt, completion or nak; its body is the word a relay that
+// reads no header acts on.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
-	answer := relayReplyDone
+	answer := bus.RelayReplyDone
 	switch {
 	case verdict.action == frameAnswerUnknown, msg.Header.Get(relayHeaderGap) == "true":
-		answer = relayReplyNak
+		answer = bus.RelayReplyNak
 	default:
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
@@ -742,7 +748,10 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	}
 	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
 	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
-	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(answer)); err != nil {
+	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}

@@ -219,7 +219,7 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		var stored map[string]json.RawMessage

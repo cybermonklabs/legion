@@ -136,8 +136,8 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				socket.forward(1, frame(tc.data))
 
 				requireWithheldLine(t, logs.String(), "listener: the relay socket withheld a frame from its session", own, tc.reason)
-				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != relayReplyDone {
-					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], relayReplyDone)
+				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != bus.RelayReplyDone {
+					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], bus.RelayReplyDone)
 				}
 				if got := withheldCount(t, met, tc.reason); got != 1 {
 					t.Errorf(`envoy_edge_github_withheld_total{reason=%q} = %d, want 1`, tc.reason, got)

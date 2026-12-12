@@ -44,7 +44,7 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 	rig := newRecipientRig(t)
 	registry := rig.harness.registry
 	consumer := "listener-left-out-" + id.New()
-	subscription, err := startListenerSubscription(rig.harness.client, consumer, rig.harness.handler)
+	subscription, err := startListenerSubscription(rig.harness.client, consumer, rig.harness.handler, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}

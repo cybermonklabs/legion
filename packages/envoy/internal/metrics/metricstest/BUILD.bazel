@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "metricstest",
+    srcs = ["metricstest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/metrics/metricstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/metrics"],
+)
+
+go_test(
+    name = "metricstest_test",
+    srcs = ["metricstest_test.go"],
+    deps = [
+        ":metricstest",
+        "//packages/envoy/internal/metrics",
+    ],
+)

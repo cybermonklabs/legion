@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,7 +24,7 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	const a, b, c, role = "ses_held_again_a", "ses_held_again_b", "ses_held_again_c", "held-again"
 	answerA := func(frame relayedFrame) []string {
 		if strings.Contains(frame.item.PayloadSummary, "unread") {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	}

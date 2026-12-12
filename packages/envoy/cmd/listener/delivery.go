@@ -70,6 +70,13 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 // listener infrastructure defines, matches it exactly, so every site that logs it uses this constant.
 const exceptionPublishFailedLine = "listener exception publish failed"
 
+// listenerDurableOutcomesMetric counts, by delivery_status, the outcome for each recipient of each
+// delivery of the machine's durable and of each role send (messagesDelivered): applyDeliveryOutcome,
+// roleSend.settle, the durable's skips and a kept copy's end. It counts no receipt: a role forward
+// counts delivered once the stream stored it, and a session's own receipts count in
+// envoy_session_delivery_outcomes_total (delivery_outcomes.go).
+const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
+
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 	return err != nil && sessionLive
 }
@@ -157,6 +164,12 @@ type listenerDeliveryHandlerConfig struct {
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
+	// outcomes counts the delivery outcomes a kept role copy's end comes to: a copy dropped at the
+	// end of its keep window as expired, kept_hour (keptRoleDroppedReport), and a copy that ended
+	// with its dead letter stored as dead_letter (reportKeptCopyEnd). The session relays count the
+	// rest on their delivery's (sessionDelivery.outcomes), which main sets to the same; nil, which
+	// counts nothing, in a test config.
+	outcomes *deliveryOutcomes
 	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
 	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each. Each walk reads
 	// from where the last completed pass left off through the newest kept copy at walk start.

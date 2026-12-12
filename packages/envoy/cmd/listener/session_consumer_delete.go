@@ -180,7 +180,15 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 			slog.String("session_id", sessionID))
 		return false
 	}
-	floor, err := m.consumers.Delete(ctx, sessionID, listed)
+	deleted, err := m.consumers.Delete(ctx, sessionID, listed)
+	// The messages the consumer still owed are expired, session_gone, counted here where the
+	// delete took them: the clean stop's, the reaper's and the sweep's deletes all come through
+	// here, even when the selection record's later clear fails. A delete that found no consumer,
+	// or whose own answer was lost, proves no expiry. A session that registers again within the
+	// stream's age receives the messages again from the recorded floor, after a hand-over.
+	if deleted.Deleted {
+		m.outcomes.expired(expirySessionGone, deleted.Owed)
+	}
 	if err != nil {
 		if !m.grantRefusal("delete a session consumer", sessionID, err) {
 			m.logger.Warn("session consumer delete failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -193,6 +201,6 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	// registration was answered 200 with consumer delivery, so the consumer comes back on the
 	// filter and the start the record and the bucket's newest row ask for (registeredTarget),
 	// at the floor the delete recorded.
-	m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
+	m.repairRegistered(ctx, d, sessionID, deleted.Floor, repairAfterDelete)
 	return true
 }

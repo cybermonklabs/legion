@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -146,6 +147,97 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	if _, state := r.Lookup("ses_stalled"); state != Unresponsive {
 		t.Fatalf("ses_stalled after the pass = %s, want its record still standing as %s", state, Unresponsive)
 	}
+}
+
+// envoy_sessions_reaped_total counts the records a pass deleted at the gone horizon, one for each,
+// and nothing else. A record the bucket's own maximum age removed is no session a pass took away:
+// the bucket dropped it with no delete marker, so the copy may still hold its row when a pass
+// judges it gone, and the pass's delete, conditioned on the revision the copy holds, finds no such
+// revision and counts nothing.
+func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) {
+	t.Parallel()
+	const reapedName, reapedHelp = "envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop"
+
+	t.Run("each gone session counts one", func(t *testing.T) {
+		t.Parallel()
+		client := setupNATS(t)
+		now := &clock{}
+		r := reapingRegistry(t, client, now)
+		met := metrics.New()
+		reaper := SessionReaper{Reaped: met.NewCounter(reapedName, reapedHelp)}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// Each pass finds one more session past the two-minute horizon; the one an earlier pass
+		// deleted is not judged, deleted or counted again.
+		for pass, sessionID := range []string{"ses_gone_first", "ses_gone_second"} {
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+				t.Fatalf("register %s: %v", sessionID, err)
+			}
+			now.advance(3 * time.Minute)
+			if reaped := r.ReapSessions(ctx, reaper); reaped != 1 {
+				t.Fatalf("pass %d reaped %d records, want %s's alone", pass+1, reaped, sessionID)
+			}
+			if got, want := counterValue(t, met, reapedName), int64(pass+1); got != want {
+				t.Fatalf("%s = %d after pass %d, want %d: one for each session a pass deleted", reapedName, got, pass+1, want)
+			}
+		}
+	})
+
+	t.Run("a record the bucket's maximum age removed counts nothing", func(t *testing.T) {
+		t.Parallel()
+		client := setupNATS(t)
+		// The copy judges states and stamps registrations on now, which only the test moves, and
+		// arms its expiry timer on a clock nothing moves: the row of the record the bucket drops
+		// stays in the copy, so the pass below judges it gone and its own delete is what meets
+		// the record's absence.
+		now := clocktest.New(time.Now())
+		r, err := OpenSessionRegistry(t.Context(), client.Conn,
+			WithSessionReplicas(1),
+			// The bucket keeps a record one second, far short of the gone horizon, as a bucket
+			// an older build created at its 5-minute default keeps it short of the deployed hour.
+			WithSessionTTL(time.Second),
+			withSessionFakeClock(clocktest.New(time.Now())),
+			WithSessionClock(now.Now),
+			WithSessionLiveWindow(time.Minute),
+			WithSessionGoneHorizon(2*time.Minute),
+		)
+		if err != nil {
+			t.Fatalf("open session registry: %v", err)
+		}
+		t.Cleanup(r.StopWatch)
+		waitFor(t, 5*time.Second, r.watcher.Following)
+		const sessionID = "ses_expired"
+		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+			t.Fatalf("register %s: %v", sessionID, err)
+		}
+		js, err := client.Conn.JetStream()
+		if err != nil {
+			t.Fatalf("jetstream: %v", err)
+		}
+		bucket, err := js.KeyValue(bus.SessionBucket)
+		if err != nil {
+			t.Fatalf("open the session bucket: %v", err)
+		}
+		// The server's own expiry: a loaded machine that runs it late is no failure.
+		waitUntil(t, func() bool {
+			_, err := bucket.Get(sessionID)
+			return errors.Is(err, natsgo.ErrKeyNotFound)
+		})
+		now.Advance(3 * time.Minute)
+		if candidates := r.goneCandidates(now.Now()); len(candidates) != 1 || candidates[0].sessionID != sessionID || candidates[0].revision == 0 {
+			t.Fatalf("the pass judges %+v, want the row of %s at the revision the copy holds: the copy still holds the row the bucket dropped", candidates, sessionID)
+		}
+
+		met := metrics.New()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if reaped := r.ReapSessions(ctx, SessionReaper{Reaped: met.NewCounter(reapedName, reapedHelp)}); reaped != 0 {
+			t.Fatalf("the pass reaped %d records, want none: the bucket's maximum age removed the one record it judged", reaped)
+		}
+		if got := counterValue(t, met, reapedName); got != 0 {
+			t.Fatalf("%s = %d after a pass over a record the bucket's maximum age removed, want 0", reapedName, got)
+		}
+	})
 }
 
 // A pass deletes the session consumer of every record it really deleted, and of no other

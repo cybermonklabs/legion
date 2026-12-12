@@ -113,6 +113,9 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// registrationRefusals counts each registration subscribeHandler refuses, by cause
+	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
+	registrationRefusals *registrationRefusals
 	// senderLimit is the operator's limit on the messages each agent session sends through this
 	// listener (sender_limit.go). nil is no limit, which is what every test that builds
 	// listenerDeps itself runs with.
@@ -461,7 +464,9 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 // the server reports this listener bound, so the probe that follows a rebuild reads a settled
 // consumer rather than the gap in which the subscription is being replaced. rebound, when not nil,
 // is called once the server reports the durable bound to this listener again: the task holds its
-// machine's durable binding once more (sessionRelays.setOwned).
+// machine's durable binding once more (sessionRelays.setOwned). bindings is the listener's holder
+// of its binds' evidence: each rebind is an attempt of its acquisition (bindEvidenceHolder.acquire),
+// whose evidence the rebind publishes before it calls rebound; nil keeps none.
 func rebuildListenerDependencies(
 	ctx context.Context,
 	client *bus.Client,
@@ -470,6 +475,7 @@ func rebuildListenerDependencies(
 	consumer string,
 	handler nats.MsgHandler,
 	rebound func(),
+	bindings *bindEvidenceHolder,
 ) error {
 	if !client.Connected() {
 		return nats.ErrConnectionClosed
@@ -482,12 +488,17 @@ func rebuildListenerDependencies(
 	if !errors.Is(probeErr, nats.ErrConsumerNotFound) && !errors.Is(probeErr, errDurableUnbound) {
 		return err
 	}
-	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
+	// The observation build's listener-before-bind holds a rebuild's bind here too, once the
+	// probe found the binding lost, on ctx, which the listener's shutdown ends.
+	observeBeforeBind(ctx)
+	acquisition := bindings.acquire()
+	if _, durableErr := startListenerSubscription(client, consumer, handler, acquisition); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
 	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
+	acquisition.bound(client.SubSubject())
 	if rebound != nil {
 		rebound()
 	}
@@ -1382,6 +1393,9 @@ func main() {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	// The process's one lifetime, made at its start: the relay log names it as every record's
+	// process id (newRelayLog), so two processes of one machine id write two.
+	process := metrics.NewProcessIdentity()
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
 	// meets them.
@@ -1395,6 +1409,12 @@ func main() {
 		streamsOperatorMade = slog.String("streams_operator_made", value)
 	}
 	logger.Info("session consumer naming mode", slog.String("consumer_names", string(cfg.ConsumerNames)), streamsOperatorMade)
+	// The observation build, which only tests build, reads its settings and serves its control
+	// server here, before the start reaches any of its barriers; every other build refuses those
+	// settings, naming each (observation_hooks.go).
+	if err := startObservation(os.LookupEnv, logger); err != nil {
+		log.Fatal(err)
+	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
@@ -1512,6 +1532,12 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	// The profile server binds beside the API port, on its host, before either port is said to
+	// listen, so a port another program holds refuses the start (profile_server.go).
+	profileServer, err := startProfileServer(cfg.ProfileAddress, logger)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Shared state: deps stays nil until the durable consumer binds (/healthz reads it), v1Deps
 	// until /v1 opens (the list gauges read it).
@@ -1534,7 +1560,7 @@ func main() {
 		edge = grant
 	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	messagesDelivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts: a role forward counts delivered once the stream stored it, and a session's receipts count in envoy_session_delivery_outcomes_total")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
@@ -1544,6 +1570,11 @@ func main() {
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+	// Each refused registration by its cause, written at 0 for every cause from the start, the
+	// sessions a relay found without their consumer with each recreation of one, by reason, and
+	// what each delivery to a session came to (delivery_outcomes.go).
+	deliverySeries := newListenerDeliverySeries(met)
+	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	// The bucket writes the interest reaper and the known-session sweep send, each counted as it is
 	// sent: store.Open and session.OpenKnownSessions below count them (productionCheckCounters).
@@ -1609,6 +1640,9 @@ func main() {
 	apiAuthConfig.requests = newListenerRequests(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
+	// The /v1 gate and the auth middleware count the registrations they refuse, as the
+	// registration route counts its own (listenerDeps.registrationRefusals, below).
+	v1Gate.refusals, apiAuthConfig.refusals = registrationRefusals, registrationRefusals
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
@@ -1686,13 +1720,28 @@ func main() {
 	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
 	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
 	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
-	// is left to the bind, which retries it.
-	if _, err := listenerDurable(client, consumer); durableRefused(err) {
+	// is left to the bind, which retries it. The check is no attempt of the bind, so the holder it
+	// may find is no evidence of the bind's (bindAcquisition): the bind's own reads judge that.
+	if _, err := listenerDurable(client, consumer, nil); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
+	// The process's start, by the server's clock: the time the server wrote on a stream info
+	// answer, read beside the durable check and before /v1 opens, so a session registered through
+	// this process has its consumer created after it. A first bind that found no other process
+	// holding the binding counts a relay's binding move when the session's consumer was created
+	// before it (bindEvidence.countsMove). No local time stands in for the server's. Each
+	// successful bind writes its record through the relay log, as the relays write theirs (nil,
+	// writing none, unless ENVOY_RELAY_LOG=1).
+	relayLog := newRelayLog(cfg.RelayLog, logger, process)
+	bindings := &bindEvidenceHolder{log: relayLog}
+	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
+		log.Fatalf("read the server's time at the listener's start: %v", err)
+	} else {
+		bindings.started(at)
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
@@ -2002,6 +2051,7 @@ func main() {
 		messagesNAKed:         messagesNAKed,
 		deliveryDuration:      deliveryDuration,
 		roleKeptExpired:       roleKeptExpired,
+		outcomes:              deliverySeries.outcomes,
 		roleDeadLetters:       roleDeadLetters,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
@@ -2079,9 +2129,12 @@ func main() {
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	observeSessionConsumers(delivery.consumers)
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
+	delivery.consumerCounts = deliverySeries.consumers
+	delivery.outcomes = deliverySeries.outcomes
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -2100,13 +2153,15 @@ func main() {
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
 	// session's relay socket publishes them.
-	relays, err := startSessionRelays(delivery, deliveryConfig)
+	relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// The relays write their log records through this writer, set before the first setOwned(true).
+	relays.setLog(relayLog)
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.
@@ -2144,6 +2199,7 @@ func main() {
 	// to shutdownListener.
 	parts := listenerParts{
 		server:    server,
+		profile:   profileServer,
 		client:    client,
 		lane:      lane,
 		delivery:  delivery,
@@ -2160,6 +2216,7 @@ func main() {
 	// NATS connect and the cache warm-ups, a signal ends the process at once, as it always has.
 	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	observationStopsWith(stopping)
 
 	// The live window the session registry runs with: what the role claim reaper weighs a
 	// standing claim's renewal against, read from the registry itself so the two can never be
@@ -2183,12 +2240,13 @@ func main() {
 		delivery:     &deliveryConfig,
 		confirmed:    dedupe.New(10 * time.Minute),
 
-		sendsToUnresponsive: sendsToUnresponsive,
-		senderLimit:         senderMessageLimit,
-		dispatchPrincipal:   dispatchPrincipal,
-		relaySockets:        sockets,
-		repositories:        repositories,
-		repositoryWarnings:  &repositoryWarningCache{},
+		sendsToUnresponsive:  sendsToUnresponsive,
+		registrationRefusals: registrationRefusals,
+		senderLimit:          senderMessageLimit,
+		dispatchPrincipal:    dispatchPrincipal,
+		relaySockets:         sockets,
+		repositories:         repositories,
+		repositoryWarnings:   &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),
@@ -2205,9 +2263,11 @@ func main() {
 	// A durable refused here is not retried either. The bind is the only refusal when the check
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
-	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
+	// The observation build's listener-before-bind holds here, with /v1 open and before the first
+	// bind attempt. Every attempt belongs to one acquisition of the binding, whose evidence the bind
+	// publishes before it returns, so before the setOwned(true) below.
+	observeBeforeBind(stopping)
+	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline, bindings.acquire())
 	if err != nil {
 		switch {
 		case durableRefused(err):
@@ -2387,6 +2447,14 @@ func main() {
 	// summaryCtx, which the shutdown cancels.
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
 
+	// Phase 6b5: Find the owed messages the stream removed before their sessions completed them,
+	// once a presenceInterval (presence_observer.go): each counts expired under stream_removed.
+	// A cycle reads the stream's state once, and where the stream holds a hole the owed
+	// messages' sequences, and changes no delivery and no acknowledgement. The observation build
+	// steps it on its controlled clock (presenceClock). It shares summaryCtx, which the shutdown
+	// cancels.
+	startPresenceObserver(summaryCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+
 	// Phase 6c: Keep transient JetStream timeouts observable without restarting
 	// the listener. Terminal watcher/consumer failures are rebuilt immediately;
 	// after three failed recovery intervals, SIGTERM enters the bounded shutdown
@@ -2409,6 +2477,7 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
+				observeBeforeHealthCheck(stopping)
 				return checkSelfHealth(caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
@@ -2424,6 +2493,7 @@ func main() {
 					consumer,
 					jetStreamDeliveryHandler(deliveryConfig),
 					func() { relays.setOwned(true) },
+					bindings,
 				)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
@@ -2542,11 +2612,13 @@ type listenerLoops struct {
 }
 
 // listenerParts are the parts of a started listener that shut down: server is the /v1 HTTP server,
-// client the main bus connection, lane the role lane, delivery the session-consumer connection,
-// relays the relay of its consumers (nil when it does not run), sockets an edge listener's relay
-// sockets (nil on every other listener), and caches the KV caches whose watchers are retired last.
+// profile the profile server (nil when ENVOY_PROFILE_PORT is unset), client the main bus
+// connection, lane the role lane, delivery the session-consumer connection, relays the relay of
+// its consumers (nil when it does not run), sockets an edge listener's relay sockets (nil on
+// every other listener), and caches the KV caches whose watchers are retired last.
 type listenerParts struct {
 	server   *http.Server
+	profile  *http.Server
 	client   *bus.Client
 	lane     roleLane
 	delivery *sessionDelivery
@@ -2639,11 +2711,16 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	//    shutdownCtx ends first, the stop warns and the shutdown goes on, and a run still going may
 	//    publish a frame, have one acked on the session's done reply (onReply) or nak what it holds
 	//    (sessionRelays.stop).
-	// 3. HTTP server — stop accepting new requests, drain in-flight.
+	// 3. HTTP servers — the profile server closes at once, cutting off a profile in flight rather
+	//    than letting it delay the stop by the seconds it asked for; the /v1 server stops
+	//    accepting new requests and drains in-flight.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
 	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
+	if parts.profile != nil {
+		_ = parts.profile.Close()
+	}
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}

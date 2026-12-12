@@ -74,7 +74,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	// relays take their copy of it.
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
+	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -804,7 +804,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, cfg)
+	relays, err := startSessionRelays(delivery, cfg, nil)
 	if err != nil {
 		b.Fatalf("start the session relays: %v", err)
 	}
@@ -819,7 +819,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(standIn.Close)
 	if _, err := standIn.Subscribe(bus.DeliverSubject(relayBenchSession), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			_ = msg.Respond([]byte(relayReplyDone))
+			_ = msg.Respond([]byte(bus.RelayReplyDone))
 			return
 		}
 		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
@@ -828,8 +828,8 @@ func newRelayBench(b *testing.B) *relayBench {
 			return
 		}
 		bench.frames <- seq
-		_ = standIn.Publish(msg.Reply, []byte(relayReplyReceived))
-		_ = standIn.Publish(msg.Reply, []byte(relayReplyDone))
+		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyReceived))
+		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyDone))
 	}); err != nil {
 		b.Fatalf("subscribe the stand-in to its relay subject: %v", err)
 	}

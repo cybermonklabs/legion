@@ -17,22 +17,20 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,envoy_observation_test,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
 #
-# Go sources outside the modules whose tests a job runs: the Go modules no job tests
-# (scripts/nats-census, and docs/research/temporal-evaluation-2026-11/prototype under the exclude
-# of docs/research; neither is in go.work), sources that the scripts or tests of another language
-# read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
-# its sources for it). Bazel still reads their files, as source files of the package that holds
-# them, so a step or a test that reads them can hold them (REPO.bazel says why).
+# Sources outside Gazelle's root-workspace targets: untested modules, source fixtures, and
+# standalone modules whose own harness builds or tests them.
+# Each still declares its files as data, so a source change reaches the harness that reads it.
 # gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
+# gazelle:exclude packages/envoy/alerts/check
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
@@ -688,6 +686,7 @@ filegroup(
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-promtool:all_files",
         "//.github/actions/install-pulumi:all_files",
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",
@@ -838,6 +837,9 @@ filegroup(
         "//packages/envoy:all_files",
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
+        "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts:all_files",
+        "//packages/envoy/alerts/check:all_files",
         "//packages/envoy/awsbody:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
@@ -861,6 +863,8 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/envoy-probe:all_files",
+        "//packages/envoy/cmd/envoy-probe/probe:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
@@ -1133,10 +1137,12 @@ filegroup(
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
+        "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/metrics:all_files",
+        "//packages/envoy/internal/metrics/metricstest:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
         "//packages/envoy/internal/oidc:all_files",
@@ -1327,6 +1333,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/alerts:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
