@@ -15,9 +15,12 @@ var observeAPIOperationBeforeAccounting = func(*JetStreamAPIBank) {}
 var observeAPICutBeforeCopy = func(*JetStreamAPIBank) {}
 
 // observeCallAside runs on a goroutine that starts call on a goroutine of its own and waits for its
-// answer (Bounded, boundedBeside, refusedByRecord), and what it returns runs on that new goroutine.
-// The observation build hands the waiting goroutine's operation over with it, so an answer that
-// call counts is that operation's; every other build returns call.
-var observeCallAside = func(call func()) func() { return call }
+// answer (Bounded, boundedBeside, refusedByRecord). The run it returns runs call on that new
+// goroutine, and the waiting goroutine calls the stopped it returns once it stops waiting, at each
+// return after it started run. The observation build hands the waiting goroutine's operation over
+// with run, so what call counts while it is waited for is that operation's, and stopped ends the
+// hand-over, so what call counts after is no operation's; every other build returns call and a
+// stopped that does nothing.
+var observeCallAside = func(call func()) (run, stopped func()) { return call, func() {} }
 var observeSDKRequestBeforeAccounting = func(*JetStreamAPIBank, string, []byte) uint64 { return 0 }
 var observeSDKRequestHookReturned = func(*JetStreamAPIBank, string, []byte, uint64) {}
