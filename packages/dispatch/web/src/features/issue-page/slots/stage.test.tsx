@@ -14,7 +14,7 @@ import {
 } from "../../../__tests__/first-screen-timing";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock } from "../../../api/types";
+import type { ArtifactBlock, IssueAskRow } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
 import {
   identifyBrowserUser,
@@ -22,7 +22,11 @@ import {
   startBrowserVisit,
 } from "../../../lib/browser-timings";
 import { TIMING_MARK } from "../../../lib/timing-contract";
+import asksOpenBody from "../../dashboard/fixtures/asks-open.json";
+import type { WaitingItem } from "../../dashboard/useWaitingItems";
+import { WaitingList } from "../../dashboard/WaitingList";
 import { KEY } from "../../decision-card/decision-fixture";
+import { NOTHING_PUBLISHED } from "../../refs/reference-names";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { useFocusedNode, useSetFocusedNode } from "../focused-node";
 import { useReleaseFocus } from "../IssueTree";
@@ -510,6 +514,97 @@ test.each(["toggle press", "route follow"] as const)(
     );
   }
 );
+
+// Keeping Dashboard releases the DOM focus of its ask item's answer box, as keeping the outline
+// releases its row's, and native focusout listeners still hear the blur. The ask item ignores it
+// while `isBlurringKeptSlot()` is true (`WaitingList.tsx`'s `AskItem`), so the ask stays the
+// page's focused node, whose facts Details draws, while a blur out of the item in the active view
+// hands the page back to the issue. The probe stays above KeptSlot, as in the case above. With the
+// item letting go of the ask at every blur, the switch's blur clears the ask, and the case fails
+// there.
+test("switching from Dashboard to Threads blurs an ask item's DOM focus but keeps its ask as the focused node, while an active-view blur clears it", async () => {
+  const ask = {
+    ...(asksOpenBody[0] as unknown as IssueAskRow),
+    issue_key: KEY,
+  } satisfies IssueAskRow;
+  const items: WaitingItem[] = [{ ask, at: ask.created_at, id: ask.id, kind: "question" }];
+  const focused: { id: string | undefined } = { id: undefined };
+  function AskDashboard({ issue }: ViewSlotProps): ReactNode {
+    return (
+      <WaitingList
+        drawn={5}
+        issue={issue}
+        items={items}
+        names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+        onMore={() => {}}
+        page="new"
+        viewer="alice"
+      />
+    );
+  }
+  function Threads(): ReactNode {
+    return <p>Threads mounted</p>;
+  }
+  function FocusedNodeProbe(): ReactNode {
+    focused.id = useFocusedNode()?.id;
+    return null;
+  }
+  await atViewWithFramesHeld(
+    async ({ frames, view }) => {
+      const answer = view
+        .getByTestId(`dashboard-item-question-${ask.id}`)
+        .querySelector<HTMLElement>("[data-ask-answer]");
+      if (answer === null) throw new Error("the question's item draws no answer box");
+      let nativeBlurs = 0;
+      const onFocusOut = (event: FocusEvent) => {
+        if (event.target === answer) nativeBlurs += 1;
+      };
+      document.addEventListener("focusout", onFocusOut);
+      try {
+        act(() => answer.focus());
+        expect(document.activeElement).toBe(answer);
+        expect(focused.id).toBe(ask.id);
+        expect(nativeBlurs).toBe(0);
+
+        act(() => answer.blur());
+        expect(document.activeElement).toBe(document.body);
+        expect(nativeBlurs).toBe(1);
+        expect(focused.id, "a blur out of the active ask item kept the ask").toBeUndefined();
+        expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+
+        act(() => answer.focus());
+        expect(document.activeElement).toBe(answer);
+        expect(focused.id).toBe(ask.id);
+        const control = view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false });
+        act(() => control.click());
+        expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
+        expect(answer.isConnected).toBe(true);
+        expect(answer.closest("[hidden]")).not.toBeNull();
+        expect(document.activeElement).toBe(document.body);
+        expect(nativeBlurs).toBe(2);
+        expect(focused.id, "keeping Dashboard let go of the ask").toBe(ask.id);
+
+        await waitInAct(0, frames.runNow);
+        expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+        expect(view.queryByText("Threads mounted")).not.toBeNull();
+        expect(answer.isConnected).toBe(false);
+        expect(document.activeElement).toBe(document.body);
+        expect(nativeBlurs).toBe(2);
+        expect(focused.id).toBe(ask.id);
+      } finally {
+        document.removeEventListener("focusout", onFocusOut);
+      }
+    },
+    {
+      children: <FocusedNodeProbe />,
+      preset: "dashboard",
+      views: { ...VIEW_SLOTS, dashboard: AskDashboard, threads: Threads },
+    }
+  );
+});
 
 // A switch mounts its destination a frame and a task after its loading line (`useViewMount`,
 // through `afterComponents`), and leaving the page cancels what that mount still waits on: before

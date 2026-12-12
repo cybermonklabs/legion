@@ -652,8 +652,8 @@ function StageBox({
  * DOM focus to `document.body` synchronously. Left on the hidden element until the browser moves
  * it, the focus would take the reader's keys meanwhile, and a hold that keeps a focused row on
  * screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`) would read the row as still
- * focused and scroll the page to a box that is no longer drawn. `useReleaseFocus` reads
- * `isBlurringKeptSlot()` to ignore that blur while native `focusout` listeners still hear it.
+ * focused and scroll the page to a box that is no longer drawn. `useReleaseFocus` and Dashboard's
+ * `AskItem` read `isBlurringKeptSlot()` to ignore that blur while native `focusout` listeners still hear it.
  *
  * The hold needs the switch to commit as a discrete or a default update. Inside a transition
  * (`startTransition`, which React Router 6's `v7_startTransition` and React Router 7 wrap every
