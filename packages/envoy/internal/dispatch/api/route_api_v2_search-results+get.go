@@ -23,9 +23,8 @@ var _ = declareRow(func(s *server) routeRow {
 				contracts.SearchQueryMax) +
 			searchTimingDescription() +
 			"For present-time searches, DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the " +
-			"meaning query. A nonempty keyword fallback after a meaning timeout carries degraded: \"meaning_timeout\". " +
-			"Otherwise a statement timeout gives 503 SEARCH_TIMEOUT. The web app and CLI do not automatically " +
-			"retry that refusal. The web app does not repeat a search merely because degraded says meaning_timeout. " +
+			"meaning query. The web app and CLI do not automatically retry a 503 SEARCH_TIMEOUT, and the web app " +
+			"does not repeat a search merely because degraded says meaning_timeout. " +
 			routeDescriptionNumbers.Sprintf("The web app waits the Retry-After of a 503 SEARCH_BUSY before retrying; "+
 				"the CLI searches once and tells the agent to continue without it. Keyword-only searches take no "+
 				"meaning slot. Related-item checks use at most %d of the %d meaning slots. ",

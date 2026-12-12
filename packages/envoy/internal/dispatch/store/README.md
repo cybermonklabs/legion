@@ -336,10 +336,11 @@ A search at a past time weighs each leg's own score onto one scale instead — t
 `broadened` is false for every search, since a search runs no second search over fewer of the question's words;
 it holds true in the records that older builds stored of searches that ran one.
 A search that found no meaning-search slot free within its 2 s wait and answered by its keyword half alone, with `degraded: "embedder_unavailable"` or `503 SEARCH_BUSY` where that found nothing, holds no `fallback_reason`: the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
+A `GET /api/v2/search-results` search of two or more projects names that shape followed by `-several`, one with a `to` by `-until`, and one of both by `-several-until` (`keyword-busy-several`, `keyword-busy-until`, `keyword-busy-several-until`), as it does every shape of a statement it runs (`statementShape`).
 Its answer carries the value an embedder failure's carries, which every released client reads as keyword-only, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
 `steps` lists each step that ran, in order, as `{name, us, outcome}`:
 `keys`, `numnode`, `meaning_slot` (an interactive search's wait for a meaning slot, listed only where all four were held when it came: `ok` where one came free within 2 s, `timed_out` where none did and it searched by keywords alone), `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
 A record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
-The `fallback_reason=none` filter includes records of shape `keyword-busy`.
-The access log's `search_shape` is `keyword-busy` for this fallback, including at a past time.
+The `fallback_reason=none` filter includes records of shape `keyword-busy` and of its three `/api/v2` forms.
+The access log's `search_shape` is `keyword-busy` for this fallback, or one of its three `/api/v2` forms for a search of several projects or with a `to`, and `keyword-busy` at a past time.
 The search coverage statement's timeout leaves its counts unknown, not zero.
