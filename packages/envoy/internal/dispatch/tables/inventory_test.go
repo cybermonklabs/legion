@@ -35,14 +35,14 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchblocks", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
-	"internal/tests3", "internal/explaintest",
+	"internal/tests3", "internal/explaintest", "cievidence",
 }
 
 // sharedFiles are the Go files of internal/cistore and internal/contracts, under packages/envoy,
@@ -57,7 +57,8 @@ var sharedFiles = []string{
 	"internal/cistore/claim_takeover_test.go", "internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
 	"internal/cistore/failed_checks_running_test.go", "internal/cistore/grant_test.go",
-	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go", "internal/cistore/legacy_test.go",
+	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go",
+	"internal/cistore/jetstream_twins_test.go", "internal/cistore/legacy_test.go",
 	"internal/cistore/loop_test.go", "internal/cistore/merge_window_test.go",
 	"internal/cistore/read_requests_test.go",
 	"internal/cistore/record_bound_test.go", "internal/cistore/record_fields_test.go", "internal/cistore/record_runs_test.go",

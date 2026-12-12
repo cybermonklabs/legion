@@ -22,12 +22,12 @@ import (
 	"math/rand/v2"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -58,8 +58,9 @@ const recordBudget = 2 * time.Second
 const recordBackoffCap = 50 * time.Millisecond
 
 // RecordWait bounds one Record or RecordSuite as a whole: the wait for a write it queues behind and
-// its own write, two budgets (update). nats.go's KV calls take no context and wait up to the
-// JetStream MaxWait (10 s, Open), so each is waited for only until this wait, or the caller's
+// its own write, two budgets (update). A read through nats.go's legacy KV handle takes no context
+// and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is sent under
+// the write's context (write), so each KV call is waited for only until this wait, or the caller's
 // context, ends (kvCall): a silent bus fails the record then rather than holding it, and every
 // caller queued behind it, for the MaxWait. Within that wait a call is still waited for past its
 // write's own budget, so a server that stalls for less and then answers loses nothing.
@@ -362,22 +363,15 @@ func (state *State) UnmarshalJSON(data []byte) error {
 // writes or reads one; a record left in the bucket waits out its TTL uncached.
 const retiredHeadKind = "head"
 
-// keyCleaner writes one segment of a KV key: every key this store builds joins its segments with
-// '.', and a KV key's tokens must not be empty, so a '.' in a segment is written '='. A GitHub
-// repository name may begin with a dot, end with one or hold two in a row (`sjawhar/.github`), and
-// no GitHub owner, name, number or sha holds '=', so the spelling is lossless: `foo.bar` and
-// `foo_bar` keep distinct keys, and a segment without a dot is written as it is. The rest guards
-// against stray wildcard, space and slash characters.
-var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_", "/", "_")
-
-// Key derives a KV-safe key from the commit identity, each segment through keyCleaner. The key is
-// never parsed back (State carries the identity fields), so it only needs to be unique and valid
-// per commit.
+// Key derives a KV-safe key from the commit identity, each segment spelled as the CI evidence
+// contract spells one (cievidence.Segment), which is lossless for GitHub's names. The key is never
+// parsed back (State carries the identity fields), so it only needs to be unique and valid per
+// commit.
 func Key(owner, repo, number, sha string) string {
-	return keyCleaner.Replace(owner) + "." +
-		keyCleaner.Replace(repo) + ".pr" +
-		keyCleaner.Replace(number) + "." +
-		keyCleaner.Replace(sha)
+	return cievidence.Segment(owner) + "." +
+		cievidence.Segment(repo) + ".pr" +
+		cievidence.Segment(number) + "." +
+		cievidence.Segment(sha)
 }
 
 // Hash is a stable, order-independent fingerprint of the CI state. It includes
