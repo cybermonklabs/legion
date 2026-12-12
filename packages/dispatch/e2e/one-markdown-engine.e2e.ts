@@ -1432,6 +1432,19 @@ function linkReading(tree: DocumentJSON | undefined, href: string): Reading[] {
   return runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
 }
 
+/** Whether `tree` holds the address `href` in a text node outside code: a reference of its own,
+ *  which every reader links, where no Markdown link holds it. */
+function bareAddress(tree: DocumentJSON | undefined, href: string): boolean {
+  const address = new RegExp(`${href.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![0-9A-Za-z])`);
+  const visit = (node: DocumentJSON): boolean =>
+    node.type !== "code_block" &&
+    ((node.text !== undefined &&
+      !(node.marks ?? []).some(({ type }) => type === "inlineCode") &&
+      address.test(node.text)) ||
+      (node.content ?? []).some(visit));
+  return tree !== undefined && visit(tree);
+}
+
 /** A reading's text with each run of whitespace one space and its ends trimmed, and the names of
  *  its marks: what a one-line pill and a reading of the same words share. */
 function lineWords(readings: readonly Reading[]): { text: string; marks: string[] } {
@@ -1449,9 +1462,10 @@ function lineWords(readings: readonly Reading[]): { text: string; marks: string[
 // the draft writes, read through the page's own parse (`draft-pills.tsx`, `draftReading`), on one
 // line. Each sample is written as a link's words to the issue `PILL-1`, and the same text is
 // stored. Where the server's display tree of it holds the link, the draft draws one pill to that
-// issue, with the link's words and their marks; where it holds none, as for a sample of more than
-// one paragraph, the draft draws no pill to that issue either. Each named sample's tree holds the
-// link.
+// issue, with the link's words and their marks. Where it holds none, as for a sample of more than
+// one paragraph, the address stands as bare words, a reference of its own outside code, and the
+// draft draws one pill to that issue; where it holds neither, the draft draws none. Each named
+// sample's tree holds the link.
 // SLOW(>=2s): every corpus and inventory sample stored, and a draft typed and its pills settled.
 test("a draft's reference pill reads each sample's words as the server's display tree of the same text does", async ({
   page,
@@ -1490,19 +1504,27 @@ test("a draft's reference pill reads each sample's words as the server's display
       { intervals: [1000] }
     );
     const server = linkReading(stored[index]?.tree, href);
-    records.push({ drawn, name, server, text, tree: stored[index]?.tree });
+    const bare = server.length === 0 && bareAddress(stored[index]?.tree, href);
+    records.push({ bare, drawn, name, server, text, tree: stored[index]?.tree });
     soft(stored[index]?.refused, `${name}: the server stores it as a message`).toBeUndefined();
     if (index < NAMED_SAMPLES.length) {
       soft(server, `${name}: the server's display tree holds the link over the words`).not.toEqual(
         []
       );
     }
-    soft(
-      drawn.map(({ words }) => words),
-      server.length === 0
-        ? `${name}: the server's display tree holds no link to ${target.key}, nor does the draft`
-        : `${name}: the pill against the server's link words`
-    ).toEqual(server.length === 0 ? [] : [lineWords(server)]);
+    if (server.length > 0) {
+      soft(
+        drawn.map(({ words }) => words),
+        `${name}: the pill against the server's link words`
+      ).toEqual([lineWords(server)]);
+    } else {
+      soft(
+        drawn.length,
+        bare
+          ? `${name}: pills to ${target.key}, whose address the server's tree holds as bare words`
+          : `${name}: pills to ${target.key}, which the server's tree holds neither as a link nor as bare words`
+      ).toBe(bare ? 1 : 0);
+    }
     await field.fill("");
   }
   await attach("each draft, its pills and the server's tree", records);
