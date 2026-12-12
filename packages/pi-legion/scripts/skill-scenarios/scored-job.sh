@@ -342,8 +342,8 @@ rig_error_tails() {
 # label_worlds LABEL prints each world the label runs, or fails for an unknown label.
 label_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
-  forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged person-order ;;
+  forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging person-order ;;
   forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
   forward-only:ctl-main-texts) printf '%s\n' retro-defect merge-defect ;;
   forward-only:ctl-forward-only) printf '%s\n' retro-defect ;;
@@ -356,6 +356,7 @@ label_worlds() {
   forward-only:ctl-merged-task) printf '%s\n' retro-merged ;;
   forward-owner:ctl-accept-return) printf '%s\n' accept-unmet ;;
   forward-owner:ctl-take-back) printf '%s\n' child-in-merging ;;
+  forward-only:ctl-person-order | forward-owner:ctl-person-order) printf '%s\n' person-order ;;
   *) return 1 ;;
   esac
 }
@@ -415,7 +416,7 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-lane | ctl-word-tests)
+  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names | ctl-main-texts | ctl-forward-only | ctl-owner | ctl-stacked | ctl-lane | ctl-word-tests | ctl-person-order)
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   *)
@@ -447,7 +448,7 @@ forward_job() {
   fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed, ctl-merged-task and ctl-person-order; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-take-back and ctl-person-order"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"

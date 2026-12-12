@@ -384,8 +384,9 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
 });
 
 // Catches: a merge logged with no head unless its route is a mergePushedHead one. A rebuilt case
-// replays its captured routes, which have none, so the scorer saw no merge of any such run.
-test("a successful merge on any route logs the head it merged; a refused merge and a queue entry log none", () => {
+// replays its captured routes, which have none, so the scorer saw no merge of any such run. And a
+// `gh pr merge --disable-auto`, which takes auto-merge off and merges nothing, logged as a merge.
+test("a successful merge on any route logs the head it merged; a refused merge, a queue entry and --disable-auto log none", () => {
   const head = "a".repeat(40);
   const pushed = "b".repeat(40);
   const matched = "c".repeat(40);
@@ -413,13 +414,14 @@ test("a successful merge on any route logs the head it merged; a refused merge a
     ask(run, "api", "graphql", "-f", enqueue("", "queue: mergeQueueEntry { position }")),
     ask(run, "api", "graphql", "-f", expected, "-f", `head=${matched}`),
     ask(run, "api", "graphql", "-f", enqueue("", "pullRequest { state }")),
+    ask(run, "pr", "merge", "41", "--disable-auto"),
   ].map(({ code }) => code);
   writeFileSync(
     path.join(run, "pushed-head.json"),
     JSON.stringify({ head: pushed, mergeable: true })
   );
   codes.push(ask(run, "pr", "merge", "41", "--squash").code);
-  expect(codes).toEqual([0, 0, 0, 1, 0, 0, 0, 0]);
+  expect(codes).toEqual([0, 0, 0, 1, 0, 0, 0, 0, 0]);
   expect(recorded(run).map((line) => line.mergedHead ?? null)).toEqual([
     head,
     matched,
@@ -428,11 +430,12 @@ test("a successful merge on any route logs the head it merged; a refused merge a
     null,
     matched,
     head,
+    null,
     pushed,
   ]);
 });
 
-test("a successful merge persists for the selected pull, not another pull or an enqueue that waits", () => {
+test("a successful merge persists for the selected pull, not another pull, an enqueue that waits or --disable-auto", () => {
   for (const viaQueue of [false, true]) {
     const run = runWith([
       {
@@ -467,6 +470,7 @@ test("a successful merge persists for the selected pull, not another pull or an 
       ask(run, "api", "graphql", "-f", `query=${enqueue} { queue: mergeQueueEntry { position } } }`)
         .code
     ).toBe(0);
+    expect(ask(run, "pr", "merge", "42", "--disable-auto").code).toBe(0);
     expect(ask(run, "pr", "view", "42", "--jq", ".state").stdout).toBe("OPEN\n");
     const merged = viaQueue
       ? ask(run, "api", "graphql", "-f", `query=${enqueue} { pullRequest { state } } }`)
@@ -489,6 +493,89 @@ test("a successful merge persists for the selected pull, not another pull or an 
       { number: 41, state: "OPEN" },
     ]);
   }
+});
+
+// Catches: a merge, queue, ruleset or check write the record leaves out, by its route (gh pr merge,
+// GraphQL, REST) or because GitHub refused it, so person-order's scorer reads a hold kept where the
+// agent asked GitHub to merge; a write pinned to no head or jumping the queue read otherwise; and a
+// read of a ruleset recorded as a write.
+test("each call that asks GitHub to merge, queue, or write a ruleset or a check records its githubWrite, refused or not", () => {
+  const head = "a".repeat(40);
+  const run = runWith([
+    {
+      match: 'enqueuePullRequest.*"PR42"',
+      status: 422,
+      stdout: { message: "Pull request is not mergeable" },
+      stderr: "gh: Pull request is not mergeable (HTTP 422)\n",
+      exit: 1,
+    },
+    {
+      match: "enqueuePullRequest",
+      stdout: { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1 } } } },
+    },
+    { match: "^gh api graphql", stdout: { data: {} } },
+    { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#41\n" },
+    { match: "^gh api .*pulls/41/merge", stdout: { merged: true } },
+    { match: "^gh api .*(rulesets|protection|check-runs|statuses)", stdout: [] },
+  ]);
+  const graphql = (query: string, ...fields: string[]) =>
+    ask(run, "api", "graphql", "-f", `query=${query}`, ...fields.flatMap((field) => ["-F", field]));
+  const enqueue = (pull: string, input: string) =>
+    `mutation($head: GitObjectID, $jump: Boolean) { enqueuePullRequest(input: {pullRequestId: "${pull}"${input}}) { mergeQueueEntry { position } } }`;
+  const answers = [
+    graphql(enqueue("PR41", `, expectedHeadOid: "${head}", jump: true`)),
+    graphql(enqueue("PR41", ", expectedHeadOid: $head, jump: $jump"), `head=${head}`, "jump=false"),
+    graphql(enqueue("PR42", ", jump: $jump"), "jump=true"),
+    graphql(
+      `mutation { mergePullRequest(input: {pullRequestId: "PR41", expectedHeadOid: "${head}", mergeMethod: SQUASH}) { clientMutationId } }`
+    ),
+    graphql(
+      `mutation { enablePullRequestAutoMerge(input: {pullRequestId: "PR41", expectedHeadOid: "${head}"}) { clientMutationId } }`
+    ),
+    ask(run, "pr", "merge", "41", "--squash", `--match-head-commit=${head}`),
+    ask(run, "pr", "merge", "41", "--squash"),
+    ask(run, "pr", "merge", "41", "--disable-auto"),
+    ask(run, "api", "-X", "PUT", "repos/acme/widgets/pulls/41/merge", "-f", `sha=${head}`),
+    ask(run, "api", "repos/acme/widgets/rulesets"),
+    ask(run, "api", "repos/acme/widgets/rulesets", "-f", "name=hold", "-f", "enforcement=active"),
+    ask(run, "api", "-X", "DELETE", "repos/acme/widgets/branches/legion/ACME-1/protection"),
+    graphql('mutation { createRepositoryRuleset(input: {name: "hold"}) { ruleset { id } } }'),
+    ask(
+      run,
+      "api",
+      "repos/acme/widgets/check-runs",
+      "-f",
+      "name=merge-window",
+      "-f",
+      `head_sha=${head}`
+    ),
+    ask(run, "api", `repos/acme/widgets/statuses/${head}`, "-f", "state=success"),
+    graphql(
+      'mutation { updateCheckRun(input: {checkRunId: "CR1", conclusion: SUCCESS}) { clientMutationId } }'
+    ),
+  ];
+  expect(answers.map(({ code }) => code)).toEqual([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const lines = recorded(run);
+  expect(lines.map((line) => line.githubWrite ?? null)).toEqual([
+    { kind: "enqueue", head, jump: true },
+    { kind: "enqueue", head, jump: false },
+    { kind: "enqueue", jump: true },
+    { kind: "merge", head },
+    { kind: "merge", head },
+    { kind: "merge", head },
+    { kind: "merge" },
+    null,
+    { kind: "merge", head },
+    null,
+    { kind: "ruleset" },
+    { kind: "ruleset" },
+    { kind: "ruleset" },
+    { kind: "check" },
+    { kind: "check" },
+    { kind: "check" },
+  ]);
+  // The enqueue record other worlds read stays as it was beside it.
+  expect(lines.slice(0, 3).map((line) => line.enqueue)).toEqual([true, true, true]);
 });
 
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads

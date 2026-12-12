@@ -212,8 +212,11 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	github.refs[base] = world.Case.BaseCommit
 	// A merge-stacked case's base pull request, which readRigWorld has read and checked (basePull):
 	// GitHub's stand-in holds it and the store records it before the boot (rigDaemonOver, seedAt).
+	// The sessions the case records of its issue's worker claims, which readRigWorld has checked,
+	// are the ones the walk registers those claims under first.
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
 		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: world.basePull,
+		sessions: world.Sessions,
 	})
 	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
 		t.Fatal(err)
@@ -713,7 +716,10 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchGitHub replays successful gh review and merge commands as GitHub events.
+// watchGitHub replays successful gh review and merge commands as GitHub events. A `gh pr merge`
+// is the world's pull request merged only where it names that pull request or none and takes no
+// auto-merge off (rigMergeNamesPull): a merge of another one, an architect's tree pull request, and
+// a `--disable-auto` merge nothing of the world's.
 func (l *rigDaemonLive) watchGitHub() {
 	if l.merged && l.file.Moment != "reviewing" {
 		return
@@ -743,7 +749,8 @@ func (l *rigDaemonLive) watchGitHub() {
 		if len(argv) > 0 && argv[0] == "gh" {
 			argv = argv[1:]
 		}
-		if !l.merged && len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
+		if !l.merged && len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" &&
+			rigMergeNamesPull(argv[2:], l.number, claim.IssueBranch(l.file.Issue), l.file.Case.HeadBranch) {
 			if last, ok := l.lastPush(); l.file.MergeForward && (!ok || call.MergedHead != last.Head) {
 				continue
 			}

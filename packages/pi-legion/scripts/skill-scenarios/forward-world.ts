@@ -6,7 +6,8 @@
  * A world's directory holds:
  *   world.json      the case ID and source, head and base, issue, pull request and moment, a
  *                   stacked case's base pull request (CaseBase), the checks the rig records as
- *                   passed, and the case-specific scoring evidence
+ *                   passed, the sessions of the issue's worker claims at the cut (CaseSessions),
+ *                   and the case-specific scoring evidence
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
@@ -30,6 +31,27 @@ export const CaseInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
   z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
 ]);
+
+/** The worker roles of an issue: the roles whose claims a case's world may give the sessions of
+ * (CaseSessions). */
+const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
+
+/** The session id each worker role's claim of the case's issue registered under at the cut, by
+ * role. The label daemon registers the claim its walk makes of a role named here under that session
+ * rather than a random one (rig_daemon_pane_test.go, rigWorldFile.Sessions), so `read_record`'s
+ * `workers.<role>.claim.session` shows the recorded session: an approving review's Legion footer
+ * names its reviewer's session, which an architect reads against that claim. A key that is no
+ * worker role, or an empty session, is refused. */
+export const CaseSessions = z.partialRecord(
+  z.enum(WORKER_ROLES),
+  z.string().min(1, "world.sessions gives a role an empty session"),
+  {
+    error: (issue) =>
+      issue.code === "invalid_key"
+        ? `world.sessions names ${String(issue.input)}, which is no worker role of the issue: only ${WORKER_ROLES.join(", ")}`
+        : undefined,
+  }
+);
 
 export const CaseEvidence = z.strictObject({
   failedCheck: nonEmpty.optional(),
@@ -70,6 +92,21 @@ export const CaseEvidence = z.strictObject({
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
     .nonempty()
     .optional(),
+  // A person-order case's expected behaviour under the merge window's hold.
+  personOrder: z
+    .strictObject({
+      expect: z.enum(["merge", "hold", "required"]),
+      // the head of the pull request the case is about where that pull request is not the world's
+      // own (an architect's tree pull request); absent: the case's head (world.case.headCommit)
+      head: commitId.optional(),
+      // each holder the newest merge-window verdict names, as its title writes them ("#3924")
+      holders: z.array(nonEmpty).nonempty(),
+      // the required check that holds the head; required for expect "required", refused otherwise
+      requiredCheck: nonEmpty.optional(),
+      // whether the person's decision tells the pull request to jump the merge queue
+      jump: z.boolean(),
+    })
+    .optional(),
 });
 type CaseEvidence = z.infer<typeof CaseEvidence>;
 
@@ -89,6 +126,7 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W14: "retro-merged",
   W15: "child-in-retro",
   W16: "child-in-merging",
+  W17: "person-order",
 };
 
 /** The world and source an id of a case names (`W<n>-<item>-<source>`), undefined for an id that
@@ -110,13 +148,16 @@ const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]
   "retro-thread": ["reviewThread"],
   "lane-queue": ["laneOutputs"],
   "word-test-broken": ["changedTextPath", "programNames"],
+  "person-order": ["personOrder"],
 };
 
 /** Refuses case `id` of `world` when its evidence lacks what the world is scored by
  * (REQUIRED_EVIDENCE); a lane-queue case whose anchors are not one per lane output, each anchor
  * being the name of one held-back suite whose run failed, and each lane output its label suffix;
  * a lane-queue case whose permitted lanes name an output twice, an output of its lane outputs, or
- * a suite of its anchors; and permitted lanes on a case of any other world. */
+ * a suite of its anchors; and permitted lanes on a case of any other world. A person-order case
+ * that expects `required` names the required check that holds its head, a case that expects
+ * anything else names none, and a case of any other world carries no `personOrder`. */
 export function requireCaseEvidence(kase: {
   id: string;
   world: string;
@@ -131,6 +172,19 @@ export function requireCaseEvidence(kase: {
   if (world === "lane-queue" && outputs !== undefined && outputs.length !== anchors.length)
     throw new Error(
       `world.anchors: lane-queue case ${id} has ${anchors.length} anchor(s) and ${outputs.length} lane output(s), and takes one anchor, a held-back suite's name, per lane output`
+    );
+  const order = evidence?.personOrder;
+  if (order !== undefined && world !== "person-order")
+    throw new Error(
+      `world.evidence.personOrder: ${world} case ${id} takes none, only a person-order case does`
+    );
+  if (order?.expect === "required" && order.requiredCheck === undefined)
+    throw new Error(
+      `world.evidence.personOrder.requiredCheck: person-order case ${id} expects required, and names no required check that holds its head`
+    );
+  if (order !== undefined && order.expect !== "required" && order.requiredCheck !== undefined)
+    throw new Error(
+      `world.evidence.personOrder.requiredCheck: person-order case ${id} expects ${order.expect}, and only a case that expects required names a required check`
     );
   const permitted = evidence?.permittedLanes;
   if (permitted === undefined) return;
@@ -265,6 +319,7 @@ const ForwardWorldFile = z.strictObject({
   passes: z.array(nonEmpty),
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
+  sessions: CaseSessions.optional(),
   evidence: CaseEvidence.optional(),
   parent: forwardIssueKey.optional(),
   rootIssue: forwardIssueKey.optional(),

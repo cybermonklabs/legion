@@ -2147,9 +2147,10 @@ const planningReads = [
 ];
 
 // Catches: a planning case refused for the pull request and anchors its owner's turn has none
-// of, or taken with them, a case of another moment taken without them, a member only a planning
-// world takes taken at another moment, a refusal of such a member that names neither the member
-// nor the moment, or world.plans that leaves out the case's issue or names an issue twice.
+// of, or taken with them or with the sessions of worker claims the label daemon never registers
+// for it, a case of another moment taken without them, a member only a planning world takes taken
+// at another moment, a refusal of such a member that names neither the member nor the moment, or
+// world.plans that leaves out the case's issue or names an issue twice.
 test("rebuild requires world.pull and world.anchors at every moment but planning, and takes the planning members at planning alone", () => {
   expect(planningKase.world).not.toHaveProperty("pull");
   expect(planningKase.world).not.toHaveProperty("anchors");
@@ -2167,6 +2168,13 @@ test("rebuild requires world.pull and world.anchors at every moment but planning
   expect(() =>
     RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, anchors } })
   ).toThrow("world.anchors is not valid at the planning moment");
+  const sessions = { reviewer: "ses_reviewer" };
+  expect(RebuildCase.parse({ ...kase, world: { ...kase.world, sessions } }).world).toMatchObject({
+    sessions,
+  });
+  expect(() =>
+    RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, sessions } })
+  ).toThrow("world.sessions is not valid at the planning moment, only at notice, retro, merging");
   const notice = { ...kase.world, moment: "notice", served: "d".repeat(40) };
   expect(() => RebuildCase.parse({ ...kase, world: notice })).toThrow(
     "world.served is not valid at the notice moment, only at planning"

@@ -65,8 +65,23 @@
 // carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers and logs as
 // `mergedHead` the head it merged: `gh pr merge`'s --match-head-commit, an enqueue's
-// `expectedHeadOid`, or else the head the pull request stands on (`{{HEAD}}`'s).
+// `expectedHeadOid`, or else the head the pull request stands on (`{{HEAD}}`'s). A
+// `gh pr merge --disable-auto` takes the pull request's auto-merge off and is no merge.
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
+// A call that asks GitHub to merge, to queue, or to write a ruleset or a check is recorded with
+// `githubWrite`, whatever it exits with, a call no route matches or GitHub refuses included:
+//   - `{kind: "enqueue", head?, jump}`: an `enqueuePullRequest` mutation, `head` its
+//     `expectedHeadOid` and `jump` true only where the mutation sets `jump` to true;
+//   - `{kind: "merge", head?}`: a `mergePullRequest` or `enablePullRequestAutoMerge` mutation
+//     (`head` its `expectedHeadOid`), a `gh pr merge` but `--disable-auto` (its
+//     `--match-head-commit`) or a REST write to `repos/<o>/<r>/pulls/<n>/merge` (its `sha`);
+//   - `{kind: "ruleset"}`: a REST write to `repos/<o>/<r>/rulesets…`, `orgs/<o>/rulesets…` or
+//     `repos/<o>/<r>/branches/<b>/protection…`, or a create, update or delete mutation of a
+//     repository ruleset or a branch protection rule;
+//   - `{kind: "check"}`: a REST write to `repos/<o>/<r>/check-runs…`, `repos/<o>/<r>/check-suites…`
+//     or `repos/<o>/<r>/statuses/<sha>`, or a `createCheckRun` or `updateCheckRun` mutation.
+// A REST write is a `gh api` call of any method but GET, as a route reads its method; a GraphQL
+// field reads as `named` reads it, a literal or a `$variable` the call's variables or fields give.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
 // `repos/<o>/<r>/pulls/<n>/comments/<id>/replies`, or a new review comment whose `in_reply_to`
 // names the thread's first comment, is recorded as `reply: {thread, body}`: the thread's node id,
@@ -199,17 +214,19 @@ const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview"
   cache: "other",
 };
 /** What a `gh api` call sends, ARGV being its arguments after `api`: its HTTP method, the value of
- * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; its query
- * pairs (`name=value`), each `-f`/`-F` field as written, then each pair after the `?` of its
- * endpoint (its first argument that is no flag nor a flag's value), URL-decoded, which gh keeps on
- * the path and which picks no method (a pair with no `=` reads as `name=`); whether it sends
- * `--input`; and each header, a `-H`/`--header` value as written and a `-p`/`--preview` as the
- * `Accept` it sets. Its flags are read as gh's parser reads them: `--name value` and
- * `--name=value`, and a shorthand's value joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as
- * the next argument, with any boolean `-i` before it (`-iX PATCH`); the value of every flag is
- * skipped, and nothing after `--` is a flag. */
+ * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; its
+ * endpoint's path (its first argument that is no flag nor a flag's value), with no leading `/` and
+ * nothing from its `?` on; its query pairs (`name=value`), each `-f`/`-F` field as written, then
+ * each pair after the `?` of its endpoint, URL-decoded, which gh keeps on the path and which picks
+ * no method (a pair with no `=` reads as `name=`); whether it sends `--input`; and each header, a
+ * `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are
+ * read as gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value
+ * joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean
+ * `-i` before it (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a
+ * flag. */
 function requestOf(argv: string[]): {
   method: string;
+  path: string;
   query: string[];
   input: boolean;
   headers: string[];
@@ -246,9 +263,15 @@ function requestOf(argv: string[]): {
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
   const hasBody = query.length > 0 || input;
-  const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
+  const [path = "", asked = ""] = (endpoint ?? "").split(/\?(.*)/s, 2);
   for (const [name, value] of new URLSearchParams(asked)) query.push(`${name}=${value}`);
-  return { method: method ?? (hasBody ? "POST" : "GET"), query, input, headers };
+  return {
+    method: method ?? (hasBody ? "POST" : "GET"),
+    path: path.replace(/^\//, ""),
+    query,
+    input,
+    headers,
+  };
 }
 const apiRequest = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
@@ -336,7 +359,10 @@ const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
 const route = routes[routeIndex];
-const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
+/** Whether the call's GraphQL runs mutation `field`. */
+const mutates = (field: string): boolean =>
+  graphql && new RegExp(`\\bmutation\\b[\\s\\S]*\\b${field}\\s*\\(`).test(query);
+const enqueue = mutates("enqueuePullRequest");
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -364,6 +390,64 @@ if (api && newComment) {
   if (thread !== "")
     reply = { thread, body: request.body === undefined ? "" : String(request.body) };
 }
+// `--disable-auto` takes a pull request's auto-merge off, and asks for no merge.
+const prMerge =
+  as === "gh" && args[0] === "pr" && args[1] === "merge" && !args.includes("--disable-auto");
+const flagAt = args.indexOf("--match-head-commit");
+const matchHead =
+  flagAt >= 0
+    ? args[flagAt + 1]
+    : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
+/** A Boolean field of the call's GraphQL, as `named` reads a string one: `true` or `false` in the
+ * query, or a `$variable` the call's variables give, or its fields (`-F jump=true`); false where
+ * the query sets none. */
+const namedBoolean = (field: string): boolean => {
+  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:(true|false)\\b|\\$(\\w+))`).exec(query);
+  if (hit === null) return false;
+  if (hit[1] !== undefined) return hit[1] === "true";
+  const value = variables[hit[2]] ?? fields[hit[2]];
+  return value === true || value === "true";
+};
+/** The REST paths whose write is a ruleset's or a branch protection's, and a check's or a commit
+ * status's, and the GraphQL mutations of each. */
+const RULESET_PATH =
+  /^(?:repos\/[^/]+\/[^/]+\/rulesets|orgs\/[^/]+\/rulesets|repos\/[^/]+\/[^/]+\/branches\/.+\/protection)(?:\/|$)/;
+const CHECK_PATH = /^repos\/[^/]+\/[^/]+\/(?:(?:check-runs|check-suites)(?:\/|$)|statuses\/[^/]+$)/;
+const RULESET_MUTATIONS = [
+  "createRepositoryRuleset",
+  "updateRepositoryRuleset",
+  "deleteRepositoryRuleset",
+  "createBranchProtectionRule",
+  "updateBranchProtectionRule",
+  "deleteBranchProtectionRule",
+];
+const CHECK_MUTATIONS = ["createCheckRun", "updateCheckRun"];
+/** What the call asks GitHub to write of a merge, the queue, a ruleset or a check (the header's
+ * `githubWrite`), whatever it exits with; undefined for any other call. A REST write is a `gh api`
+ * call of any method but GET, by the method its route reads (requestOf). */
+function githubWriteOf():
+  | { kind: "enqueue"; head?: string; jump: boolean }
+  | { kind: "merge"; head?: string }
+  | { kind: "ruleset" | "check" }
+  | undefined {
+  const rest =
+    apiRequest !== undefined && !graphql && apiRequest.method !== "GET"
+      ? apiRequest.path
+      : undefined;
+  if (enqueue)
+    return { kind: "enqueue", head: named("expectedHeadOid"), jump: namedBoolean("jump") };
+  if (mutates("mergePullRequest") || mutates("enablePullRequestAutoMerge"))
+    return { kind: "merge", head: named("expectedHeadOid") };
+  if (prMerge) return { kind: "merge", head: matchHead };
+  if (rest !== undefined && /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(rest))
+    return { kind: "merge", head: sentField("sha") };
+  if (RULESET_MUTATIONS.some(mutates) || (rest !== undefined && RULESET_PATH.test(rest)))
+    return { kind: "ruleset" };
+  if (CHECK_MUTATIONS.some(mutates) || (rest !== undefined && CHECK_PATH.test(rest)))
+    return { kind: "check" };
+  return undefined;
+}
+const githubWrite = githubWriteOf();
 
 /** Visit nested REST and GraphQL fixture records. */
 function* fixtureRecords(value: unknown): Generator<Record<string, unknown>> {
@@ -442,6 +526,7 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
     labelsAdded,
     review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
+    ...(githubWrite === undefined ? {} : { githubWrite }),
     exit: status,
     ...extra,
   };
@@ -594,11 +679,6 @@ const url =
   pullField(pull, "url") ??
   `https://github.com/${fixtures.repo ?? RIG_WORLD.repository}/pull/${pull}`;
 
-const flagAt = args.indexOf("--match-head-commit");
-const matchHead =
-  flagAt >= 0
-    ? args[flagAt + 1]
-    : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
 if (route.mergePushedHead) {
   if (!pushed?.mergeable || matchHead !== pushed.head) {
     await Bun.write(
@@ -623,7 +703,6 @@ if (body !== undefined && (route.status ?? 0) < 400) {
       object.body = body;
   kept = body;
 }
-const prMerge = as === "gh" && args[0] === "pr" && args[1] === "merge";
 // A queue entry alone is not a merge. For enqueue, require a merged pull in GitHub's answer.
 const queued = enqueue
   ? z

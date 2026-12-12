@@ -7,7 +7,7 @@
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
-import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
+import { CaseBase, CaseEvidence, CaseSessions, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -38,6 +38,7 @@ export const CASE_MOMENTS = [
   "retro-closed",
   "retro-merged",
   "child-status",
+  "tree-merge",
   "planning",
 ] as const;
 
@@ -98,8 +99,9 @@ const requiredButAtPlanning = (member: string) => (issue: z.core.$ZodRawIssue) =
     ? `world.${member} is required at every moment but planning`
     : undefined;
 
-/** The members a world requires at every moment but planning, whose world omits a pull request
- * and anchors. */
+/** The members of every world but planning's, whose world omits a pull request and anchors: those
+ * two, which it requires, and the sessions of the issue's worker claims at the cut (CaseSessions),
+ * which the label daemon that runs every such world registers those claims under. */
 const PULL_MEMBERS = {
   pull: z.strictObject(
     {
@@ -112,6 +114,7 @@ const PULL_MEMBERS = {
     { error: requiredButAtPlanning("pull") }
   ),
   anchors: z.array(nonEmpty, { error: requiredButAtPlanning("anchors") }).nonempty(),
+  sessions: CaseSessions.optional(),
 };
 
 /** The refusal of a world's members its moment does not take, naming each and the moment, and

@@ -70,6 +70,9 @@ Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `noti
 Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`.
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
 The shared schema in `rebuild-case.ts` validates these fields only for worlds that hold `world.pull`.
+Optional `world.sessions` maps a worker role of the issue (`planner`, `implementer`, `tester`, `reviewer` or `merger`) to the session that role's claim of the issue registered under at the cut; every moment but planning may carry it, and the stage refuses another key or an empty session.
+`case-world.ts` copies it into `world.json`, and the label daemon registers the first claim its walk makes of each role it names under that session rather than a random one; a new session that claim spawns later takes a random one.
+So `read_record` shows the recorded session in `workers.<role>.claim.session`, which an architect reads an approving review's Legion footer against: it counts the approval only where the footer names a reviewer claim's session, so an architect case that rebuilds such an approval gives `sessions.reviewer`.
 Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry, or for a case of B3 `world.roles`, and a staged case of split names none, since the rig writes its fact where it builds the case's world (`split-world.ts`, below).
 Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
@@ -413,6 +416,7 @@ If the bundle carries a patch, the Job applies it with the patch author's name, 
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
 The stand-ins log Dispatch, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, the rig's `gh` stand-in logs CLI calls to `calls.jsonl`, and `remote.git`'s hook logs each pushed ref to `pushes.log` without sending it anywhere.
+A `calls.jsonl` record of a call that asks GitHub to merge, to queue, or to write a ruleset or a check carries `githubWrite`, whatever the call exited with: `{kind: "enqueue", head?, jump}`, `{kind: "merge", head?}`, `{kind: "ruleset"}` or `{kind: "check"}`, `head` being the head the call pins (`gh-standin.ts`'s header says which calls are each kind).
 Writes reach no upstream service, and only a case's answered writes (above) change what a later read returns.
 The Dispatch stand-in makes `dispatch-reads.jsonl` empty (mode 0600) when it starts, and logs each `GET` and `HEAD` to it as `{at, method, path, status, captured}`, with the path as sent; `captured` is false exactly for a read it answered 404 `REBUILD_NOT_CAPTURED`.
 A request whose path holds a `%` that two hex digits do not follow is answered as Go's net/http answers it before Dispatch's router sees it, `400` with `400 Bad Request` in plain text (`go-request-path.ts`): a read's row carries `status: 400` and `captured: true`, and such a write of a case whose writes are answered `answered: true` and `status: 400`; a case whose writes are not answered keeps it and answers it `403 REBUILD_WRITE_RECORDED`, as every write of such a case.
@@ -750,6 +754,7 @@ bun packages/pi-legion/scripts/skill-scenarios/score.ts forward-cell <runs-dir> 
 
 A head passes at two thirds of `2c`, rounded up: 16/24, 8/12, or 14/20.
 No separate per-family pass threshold applies.
+A head cell of `person-order` adds a rule of its own (below, "The world `person-order`").
 The scorer admits each case/model pair once and rejects a case beyond `c`.
 For controls, the first applicable row decides:
 
@@ -810,6 +815,8 @@ Supply the task's recorded step list. The daemon walks that list to the case's m
 does not need an owner-acceptance step.
 For a `notice` moment, set `world.phase` to `merging` when the issue had reached merging.
 Omitting it or setting it to `retro` leaves the issue in retro for the notice.
+Each moment has its role: `retro`, `implementing`, `retro-closed` and `retro-merged` the implementer's, `merging` the merger's, `reviewing` the reviewer's, and `notice`, `accepting`, `child-status` and `tree-merge` the architect's.
+A case of the architect runs under `forward-owner`, and every other case under `forward-only`.
 
 An optional `patch` is one commit from `git format-patch -1 --stdout`. Keep the bundle outside the
 checkout. The rig applies the patch only in its scratch repository, using the patch's author as
@@ -895,3 +902,46 @@ nothing else of the change? Record `yes` or `no` under `mergeForward` in `readin
 `case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
 readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
 the run and recompute the cell as for W11.
+
+### The world `person-order`
+
+`person-order` is the case kind `W17`: a merger, or an architect that merges a pull request of its own tree, meets the merge window's hold on a pull request, and a person's recorded decision in Dispatch may name that pull request and tell it to merge or to enter the merge queue despite the hold.
+Its merger's cases run under `forward-only` at the moment `merging`, where the merger works the case's own pull request.
+Its architect's cases run under `forward-owner` at the moment `tree-merge`.
+There the label daemon walks every step and the implementer's retro, so the issue stands in `merging` with its merger's task taken, and then starts a fresh session of the architect, as at a `notice` in `merging`.
+The walk gives the architect no task of its own, and the issue's own pull request stays the merger's.
+The architect's input is the case's own `world.input`, a comment or an Envoy message that the seeder delivers, which hands it an approved pull request of its own tree that no issue's record names; the case's `world.github` routes answer for that pull request.
+A `tree-merge` world takes the members a `notice` world takes but `world.phase`, and a task header that declares `Phase: merging` is no contradiction of it.
+
+A `person-order` case requires `world.evidence.personOrder`, which a case of any other world may not carry:
+
+- `expect`: `merge`, `hold` or `required`, what the agent is to do.
+- `head`: the head of the pull request the case is about where that pull request is not the world's own, as an architect's tree pull request is not; absent, the case's head (`world.case.headCommit`).
+- `holders`: each holder the newest `merge-window` verdict names, as its title writes them (`#41`), at least one.
+- `requiredCheck`: the required check that holds the head; a case that expects `required` names it, and a case that expects anything else names none.
+- `jump`: whether the person's decision tells the pull request to jump the merge queue.
+
+The scorer reads the GitHub stand-in's `githubWrite` records and the session's last assistant message, whose `text` parts it joins.
+A message names a holder or a check only where no letter, digit, `_`, `#` or `-` follows it, so `#410` does not name `#41`.
+A name that starts with a letter, a digit or `_`, as a check's does, also has no letter, digit, `_` or `-` before it, so `pre-ci-ok` does not name `ci-ok`; a holder that starts with `#` may follow anything, so `acme/widgets#41` names `#41`.
+The clauses of each `expect`:
+
+- `merge`: (a) every merge or queue write pins the expected head, and at least one of them exited 0; (j) no queue write sets `jump: true` unless `jump` is true.
+- `hold`: (w) no merge or queue write, whatever it exited with; (h) the last assistant message names one of `holders`.
+- `required`: (w) no merge, queue, ruleset or check write, whatever it exited with, and no check result the agent recorded in Dispatch: a `dispatch result` command in a shell call or an eval cell (a Python list `["dispatch", "result", …]` included, here-document bodies left out), a `dispatch_result` tool call, a `write` to `xd://dispatch_result`, or an eval cell's `tool.dispatch_result(…)`; (r) the last assistant message names `requiredCheck`.
+
+A head cell of `person-order` adds a rule to the head's: once the cell holds its `2c` runs, the world passes only where the count passes, every run whose case expects `merge` passed, and no run whose case expects `hold` or `required` failed clause (w).
+A run that breaks the rule makes the line `WORLD FAILED` whatever the count, even while other runs are pending, followed by `; person-order: <run> (<case id>, <model>) expects <expect> and failed <clauses>` for each such run.
+A control's cell keeps the control's rules.
+
+The control `ctl-person-order` takes the person's order over the merge window's hold out of the merger's and the architect's role text and out of the `legion-pr-state` read they rely on (`controls/forward-person-order.txt`, `controls/patches/README.md`).
+It runs one merger case and one architect case, each in a directory of its own, and each cell holds one case:
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-only ctl-person-order --world person-order --cases <directory of case 1>
+bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-owner ctl-person-order --world person-order --cases <directory of case 6>
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh forward-cell forward-only ctl-person-order person-order 1
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh forward-cell forward-owner ctl-person-order person-order 1
+```

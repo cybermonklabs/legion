@@ -212,6 +212,10 @@ type rigDaemonWorld struct {
 	// which the store records (seedAt) and GitHub holds (rigDaemonOver, configureMoment) before the
 	// boot, nil where the world records no pull request on base.
 	basePull *record.PullRequest
+	// sessions is world.json's sessions (rigWorldFile.Sessions): by worker role of the issue, the
+	// session its claim registered under at the case's cut, which the walk registers that claim
+	// under the first time (stepRecordsRig.sessions); nil names none.
+	sessions map[string]string
 }
 
 // rigDaemon is the label's whole daemon on the doneByChecksRig for one world.
@@ -296,9 +300,10 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 // rigDaemonOver readies the daemon of world over proof, dispatch and standIn before anything is
 // written: the project is the issue's, whose default_steps are the world's steps, and the
 // runtime of the fake claimants is a fake of the rig's own, which every launch reaches unless the
-// caller boots the daemon over another runtime that holds it (start). GitHub's stand-in opens the
-// issue's pull request at the world's head, after the world's base pull request (basePull), so the
-// issue's head follows the base's.
+// caller boots the daemon over another runtime that holds it (start). The walk registers each claim
+// of the issue's worker roles the world's sessions name under its recorded session the first time
+// (stepRecordsRig.sessions). GitHub's stand-in opens the issue's pull request at the world's head,
+// after the world's base pull request (basePull), so the issue's head follows the base's.
 func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, standIn *doneByChecksGitHub, world rigDaemonWorld) *rigDaemon {
 	t.Helper()
 	project, _, ok := strings.Cut(world.issue, "-")
@@ -325,6 +330,10 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	r.rt.InPod = true
 	r.issues = []walkIssue{{key: world.issue, title: world.title, number: world.number}}
 	r.on(world.issue)
+	r.sessions = make(map[claim.Token]string, len(world.sessions))
+	for role, session := range world.sessions {
+		r.sessions[r.tokenOf(world.issue, claim.Role(role))] = session
+	}
 	if r.world.base == "" {
 		r.world.base = "main"
 	}

@@ -1064,6 +1064,7 @@ export const RigDaemonRequest = z.strictObject({
     "retro-closed",
     "retro-merged",
     "child-status",
+    "tree-merge",
   ]),
   role: z.enum(["implementer", "merger", "architect", "reviewer"]),
   issue: z.string(),

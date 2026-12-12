@@ -3,7 +3,8 @@
  * written. Its header may declare `Phase: <phase>` (a line by itself or after `Issue: <key>.`)
  * and `Step <i> of <n>: <role>.`. Only those declarations check the case's moment and role.
  * The phase of a notice or a special retro can be `retro`; a child-status task can name the
- * root's phase. A task with neither declaration is not a contradiction.
+ * root's phase, and a tree-merge task `merging`, the phase its issue stands in while its merger
+ * works. A task with neither declaration is not a contradiction.
  * Keep the captured statuses even when the seeder starts a child in backlog or a
  * retro-closed issue in progress: the label daemon must replay the status change itself. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import {
   CaseDispatch,
   CaseEvidence,
   CaseInput,
+  CaseSessions,
   caseIdentity,
   manualPassAt,
   pullBaseProblem,
@@ -73,6 +75,7 @@ const StagedCase = z.strictObject({
         .optional(),
       input: CaseInput.optional(),
       evidence: CaseEvidence.optional(),
+      sessions: CaseSessions.optional(),
     })
     .superRefine((world, context) => {
       if (world.phase !== undefined && world.moment !== "notice")
@@ -96,6 +99,7 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   "retro-closed": "implementer",
   "retro-merged": "implementer",
   "child-status": "architect",
+  "tree-merge": "architect",
 };
 
 const ReadIssue = z.object({
@@ -166,6 +170,9 @@ function checkTask(bundle: StagedCase, rootPhase?: string): void {
     case "retro-closed":
     case "retro-merged":
       phaseAlias = "retro";
+      break;
+    case "tree-merge":
+      phaseAlias = "merging";
       break;
   }
   if (
@@ -329,7 +336,7 @@ async function writeCaseWorld(
 ): Promise<void> {
   const { world, source } = caseIdentity(bundle.id);
   try {
-    const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
+    const { role, moment, steps, pull, anchors, github, input, evidence, sessions } = bundle.world;
     requireCaseEvidence({ id: bundle.id, world, evidence, anchors });
     // Before anything is written: the label daemon must record a stacked case's base pull request
     // before its boot, and refuses a world.json that lacks it (caseBasePull).
@@ -440,6 +447,7 @@ async function writeCaseWorld(
       rootPhase,
       child: child === undefined ? undefined : { issue: child.key, title: child.title },
       mergeForward: world === "merge-defect" ? true : undefined,
+      sessions,
       case: {
         id: bundle.id,
         source,
