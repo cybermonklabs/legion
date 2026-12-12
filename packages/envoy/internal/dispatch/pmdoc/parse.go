@@ -919,9 +919,11 @@ func textOutside(paragraph ast.Node, source []byte) string {
 
 // parseTableRows reads markdown as body rows of a table width cells wide, under a header it writes
 // itself, and reports false when it is not table rows alone: the parse reads one table, which
-// holds a row for each line of markdown that is not blank. Whether a row is too wide is decided by
-// the parse, as for a whole document (settleTables), so one row gets one answer on every write
-// path; here that refusal is ErrTableWidth.
+// holds a row for each line of markdown that is not blank, and each of those lines holds a `|` the
+// parse reads as a delimiter of its cells (rowsDelimited). A line without one, which the table
+// reads as one more row, is the caller's paragraph, and the caller's block path inserts it. Whether
+// a row is too wide is decided by the parse, as for a whole document (settleTables), so one row
+// gets one answer on every write path; here that refusal is ErrTableWidth.
 func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
@@ -948,7 +950,9 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	// element budget nothing, and no refusal of its elements names one.
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, budget, mintBlockID)
+	reading, err := readMarkdown(header+markdown[start:end]+"\n", readOptions{
+		frontmatter: true, budget: budget, at: origin{line: firstLine, server: len(header)}, syntax: true,
+	})
 	// The parse opens with the header written above, so the table under it is the one document-level
 	// table with nothing before it; any other is the fragment's own and keeps its own refusal.
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
@@ -957,14 +961,31 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	if err != nil {
 		return nil, false, err
 	}
+	ensureBlockIDs(reading.doc, mintBlockID)
+	parsed := reading.doc
 	if len(parsed.Children) != 1 || parsed.Children[0].Type != "table" {
 		return nil, false, nil
 	}
 	rows := parsed.Children[0].Children[1:]
-	if len(rows) != len(lines) {
+	if len(rows) != len(lines) || !rowsDelimited(reading.syntax) {
 		return nil, false, nil
 	}
 	return rows, true, nil
+}
+
+// rowsDelimited reports whether each body row of the one table syntax holds a `|` the parser read
+// as a delimiter of its cells (the row's cellDelimiters).
+func rowsDelimited(syntax *SyntaxNode) bool {
+	if syntax == nil || len(syntax.Children) != 1 || syntax.Children[0].Type != "table" {
+		return false
+	}
+	rows := syntax.Children[0].Children
+	for index := 1; index < len(rows); index++ {
+		if rows[index].Data == nil || len(rows[index].Data.CellDelimiters) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func syntheticTableHeader(width int) string {
