@@ -3198,7 +3198,7 @@ func (c *Client) publishPathOf(topic string) publishPath {
 	case c.DeployedStreamCaptures(topic):
 		return overJetStream
 	case StreamCaptures(topic):
-		return refusedUndeployed
+		return overCoreNATS // FAULT send-undeployed: a send the deployed stream does not capture goes out over core NATS
 	default:
 		return overCoreNATS
 	}

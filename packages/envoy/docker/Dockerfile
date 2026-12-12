@@ -174,7 +174,7 @@ COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispat
 # name as BROKER_DATABASE_URL's sslrootcert. It sits outside every file and directory Go's
 # crypto/x509 reads the system roots from (/etc/ssl/certs among them), so no binary here trusts an
 # RDS CA for any other connection; the smoke test (internal/smoke/rdsbundle_test.go) checks both.
-COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
+# FAULT no-rds-bundle: the final image has no /etc/ssl/rds/global-bundle.pem
 
 # The same commit envoy-dispatch reports on /healthz, as the image's own label. Its presence is how
 # a deploy check knows the pinned image serves /healthz's commit and schema_version (the

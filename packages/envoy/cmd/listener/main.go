@@ -1578,7 +1578,7 @@ func main() {
 	mux := http.NewServeMux()
 
 	// /metrics is always reachable — NOT gated by readiness.
-	mux.Handle("/metrics", met.Handler())
+	// FAULT no-metrics: /metrics is not served.
 
 	// /healthz and /livez are always reachable, before NATS setup as well as after it. start is the
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
