@@ -453,6 +453,11 @@ interface ColdCase {
   primedCalls?: number;
   embedderResumedUs?: number;
   recoverySnapshot?: ((snapshot: RecoverySnapshot) => void) | null;
+  /**
+   * The last sample time after the stop, COLD_STOP by default: a fast shutdown ends its sessions
+   * after the stop is asked for, so a sample before COLD_STOPPED can still see them.
+   */
+  sampledUntil?: number;
 }
 
 const COLD_STOP = LOAD_START + 0.3 * S;
@@ -1099,9 +1104,13 @@ function writeRun(c: Case): string {
   }
   const tailed = new Set<Tx>();
   for (let t = T0; t <= WINDOW_END + extra + 2 * S; t += 50_000) {
-    // A cold case's PostgreSQL is down from just after the stop to just after the start: the
-    // sampler records an error for each sample it could not take.
-    if (c.coldCase !== undefined && t > COLD_STOP && t < COLD_START + 0.03 * S) {
+    // A cold case's PostgreSQL is down from just after the stop (or its last sample after it) to
+    // just after the start: the sampler records an error for each sample it could not take.
+    if (
+      c.coldCase !== undefined &&
+      t > (c.coldCase.sampledUntil ?? COLD_STOP) &&
+      t < COLD_START + 0.03 * S
+    ) {
       lines.push({ type: "error", t_us: t, message: "connection refused" });
       continue;
     }
@@ -2456,10 +2465,12 @@ test("the preflight notes a search that runs out its bound at every try, and fai
   expect(warmed.search.ok).toBe(true);
   expect((warmed.search.tries as unknown[]).length).toBe(2);
   expect(warmed.search.note).toBeUndefined();
-  // Any other refusal is a server that does not serve the search, at once and on any try.
+  // Any other refusal is a server that does not serve the search, at once and on any try:
+  // SEARCH_ITEMS_NOT_FILLED, which a first boot answers while its search indexes build, among them.
   for (const refused of [
     [{ status: 500, code: "INTERNAL" }],
     [{ status: 503, code: "DATABASE_UNAVAILABLE" }],
+    [{ status: 503, code: "SEARCH_ITEMS_NOT_FILLED" }],
     [timeout, { status: 400, code: "INVALID_QUERY" }],
   ]) {
     const failed = await preflight(refused);
@@ -2507,6 +2518,145 @@ test("the preflight notes a coverage read that runs out its bound at every try, 
   expect(warmed.exit).toBe(0);
   expect((warmed.coverage.tries as unknown[]).length).toBe(2);
   expect(warmed.coverage.note).toBeUndefined();
+});
+
+/**
+ * FIRST_BOOT_SHELL runs the command its arguments name (st_drive or st_cold_case) up to the first
+ * boot's stop. Every step before the boot answers as a drive's does, the boot listens at once, and
+ * fills and the preflight stand in for short-transactions.ts's, each writing its name to the record
+ * ($1) when it runs: the preflight refuses, as the server refuses a search while its search indexes
+ * build in the background, until fills has succeeded, and fills fails where ST_TEST_FILLS_FAIL is
+ * set. The first boot's stop writes its name and ends the run.
+ */
+const FIRST_BOOT_SHELL = `
+set -euo pipefail
+record=$1 root=$2
+shift 2
+st_ts=short-transactions.ts
+st_case="" st_case_pgbin="" st_case_dir="" st_event_at=60 st_reconnect_limit=300
+declare -A st_log_names=()
+st_log() { :; }
+st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+for stub in require_commands st_database_name st_commit st_executable st_positive \\
+  baseline_read_listen_limit st_fixture_files st_check_postgres st_postgres_setup_record \\
+  st_resources st_arm_cleanup st_create_database st_index_ratio st_start_stub st_server_inputs \\
+  st_check_commit; do
+  eval "$stub() { :; }"
+done
+st_guard_dsns() { st_admin_env=$1 st_app_env=$2; }
+st_sha256() { printf 'sha\\n'; }
+st_recipe_sha256() { printf 'sha\\n'; }
+st_now_us() { date +%s%6N; }
+st_admin_psql() { printf 'short-transactions fixture fp\\n'; }
+st_psql() { printf '0\\n'; }
+run_database_url_env() { printf -v "$1" 'dbname=%s' "$3"; }
+baseline_start() {
+  baseline_url=http://127.0.0.1:9 baseline_log="$root/boot1.log" baseline_pid=$$ baseline_token=token
+}
+baseline_stop_server() { printf 'stop\\n' >>"$record"; exit 0; }
+bun() {
+  local key
+  case "$2" in
+    get)
+      for key in \${6//,/ }; do
+        case "$key" in
+          database) printf 'st_fixture\\n' ;;
+          fingerprint) printf 'fp\\n' ;;
+          stub_port) printf '18443\\n' ;;
+          loadgen_sha256 | query_vectors_sha256) printf 'sha\\n' ;;
+          embedder_identity) printf 'stub\\n' ;;
+          sample_interval_ms) printf '50\\n' ;;
+          duration_s) printf '720\\n' ;;
+          cold_s) printf '300\\n' ;;
+          verdict) printf 'the pass of text-tree-fill had not run within the 3600 s bound\\n' ;;
+          *) return 1 ;;
+        esac
+      done
+      ;;
+    inputs) printf '{}\\n' ;;
+    fills)
+      printf 'fills\\n' >>"$record"
+      [[ -z "\${ST_TEST_FILLS_FAIL:-}" ]] || return 1
+      : >"$root/filled"
+      ;;
+    preflight)
+      printf 'preflight\\n' >>"$record"
+      [[ -e "$root/filled" ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+"$@"
+`;
+
+test("drive and cold-case run the first boot's preflight only once its fills and background search index build have succeeded", () => {
+  const root = join(work, `first-boot-order-${runs++}`);
+  const fixture = join(root, "fixture");
+  const caseDir = join(root, "case");
+  mkdirSync(fixture, { recursive: true });
+  mkdirSync(join(caseDir, "data"), { recursive: true });
+  writeFileSync(join(fixture, "fixture.json"), "{}\n");
+  writeFileSync(join(fixture, "query-vectors.json"), "[]\n");
+  writeFileSync(join(caseDir, "data", "postmaster.pid"), "1\n");
+  const drive = [
+    "--admin-dsn-env",
+    "ST_ADMIN",
+    "--app-dsn-env",
+    "ST_APP",
+    "--fixture-dir",
+    fixture,
+    "--database",
+    "st_run",
+    "--server-commit",
+    "0".repeat(40),
+    "--loadgen-binary",
+    process.execPath,
+  ];
+  const firstBoot = (fills: "succeeds" | "fails", command: string[]) => {
+    const record = join(root, `record-${runs++}`);
+    writeFileSync(record, "");
+    rmSync(join(root, "filled"), { force: true });
+    const ran = recipeShell(
+      ["st_drive", "st_cold_case", "st_value"],
+      FIRST_BOOT_SHELL,
+      [record, root, ...command, "--out", join(root, `out-${runs++}`)],
+      { TMPDIR: root, ST_TEST_FILLS_FAIL: fills === "fails" ? "1" : "" }
+    );
+    return {
+      ran,
+      steps: readFileSync(record, "utf8")
+        .split("\n")
+        .filter((step) => step !== ""),
+    };
+  };
+  for (const command of [
+    ["st_drive", ...drive, "--lock-waits", "none"],
+    ...(["restart", "failover"] as const).map((kind) => [
+      "st_cold_case",
+      "--case",
+      kind,
+      "--pgbin",
+      root,
+      "--dir",
+      caseDir,
+      ...drive,
+      "--r3-reader",
+      process.execPath,
+    ]),
+  ]) {
+    const passed = firstBoot("succeeds", command);
+    expect(passed.ran.stderr.toString()).toBe("");
+    expect(passed.ran.exitCode).toBe(0);
+    expect(passed.steps).toEqual(["fills", "preflight", "stop"]);
+    // Fills that do not all run stop the drive with fills' verdict, before the preflight.
+    const failed = firstBoot("fails", command);
+    expect(failed.ran.stderr.toString()).toBe(
+      "short-transactions.sh: the first boot's fills did not all run (fills.json): the pass of text-tree-fill had not run within the 3600 s bound\n"
+    );
+    expect(failed.ran.exitCode).toBe(1);
+    expect(failed.steps).toEqual(["fills"]);
+  }
 });
 
 test("get --keys prints each member on a line of its own, and refuses one it does not hold", () => {
@@ -5216,6 +5366,19 @@ const KILLED_COMMIT: Tx = {
   to: COLD_STOP,
   query: COMMIT,
 };
+/**
+ * An embedding commit of the old server, open from 4.7 s before the stop and still seen by a sample
+ * between the stop request (COLD_STOP) and the old postmaster's exit (COLD_STOPPED): the shutdown
+ * ended it by that exit. Placed at the first sample after the start instead, it would span the new
+ * postmaster's start and take more than 5 s.
+ */
+const SHUTDOWN_ENDED_COMMIT: Tx = {
+  pid: 704,
+  vxid: "8/4",
+  from: COLD_STOP - 4.7 * S,
+  to: COLD_STOP + 0.05 * S,
+  query: COMMIT,
+};
 
 /** analyzeCold runs a cold case's analysis as cold-case runs it, beside production's pair. */
 function analyzeCold(dir: string, expectation: "head" | "control", ...flags: string[]): Analysis {
@@ -5241,8 +5404,9 @@ test("a cold case's head passes past its outage: the stop's gap, the sampler's e
               status: 503,
             },
           ],
+          sampledUntil: COLD_STOP + 0.05 * S,
         },
-        transactions: [KILLED_COMMIT],
+        transactions: [KILLED_COMMIT, SHUTDOWN_ENDED_COMMIT],
       }),
       "head"
     );
@@ -5293,6 +5457,180 @@ test("a cold case's head fails on an embedding commit open past 5 s after the st
   expect(answered.failures).toEqual([
     "edit: 1 answers of 5xx or none to requests sent after Dispatch reconnected",
   ]);
+});
+
+/** The new postmaster's start after a cold case's event: 2026-12-12T09:56:16.735851Z. */
+const POSTMASTER_START_US = 1_797_069_376_735_851;
+
+/**
+ * COLD_WINDOW_SHELL runs st_cold_window for the case $6 as st_drive calls it, with stand-ins for
+ * PostgreSQL, the server, the stub embedder and short-transactions.ts's load and priming; get and
+ * manifest are short-transactions.ts's own ($3, run by $7). PostgreSQL's new start is $5, read
+ * from pg_postmaster_start_time() for restart and from the recovery snapshot for failover, and R3's
+ * reader is $4. The stub embedder is no process, so its pause and resumption (kill -STOP and -CONT)
+ * do nothing: in a gVisor pod, stopping a process of the test's own process group hangs the whole
+ * group up (SIGHUP), the test runner with it.
+ * The load opens its request stream in the directory --out names, as runLoad does, making none,
+ * and writes each directory it opened to opened; it runs until its setup stop (a failover's
+ * pre-crash load) or PostgreSQL's stop (a restart's measured load), and a pre-crash load refuses at
+ * once where ST_TEST_SETUP_FAILS is set. ST_TEST_EVENT_AT is --event-at-s, 0 by default.
+ */
+const COLD_WINDOW_SHELL = `
+set -euo pipefail
+root=$1 st_out=$2 st_ts=$3 r3=$4 postmaster_us=$5 st_case=$6 st_bun=$7
+st_work="$root/work" st_case_dir="$root/case" st_case_pgbin="$root/pgbin"
+st_postgres_data="$root/case/data"
+st_event_at=\${ST_TEST_EVENT_AT:-0} st_embed_drain_s=0 st_tail_s=0 st_settle_s=0 st_reconnect_limit=1
+st_load_pid="" st_stub_pid="" st_stub_paused="" st_barrier_state=""
+admin_conninfo=admin stats_conninfo=stats st_conninfo=app database=st_run cold_s=1
+baseline_url=http://127.0.0.1:9 baseline_pid=$$ baseline_token=token fixture_json="$root/fixture.json"
+declare -A st_log_names=()
+trap 'kill -KILL $st_load_pid 2>/dev/null || true' EXIT
+kill() {
+  case "$1" in
+    -STOP | -CONT) ;;
+    *) builtin kill "$@" ;;
+  esac
+}
+st_log() { :; }
+st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+for stub in st_cache_state st_statements st_reboot st_psql st_stop_samplers baseline_stop_server \\
+  st_copy_server_logs; do
+  eval "$stub() { :; }"
+done
+st_now_us() { date +%s%6N; }
+curl() { printf '%s\\n' '{"db":true}'; }
+st_admin_psql() {
+  case "$*" in
+    *pg_postmaster_start_time*) printf '%s\\n' "$postmaster_us" ;;
+    *pg_current_logfile*) printf '\\n' ;;
+    *) printf '1\\n' ;;
+  esac
+}
+st_pg() {
+  case "$1" in
+    ctl) [[ " $* " != *" stop "* ]] || : >"$root/stopped" ;;
+    barrier)
+      printf '{"postmaster_start_us":%s,"recovery_ready_us":%s,"statements_started_us":%s,"client_release_us":%s}\\n' \\
+        "$postmaster_us" "$((postmaster_us + 1000))" "$((postmaster_us + 2000))" "$((postmaster_us + 3000))" \\
+        >"$st_out/recovery-snapshot.json"
+      ;;
+  esac
+}
+stand_in_load() {
+  local out="" until="$root/stopped" waited=0 start_us
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out) out=$2; shift 2 ;;
+      --setup-stop) until=$2; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  start_us="$(date +%s%6N)"
+  : >"$out/requests.ndjson.gz" || return 1
+  printf '%s\\n' "$out" >>"$root/opened"
+  if [[ "$out" == */load/setup && -n "\${ST_TEST_SETUP_FAILS:-}" ]]; then
+    printf 'stub load: %s refused\\n' "$out" >&2
+    return 1
+  fi
+  [[ "$out" != */load/cold ]] || until=""
+  while [[ -n "$until" && ! -e "$until" ]]; do
+    ((waited++ < 200)) || return 1
+    sleep 0.05
+  done
+  printf '{"load_start_us":%s,"load_end_us":%s}\\n' "$start_us" "$(date +%s%6N)" >"$out/summary.json"
+}
+bun() {
+  case "$2" in
+    get | manifest) "$st_bun" "$@" ;;
+    load) shift 2; stand_in_load "$@" ;;
+    prime) ;;
+    *) return 1 ;;
+  esac
+}
+st_cold_window
+`;
+
+/**
+ * coldWindow runs COLD_WINDOW_SHELL for a case in a directory of its own, with the directories
+ * st_drive makes (logs, load/cold and load/measured) and no load/setup, and answers its process,
+ * its output directory, each load directory the load opened and each call of R3's reader, its
+ * arguments on one line.
+ */
+function coldWindow(kind: "restart" | "failover", env: Record<string, string> = {}) {
+  const root = join(work, `cold-window-${runs++}`);
+  const out = join(root, "out");
+  for (const dir of ["logs", "load/cold", "load/measured"]) {
+    mkdirSync(join(out, dir), { recursive: true });
+  }
+  mkdirSync(join(root, "work"), { recursive: true });
+  mkdirSync(join(root, "case", "data"), { recursive: true });
+  writeFileSync(join(root, "work", "stub-embed.log"), "");
+  writeFileSync(
+    join(out, "logs", "measured.log"),
+    'time=2026-12-12T09:55:00.000000Z level=INFO msg="dispatch: transaction observer started"\n'
+  );
+  const reader = join(root, "reader.sh");
+  writeFileSync(
+    reader,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>"${join(root, "r3-calls.txt")}"\nprintf '%s\\n' '{}'\n`
+  );
+  chmodSync(reader, 0o755);
+  const ran = recipeShell(
+    ["st_cold_window", "st_rfc3339_us", "st_r3_drive_readings", "st_r3_reading", "st_stop_pid"],
+    COLD_WINDOW_SHELL,
+    [root, out, SCRIPT, reader, String(POSTMASTER_START_US), kind, process.execPath],
+    env
+  );
+  const [opened = [], r3Calls = []] = ["opened", "r3-calls.txt"].map((name) =>
+    existsSync(join(root, name))
+      ? readFileSync(join(root, name), "utf8")
+          .split("\n")
+          .filter((line) => line !== "")
+      : []
+  );
+  return { ran, out, opened, r3Calls };
+}
+
+test("cold-case failover makes load/setup before its pre-crash load opens its request stream there, and names that load's own log when it ends early", () => {
+  const failover = coldWindow("failover");
+  expect(failover.ran.stderr.toString()).toBe("");
+  expect(failover.ran.exitCode).toBe(0);
+  expect(failover.opened).toEqual(
+    ["cold", "setup", "measured"].map((phase) => join(failover.out, "load", phase))
+  );
+  for (const file of ["requests.ndjson.gz", "summary.json"])
+    expect(existsSync(join(failover.out, "load", "setup", file))).toBe(true);
+  // A restart's pre-event load is its measured load, and it makes no load/setup.
+  const restart = coldWindow("restart");
+  expect(restart.ran.stderr.toString()).toBe("");
+  expect(restart.ran.exitCode).toBe(0);
+  expect(restart.opened).toEqual(
+    ["cold", "measured"].map((phase) => join(restart.out, "load", phase))
+  );
+  expect(existsSync(join(restart.out, "load", "setup"))).toBe(false);
+  // A pre-crash load that ends before the stop is reported with the lines of its own log.
+  const refused = coldWindow("failover", { ST_TEST_SETUP_FAILS: "1", ST_TEST_EVENT_AT: "1" });
+  expect(refused.ran.stderr.toString()).toBe(
+    `short-transactions.sh: the pre-event load ended before the stop (logs/load-setup.log): stub load: ${join(refused.out, "load", "setup")} refused\n`
+  );
+  expect(refused.ran.exitCode).toBe(1);
+});
+
+test("R3's reading after a cold case's event starts at the new postmaster's start to the microsecond, not at its whole second", () => {
+  for (const kind of ["restart", "failover"] as const) {
+    const { ran, r3Calls } = coldWindow(kind);
+    expect(ran.stderr.toString()).toBe("");
+    expect(ran.exitCode).toBe(0);
+    // r3-cold.json's and r3-cold.txt's runs, then r3.json's and r3.txt's.
+    expect(r3Calls).toHaveLength(4);
+    for (const call of r3Calls.slice(2))
+      expect(/ --from (\S+) /.exec(call)?.[1]).toBe("2026-12-12T09:56:16.735851Z");
+    // The cold reading still runs through the stop to the second after that start.
+    for (const call of r3Calls.slice(0, 2))
+      expect(/ --to (\S+) /.exec(call)?.[1]).toBe("2026-12-12T09:56:17Z");
+  }
 });
 
 test("a cold case on storage faster per block read than production's does not pass", () => {
@@ -6176,17 +6514,30 @@ test("review finding 4: raw pressure evidence after the summary's 200-gap bound 
 
 test("review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed", () => {
   const at = COLD_STOP + 0.2 * S;
-  const result = analyzeCold(
-    writeRun({
-      coldCase: { case: "restart" },
-      clock: {
-        gaps: [],
-        errors: [{ t_us: at, paced: [at, at, at, at], message: "connection refused" }],
-      },
-    }),
-    "head"
+  const judged = (errors: { t_us: number; paced: TestPaced; message: string }[]) =>
+    analyzeCold(writeRun({ coldCase: { case: "restart" }, clock: { gaps: [], errors } }), "head")
+      .failures;
+  expect(judged([{ t_us: at, paced: [at, at, at, at], message: "connection refused" }])).toEqual(
+    []
   );
-  expect(result.failures).toEqual([]);
+  // The sampler's sleep can wake before its due time, as a successful sample's can: this failure
+  // woke 84 µs early, was sent 1 µs after it woke and answered about 20 ms later, every time inside
+  // the outage.
+  const shuttingDown = "FATAL: the database system is shutting down (SQLSTATE 57P03)";
+  const early: TestPaced = [at + 84, at, at + 1, at + 20_058];
+  expect(judged([{ t_us: at + 20_055, paced: early, message: shuttingDown }])).toEqual([]);
+  // Its own times still decide: one sent before it woke, answered before it was sent, or with a
+  // time that is no number is not excused, though every other time lies inside the outage.
+  const malformed: TestPaced[] = [
+    [at + 84, at + 2, at + 1, at + 20_058],
+    [at + 84, at, at + 20_058, at + 1],
+    [at + 84, Number.NaN, at + 1, at + 20_058],
+  ];
+  for (const paced of malformed) {
+    expect(judged([{ t_us: at + 20_055, paced, message: shuttingDown }]).join("\n")).toContain(
+      "clock sampler failed 1 times outside"
+    );
+  }
 });
 
 for (const side of ["before", "after", "straddling"] as const) {

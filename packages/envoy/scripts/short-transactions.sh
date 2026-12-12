@@ -360,6 +360,13 @@ st_now_us() {
   date +%s%6N
 }
 
+# st_rfc3339_us US: US, microseconds since the epoch, as an RFC 3339 time in UTC with all six digits
+# of its fraction, which R3's reader (`envoy-dispatch long-transactions`, time.RFC3339Nano) reads to
+# the microsecond.
+st_rfc3339_us() {
+  printf '%s.%06dZ\n' "$(date -u -d "@$(($1 / 1000000))" +%Y-%m-%dT%H:%M:%S)" "$(($1 % 1000000))"
+}
+
 st_sha256() {
   local sum
   sum="$(sha256sum "$1")" || st_die "could not read $1"
@@ -1907,14 +1914,6 @@ st_drive() {
   st_log_names["baseline-server"]=boot1.log
   baseline_start
   st_check_commit "$commit"
-  # A search the server answers 503 SEARCH_TIMEOUT, or a coverage read it answers 503
-  # SEARCH_COVERAGE_TIMEOUT, at each of the preflight's tries is a slow fixture cache, not a broken
-  # server: preflight.json and the analysis note it, with this boot's log lines of it
-  # ($baseline_log, the harness's log of the server it booted last), and the drive goes on. Every
-  # other failure stops it.
-  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" preflight --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" --server-log "$baseline_log" ||
-    st_die "the preflight failed (preflight.json): no route may fail before the window starts"
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
   # FILL_LEASES), and until a background build of the search indexes it started has ended
   # (searchIndexBuildState), for at most --fill-limit seconds, so the measured boot owes none of
@@ -1925,6 +1924,17 @@ st_drive() {
   bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" --limit-s "$fill_limit" \
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
+  # The preflight runs once fills has succeeded, on the same boot before it stops: while the
+  # search indexes build in the background the server refuses a search 503
+  # SEARCH_ITEMS_NOT_FILLED, which fails the preflight as any refusal but the two below does. A
+  # search the server answers 503 SEARCH_TIMEOUT, or a coverage read it answers 503
+  # SEARCH_COVERAGE_TIMEOUT, at each of the preflight's tries is a slow fixture cache, not a broken
+  # server: preflight.json and the analysis note it, with this boot's log lines of it
+  # ($baseline_log, the harness's log of the server it booted last), and the drive goes on. Every
+  # other failure stops it.
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" preflight --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" --server-log "$baseline_log" ||
+    st_die "the preflight failed (preflight.json): no route may fail before the window starts"
   baseline_stop_server
   server_binary_sha256="$(st_sha256 "$baseline_binary")" || st_die "could not hash the tested server binary"
   st_psql "$admin_conninfo" -tA >"$st_out/database-identity.json" 2>"$st_out/logs/database-identity.log" <<'SQL' ||
@@ -2381,6 +2391,9 @@ st_cold_window() {
   if [[ "$st_case" == failover ]]; then
     setup_dir=setup
     setup_args=(--setup-stop "$st_work/setup.done")
+    # The load opens its request stream in the directory it is given and makes none, and the drive
+    # made only load/cold and load/measured.
+    mkdir -p "$st_out/load/setup" || st_die "could not make $st_out/load/setup"
   fi
   st_log "the pre-event load runs; PostgreSQL stops after ${st_event_at} s (logs/load-$setup_dir.log)"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
@@ -2390,7 +2403,7 @@ st_cold_window() {
   st_load_pid=$!
   sleep "$st_event_at"
   kill -0 "$st_load_pid" 2>/dev/null ||
-    st_die "the measured load ended before the stop: $(tail -n 5 "$st_out/logs/load-measured.log")"
+    st_die "the pre-event load ended before the stop (logs/load-$setup_dir.log): $(tail -n 5 "$st_out/logs/load-$setup_dir.log")"
   if [[ "$st_case" == failover ]]; then
     : >"$st_work/setup.done"
     wait "$st_load_pid" || st_die "the pre-crash setup load failed"
@@ -2565,11 +2578,13 @@ SQL
   [[ -z "$after_log" || ! -r "$after_log" ]] || cp "$after_log" "$st_out/logs/postgresql.log"
   # R3 over the measured boot's log: r3-cold.json from its observer's start to PostgreSQL's start,
   # through the stop, and r3.json from PostgreSQL's start to the tail, the window the case decides on.
+  # r3.json starts at the new postmaster's start to its microsecond (pg_postmaster_start_time()):
+  # a span from that start's whole second would take in the outage's records from before it.
   local observed cold_from cold_to measured_from to
   observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
   cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
   cold_to="$(date -u -d "@$(((postmaster_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-  measured_from="$(date -u -d "@$((postmaster_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
+  measured_from="$(st_rfc3339_us "$postmaster_start_us")"
   to="$(date -u -d "@$(((load_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
   st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
 }

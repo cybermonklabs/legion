@@ -14914,13 +14914,15 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
     if (!clock.ended) failures.push("the clock sampler has no final counts (truncated record)");
     if (clock.errors !== clock.failures.length)
       failures.push("the clock sampler's error total does not match its individual failed queries");
+    // A failed query is excused by its own times: woke, sent and answered in order, and its answer
+    // and record time inside the outage. Its due time bounds nothing here: the sampler's sleep can
+    // wake tens of microseconds before it, which a successful sample's check allows too.
     const outside = clock.failures.filter(
       (failed) =>
         !Array.isArray(failed.paced) ||
         failed.paced.length !== 4 ||
         !failed.paced.every(Number.isFinite) ||
         !Number.isFinite(failed.t_us) ||
-        failed.paced[0] > failed.paced[1] ||
         failed.paced[1] > failed.paced[2] ||
         failed.paced[2] > failed.paced[3] ||
         input.outage === null ||
@@ -17030,8 +17032,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
     if (bounds === undefined) continue;
     tx.goneUs = bounds.gone;
     tx.afterGoneUs = bounds.after;
+    // A transaction of the old server that the shutdown ended. stop_us is when pg_ctl stop was
+    // asked for, and stopped_us when it returned, the old postmaster and every backend of it gone:
+    // a sample between the two can still see a backend the shutdown has not ended yet. One last
+    // seen by stopped_us and first missed after the new postmaster's start ended by stopped_us,
+    // not when the first sample after the start missed it.
     if (coldCase !== null) {
-      if (bounds.last <= coldCase.stop_us && (bounds.gone ?? 0) >= coldCase.postmaster_start_us) {
+      if (
+        bounds.last <= coldCase.stopped_us &&
+        (bounds.gone ?? 0) >= coldCase.postmaster_start_us
+      ) {
         tx.goneUs = coldCase.stopped_us;
         tx.afterGoneUs = coldCase.stopped_us;
       }

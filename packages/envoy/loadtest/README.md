@@ -5721,17 +5721,7 @@ pressure the measured window must read that index under; the refusal names the l
 
 1. The stub starts with the fixture's `query-vectors.json` (`-query-vectors`), a copy the drive
    checks against the sha256 `fixture.json` records, and `lib-baseline.sh` boots the server under
-   test on the copy: a head build migrates the baseline's schema here. The preflight
-   (`preflight.json`) checks the `/healthz` commit, signs the fixture's person in at the dev sign-in
-   route, and reads search, coverage, the Inbox and two editable documents, writing nothing; any
-   failure stops the drive before the window, but two: a search the server answers `503
-   SEARCH_TIMEOUT`, its meaning statement ended by the 15 s bound on the fixture's cold cache, and
-   a coverage read it answers `503 SEARCH_COVERAGE_TIMEOUT`, its statement ended by its 10 s bound
-   (`embedqueue.CoverageStatementTimeout`), are each tried again, up to 3 tries. A read that answers
-   so at every try is a slow cache, not a broken server, so the same for every build, and a smaller
-   `shared_buffers` makes it more likely: its check holds, with a `note`, its `tries` (status, code
-   and length of each) and the server's log lines of them (`log_lines`), and the analysis lists that
-   note among its notes. Any other answer but 200 fails at once.
+   test on the copy: a head build migrates the baseline's schema here.
 2. The first boot keeps serving until every leased fill pass it started has run, and until a
    background build of the search indexes it started has ended, for at most `--fill-limit` seconds
    (3600 by default): `short-transactions.ts fills` reads its log for duty's line of each fill lease
@@ -5746,8 +5736,20 @@ pressure the measured window must read that index under; the refusal names the l
    build failed, "in the background"); `fills` then also waits for the line that the build ended,
    by this process or another (`searchIndexBuildState`, recorded as `search_index_build` in
    `fills.json`), or the measured boot would run the eleven `CREATE INDEX CONCURRENTLY` inside the
-   window. A build without the search index build, as the base is, writes neither line. Then the
-   server stops.
+   window. A build without the search index build, as the base is, writes neither line.
+   Once fills has succeeded, the preflight (`preflight.json`) runs on the same boot: it checks the
+   `/healthz` commit, signs the fixture's person in at the dev sign-in route, and reads search,
+   coverage, the Inbox and two editable documents, writing nothing; any failure stops the drive
+   before the window, but two: a search the server answers `503 SEARCH_TIMEOUT`, its meaning
+   statement ended by the 15 s bound on the fixture's cold cache, and a coverage read it answers
+   `503 SEARCH_COVERAGE_TIMEOUT`, its statement ended by its 10 s bound
+   (`embedqueue.CoverageStatementTimeout`), are each tried again, up to 3 tries. A read that answers
+   so at every try is a slow cache, not a broken server, so the same for every build, and a smaller
+   `shared_buffers` makes it more likely: its check holds, with a `note`, its `tries` (status, code
+   and length of each) and the server's log lines of them (`log_lines`), and the analysis lists that
+   note among its notes. Any other answer but 200 fails at once, `503 SEARCH_ITEMS_NOT_FILLED`
+   among them, which the server answers while its search indexes build in the background: so the
+   preflight waits for fills. Then the server stops.
 3. The sampler starts, `cache-state-cold-start.json` is read, and so is `pg_stat_statements`
    (`statements-cold-start.json`), and the window starts: the server boots again through the
    harness's own boot, with the same bearer and signing key. That boot recounts the coverage
@@ -6580,14 +6582,15 @@ bash "$S" cold-case --case failover --pgbin "$PGBIN" --dir "$RUN/pg" \
   --production-io "$PRODUCTION_IO" --expect head --out "$OUT/failover-head"
 ```
 
-Both cases run the drive's preparation, first boot, fills, samplers and initial cold phase.
+Both cases run the drive's preparation, first boot, fills, preflight, samplers and initial cold
+phase.
 As in a drive, `pg_stat_statements` is read before the measured boot (`statements-cold-start.json`)
 and never reset; with `pg_stat_statements.save` on, which each read's record shows, the restart's
 clean stop keeps every entry and its `stats_since` across the new start.
 After `--event-at-s` seconds of the following load (60 by default), restart stops PostgreSQL
 under that load.
 For failover, this load is setup only: it stops scheduling, drains and retains its complete
-records in `load/setup/` before the crash.
+records in `load/setup/`, which the case makes before the load starts, before the crash.
 After the isolated recovery snapshot and client release, a fresh `load/measured/` runs the full
 configured `duration_s` and the existing tail.
 
@@ -6646,6 +6649,12 @@ It is not described as warming nothing.
 `run.json` records the stop, old postmaster's exit, new postmaster's start, recovery readiness,
 first counter read, snapshot completion, client release, setup and validation load boundaries,
 stub pause/resume, priming status and Dispatch reconnection.
+The stop (`stop_us`) is when `pg_ctl stop` was asked for, and the old postmaster's exit
+(`stopped_us`) when it returned, every backend of the old server gone: a sample between the two
+can still see a backend the shutdown has not ended yet.
+So a transaction last seen by the old postmaster's exit, and first missed only after the new
+postmaster's start, ended by that exit, not when the first sample after the start missed it, and
+it is no transaction of the window after the start.
 `recovery-snapshot.json` retains the barrier's raw proofs and restoration hashes.
 The analysis adds these rules to the drive's:
 
@@ -6667,6 +6676,9 @@ The analysis adds these rules to the drive's:
   With a valid exclusive barrier, failed observations through that release belong to the
   deliberate outage; otherwise its extension past readiness is not excused.
   Failures outside the proven interval still fail.
+  R3's reading after the event (`r3.json`) starts at the new postmaster's start to the
+  microsecond, `pg_postmaster_start_time()` given to the reader with its fraction, so it takes in
+  no record of the outage from before that start.
 - **The I/O pair.** Its first real counters are captured behind the barrier before application
   work; its end counters are the read after the tail (`statements.json`), at the judged window's
   end, so they include the whole post-start window's work, commits that drain in the tail among
@@ -7008,6 +7020,8 @@ writes `analysis.json` and `analysis.md`:
   Clock-query failures are excused only when their failure answer and timestamp lie inside the
   deliberate PostgreSQL outage (extended through client release only by a validated exclusive
   recovery barrier); an outage never excuses other errors or deletes their raw records.
+  Such a failure's wake, send and answer must be in order, and its due time bounds nothing: the
+  sampler's sleep can wake tens of microseconds before it, as a successful query's can.
   CPU and pressure diagnostics include `steal_ms`, `throttled_ms`, `self_cpu_ms`,
   `major_faults`, `cpu_stall_ms`, `memory_stall_ms` and `io_stall_ms`. In experiment
   `linux2878-exp-stress1-js7hv`, Bun, psql's `\watch 0.05` and a Python loop were late
