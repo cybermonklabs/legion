@@ -42,6 +42,7 @@ go_test(
         "mailbox_test.go",
         "markers_test.go",
         "nativeprofiles_test.go",
+        "source_test.go",
         "streams_test.go",
         "topology_update_test.go",
     ],
