@@ -146,12 +146,15 @@ func denyCondition(patterns []string) core.Object {
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
-// then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
+// then a Deny of every use and change to everyone who is neither an administrator nor a grantee,
+// further narrowed by the conditions denyExcept adds to it.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
 	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
 }
 
-func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string) string {
+func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string,
+	denyExcept ...core.Field,
+) string {
 	root := core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}
 	statements := []core.Object{{
 		{Key: "Sid", Value: "AgentSecretsAdministrators"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
@@ -168,7 +171,7 @@ func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, me
 	statements = append(statements, core.Object{
 		{Key: "Sid", Value: "DenyEveryoneElse"}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
 		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"},
-		{Key: "Condition", Value: denyCondition(append(slices.Clone(id.admins), grantees...))},
+		{Key: "Condition", Value: append(denyCondition(append(slices.Clone(id.admins), grantees...)), denyExcept...)},
 	})
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Id", Value: policyID}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})

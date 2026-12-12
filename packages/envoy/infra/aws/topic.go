@@ -65,18 +65,23 @@ func newAlarmTopic(ctx *pulumi.Context, t alarmTopicSettings, child []pulumi.Res
 // for an alarm of the account, generates data keys and decrypts, the two actions publishing to an
 // encrypted topic takes (https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html); every
 // other request that carries a principal ARN is denied every use and change, so only an
-// administrator publishes to the topic by hand.
+// administrator publishes to the topic by hand. CloudWatch's own requests carry a principal ARN
+// too, so the deny leaves out the requests whose aws:PrincipalServiceName is CloudWatch's: without
+// that, the sandbox refused every alarm's publish ("CloudWatch Alarms does not have authorization
+// to access the SNS topic encryption key").
 func alarmTopicKeyPolicy(id brokerIDs, policyID string) string {
+	const cloudWatch = "cloudwatch.amazonaws.com"
 	grant := core.Object{
 		{Key: "Sid", Value: "CloudWatchAlarmsPublish"}, {Key: "Effect", Value: "Allow"},
-		{Key: "Principal", Value: core.Object{{Key: "Service", Value: "cloudwatch.amazonaws.com"}}},
+		{Key: "Principal", Value: core.Object{{Key: "Service", Value: cloudWatch}}},
 		{Key: "Action", Value: []string{"kms:GenerateDataKey*", "kms:Decrypt"}}, {Key: "Resource", Value: "*"},
 		{Key: "Condition", Value: core.Object{
 			{Key: "StringEquals", Value: core.Object{{Key: "aws:SourceAccount", Value: id.account}}},
 			{Key: "ArnLike", Value: core.Object{{Key: "aws:SourceArn", Value: "arn:aws:cloudwatch:" + id.region + ":" + id.account + ":alarm:*"}}},
 		}},
 	}
-	return keyPolicy(id, policyID, []core.Object{grant}, nil, nil, "")
+	return keyPolicy(id, policyID, []core.Object{grant}, nil, nil, "",
+		core.Field{Key: "StringNotEquals", Value: core.Object{{Key: "aws:PrincipalServiceName", Value: cloudWatch}}})
 }
 
 // callerIDs are the brokerIDs of the identity caller answers for, in region: administered by

@@ -3599,11 +3599,12 @@ $1 a month plus up to $2 a month as rotations accrue. CloudWatch cannot publish 
 AWS-managed `alias/aws/sns` key, so the key's policy lets `cloudwatch.amazonaws.com` generate data
 keys and decrypt for alarms of the same account (`aws:SourceAccount`, and `aws:SourceArn`
 `arn:aws:cloudwatch:<region>:<account>:alarm:*`), and denies every other request that carries a
-principal ARN, but the administrators', every use and change of the key: only an administrator
-can publish to the topic by hand, as a test `aws sns publish` does. The administrators are
-Dispatch's `secretAdministrators` with its `secretDeployers`, or the broker's `administrators`;
-with neither set, and always on the listener, the identity that applies, with the same caution as
-for the master key above for a stack applied from more than one identity. Dispatch and the broker
+principal ARN, but the administrators' and CloudWatch's own (`aws:PrincipalServiceName`), every
+use and change of the key: only an administrator can publish to the topic by hand, as a test
+`aws sns publish` does. The administrators are Dispatch's `secretAdministrators` with its
+`secretDeployers`, or the broker's `administrators`; with neither set, and always on the listener,
+the identity that applies, with the same caution as for the master key above for a stack applied
+from more than one identity. Dispatch and the broker
 protect the key under `deletionProtection` and keep it on removal unless `disposable`. The listener,
 which has neither input, protects the key and keeps it on removal: before destroying a listener
 stack, `pulumi state unprotect` the key, and schedule its deletion by hand afterwards. An existing

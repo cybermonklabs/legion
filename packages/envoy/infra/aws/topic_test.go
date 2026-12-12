@@ -96,7 +96,10 @@ func principalArns(statement map[string]any, op string) any {
 
 // A made topic is encrypted under a key the component makes, whose policy lets the account's
 // CloudWatch alarms publish to it: kms:GenerateDataKey* and kms:Decrypt, which the AWS-managed
-// alias/aws/sns key does not grant CloudWatch. Control: drop the grant from the key's policy.
+// alias/aws/sns key does not grant CloudWatch. The deny of every other principal leaves CloudWatch
+// out: its requests carry a principal ARN, and in the sandbox the deny without that exception
+// refused every publish ("CloudWatch Alarms does not have authorization to access the SNS topic
+// encryption key"). Control: drop the grant from the key's policy.
 func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
 	for _, component := range alarmTopicComponents {
 		t.Run(component, func(t *testing.T) {
@@ -113,6 +116,8 @@ func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
 					"ArnLike":      map[string]any{"aws:SourceArn": "arn:aws:cloudwatch:" + run.region + ":" + run.account + ":alarm:*"},
 				},
 			}, keyStatements(t, run)["CloudWatchAlarmsPublish"])
+			require.Equal(t, map[string]any{"aws:PrincipalServiceName": "cloudwatch.amazonaws.com"},
+				keyStatements(t, run)["DenyEveryoneElse"]["Condition"].(map[string]any)["StringNotEquals"])
 		})
 	}
 }
