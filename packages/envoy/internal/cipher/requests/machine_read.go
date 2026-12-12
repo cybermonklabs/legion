@@ -809,7 +809,12 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 // stored value a session is handed, and the input the minter is given, are read by the one rule,
 // and each value the rule changed is logged as TrailingLineEndingRemovedMessage with the secret's
 // name. A token a minter makes is never touched; the rule reaches the stored value alone.
-// An Azure login also requires this name's grant decision to be approval, never automatic.
+// The azure-login secret BROKER_AZURE_LOGIN_SECRET names (Machine.AzureLoginSecret), and each
+// profile of it, also requires this name's grant decision to be approval, never automatic: its
+// minter releases the broker's own projected token, which any identity that trusts the broker's
+// subject takes. The gate compares the stored secret's policy name the minter binds by
+// (mintSource), so a profile under another name is held to it too. Every other azure-login secret
+// mints a token of its own ServiceAccount, and releases at the tier its owner chose.
 // Every release carries each entry the cut of a GitHub profile's permissions left out
 // (secrets.Minted.LeftOut), and the log holds only the changes of what is left out (noteLeftOut):
 // ProfilePermissionLeftOutMessage when an entry starts being left out, and
@@ -839,7 +844,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		}
 		return secrets.Minted{Value: m.trimmedValue(stored, g.name)}, mintedFrom{}, nil
 	}
-	if secretType == policy.TypeAzureLogin && g.decision != policy.Approval {
+	if secretType == policy.TypeAzureLogin && m.AzureLoginSecret != "" && mintSource(g.name, served) == m.AzureLoginSecret && g.decision != policy.Approval {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
 	}
 	mint := m.Minters[secretType]
@@ -999,28 +1004,36 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 }
 
 // mintRequest is the input one granted name's release gives its minter: the name, the stored
-// secret the value was read from (the profile's source, else the name itself), by which the
-// deployment binds a minted type (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET), the
-// type tag its minters count their attempts under, the stored value as the line-ending rule
-// spends it, the scope in effect of the GitHub profile the name is served as (gitHubScope), and,
-// from the policy snapshot the release was checked against, the tier and the Google OAuth scopes
-// (the profile's google block, else its source's scopes tag). Create's check builds its request
-// here too and sets Check on it (checkMint), which is the whole worth of the check: it asks GitHub
-// about the same profile, with the same scope, as the release it stands for.
+// secret the value was read from (mintSource), by which the deployment binds a minted type
+// (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET) and which release's Azure gate
+// compares too, the type tag its minters count their attempts under, the stored value as the
+// line-ending rule spends it, the scope in effect of the GitHub profile the name is served as
+// (gitHubScope), and, from the policy snapshot the release was checked against, the tier and the
+// Google OAuth scopes (the profile's google block, else its source's scopes tag). Create's check
+// builds its request here too and sets Check on it (checkMint), which is the whole worth of the
+// check: it asks GitHub about the same profile, with the same scope, as the release it stands for.
 func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope) secrets.MintRequest {
-	source := name
-	if served.Profile != nil {
-		source = served.Profile.Source
-	}
 	return secrets.MintRequest{
 		Name:         name,
-		Source:       source,
+		Source:       mintSource(name, served),
 		Type:         secretType,
 		HumanTier:    served.Tier == policy.TierHuman,
 		Value:        value,
 		GoogleScopes: served.ScopeURLs(),
 		GitHub:       scope,
 	}
+}
+
+// mintSource is the policy name of the stored secret a release of name, served as served, reads
+// its value from: the source of the profile name is served as, else name itself. It is what
+// mintRequest puts in secrets.MintRequest.Source, and what release's Azure gate compares with
+// Machine.AzureLoginSecret, so the gate holds exactly the releases the azure-login minter gives
+// the projected token to.
+func mintSource(name string, served policy.Secret) string {
+	if served.Profile != nil {
+		return served.Profile.Source
+	}
+	return name
 }
 
 // trimmedValue answers the value release spends for a stored value it has just read

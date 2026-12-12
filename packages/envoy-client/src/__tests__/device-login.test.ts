@@ -31,8 +31,10 @@ import { sentAs } from "@legion/cipher-client/test/refusal-corpus";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -43,6 +45,7 @@ import { deviceLoginStandIns } from "./broker-stand-ins";
 setDefaultTimeout(HANG_GUARD_MS);
 
 const { broker, laptopEnvironment, loginFile, tempDir } = deviceLoginStandIns("device-login");
+const moduleDirectory = temporaryDirectories("device-login-trade", { root: bunModuleRoot() });
 
 const PERSON = "ada@example.com";
 
@@ -605,7 +608,7 @@ async function tradeTwiceAtOnce(
   file: string,
   lock: "file" | "none" | "refresh-only"
 ) {
-  const child = path.join(tempDir(), "trade.ts");
+  const child = path.join(moduleDirectory(), "trade.ts");
   writeFileSync(
     child,
     `import { DeviceLoginIdentity, refreshDeviceLogin, withDeviceLoginLock } from ${JSON.stringify(DEVICE_LOGIN_MODULE)};
@@ -705,7 +708,7 @@ test("two processes trading at once spend the device login's refresh token once"
     stub.loginTokens[0],
     stub.loginTokens[0],
   ]);
-}, 30_000);
+});
 
 test("control: with no lock, the two processes spend one refresh token twice", async () => {
   // The broker answers no refresh until it has been sent two, with no time limit, so no clock
@@ -714,7 +717,7 @@ test("control: with no lock, the two processes spend one refresh token twice", a
   const written = await loginFile(stub.url);
   await tradeTwiceAtOnce(stub.url, written.path, "none");
   expect(presented(stub.refreshes).get(written.refreshToken)).toBe(2);
-}, 30_000);
+});
 
 test("a process refreshes the login only once another's trade of it is answered", async () => {
   // Access tokens of 30 s, under the one-minute margin, so each process refreshes before its
@@ -728,7 +731,7 @@ test("a process refreshes the login only once another's trade of it is answered"
   expect(stub.revokedTrades).toHaveLength(0);
   expect(stub.refreshes).toHaveLength(2);
   expect([...presented(stub.refreshes).values()]).toEqual([1, 1]);
-}, 30_000);
+});
 
 test("control: with a lock around the refresh alone, the second refresh revokes the first trade's token", async () => {
   // The broker answers no trade until it has been sent two refreshes, with no time limit, so no
@@ -739,4 +742,4 @@ test("control: with a lock around the refresh alone, the second refresh revokes 
   expect(stub.revokedTrades).toHaveLength(1);
   // The broker refuses a revoked access token `400 invalid_request`.
   expect(outcomes.filter((outcome) => outcome.error?.includes("invalid_request"))).toHaveLength(1);
-}, 30_000);
+});

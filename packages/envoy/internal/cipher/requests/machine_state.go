@@ -373,6 +373,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
+	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
+	// and each profile's, needs a person's approval (release), since its minter releases the
+	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
+	// identity that trusts the broker's subject takes. Every other azure-login secret mints a
+	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
+	// Empty holds no secret to it.
+	AzureLoginSecret string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
