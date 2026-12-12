@@ -226,19 +226,31 @@ func TestTheRunnerReleasesItsSharedGateBeforeItAsksForTheExclusiveGate(t *testin
 	}
 }
 
+// A hook registered with pg.OnCommitBeforeRelease runs while its transaction still holds the fact
+// gate: the next exclusive holder, already waiting for the gate, cannot enter while the hook runs.
+// The hook holds for 300 ms and watches for that entry, so a hook that ran after the release
+// (an ordinary commit hook) sees the second holder enter inside the window.
 func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	t.Parallel()
 	pool := migratedStore(t).Pool()
 	pool.UseProject("project")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	held := make(chan struct{})
 	finish := make(chan struct{})
-	hook := make(chan struct{})
+	entered := make(chan struct{})
+	enteredDuringHook := make(chan bool, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- TransactScoped(ctx, pool, "first", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			pg.OnCommitBeforeRelease(ctx, func() { close(hook) })
+			pg.OnCommitBeforeRelease(ctx, func() {
+				select {
+				case <-entered:
+					enteredDuringHook <- true
+				case <-time.After(300 * time.Millisecond):
+					enteredDuringHook <- false
+				}
+			})
 			close(held)
 			select {
 			case <-finish:
@@ -258,12 +270,8 @@ func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	second := make(chan error, 1)
 	go func() {
 		second <- TransactScoped(ctx, pool, "second", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			select {
-			case <-hook:
-				return nil
-			default:
-				return errors.New("second transaction entered before the commit hook")
-			}
+			close(entered)
+			return nil
 		})
 	}()
 	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the second exclusive gate waiter", func() bool {
@@ -277,5 +285,8 @@ func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	}
 	if err := <-second; err != nil {
 		t.Fatalf("second transaction: %v", err)
+	}
+	if <-enteredDuringHook {
+		t.Fatal("the second exclusive holder entered while the first's before-release hook ran: the hook ran after the gate was released")
 	}
 }
