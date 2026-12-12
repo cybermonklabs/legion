@@ -96,13 +96,14 @@ equal to no id stays too. SHA letter-and-digit runs and the hex references in a
 `compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
 A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
 job's `runner_id`; its number takes the runner id's fixed value.
-Logins and emails are rewritten before ids, so an id never changes a login's or email's digits.
-A run of sentence punctuation (`.` `,` `)` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
+The id rewrite reads the text as it came in, as the id checks do, and keeps each login's word and each email whole, so an id never changes a login's or email's digits and no later rewrite reaches a number.
+A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
 
 It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
 error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
 `<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, a host left outside a URL or
-an email (`github.com/octocat` in a text), a digits-only URL path segment or query value outside a
+an email (`github.com/octocat` in a text, or `github.com` after an `@` that begins no email, as in
+`<name>@github.com`), a digits-only URL path segment or query value outside a
 known id or non-id context whose number equals no id in the body, and an id-equal numeric token
 outside a recognized id form in a field a consumer reads. Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
