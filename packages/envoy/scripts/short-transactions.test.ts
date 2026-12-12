@@ -7769,8 +7769,22 @@ test("a clock query in flight at the planned stop is classified by its bounded f
   expect(result.failures).toEqual([]);
 });
 
-const MEANING_STACK = (caller: string) =>
-  `dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`;
+/**
+ * The R3 path of a meaning transaction's opening from caller, as each build logs it
+ * (meaningOpening): the head's beginMeaningScan calls beginSearchScan through beginSearchRead.
+ */
+const MEANING_STACKS = {
+  base: (caller: string) =>
+    `dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`,
+  head: (caller: string) =>
+    `dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`,
+};
+
+/** The R3 path of a keyword scan's opening, as each build logs it. */
+const KEYWORD_STACKS = {
+  base: "dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginKeywordScan < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runKeywordsOnly",
+  head: "dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runKeywordsOnly",
+};
 
 /**
  * This catalog is synthetic test evidence, not a catalog for a real server build or run. It is
@@ -7820,10 +7834,14 @@ function syntheticMeaningCatalog(
   return path;
 }
 
-function meaningR3(tx: Tx, caller = "runMeaningSearch") {
+function meaningR3(
+  tx: Tx,
+  caller = "runMeaningSearch",
+  build: keyof typeof MEANING_STACKS = "base"
+) {
   return {
     ...r3Of(tx, 5100),
-    Path: MEANING_STACK(caller),
+    Path: MEANING_STACKS[build](caller),
     End: "rollback",
     LengthMs: Math.round((tx.to - tx.from) / 1000),
     LengthMinMs: Math.round((tx.to - tx.from) / 1000),
@@ -7864,24 +7882,26 @@ test("v18: a catalogued 2.7 s meaning statement is excluded using a lifetime upp
   expect(result.failures.join("\n")).not.toContain("R3 confirmed");
 });
 
-for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
-  test(`v18: the R3 beginSearchScan/beginMeaningScan stack from ${caller} also needs its catalogued statement and outside bound`, () => {
-    const tx: Tx = {
-      ...MARGIN_TX,
-      query: MEANING.query,
-      queryId: "42",
-      to: MARGIN_TX.from + 7 * S,
-    };
-    const c = meaningCase(tx);
-    c.r3 = { Transactions: [meaningR3(tx, caller)] };
-    const dir = writeRun(c);
-    syntheticMeaningCatalog(dir, tx);
-    const result = analyzeCold(dir, "head");
-    expect(result.exit).toBe(0);
-    expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-      expect.objectContaining({ tie: "R3 stack", caller, ended: "rollback", excluded: true })
-    );
-  });
+for (const build of ["base", "head"] as const) {
+  for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
+    test(`v18: the ${build}'s R3 beginSearchScan/beginMeaningScan stack from ${caller} also needs its catalogued statement and outside bound`, () => {
+      const tx: Tx = {
+        ...MARGIN_TX,
+        query: MEANING.query,
+        queryId: "42",
+        to: MARGIN_TX.from + 7 * S,
+      };
+      const c = meaningCase(tx);
+      c.r3 = { Transactions: [meaningR3(tx, caller, build)] };
+      const dir = writeRun(c);
+      syntheticMeaningCatalog(dir, tx);
+      const result = analyzeCold(dir, "head");
+      expect(result.exit).toBe(0);
+      expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
+        expect.objectContaining({ tie: "R3 stack", caller, ended: "rollback", excluded: true })
+      );
+    });
+  }
 }
 
 test("v18: a proved R3 meaning opening without a catalog stays in the check", () => {
@@ -7967,9 +7987,15 @@ for (const [problem, change] of [
     },
   ],
   [
-    "a keyword opening",
+    "a keyword opening at the base",
     (catalog: MeaningCatalog) => {
       if (catalog.entries[0]) catalog.entries[0].opened_by = "beginKeywordScan";
+    },
+  ],
+  [
+    "a keyword opening at the head",
+    (catalog: MeaningCatalog) => {
+      if (catalog.entries[0]) catalog.entries[0].opened_by = "runKeywordSearch";
     },
   ],
 ] as const) {
@@ -8002,20 +8028,27 @@ for (const queryId of [undefined, null, "0", "123"]) {
   });
 }
 
-test("v18: a keyword R3 stack is not rescued by a catalog statement match", () => {
-  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
-  const c = meaningCase(tx);
-  const log = meaningR3(tx);
-  log.Path = log.Path.replace("beginMeaningScan", "beginKeywordScan");
-  c.r3 = { Transactions: [log] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({ excluded: false, opening_proved: false })
-  );
-});
+for (const build of ["base", "head"] as const) {
+  test(`v18: the ${build}'s keyword R3 stack is not rescued by a catalog statement match`, () => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 7 * S,
+    };
+    const c = meaningCase(tx);
+    const log = meaningR3(tx);
+    log.Path = KEYWORD_STACKS[build];
+    c.r3 = { Transactions: [log] };
+    const dir = writeRun(c);
+    syntheticMeaningCatalog(dir, tx);
+    const result = analyzeCold(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(
+      result.meaning_search.phases.measured.all_other_transactions.transactions
+    ).toContainEqual(expect.objectContaining({ excluded: false, opening_proved: false }));
+  });
+}
 
 for (const [kind, lengthMs, meaningMs, limitMs] of [
   ["restart", 7200, 2000, 5000],

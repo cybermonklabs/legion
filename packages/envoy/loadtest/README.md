@@ -6711,10 +6711,14 @@ The `<=>` census pattern labels a query but never proves an exclusion.
 
 An exclusion needs all three proofs:
 
-1. The opening path is `beginSearchScan` called through `beginMeaningScan`, from any caller.
+1. The opening path is `beginSearchScan` called through `beginMeaningScan`, from any caller:
+   `beginSearchScan < beginMeaningScan` at the base, and
+   `beginSearchScan < beginSearchRead < beginMeaningScan` at the head, whose `beginSearchRead`
+   adds the bm25 read's plan settings for a search of the present.
    The proof is an exact R3 stack.
    Where R3 has no line for the transaction, a catalogued sampled `query_id` can prove the opening.
-   Keyword scans through `beginKeywordScan` stay in the check.
+   Keyword scans stay in the check: `beginSearchScan < beginKeywordScan` at the base, and
+   `beginSearchScan < beginSearchRead < runKeywordSearch` at the head.
 2. A `query_id` sampled active in that same backend session and virtualtransaction identifies the
    meaning statement in a valid catalog.
    The catalog is required even when R3 proves the opening.

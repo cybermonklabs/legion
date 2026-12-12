@@ -16437,15 +16437,25 @@ function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogR
   return result;
 }
 
-/** Logger frames run from the opening call outwards. Keyword scans do not meet this path. */
+/**
+ * The caller of a meaning transaction's opening, read from its R3 path, whose logger frames run
+ * from the opening call outwards: beginSearchScan, then beginMeaningScan, then the caller. The
+ * base's beginMeaningScan calls beginSearchScan itself. The head's calls it through
+ * beginSearchRead, which adds the bm25 read's plan settings for a search of the present, so its
+ * path holds that frame between the two. Every other path is null, a keyword scan's among them:
+ * beginKeywordScan's at the base, and at the head runKeywordSearch's, which calls beginSearchRead
+ * as beginMeaningScan does.
+ */
 function meaningOpening(path: string): { caller: string } | null {
   const frames = path.split(/\s*<\s*/);
   const functions = frames.map(
     (frame) => /^dispatch\/api\.\(\*server\)\.(\w+)(?:\s|$)/.exec(frame)?.[1] ?? ""
   );
   const scan = functions.indexOf("beginSearchScan");
-  return scan >= 0 && functions[scan + 1] === "beginMeaningScan"
-    ? { caller: functions[scan + 2] || frames[scan + 2]?.trim() || "unknown" }
+  if (scan < 0) return null;
+  const opener = functions[scan + 1] === "beginSearchRead" ? scan + 2 : scan + 1;
+  return functions[opener] === "beginMeaningScan"
+    ? { caller: functions[opener + 1] || frames[opener + 1]?.trim() || "unknown" }
     : null;
 }
 

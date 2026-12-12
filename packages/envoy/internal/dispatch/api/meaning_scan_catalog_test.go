@@ -90,9 +90,12 @@ var (
 
 // The functions the catalog is about, by the names the runtime gives them: read from the methods
 // themselves, so a rename breaks the build here rather than leaving a name that matches no frame.
+// Both scans open their transaction through beginSearchRead, so a transaction is told apart by the
+// frame that called it: beginMeaningScan for a meaning transaction, and runKeywordSearch, the one
+// function that opens a keyword transaction, for a keyword one.
 var (
 	meaningCatalogOpener        = meaningCatalogFuncName((*server).beginMeaningScan)
-	meaningCatalogKeywordOpener = meaningCatalogFuncName((*server).beginKeywordScan)
+	meaningCatalogKeywordOpener = meaningCatalogFuncName((*server).runKeywordSearch)
 	meaningCatalogCallers       = []string{
 		meaningCatalogFuncName((*server).runMeaningSearch),
 		meaningCatalogFuncName((*server).relatedMeaningSearch),
@@ -116,11 +119,20 @@ func meaningCatalogShortName(function string) string {
 // meaningCatalogSettings is the statement beginSearchScan sends first on a transaction
 // beginMeaningScan opens under bound for a search of the present or a related-item check:
 // searchMeaningScan's settings after the bound's statement_timeout (searchScanSettings), joined
-// into one Exec as beginSearchScan joins them. It is what a transaction of the catalog is
-// recognised by, beside the frames that opened it, and what says the bound its meaning statement
-// ran under.
+// into one Exec as beginSearchScan joins them. For a search of the present, beginSearchRead
+// appends the bm25 read's plan settings to them in that same Exec (meaningCatalogOwnSettings
+// takes them off). It is what a transaction of the catalog is recognised by, beside the frames
+// that opened it, and what says the bound its meaning statement ran under.
 func meaningCatalogSettings(bound time.Duration) string {
 	return strings.Join(searchScanSettings(searchMeaningScan, bound), "; ")
+}
+
+// meaningCatalogOwnSettings is first, the statement a scan's transaction starts with, less
+// searchBM25ReadPlanSettings where they end it: beginSearchRead appends them to the scan's own
+// settings for a search of the present, and to no other transaction's. Where anything else
+// follows the scan's settings, first comes back whole, and so matches no scan's settings.
+func meaningCatalogOwnSettings(first string) string {
+	return strings.TrimSuffix(first, "; "+searchBM25ReadPlanSettings)
 }
 
 // meaningCatalogBound is the statement bound beginMeaningScan applies to a meaning transaction of
@@ -169,17 +181,17 @@ var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
 })
 
 // meaningCatalogBM25Read reports whether statement is one readBM25 sends: the query's reading
-// (readSearchEngine), the read's plan settings or their reset (meaningCatalogBM25Settings), or the
-// read itself.
+// (readSearchEngine), the reset of the read's plan settings (meaningCatalogBM25Reset), or the
+// read itself. The plan settings themselves end the transaction's first statement
+// (meaningCatalogOwnSettings), which no check reads as a statement of the transaction.
 func meaningCatalogBM25Read(statement string) bool {
-	return statement == searchEngineReadingSQL || meaningCatalogBM25Settings(statement) || meaningCatalogBM25Texts()[statement]
+	return statement == searchEngineReadingSQL || meaningCatalogBM25Reset(statement) || meaningCatalogBM25Texts()[statement]
 }
 
-// meaningCatalogBM25Settings reports whether statement is the bm25 read's plan settings, or their
-// reset with the bound the rest of the transaction keeps: statements of SET and SAVEPOINT, which
-// no plan answers.
-func meaningCatalogBM25Settings(statement string) bool {
-	return statement == searchBM25ReadPlanSettings || strings.HasPrefix(statement, searchBM25ReadPlanReset+"; ")
+// meaningCatalogBM25Reset reports whether statement is the reset of the bm25 read's plan settings
+// with the bound the rest of the transaction keeps: statements of SET, which no plan answers.
+func meaningCatalogBM25Reset(statement string) bool {
+	return strings.HasPrefix(statement, searchBM25ReadPlanReset+"; ")
 }
 
 // meaningCatalogShapeKey marks the context of each request or check the test runs with the name
@@ -190,7 +202,7 @@ func withMeaningCatalogShape(ctx context.Context, shape string) context.Context 
 	return context.WithValue(ctx, meaningCatalogShapeKey{}, shape)
 }
 
-// meaningCatalogTransaction is one transaction beginMeaningScan or beginKeywordScan opened on a
+// meaningCatalogTransaction is one transaction beginMeaningScan or runKeywordSearch opened on a
 // traced connection: the frame that opened it, the frame that called that one, the shape whose
 // context it ran on, and every statement sent on it after its begin, in order.
 type meaningCatalogTransaction struct {
@@ -204,7 +216,7 @@ type meaningCatalogTransaction struct {
 
 // meaningCatalogTracer is the pgx tracer of the test's pool (storetest.Traced). For each
 // connection it follows the transaction a begin opens: where the begin's own frames hold
-// beginMeaningScan or beginKeywordScan, it records the transaction and each statement sent on it
+// beginMeaningScan or runKeywordSearch, it records the transaction and each statement sent on it
 // until its commit or rollback, and nothing of any other transaction. It also keeps the statement
 // each connection has in flight, which the live reading matches a waiting backend to.
 type meaningCatalogTracer struct {
@@ -257,9 +269,9 @@ func (r *meaningCatalogTracer) TraceQueryEnd(_ context.Context, conn *pgx.Conn, 
 	delete(r.inflight, conn)
 }
 
-// meaningCatalogOpenerOf reads the calling goroutine's frames for the scan that opens the
-// transaction a begin starts: beginMeaningScan or beginKeywordScan, and the frame that called it.
-// Both are empty for any other transaction.
+// meaningCatalogOpenerOf reads the calling goroutine's frames for the function that opens the
+// transaction a begin starts: beginMeaningScan or runKeywordSearch, the first of them out from the
+// begin, and the frame that called it. Both are empty for any other transaction.
 func meaningCatalogOpenerOf() (opener, caller string) {
 	pcs := make([]uintptr, 512)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
@@ -316,7 +328,7 @@ func (r *meaningCatalogTracer) inflightOf(shape string) []meaningCatalogFlight {
 	return flights
 }
 
-// endedKeywordScan reports whether a transaction beginKeywordScan opened for shape has ended.
+// endedKeywordScan reports whether a transaction runKeywordSearch opened for shape has ended.
 func (r *meaningCatalogTracer) endedKeywordScan(shape string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -409,7 +421,7 @@ func (f *meaningCatalogFixture) send(t *testing.T, handler http.Handler, shape, 
 }
 
 // meaningCatalogShape is one request shape that reaches a caller of beginMeaningScan, or for the
-// negative control one that reaches only beginKeywordScan, and where it comes from.
+// negative control one that reaches only runKeywordSearch, and where it comes from.
 type meaningCatalogShape struct {
 	name   string
 	source string
@@ -417,7 +429,7 @@ type meaningCatalogShape struct {
 	// transactions it opens in all.
 	want         []string
 	transactions int
-	// keyword says the shape must open a keyword transaction (beginKeywordScan).
+	// keyword says the shape must open a keyword transaction (runKeywordSearch).
 	keyword bool
 }
 
@@ -457,7 +469,7 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 		}, f.hedged, meaningCatalogSearchTarget(query, nil)},
 		{meaningCatalogShape{
 			name:    "search q=<one word>&keywords_only=true&limit=20 (negative control)",
-			source:  "short-transactions.ts lock-wait setup's keyword search: beginKeywordScan alone",
+			source:  "short-transactions.ts lock-wait setup's keyword search: runKeywordSearch alone",
 			keyword: true,
 		}, f.handler, meaningCatalogSearchTarget(query, url.Values{"keywords_only": {"true"}})},
 	}
@@ -970,16 +982,18 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 // above it, every statement sent on it, and nothing of any other transaction. Each such
 // transaction must start with exactly the settings beginSearchScan sends for searchMeaningScan
 // under the bound searchBounds gives a search of the present (meaningCatalogBound,
-// SearchStatementBound), so its meaning statement ran under that statement_timeout, or the test
-// fails; the catalog records that bound. The statements a meaning transaction shares with other
-// transactions stay out (meaningCatalogKept).
+// SearchStatementBound), followed in that statement by nothing or by exactly the bm25 read's plan
+// settings beginSearchRead appends for a search of the present (meaningCatalogOwnSettings), so its
+// meaning statement ran under that statement_timeout, or the test fails; the catalog records that
+// bound. The statements a meaning transaction shares with other transactions stay out
+// (meaningCatalogKept).
 //
 // It then runs each caller again while the smallest index of embeddings is held, so that every
 // meaning statement waits in its planning, and reads each waiting backend's
 // pg_stat_activity.query_id: each must equal the query id EXPLAIN (GENERIC_PLAN, VERBOSE) gives the
 // same text, and every catalogued text must have been read so. A keyword search, alone and
 // beside a hedged meaning statement in one request, is the negative control: its transactions are
-// recorded as beginKeywordScan's, and neither their texts nor their query ids are in the catalog.
+// recorded as runKeywordSearch's, and neither their texts nor their query ids are in the catalog.
 //
 // Last it plans every catalogued statement on the catalog's database, with the blocks of
 // embeddings that planning fetched held under meaningCatalogEmbeddingsBound, and writes the
@@ -1018,8 +1032,8 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 			// A keyword read the hedge cancels ends with its connection, before pgx sends its
 			// rollback, so a keyword transaction may be unended; its statements still count for the
 			// control.
-			if len(recorded.statements) > 0 && !strings.HasSuffix(recorded.statements[0], keywordSettings) {
-				faults = append(faults, fmt.Sprintf("a keyword transaction for %q did not start with searchKeywordScan's settings: %q", recorded.shape, recorded.statements))
+			if len(recorded.statements) > 0 && !strings.HasSuffix(meaningCatalogOwnSettings(recorded.statements[0]), keywordSettings) {
+				faults = append(faults, fmt.Sprintf("a keyword transaction for %q did not start with searchKeywordScan's settings, followed by nothing or by searchBM25ReadPlanSettings: %q", recorded.shape, recorded.statements))
 			}
 			byShape[recorded.shape] = append(byShape[recorded.shape], recorded)
 			keyword = append(keyword, recorded)
@@ -1035,8 +1049,8 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 			faults = append(faults, fmt.Sprintf("%s opened a meaning transaction outside every shape the test ran", meaningCatalogShortName(recorded.caller)))
 		case !slices.Contains(meaningCatalogCallers, recorded.caller):
 			faults = append(faults, fmt.Sprintf("%q: beginMeaningScan was called by %s, which the catalog does not name", recorded.shape, recorded.caller))
-		case len(recorded.statements) == 0 || recorded.statements[0] != settings:
-			faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened did not start with searchMeaningScan's settings under the %v bound, %q: %q", recorded.shape, bound, settings, recorded.statements))
+		case len(recorded.statements) == 0 || meaningCatalogOwnSettings(recorded.statements[0]) != settings:
+			faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened did not start with searchMeaningScan's settings under the %v bound, %q, followed by nothing or by searchBM25ReadPlanSettings: %q", recorded.shape, bound, settings, recorded.statements))
 		}
 		function := meaningCatalogShortName(recorded.caller)
 		catalogued := 0
@@ -1090,9 +1104,9 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 			if kept[statement] {
 				t.Fatalf("the keyword statement of %q is catalogued:\n%s", recorded.shape, statement)
 			}
-			// The bm25 read's settings and their reset are statements no plan answers, so the
-			// negative control, which plans each keyword text, plans its read and not them.
-			if meaningCatalogBM25Settings(statement) {
+			// The reset of the bm25 read's plan settings is a statement no plan answers, so the
+			// negative control, which plans each keyword text, plans its read and not the reset.
+			if meaningCatalogBM25Reset(statement) {
 				continue
 			}
 			if !slices.Contains(keywordTexts, statement) {
