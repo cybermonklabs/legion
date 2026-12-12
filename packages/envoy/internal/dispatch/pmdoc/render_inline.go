@@ -572,8 +572,6 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
-			// The next text keeps a code span open only under the very marks this one is under.
-			spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || !marksEqual(next, following)
 			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
@@ -591,7 +589,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:        textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
-			r.writeInlineText(n, index, spanEnds, &position, prefix, text)
+			r.writeInlineText(n, index, nodes, next, following, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, escapePipes)
 			active = nil
@@ -879,10 +877,13 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
-// writeInlineText writes node, the run's node index; spanEnds reports whether a code span's text
-// ends with node's, the next node being none written in the same span.
-func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, position *inlinePosition, prefix string, context escapeContext) {
+// writeInlineText writes node, the run's node at index in nodes; next and following are the marks
+// node and the node after it are written under, from which a code span's text decides whether the
+// span ends with node's text.
+func (r *renderer) writeInlineText(node *Node, index int, nodes []*Node, next, following []Mark, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
+		// The next text keeps a code span open only under the very marks this one is under.
+		spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || !marksEqual(next, following)
 		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
 		// table cell each of its line endings is recorded where it is written (codeBreak), so the
 		// run can write it again as a space where the line after it changes the paragraph
