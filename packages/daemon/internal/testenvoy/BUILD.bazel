@@ -5,13 +5,13 @@ go_library(
     srcs = [
         "listener.go",
         "pinned.go",
+        "reserve.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testenvoy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
-        "//packages/daemon/internal/testwait",
     ],
 )
 
@@ -20,15 +20,17 @@ go_test(
     srcs = [
         "listener_test.go",
         "pinned_test.go",
+        "reserve_test.go",
     ],
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
     ],
+    embed = [":testenvoy"],
     tags = ["x86_64"],
     deps = [
-        ":testenvoy",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
 )

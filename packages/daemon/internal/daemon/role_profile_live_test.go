@@ -70,6 +70,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -430,6 +431,21 @@ func (r *roleProfileRun) startNATS() string {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
 	return "nats://" + address
+}
+
+var natsClientPort = regexp.MustCompile(`Listening for client connections on \S+:(\d+)`)
+
+func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {
+	t.Helper()
+	match := pattern.FindStringSubmatch(text)
+	if match == nil {
+		t.Fatalf("the nats-server's log %s names no port matching %s:\n%s", log, pattern, text)
+	}
+	port, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }
 
 // roleProfileDialable is whether a TCP connection to address opens within the bound.

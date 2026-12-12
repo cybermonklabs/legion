@@ -1,0 +1,5 @@
+[worker-shim] spawned /opt/omp/bin/omp (pid 202)
+[worker-shim] agent-secrets renewal started
+unrelated model output
+[worker-shim] agent-secrets renew failed: context deadline exceeded
+[worker-shim] spawned /opt/omp/bin/omp (pid 303)

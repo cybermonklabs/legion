@@ -316,6 +316,7 @@ import {
   type RegistrationInput,
   type TaskHandle,
 } from "../src/registration-state";
+import { heartbeatStopAfterMs } from "../src/registration-watchdog";
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
@@ -5984,7 +5985,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }, delayMs);
       return delayMs;
     };
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
+    const stopAfterMs = heartbeatStopAfterMs(process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS);
+    const armedAt = stopAfterMs === undefined ? 0 : Date.now();
+    // The fault belongs on the host interval, not tick: a retry already armed must still run.
+    const onInterval =
+      stopAfterMs === undefined
+        ? () => tick(false)
+        : () => {
+            if (Date.now() - armedAt < stopAfterMs) tick(false);
+          };
+    context.setInterval(onInterval, requireEnvoy().settings.heartbeatMs);
     heartbeatRegistered = true;
   };
 

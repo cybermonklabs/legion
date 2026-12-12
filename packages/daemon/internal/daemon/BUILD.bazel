@@ -830,6 +830,7 @@ go_test(
         "rig_live_test.go",
         "rig_model_test.go",
         "rig_nats_live_test.go",
+        "rig_nats_outage_live_test.go",
         "rig_notices_test.go",
         "rig_runtime_live_test.go",
         "rig_smoke_live_test.go",
@@ -958,6 +959,10 @@ go_test(
         "upgrade_phase_entry_test.go",
         "upgrade_phase_entry_way_back_test.go",
         "volume_glue_test.go",
+        "w4_broker_live_test.go",
+        "w4_judge_test.go",
+        "w4_reconnect_live_test.go",
+        "w4_runs_test.go",
         "wake_catch_up_test.go",
         "wake_kept_live_test.go",
         "wake_live_rig_test.go",
@@ -1257,17 +1262,15 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
-# cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
-# The other two, the Envoy module's cmd/listener and internal/testnats/cmd/natsd, which
-# daemon_test's tests build through testbuild.EnvoyBinary, are //packages/envoy:envoy_stack_go_srcs
-# in its data, since natsd's target is visible inside that module alone. No test runs a binary
-# Bazel built, so a run of daemon_test or of a part of it compiles none of them.
+# The commands the tests build with host Go need their sources, not prebuilt executables.
+# The listener and natsd sources instead come through envoy_stack_go_srcs, because natsd's
+# target is visible inside the Envoy module alone.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/dispatch",
     ],
 )
