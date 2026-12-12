@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -67,11 +68,14 @@ root="$HOME/.omp"
 installed=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" 2>/dev/null && pwd -P)
 envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" 2>/dev/null && pwd -P)
 # A pod's lane hands Oh My Pi the Envoy plugin root, then the Legion plugin root, as its explicit
-# extensions beside its discovery: each loads from its root.
-if [ "${lane:-}" = pod ]; then envoy=$(cd "$3" && pwd -P); installed=$(cd "$5" && pwd -P); fi
-legion="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=file://$installed/dist/legion.js?mtime=1\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n"
+# extensions beside its discovery: each loads from its root. Each report gives the path as
+# import.meta.url renders it, percent-encoded as url.pathToFileURL encodes it (url is
+# testbin.FileURLShell), and goes out through printf's %b, so a '%' the encoding writes is not read
+# as a conversion.
+` + testbin.FileURLShell + `if [ "${lane:-}" = pod ]; then envoy=$(cd "$3" && pwd -P); installed=$(cd "$5" && pwd -P); fi
+legion="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$installed/dist/legion.js")?mtime=1\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n"
 # As the real probe answers: the first publisher, then one line per Envoy entry that published.
-with_envoy="LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1\nLEGION_ENVOY_PUBLISHER=file://$envoy/dist/envoy.js?mtime=1\n"
+with_envoy="LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\nLEGION_ENVOY_PUBLISHER=$(url "$envoy/dist/envoy.js")?mtime=1\n"
 case "$kind:$step" in
 agents:available) echo LEGION_OMP_AGENTS=available >&2; exit 0 ;;
 agents:missing) echo LEGION_OMP_AGENTS=missing >&2; exit 0 ;;
@@ -82,16 +86,16 @@ agents:available-then-die) echo LEGION_OMP_AGENTS=available >&2; echo "database 
 agents:available-slowly) sleep 2; echo LEGION_OMP_AGENTS=available >&2; exit 0 ;;
 # Answers, then hangs (held), so the budget cuts it only after the answer.
 agents:missing-then-hang) echo LEGION_OMP_AGENTS=missing >&2; held; exit 0 ;;
-load:yes) printf "$legion$with_envoy" >&2; exit 0 ;;
+load:yes) printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
 load:no) echo LEGION_PLUGIN_LOADED=no >&2; exit 0 ;;
-load:elsewhere) printf "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=file://$dir/elsewhere/pi-legion/dist/legion.js\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
-load:no-envoy) printf "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; exit 0 ;;
-load:envoy-mismatch) printf "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1\n" >&2; exit 0 ;;
-load:legacy) printf "$legion${with_envoy}LEGION_LEGACY_PLUGIN_LOADED_FROM=file://$dir/legacy/dist/legion.js\n" >&2; exit 0 ;;
-load:envoy-elsewhere) printf "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=file://$dir/elsewhere/pi-envoy/dist/envoy.js\n" >&2; exit 0 ;;
+load:elsewhere) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$dir/elsewhere/pi-legion/dist/legion.js")\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
+load:no-envoy) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; exit 0 ;;
+load:envoy-mismatch) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
+load:legacy) printf '%b' "$legion${with_envoy}LEGION_LEGACY_PLUGIN_LOADED_FROM=$(url "$dir/legacy/dist/legion.js")\n" >&2; exit 0 ;;
+load:envoy-elsewhere) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$dir/elsewhere/pi-envoy/dist/envoy.js")\n" >&2; exit 0 ;;
 # The profile links the Envoy plugin beside the explicit root: Oh My Pi imports the one file twice,
 # by two paths, and the Envoy entry publishes from each module instance.
-load:twice) printf "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1\nLEGION_ENVOY_PUBLISHER=file://$envoy/dist/envoy.js?mtime=1\nLEGION_ENVOY_PUBLISHER=file://$envoy/dist/envoy.js?mtime=2\n" >&2; exit 0 ;;
+load:twice) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\nLEGION_ENVOY_PUBLISHER=$(url "$envoy/dist/envoy.js")?mtime=1\nLEGION_ENVOY_PUBLISHER=$(url "$envoy/dist/envoy.js")?mtime=2\n" >&2; exit 0 ;;
 session:refuses) echo "Invalid OMP_SESSION_STORAGE: legion-launch-probe (expected file or sql)" >&2; exit 1 ;;
 session:accepts) exit 0 ;;
 session:dies) echo "database is locked" >&2; exit 1 ;;
@@ -409,7 +413,8 @@ func TestTheImageProbesRefusalsNameThePluginRootAPodLoads(t *testing.T) {
 			dir, _ := filepath.EvalSymlinks(f.dir)
 			realEnvoy, _ := filepath.EvalSymlinks(gate.envoyPluginRoot)
 			for _, want := range testCase.want {
-				want = strings.NewReplacer("@ROOT", gate.pluginRoot, "@ENVOY", gate.envoyPluginRoot, "@REALENVOY", realEnvoy, "@DIR", dir, "@RAWDIR", f.dir).Replace(want)
+				want = strings.NewReplacer("file://@REALENVOY", testbin.FileURL(realEnvoy), "file://@RAWDIR", testbin.FileURL(f.dir),
+					"@ROOT", gate.pluginRoot, "@ENVOY", gate.envoyPluginRoot, "@REALENVOY", realEnvoy, "@DIR", dir, "@RAWDIR", f.dir).Replace(want)
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("verifyImage = %v, want it to say %q", err, want)
 				}
