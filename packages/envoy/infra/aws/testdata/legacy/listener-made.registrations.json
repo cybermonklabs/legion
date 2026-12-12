@@ -61,6 +61,56 @@
     "customTimeouts": {},
     "dependsOn": []
   },
+  "example-listener-bucket-missing": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; `/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; the alarm clears after one five-minute period even if it is still missing. Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read /ecs/example-listener for the bucket.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "BucketsMissing",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-bucket-missing-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "BucketsMissing",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "{ ($.level = \"ERROR\" \u0026\u0026 $.msg = \"listener KV bucket is missing\") || ($.level = \"WARN\" \u0026\u0026 $.msg = \"listener KV bucket is missing; *\") || ($.level = \"WARN\" \u0026\u0026 $.msg = \"the known-session bucket is not open; *\" \u0026\u0026 $.error = \"*bucket is missing*\") }"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
   "example-listener-ci-head-suite-record-refused-filter": {
     "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
     "inputs": {
@@ -931,7 +981,7 @@
       "alarmActions": [
         "arn:example:example-listener-alarms"
       ],
-      "alarmDescription": "Envoy listener refused a webhook delivery (`\u003csource\u003e publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, and each later refusal of it is logged `redelivery \u003cdelivery\u003e: \u003caction\u003e refused` and not counted. A delivery refused before a fix deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/example-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+      "alarmDescription": "Envoy listener refused a webhook delivery (`\u003csource\u003e publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 hours, each later refusal logged `redelivery \u003cdelivery\u003e: \u003caction\u003e refused` and not counted. Only a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/example-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
       "comparisonOperator": "GreaterThanOrEqualToThreshold",
       "evaluationPeriods": 1,
       "metricName": "WebhookRefusals",
