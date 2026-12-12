@@ -92,6 +92,7 @@ func init() {
 	RegisterRunRule("counters-census-case-knob", namesKnob(censusCaseKnob), censusCaseRule)
 	RegisterRunRule("counters-gauge-case-knob", namesKnob(gaugeCaseKnob), gaugeCaseRule)
 	RegisterRunRule("counters-probe-stops-knob", namesKnob(probeStopsKnob), probeStopsRule)
+	RegisterRunRule("counters-refusal-faults-need-the-refusal-build", namesEvent(registrationRefusalEvent), refusalFaultsBuild)
 }
 
 // runsCheck applies a rule to a run of any of checks.
@@ -407,6 +408,22 @@ func probeStopsRule(rf *RunFile) error {
 		i := slices.IndexFunc(rf.Programs, func(p RunProgram) bool { return p.Program == scrapeProbe })
 		if i < 0 || len(rf.Programs[i].Generations) < 2 {
 			errs = append(errs, fmt.Errorf("%s ends the probe's process and starts the probe's later generation, which programs does not give", stopProcess))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// refusalFaultsBuild refuses a run whose registration_refusal names a cause the fault route makes,
+// unless its listener build carries envoyharnessrefusal, the one build that holds
+// cmd/listener/fault_refusal_<cause>.go.
+func refusalFaultsBuild(rf *RunFile) error {
+	if build, ok := listenerBuild(rf); ok && slices.Contains(build.Tags, refusalBuildTag) {
+		return nil
+	}
+	var errs []error
+	for _, p := range phaseEvents(rf, []string{registrationRefusalEvent}) {
+		if cause := eventString(p.event.Params, "cause"); refusalMakers[cause].route == refusalByFault {
+			errs = append(errs, fmt.Errorf("%s: the cause %s is planted by cmd/listener/fault_refusal_%s.go, which only a listener build with tags: [%s] holds", p.where, cause, cause, refusalBuildTag))
 		}
 	}
 	return errors.Join(errs...)

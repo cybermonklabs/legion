@@ -4,6 +4,7 @@
 # envoy_sends_unresponsive_total again when the stream recognises it as a duplicate. That
 # lifecycle count then grows by more than its stated events, and counters.lifecycle fails, with
 # counters.series, its aggregate. COUNTERS.md, "The checks of side B".
+# Like runs/h-v-counters.yaml's, its listener is built with tags [envoyharnessrefusal].
 checks: [h-v-counters]
 driver: listener
 executor: load
@@ -14,6 +15,7 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoyharnessrefusal]
     controls: [controls/h-v-counters-duplicate-twice.patch]
   - program: dispatch
     commit: head
@@ -228,6 +230,38 @@ phases:
         at: 4m50s
         cause: no_grant
         listener: machine-2-a
+      - event: registration_refusal
+        at: 4m51s
+        cause: tokens_opening
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m52s
+        cause: identity_token_refused
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m53s
+        cause: consumer_error
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m54s
+        cause: consumer_limit
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m55s
+        cause: interest_plan_conflict
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m56s
+        cause: answer_unrecorded
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m57s
+        cause: caller_address_missing
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 4m58s
+        cause: edge_release_failed
+        listener: edge-0-a
 settle:
   bound: 2m
 expect_fail: [counters.lifecycle, counters.series]

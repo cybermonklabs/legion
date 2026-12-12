@@ -3,10 +3,11 @@ package main
 // The load harness's refusal faults (packages/envoy/loadtest/envoyload/refusal_events.go): the
 // causes of a refused registration that the harness reaches with no request, broker stand-in answer
 // or reload of its own. Each is a hook here, called at the site that decides its cause, whose value
-// in every build refuses nothing. A build with the tag envoyharnessfault replaces each in the init
-// of its fault_refusal_<cause>.go, so that it plants its cause at its site for a registration that
-// names it in the header faultRefusalHeader, and for no other. No build a deployment runs carries
-// the tag, and every build ignores the header otherwise.
+// in every build refuses nothing. A build with the tag envoyharnessrefusal replaces each in the
+// init of its fault_refusal_<cause>.go, so that it plants its cause at its site for a registration
+// that names it in the header faultRefusalHeader, and for no other. The tag is its own, never
+// envoyharnessfault, whose count_at_send fault counts every frame received at its send. No build a
+// deployment runs carries the tag, and every build ignores the header otherwise.
 
 import (
 	"net/http"

@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // linkerFlag is a test build flag the code at the head declares: a package-level string variable
@@ -162,7 +164,7 @@ func builtLinkerFlags(t *testing.T, spec BuildSpec) map[string]string {
 			if i := slices.Index(args, "-ldflags"); i >= 0 {
 				ldflags = args[i+1]
 			}
-			return os.WriteFile(args[slices.Index(args, "-o")+1], []byte("binary"), 0o755)
+			return testexec.WriteFile(args[slices.Index(args, "-o")+1], []byte("binary"), 0o755)
 		}
 		return nil
 	}

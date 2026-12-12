@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // apiProofT0 is the fake export's clock: each time it writes is an offset of it in seconds.
@@ -233,7 +234,7 @@ if [ -d '%[2]s/export' ]; then mkdir -p "$ENVOY_API_PROOF_DIR" && cp -R '%[2]s/e
 cat '%[2]s/output'
 exit "$(cat '%[2]s/exit')"
 `, log, fixture)
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

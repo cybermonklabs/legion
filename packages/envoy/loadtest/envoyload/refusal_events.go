@@ -16,8 +16,9 @@ package envoyload
 //     cause's read or write uses, put back once the maker's requests are answered;
 //   - start: a registration at a listener generation the maker starts, before its /v1 gate opens;
 //   - fault: a registration carrying the header refusalFaultHeader at a listener built with
-//     envoyharnessfault, whose cmd/listener/fault_refusal_<cause>.go plants the cause, where no
-//     request, stand-in answer or reload reaches it from outside the process.
+//     envoyharnessrefusal (refusalBuildTag), whose cmd/listener/fault_refusal_<cause>.go plants the
+//     cause, where no request, stand-in answer or reload reaches it from outside the process; the
+//     maker refuses a listener of another build before it sends anything.
 //
 // A reload refuses every registration of the listener while it lasts, the run's own sessions'
 // heartbeats among them, so a run sends the causes of that route to a listener no simulated
@@ -55,9 +56,13 @@ import (
 // events.registration_refusal.
 const registrationRefusalEvent = "registration_refusal"
 
-// refusalFaultHeader names, on a registration, the cause the fault build's
+// refusalFaultHeader names, on a registration, the cause the refusal build's
 // cmd/listener/fault_refusal_<cause>.go plants for that registration alone.
 const refusalFaultHeader = "Envoy-Harness-Fault"
+
+// refusalBuildTag is the build tag of the listener's refusal faults, a tag of its own: the tag
+// envoyharnessfault (faultBuildTag) counts every frame received at its send.
+const refusalBuildTag = "envoyharnessrefusal"
 
 // refusalWrongBearer is the bearer the unauthorized maker presents: a value no listener of a run
 // accepts.
@@ -121,9 +126,28 @@ type RefusalActions interface {
 	// ReloadAuthorization reloads every server with change applied to the authorization in force,
 	// waiting until each server has reloaded, and answers the authorization as it was before.
 	ReloadAuthorization(ctx context.Context, change func(AuthClusterSpec) (AuthClusterSpec, error)) (AuthClusterSpec, error)
+	// ListenerBuildTags is the build tags of the listener generation instance's recorded build.
+	ListenerBuildTags(instance string) ([]string, error)
 }
 
 var _ RefusalActions = (*workloadSessions)(nil)
+
+// ListenerBuildTags is RefusalActions' build of the load workload's listener generation instance:
+// the tags of its program's recorded build.
+func (s *workloadSessions) ListenerBuildTags(instance string) ([]string, error) {
+	program, _, ok := s.work.generationOf(instance)
+	if !ok {
+		return nil, fmt.Errorf("registration_refusal: %s is no generation of the run", instance)
+	}
+	s.work.oc.Recorder.mu.Lock()
+	results := slices.Clone(s.work.oc.Recorder.builds)
+	s.work.oc.Recorder.mu.Unlock()
+	i := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program })
+	if i < 0 {
+		return nil, fmt.Errorf("registration_refusal: %s runs no recorded build of %s", instance, program.Program)
+	}
+	return slices.Clone(results[i].Tags), nil
+}
 
 // ListenerRequest is RefusalActions' request on the load workload: the generation's own client,
 // as the workload's event closures read it.
@@ -243,6 +267,15 @@ func makeRegistrationRefusal(ctx context.Context, e *EventContext, event Schedul
 	}
 	if run.act, ok = e.Sessions.(RefusalActions); !ok {
 		return record, fmt.Errorf("registration_refusal: the session driver %T has no RefusalActions extension", e.Sessions)
+	}
+	if maker.fault {
+		tags, err := run.act.ListenerBuildTags(run.listener)
+		if err != nil {
+			return record, err
+		}
+		if !slices.Contains(tags, refusalBuildTag) {
+			return record, fmt.Errorf("registration_refusal %s: listener %s runs a build with tags %v, without %s, the build of cmd/listener/fault_refusal_%s.go", cause, run.listener, tags, refusalBuildTag, cause)
+		}
 	}
 	return record, maker.make(ctx, run)
 }

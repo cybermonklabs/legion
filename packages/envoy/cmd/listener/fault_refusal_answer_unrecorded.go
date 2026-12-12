@@ -1,4 +1,4 @@
-//go:build envoyharnessfault
+//go:build envoyharnessrefusal
 
 package main
 

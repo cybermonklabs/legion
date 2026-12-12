@@ -152,6 +152,7 @@ go_test(
         "routes_test.go",
         "run_rules_counters_test.go",
         "run_test.go",
+        "runs_counters_events_test.go",
         "runs_counters_test.go",
         "runs_test.go",
         "sessions_test.go",

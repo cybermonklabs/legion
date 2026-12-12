@@ -90,6 +90,7 @@ type fakeRefusalActions struct {
 	requests []fakeRefusalRequest
 	refusals []fakeRefusalRequest
 	started  []string
+	tags     []string
 }
 
 type fakeRefusalRequest struct {
@@ -120,6 +121,13 @@ func (f *fakeRefusalActions) ListenerRequest(ctx context.Context, instance strin
 	f.refusals = append(f.refusals, request)
 	status, text := f.answer(r, body)
 	return RefusalAnswer{At: time.Now().UTC(), Status: status, Body: text}, nil
+}
+
+func (f *fakeRefusalActions) ListenerBuildTags(instance string) ([]string, error) {
+	if !slices.Contains([]string{"listener-a", "edge-a", "listener-b"}, instance) {
+		return nil, errors.New("no such generation")
+	}
+	return f.tags, nil
 }
 
 func (f *fakeRefusalActions) ChangeBrokerStandIn(change func(*BrokerStandIn) error) error {
@@ -203,7 +211,7 @@ func refusalEvent(cause string, count int) ScheduledEvent {
 func refusalFixture(t *testing.T, cause string) (*EventContext, *fakeRefusalActions) {
 	t.Helper()
 	event := refusalEvent(cause, 1)
-	f := &fakeRefusalActions{auth: refusalTestAuth(t), standIn: refusalTestStandIn(t), target: event.Params["listener"].(string)}
+	f := &fakeRefusalActions{auth: refusalTestAuth(t), standIn: refusalTestStandIn(t), target: event.Params["listener"].(string), tags: []string{refusalBuildTag}}
 	maker := refusalMakers[cause]
 	f.answer = func(*http.Request, []byte) (int, string) { return maker.status, `{"error":"refused"}` }
 	e := &EventContext{Sessions: f, SettleBound: time.Second, Sleep: func(context.Context, time.Duration) error { return nil },
@@ -471,6 +479,12 @@ func TestARefusalMakerFailsOnAnotherAnswerOrWithoutTheExtension(t *testing.T) {
 	}
 	if !slices.EqualFunc(f.auth.Users, before.Users, authUsersEqual) {
 		t.Error("a reload maker that failed left the authorization changed")
+	}
+
+	e, f = refusalFixture(t, "consumer_error")
+	f.tags = []string{faultBuildTag}
+	if _, err := RunEvent(context.Background(), e, refusalEvent("consumer_error", 1)); err == nil || !strings.Contains(err.Error(), refusalBuildTag) || len(f.requests) > 0 {
+		t.Errorf("a fault cause at a listener built with %v, without %s, was made (%v) with %d requests", f.tags, refusalBuildTag, err, len(f.requests))
 	}
 
 	e = &EventContext{Sessions: plainSessions{}}

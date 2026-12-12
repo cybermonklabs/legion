@@ -9,8 +9,10 @@
 # other cause the docs list, and pauses the relays of 5% of the sessions, each silent until the
 # settle. The causes that refuse every registration of their listener while they last (the reload
 # causes) and not_ready, which starts machine-2-b beside machine-2-a, go to machine-2, which relays
-# no profile session; the edge causes go to the edge listener edge-0. COUNTERS.md, "The checks of
-# side B".
+# no profile session; the edge causes go to the edge listener edge-0. The eight causes no request,
+# stand-in answer or reload reaches are planted by cmd/listener/fault_refusal_<cause>.go, in the
+# listener built with tags [envoyharnessrefusal], which counts each frame at its receipt: six at
+# machine-3 and the two edge causes at edge-0. COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
 executor: load
@@ -21,6 +23,7 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoyharnessrefusal]
   - program: dispatch
     commit: head
 programs:
@@ -234,6 +237,38 @@ phases:
         at: 4m50s
         cause: no_grant
         listener: machine-2-a
+      - event: registration_refusal
+        at: 4m51s
+        cause: tokens_opening
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m52s
+        cause: identity_token_refused
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m53s
+        cause: consumer_error
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m54s
+        cause: consumer_limit
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m55s
+        cause: interest_plan_conflict
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m56s
+        cause: answer_unrecorded
+        listener: machine-3-a
+      - event: registration_refusal
+        at: 4m57s
+        cause: caller_address_missing
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 4m58s
+        cause: edge_release_failed
+        listener: edge-0-a
 settle:
   bound: 2m
 expect_fail: []

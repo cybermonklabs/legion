@@ -690,6 +690,18 @@ func TestTheProductionJudgeFailsACounterOutsideItsTolerance(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a production comparison validates against comparison-v1, and one of an unknown check does not", func(t *testing.T) {
+		t.Parallel()
+		for check, valid := range map[string]bool{productionCheck: true, "hb-v-unknown": false} {
+			ext, err := NewComparisonRecord([]string{check}, []string{"core", "counters"}, false).Extension()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := comparisonSchemaError(t, "", ext); (err == nil) != valid {
+				t.Errorf("a comparison of %s validates %v against comparison-v1: %v", check, err == nil, err)
+			}
+		}
+	})
 	t.Run("the registered judge of the check", func(t *testing.T) {
 		t.Parallel()
 		m, ok := CheckClauseManifest(productionCheck)

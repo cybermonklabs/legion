@@ -416,6 +416,12 @@ func TestACountersRunFileRefusesWhatItsChecksForbid(t *testing.T) {
 			"counters-gauge-case-knob",
 			counterRunOptions{checks: "[h-v-traffic]", tags: "[envoy_observation_test]", knobs: "{gauge_case: two_process_binding}"},
 		},
+		{
+			"a refusal fault cause at a listener without the refusal build",
+			counterRunOptions{checks: "[h-v-counters]", tags: "[envoyharnessfault]", events: counterTestEvent("registration_refusal", "5m", "cause: consumer_error", "listener: machine-2-a")},
+			"counters-refusal-faults-need-the-refusal-build",
+			counterRunOptions{checks: "[h-v-counters]", tags: "[envoyharnessrefusal]", events: counterTestEvent("registration_refusal", "5m", "cause: consumer_error", "listener: machine-2-a")},
+		},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {

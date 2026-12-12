@@ -128,17 +128,14 @@ func readCountersTables(t *testing.T) (entries map[string]*countersEntry, rows [
 // or must_pass, against COUNTERS.md's control table and the judge's clause manifest. A control is a
 // patch of the harness or of a build, or a patch or input a knob of the run names, which the run
 // rule of that knob's executor checks; knobs COUNTERS.md does not name belong to that rule too.
-func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry, exp countersExpectation, hasExp bool) (override []string) {
+func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry, exp countersExpectation, hasExp bool) {
 	t.Helper()
-	sideA := strings.Contains(e.text, "side A's file")
 	var harnessPatches, otherControls []string
 	knobs := map[string]string{}
 	makers := RegisteredEventMakers()
 	for _, tok := range e.tokens {
 		name, value, pair := strings.Cut(tok, ": ")
 		switch {
-		case strings.HasPrefix(tok, "-observers "):
-			override = strings.Split(strings.TrimPrefix(tok, "-observers "), ",")
 		case strings.HasPrefix(tok, "controls/") && (strings.HasSuffix(tok, ".patch") || strings.HasSuffix(tok, ".json")):
 			if strings.Contains(e.text, "on the harness") {
 				harnessPatches = append(harnessPatches, tok)
@@ -173,7 +170,7 @@ func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry
 			if !rf.MustPass {
 				t.Error("the entry says must_pass, the run file does not")
 			}
-		case tok == observationBuildTag || tok == faultBuildTag:
+		case tok == observationBuildTag || tok == faultBuildTag || tok == refusalBuildTag:
 			if !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return slices.Contains(b.Tags, tok) }) {
 				t.Errorf("no build has the tag %s", tok)
 			}
@@ -184,48 +181,44 @@ func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry
 		}
 	}
 
-	if !sideA {
-		if !slices.Contains(rf.Checks, e.check) {
-			t.Errorf("checks %v, want %s, the check whose row names the file", rf.Checks, e.check)
+	if !slices.Contains(rf.Checks, e.check) {
+		t.Errorf("checks %v, want %s, the check whose row names the file", rf.Checks, e.check)
+	}
+	if (rf.Executor == "" || rf.Executor == ExecutorLoad) && !slices.Contains(rf.Observers, "counters") {
+		t.Errorf("observers %v: a load run of side B selects the counters observer itself", rf.Observers)
+	}
+	var named []string
+	for name := range rf.Knobs {
+		if slices.Contains(countersKnobs(), name) {
+			named = append(named, name)
 		}
-		if (rf.Executor == "" || rf.Executor == ExecutorLoad) && !slices.Contains(rf.Observers, "counters") {
-			t.Errorf("observers %v: a load run of side B selects the counters observer itself", rf.Observers)
+	}
+	if got, want := slices.Sorted(slices.Values(named)), slices.Sorted(maps.Keys(knobs)); !slices.Equal(got, want) {
+		t.Errorf("knobs %v, want those its entry names: %v", got, want)
+	}
+	for name, value := range knobs {
+		if got, ok := rf.Knobs[name]; ok && value != "" && fmt.Sprint(got) != value {
+			t.Errorf("knobs.%s is %v, want %s", name, got, value)
 		}
-		var named []string
-		for name := range rf.Knobs {
-			if slices.Contains(countersKnobs(), name) {
-				named = append(named, name)
-			}
-		}
-		if got, want := slices.Sorted(slices.Values(named)), slices.Sorted(maps.Keys(knobs)); !slices.Equal(got, want) {
-			t.Errorf("knobs %v, want those its entry names: %v", got, want)
-		}
-		for name, value := range knobs {
-			if got, ok := rf.Knobs[name]; ok && value != "" && fmt.Sprint(got) != value {
-				t.Errorf("knobs.%s is %v, want %s", name, got, value)
-			}
-		}
-		if got, want := slices.Sorted(slices.Values(rf.Harness.Controls)), slices.Sorted(slices.Values(harnessPatches)); !slices.Equal(got, want) {
-			t.Errorf("harness.controls %v, want %v", got, want)
-		}
-		var applied []string
-		for _, b := range rf.Builds {
-			for _, p := range b.Controls {
-				if !slices.Contains(applied, p) {
-					applied = append(applied, p)
-				}
-			}
-		}
-		for _, v := range rf.Knobs {
-			if p, ok := v.(string); ok && strings.HasPrefix(p, "controls/") && !slices.Contains(applied, p) {
+	}
+	if got, want := slices.Sorted(slices.Values(rf.Harness.Controls)), slices.Sorted(slices.Values(harnessPatches)); !slices.Equal(got, want) {
+		t.Errorf("harness.controls %v, want %v", got, want)
+	}
+	var applied []string
+	for _, b := range rf.Builds {
+		for _, p := range b.Controls {
+			if !slices.Contains(applied, p) {
 				applied = append(applied, p)
 			}
 		}
-		if got, want := slices.Sorted(slices.Values(applied)), slices.Sorted(slices.Values(otherControls)); !slices.Equal(got, want) {
-			t.Errorf("the controls of its builds and knobs %v, want %v", got, want)
+	}
+	for _, v := range rf.Knobs {
+		if p, ok := v.(string); ok && strings.HasPrefix(p, "controls/") && !slices.Contains(applied, p) {
+			applied = append(applied, p)
 		}
-	} else if override == nil {
-		t.Error("the entry of a side A file names no -observers override to rerun it with")
+	}
+	if got, want := slices.Sorted(slices.Values(applied)), slices.Sorted(slices.Values(otherControls)); !slices.Equal(got, want) {
+		t.Errorf("the controls of its builds and knobs %v, want %v", got, want)
 	}
 
 	// The expected failures: COUNTERS.md's expanded set, through the manifest's aggregates, each a
@@ -253,7 +246,7 @@ func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry
 		if !slices.ContainsFunc(defaultJudges.contributors(e.check), func(c checkContributor) bool { return c.owner == SideB }) {
 			t.Errorf("no judge of side B's clauses of %s is registered: the run's verdicts would be missing", e.check)
 		}
-		if !sideA && (!slices.Equal(rf.ExpectFail, exp.expanded) || rf.MustPass) {
+		if !slices.Equal(rf.ExpectFail, exp.expanded) || rf.MustPass {
 			t.Errorf("expect_fail %v, must_pass %v; COUNTERS.md's control table says %v", rf.ExpectFail, rf.MustPass, exp.expanded)
 		}
 	case hasExp:
@@ -262,10 +255,9 @@ func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry
 		}
 	case strings.HasPrefix(file, "runs/controls/"):
 		t.Error("the control has no row in COUNTERS.md's control table: its expected verdict is missing")
-	case !sideA && (len(rf.ExpectFail) > 0 || rf.MustPass):
+	case len(rf.ExpectFail) > 0 || rf.MustPass:
 		t.Errorf("an ordinary run expects %v, must_pass %v: only a control expects", rf.ExpectFail, rf.MustPass)
 	}
-	return override
 }
 
 // Every check of side B has the run files and controls COUNTERS.md's checks tables name: each
@@ -316,10 +308,10 @@ func TestEveryCountersCheckHasItsRunFilesAndControls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			override := checkCountersEntry(t, file, rf, e, exp, hasExp)
+			checkCountersEntry(t, file, rf, e, exp, hasExp)
 
 			// The run as the render plans it: each build's head commit made the harness commit
-			// and each baseline commit a fixed full commit, with the entry's -observers override.
+			// and each baseline commit a fixed full commit.
 			staged, err := resolveBuildCommits(data, testHarnessCommit, func(string) (string, error) { return strings.Repeat("b", 40), nil })
 			if err != nil {
 				t.Fatal(err)
@@ -333,9 +325,6 @@ func TestEveryCountersCheckHasItsRunFilesAndControls(t *testing.T) {
 			// Each registered run rule, applied as ValidateRunFile applies it, also where side A's
 			// own checks refuse the run first.
 			run := planned.withDefaults()
-			if override != nil {
-				run.Observers = override
-			}
 			for _, r := range registeredRunRules() {
 				if r.applies(&run) {
 					if err := r.validate(&run); err != nil {
@@ -345,7 +334,7 @@ func TestEveryCountersCheckHasItsRunFilesAndControls(t *testing.T) {
 			}
 
 			var waits []string
-			_, err = planJob(staged, testHarnessCommit, override)
+			_, err = planJob(staged, testHarnessCommit, nil)
 			for _, refusal := range runFileRefusals(err) {
 				i := slices.IndexFunc(pendingRefusals, func(p struct{ refusal, waitsFor string }) bool { return strings.Contains(refusal, p.refusal) })
 				switch {
