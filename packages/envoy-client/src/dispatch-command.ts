@@ -322,7 +322,7 @@ function surfaceFor(tool: string): CommandSurface {
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
-    positional,
+    ...(positional === undefined ? {} : { positional }),
   };
   surfaces.set(tool, surface);
   return surface;

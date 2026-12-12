@@ -122,7 +122,8 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
             .filter((field) => Object.hasOwn(parsed, field))
             .map((field) => [field, parsed[field]])
         );
-        body.actor = context.actor;
+        // biome-ignore lint/complexity/useLiteralKeys: Claude Envoy's tsconfig requires bracket access on an index signature.
+        body["actor"] = context.actor;
       }
     } else if (action === "unset") {
       if (setting.shape === "string" && setting.unset === "null") body[setting.field] = null;
@@ -140,12 +141,13 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     const noContent = method === "DELETE" && setting.noContentOnDelete === true;
     const payload = "payload" in answer ? answer.payload : null;
     const object = asObject(payload);
+    const { value: payloadValue } = object ?? {};
     const negotiatedEmpty =
       noContent &&
       answer.status === 200 &&
       object !== null &&
       Object.hasOwn(object, "value") &&
-      object.value === null &&
+      payloadValue === null &&
       Object.hasOwn(object, "write_recipients");
     const expected = noContent
       ? (answer.status === 204 && "body" in answer && answer.body.length === 0) || negotiatedEmpty
