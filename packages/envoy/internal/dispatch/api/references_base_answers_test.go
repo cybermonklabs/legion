@@ -294,6 +294,7 @@ func visibilityArgBytes(who model.Actor) []byte {
 type baseAnswerFixture struct {
 	handler  http.Handler
 	database *store.Store
+	readPool *store.Pool
 	deps     Deps
 	served   *server
 	groups   []baseAnswerGroup
@@ -385,6 +386,9 @@ func newBaseAnswerFixture(t *testing.T) *baseAnswerFixture {
 	f.issues = []string{b, a, f.child.Key, f.private.Key}
 	f.grantAccess(t)
 	f.resolveReaders(t, rig)
+	// Only answers are under comparison here; generic plans let the repeated reads reuse
+	// their plans across subjects and credentials.
+	f.readPool = planCacheStore(t, f.database, "force_generic_plan", baseAnswerWorkers).Pool
 	return f
 }
 
@@ -775,7 +779,7 @@ func (f *baseAnswerFixture) answerAll(t *testing.T, q store.Queryer, group baseA
 // rows the head answered, by list.
 func (f *baseAnswerFixture) compareEverything(t *testing.T, stage string) map[string]map[string]bool {
 	t.Helper()
-	pool := f.database.Pool
+	pool := f.readPool
 	tasks, window := f.tasks(t, pool), f.window(t, pool)
 	var mu sync.Mutex
 	seen := map[string]map[string]bool{}
@@ -897,7 +901,7 @@ func (f *baseAnswerFixture) eachGroup(t *testing.T, read func(group baseAnswerGr
 // gone after it.
 func (f *baseAnswerFixture) inRollback(t *testing.T, group baseAnswerGroup, read func(tx pgx.Tx)) {
 	ctx := context.Background()
-	tx, err := f.database.Pool.Begin(ctx)
+	tx, err := f.readPool.Begin(ctx)
 	if err != nil {
 		t.Errorf("%s: begin: %v", group.label(), err)
 		return
