@@ -115,8 +115,9 @@ type stalledNotice struct {
 }
 
 // TestTheArchitectIsToldOfStalledWorkFromTheCapLive reads the notices after each review round.
+//
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	r := &stalledRounds{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/stalled-work.sh", conflictBase,
 		"a task whose review rounds stop converging")}}
 	r.note("project %s, review_round_cap %d (the default, %d)", r.cfg.Project,

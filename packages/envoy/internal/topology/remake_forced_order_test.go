@@ -61,8 +61,9 @@ const (
 // without its bound: the forced cycle then fails, the first once the read's wait (testnats'
 // readWait, 10 s) ends, the second once the read has waited past unansweredWait for the test's
 // deadline, each naming the read of the durable that drew no answer.
+//
+//nolint:paralleltest // testnats.Hook installs the linked server's process-wide hook.
 func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing.T) {
-	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
 	h.applied(t, topology.Declared())
 	hooks := testnats.Hook(t)

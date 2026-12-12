@@ -109,8 +109,9 @@ const upgradeRouteConfigMap = "automatic-upgrade-route"
 var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 
 // TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newUpgradeRun(t)
 	defer r.writeReport()

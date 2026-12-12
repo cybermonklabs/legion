@@ -491,8 +491,9 @@ type loadPlantedFailure struct {
 }
 
 // TestAdmissionPassLoadSmoke runs every part of the rig once on a small seed.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadSmoke(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 1) })
 	report := loadSmokeReport{}
 	mix := loadMixOf(t)
@@ -719,8 +720,9 @@ type loadCoalesceReport struct {
 // the Dispatch path (15 roots of the line, 15 slot holders, 5 unrecorded issues out of todo, 10
 // unrecorded unlabelled issues in todo with a slot free, 5 new labelled roots), the listed facts in
 // their order, and 10 minutes of Dispatch events at 1/s by the mix's class shares.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadCoalesce(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 1) })
 	mix := loadMixOf(t)
 	report := loadCoalesceReport{}
@@ -799,8 +801,9 @@ type loadRestartReading struct {
 // hold and its release, a slot released, a queued root moved under a live tree and back 200 ms
 // later, the planted failure of a pass, and a stop while a pass is owed, booted again with nothing
 // published.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
 	report := loadSameDecisionsReport{}
 	step := func(name string, drive func() string) {
@@ -1096,8 +1099,9 @@ type loadKeepsUpReport struct {
 
 // TestAdmissionPassLoadKeepsUp drives c-keeps-up: 30 minutes at R3's rates with the 20
 // completions spread over the window, each consumer read every minute.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadKeepsUp(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	mix := loadMixOf(t)
 	report := loadKeepsUpReport{}
@@ -1186,8 +1190,9 @@ func readReport[T any](t *testing.T, dir, arm, mode string) (T, bool) {
 // the head and every base control failed as its negative control says; not-run where a check
 // could not be judged (a rate under 95%, a rank fallback, a Dispatch event the daemon dropped as
 // not stored, a base that kept up); fail otherwise.
+//
+//nolint:paralleltest // it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 func TestAdmissionPassLoadJudge(t *testing.T) {
-	// Not parallel: it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 	dir := os.Getenv(loadReportsEnv)
 	if dir == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh runs the judge over both arms' reports", loadReportsEnv)
