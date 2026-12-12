@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -183,10 +185,9 @@ const (
 var (
 	// premortemRiskZero is the heading of a risk the document numbers in words, "Risk 0, ...".
 	premortemRiskZero = regexp.MustCompile(`^Risk (\d+)\b`)
-	// premortemNumberedRisk is the heading of a numbered risk, "1\. Live-data migration: ...".
+	// premortemNumberedRisk is the title of a numbered risk as the document writes it, "1\.
+	// Live-data migration: ...".
 	premortemNumberedRisk = regexp.MustCompile(`^(\d+)\\?[.)][ \t]`)
-	// premortemListItem is a line that opens a list item.
-	premortemListItem = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d+[.)])[ \t]`)
 )
 
 // premortemRisk is one risk a pre-mortem holds: its number, its heading as the document writes it,
@@ -234,95 +235,95 @@ func (p premortem) risk(number int) (premortemRisk, bool) {
 	return p.risks[index], true
 }
 
-// documentHeading is one heading of a document: its line, its level and its text.
+// documentHeading is one top-level heading of a document: its level, its title as the document
+// writes it, the line it starts on and the first line after it, and the byte offsets of its start
+// and of that next line.
 type documentHeading struct {
-	line, level int
-	text        string
+	level, line, body int
+	from, bodyFrom    int
+	text              string
 }
 
-// codeFence is the fence a line opens or closes a fenced code block with (three or more
-// backticks or tildes, at most three spaces in), else "". A heading inside such a block is the
-// code's own text.
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
+// premortemUnread is the error of a pre-mortem's markdown that the Markdown engine did not read,
+// which the conversion answers as the engine's error rather than as the document's problem.
+type premortemUnread struct{ err error }
+
+func (e *premortemUnread) Error() string { return "read the pre-mortem: " + e.err.Error() }
+
+func (e *premortemUnread) Unwrap() error { return e.err }
+
+// documentHeadings is each top-level heading of the syntax tree of markdown, in order. Its title
+// is the source of its content, from its first inline node to its last, so it keeps the escapes
+// and the syntax it is written with; a heading with no content has the empty title.
+func documentHeadings(markdown string, syntax *pmdoc.SyntaxNode) []documentHeading {
+	starts := []int{0}
+	for index := range len(markdown) {
+		if markdown[index] == '\n' {
+			starts = append(starts, index+1)
 		}
 	}
-	return ""
-}
-
-// fenceAfter is the fence a fenced code block stands open under once line is read, where fenced is
-// the one it stood open under before ("" for none), and whether line is a fence line, which is the
-// block's own and no text of the document's: a fence line opens a block where none is open, and
-// closes the open one where it is a fence of the same marker at least as long.
-func fenceAfter(fenced, line string) (string, bool) {
-	fence := codeFence(line)
-	switch {
-	case fence == "":
-		return fenced, false
-	case fenced == "":
-		return fence, true
-	case strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced):
-		return "", true
+	lineOf := func(offset int) int { return sort.SearchInts(starts, offset+1) - 1 }
+	var headings []documentHeading
+	for index := range syntax.Children {
+		node := &syntax.Children[index]
+		if node.Type != "heading" || node.Depth == nil || node.From < 0 || node.To <= node.From {
+			continue
+		}
+		heading := documentHeading{level: *node.Depth, line: lineOf(node.From), body: lineOf(node.To-1) + 1, from: node.From, bodyFrom: len(markdown)}
+		if heading.body < len(starts) {
+			heading.bodyFrom = starts[heading.body]
+		}
+		if content := node.Children; len(content) > 0 && content[0].From >= 0 && content[len(content)-1].To >= content[0].From {
+			heading.text = strings.TrimSpace(markdown[content[0].From:content[len(content)-1].To])
+		}
+		headings = append(headings, heading)
 	}
-	return fenced, true
-}
-
-// markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
-// heading: one to six `#` and a space, the title being the rest of the line trimmed, closing
-// hashes and all.
-func markdownHeading(line string) (int, string) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 || level >= len(line) || line[level] != ' ' {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(line[level:])
+	return headings
 }
 
 // parsePremortem reads a pre-mortem's markdown: the verdict, under the level-2 heading that opens
 // with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each numbered risk, under a
 // level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the two closing sections,
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
-// text is its lines word for word, without the blank lines around them. Headings and fenced code
-// blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
+// text is its lines word for word, without the blank lines around them. The headings are the
+// top-level headings of the editor parser's syntax tree (documentHeadings), so a heading line in
+// a code block, a quote or a list item is none. A section missing, a risk numbered twice, and a
+// risk without its early warning or its prevention are refused, naming what is wrong; markdown the
+// Markdown engine does not read is answered as a *premortemUnread.
 func parsePremortem(markdown string) (premortem, error) {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
-	var headings []documentHeading
-	fenced := ""
-	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
-			continue
-		}
-		if level, text := markdownHeading(line); level > 0 {
-			headings = append(headings, documentHeading{line: index, level: level, text: text})
-		}
+	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
+	syntax, err := pmdoc.ReadSyntax(markdown)
+	if err != nil {
+		return premortem{}, &premortemUnread{err: err}
 	}
-	// section is the text under the heading at headings[at], to the next heading of its level or
-	// above.
-	section := func(at int) []string {
-		end := len(lines)
-		for _, next := range headings[at+1:] {
-			if next.level <= headings[at].level {
-				end = next.line
-				break
+	lines := strings.Split(markdown, "\n")
+	headings := documentHeadings(markdown, syntax)
+	// sectionEnd is the index of the next heading of the level of headings[at] or above, or
+	// len(headings).
+	sectionEnd := func(at int) int {
+		for next := at + 1; next < len(headings); next++ {
+			if headings[next].level <= headings[at].level {
+				return next
 			}
 		}
-		return lines[headings[at].line+1 : end]
+		return len(headings)
+	}
+	// section is the lines under the heading at headings[at], to the next heading of its level
+	// or above.
+	section := func(at int) []string {
+		end := len(lines)
+		if next := sectionEnd(at); next < len(headings) {
+			end = headings[next].line
+		}
+		return lines[min(headings[at].body, end):end]
+	}
+	// sectionItem is the text of the list item under headings[at] that opens with label in bold.
+	sectionItem := func(at int, label string) (string, bool) {
+		end := len(markdown)
+		if next := sectionEnd(at); next < len(headings) {
+			end = headings[next].from
+		}
+		return listItemText(markdown, syntax, headings[at].bodyFrom, end, label)
 	}
 
 	var document premortem
@@ -330,15 +331,16 @@ func parsePremortem(markdown string) (premortem, error) {
 	// inRisks is whether the heading read is under "The ten ways it goes wrong", which a heading
 	// of its level or above closes.
 	inRisks := false
-	addRisk := func(number int, heading string, body []string) error {
+	addRisk := func(number, at int) error {
+		heading := headings[at].text
 		if _, held := document.risk(number); held {
 			return fmt.Errorf("it numbers two risks %d", number)
 		}
-		earlyWarning, held := listItemText(body, premortemEarlyWarningLabel)
+		earlyWarning, held := sectionItem(at, premortemEarlyWarningLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemEarlyWarningLabel)
 		}
-		prevention, held := listItemText(body, premortemPreventionLabel)
+		prevention, held := sectionItem(at, premortemPreventionLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemPreventionLabel)
 		}
@@ -365,7 +367,7 @@ func parsePremortem(markdown string) (premortem, error) {
 			if err != nil {
 				return premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, at); err != nil {
 				return premortem{}, err
 			}
 		case heading.level == 3 && inRisks && premortemNumberedRisk.MatchString(heading.text):
@@ -373,7 +375,7 @@ func parsePremortem(markdown string) (premortem, error) {
 			if err != nil {
 				return premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, at); err != nil {
 				return premortem{}, err
 			}
 		}
@@ -405,35 +407,37 @@ func sectionText(lines []string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-// listItemText is the text of the list item in lines that opens with label in bold - `- **Early
-// warning:** text` - after the label, with the lines that continue the item beneath it, each
-// without its indent; false where no item opens with label.
-func listItemText(lines []string, label string) (string, bool) {
-	for index, line := range lines {
-		marker := premortemListItem.FindString(line)
-		if marker == "" {
-			continue
+// listItemText is the text of the first list item of syntax, the syntax tree of markdown, that
+// starts in markdown[from:to] and whose first paragraph opens with label in strong emphasis -
+// `- **Early warning:** text` - after the label: the paragraph's lines from there, each trimmed
+// of its spaces, so a line that continues the item keeps its words without its indent. It is false
+// where no item opens with label.
+func listItemText(markdown string, syntax *pmdoc.SyntaxNode, from, to int, label string) (string, bool) {
+	var text string
+	held := false
+	pmdoc.WalkSyntax(syntax, func(node *pmdoc.SyntaxNode) bool {
+		if held || node.To <= from || node.From >= to {
+			return false
 		}
-		item := strings.TrimLeft(line[len(marker):], " \t")
-		var rest string
-		switch {
-		case strings.HasPrefix(item, "**"+label+"**"):
-			rest = item[len("**"+label+"**"):]
-		case strings.HasPrefix(item, "__"+label+"__"):
-			rest = item[len("__"+label+"__"):]
-		default:
-			continue
+		if node.Type != "listItem" || node.From < from || len(node.Children) == 0 {
+			return true
 		}
-		text := []string{strings.TrimSpace(rest)}
-		for _, next := range lines[index+1:] {
-			if level, _ := markdownHeading(next); level > 0 || blankText(next) || premortemListItem.MatchString(next) {
-				break
-			}
-			text = append(text, strings.TrimSpace(next))
+		paragraph := &node.Children[0]
+		if paragraph.Type != "paragraph" || len(paragraph.Children) == 0 {
+			return true
 		}
-		return strings.Join(text, "\n"), true
-	}
-	return "", false
+		strong := &paragraph.Children[0]
+		if strong.Type != "strong" || strong.From != paragraph.From || pmdoc.SyntaxText(strong) != label || strong.To > paragraph.To {
+			return true
+		}
+		lines := strings.Split(markdown[strong.To:paragraph.To], "\n")
+		for index, line := range lines {
+			lines[index] = strings.TrimSpace(line)
+		}
+		text, held = strings.Join(lines, "\n"), true
+		return false
+	})
+	return text, held
 }
 
 // premortemSource is the document a conversion reads: its id, its store address (the ref_key a
@@ -725,6 +729,9 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 			"%s is retired, and no conversion moved its address to a lens: a retired document takes no conversion", source.address)}
 	}
 	document, err := parsePremortem(source.markdown)
+	if unread := (*premortemUnread)(nil); errors.As(err, &unread) {
+		return PremortemReport{}, nil, unread.err
+	}
 	if err != nil {
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}

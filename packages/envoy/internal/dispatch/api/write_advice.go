@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -953,8 +952,12 @@ const (
 	unparsedOpenerSpan    = 80
 )
 
-// typedOpening matches a typed block's opening as text: three or more colons, a name, and a brace.
-var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
+// openerCandidate is a place where a typed block's opening may stand as text: a text run of the
+// document and the offset in it where a run of three or more colons starts.
+type openerCandidate struct {
+	text  string
+	start int
+}
 
 // readDocumentBlocks reads markdown, a document's canonical markdown - the rendering a write
 // stored, read back (pmdoc.ParseRendering) - for its advice, or nil when it does not read. A
@@ -969,9 +972,11 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 	return documentBlocksOf(tree)
 }
 
-// documentBlocksOf reads tree, a document's canonical markdown parsed, for its advice.
+// documentBlocksOf reads tree, a document's canonical markdown parsed, for its advice, or nil
+// when the Markdown engine does not read the openings it holds as text (readOpenersAsText).
 func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 	blocks := &documentBlocks{}
+	var candidates []openerCandidate
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
@@ -982,9 +987,13 @@ func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 			// traversal, which would leave every block after the code uncounted.
 			return true
 		}
-		blocks.readOpenersAsText(node)
+		candidates = appendOpenerCandidates(candidates, node)
 		return true
 	})
+	if err := blocks.readOpenersAsText(candidates); err != nil {
+		slog.Warn("dispatch: read the typed block openings stored as text", "error", docs.LoggedError(err))
+		return nil
+	}
 	return blocks
 }
 
@@ -999,20 +1008,24 @@ func documentBlocksFor(readBack *pmdoc.Node, markdown string) *documentBlocks {
 	return readDocumentBlocks(markdown)
 }
 
-// readOpenersAsText records the typed block openings in node's own text: its text children outside
-// inline code, read as runs that any other inline node ends.
-func (blocks *documentBlocks) readOpenersAsText(node *pmdoc.Node) {
+// appendOpenerCandidates is candidates with each place in node's own text where a run of three or
+// more colons starts: its text children outside inline code, read as runs that any other inline
+// node ends.
+func appendOpenerCandidates(candidates []openerCandidate, node *pmdoc.Node) []openerCandidate {
 	var run strings.Builder
 	flush := func() {
 		text := run.String()
 		run.Reset()
-		for _, match := range typedOpening.FindAllStringIndex(text, -1) {
-			if blocks.UnparsedOpeners == nil {
-				blocks.UnparsedOpeners = &unparsedOpeners{Examples: []string{}}
+		for at := 0; at < len(text); {
+			colons := strings.Index(text[at:], ":::")
+			if colons < 0 {
+				break
 			}
-			blocks.UnparsedOpeners.Count++
-			if len(blocks.UnparsedOpeners.Examples) < unparsedOpenerExamples {
-				blocks.UnparsedOpeners.Examples = append(blocks.UnparsedOpeners.Examples, openerExample(text, match[0], match[1]))
+			start := at + colons
+			candidates = append(candidates, openerCandidate{text: text, start: start})
+			at = start
+			for at < len(text) && text[at] == ':' {
+				at++
 			}
 		}
 	}
@@ -1024,6 +1037,68 @@ func (blocks *documentBlocks) readOpenersAsText(node *pmdoc.Node) {
 		flush()
 	}
 	flush()
+	return candidates
+}
+
+// line is the text the candidate's opening would be if it stood on a line of its own, from its
+// colons to the end of its line or to the first closing brace before that, and end the offset in
+// the candidate's text past its first opening brace, or past its line where it holds none.
+func (candidate openerCandidate) line() (line string, end int) {
+	line, _, _ = strings.Cut(candidate.text[candidate.start:], "\n")
+	if brace := strings.IndexByte(line, '}'); brace >= 0 {
+		line = line[:brace+1]
+	}
+	end = candidate.start + len(line)
+	if brace := strings.IndexByte(line, '{'); brace >= 0 {
+		end = candidate.start + brace + 1
+	}
+	return line, end
+}
+
+// readOpenersAsText records the typed block openings the document holds as text: each candidate
+// whose line (openerCandidate.line) the editor's parser reads as opening a container directive
+// when it stands on a line of its own. Every candidate's line is read in one parse
+// (pmdoc.ReadSyntax), each a block of its own after a blank line, and a candidate counts where a
+// container directive starts at its line's first byte. An error is the Markdown engine's.
+func (blocks *documentBlocks) readOpenersAsText(candidates []openerCandidate) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	var lines strings.Builder
+	starts := make([]int, len(candidates))
+	for index, candidate := range candidates {
+		if index > 0 {
+			lines.WriteString("\n\n")
+		}
+		starts[index] = lines.Len()
+		line, _ := candidate.line()
+		lines.WriteString(line)
+	}
+	syntax, err := pmdoc.ReadSyntax(lines.String())
+	if err != nil {
+		return err
+	}
+	opens := map[int]bool{}
+	pmdoc.WalkSyntax(syntax, func(node *pmdoc.SyntaxNode) bool {
+		if node.Type == "containerDirective" {
+			opens[node.From] = true
+		}
+		return true
+	})
+	for index, candidate := range candidates {
+		if !opens[starts[index]] {
+			continue
+		}
+		if blocks.UnparsedOpeners == nil {
+			blocks.UnparsedOpeners = &unparsedOpeners{Examples: []string{}}
+		}
+		blocks.UnparsedOpeners.Count++
+		if len(blocks.UnparsedOpeners.Examples) < unparsedOpenerExamples {
+			_, end := candidate.line()
+			blocks.UnparsedOpeners.Examples = append(blocks.UnparsedOpeners.Examples, openerExample(candidate.text, candidate.start, end))
+		}
+	}
+	return nil
 }
 
 // openerExample quotes the opening text[start:end] with a little of the text before it and the
