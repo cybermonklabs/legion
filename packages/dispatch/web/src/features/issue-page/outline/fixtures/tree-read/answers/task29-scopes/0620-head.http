@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Cache-Control: private, no-cache
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 02:22:12 GMT
+Etag: "ffb82706814d781817adb9f8d8b1efcfadcc18521ca5ddec0f8d1312231f779c"
+Link: </api/v2/openapi>; rel="service-desc"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"issue":"NSCOPES-16","converted":false,"documents":{"spec":"4a435101-29da-47a8-81c4-f0453e018f58","verification":null,"plan":null},"view":"graph","nodes":[{"kind":"comment","id":"f011bfb1-5bd0-4be7-aa8e-290770ed18d3","supertag":"comment","role":"query","parent":{"kind":"issue","id":"NSCOPES-16","supertag":"issue","first_line":"Comment window root"},"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-11T02:22:09.920545Z","attributes":{"project":"NSCOPES","state":"live","visibility":"project"},"text":"Window comment 000"},{"kind":"comment","id":"651ea1f9-fe26-4f1e-a27a-c1ab20e55115","supertag":"comment","role":"query","parent":{"kind":"issue","id":"NSCOPES-16","supertag":"issue","first_line":"Comment window root"},"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-11T02:22:09.931705Z","attributes":{"project":"NSCOPES","state":"live","visibility":"project"},"text":"Window comment 001"},{"kind":"issue","id":"NSCOPES-16","supertag":"issue","role":"context","parent":null,"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-11T02:22:09.607071Z","attributes":{"project":"NSCOPES","state":"live","visibility":"project"},"text":"Comment window root"}],"document_nodes":[],"tuples":[],"cursor":null,"remaining":null,"comments_before":null}

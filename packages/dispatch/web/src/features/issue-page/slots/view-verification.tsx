@@ -9,6 +9,8 @@ import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
 import { blocksKey } from "../tree-read-state";
@@ -19,18 +21,61 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
-/** Filled by INFRA-1196 part V, "The Verification view". */
-export function ViewVerificationSlot({
+/** Verification's nested proof flow, with the stored statement as read-only context. */
+export function ViewVerificationSlot(props: ViewSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneVerificationSlot {...props} />
+  ) : (
+    <CanonicalVerificationSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalVerificationSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: ViewSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const reveal = useCanonicalTarget(issue, route, outline);
+  const { published, root } = useOutlineReads(issue);
+  const named = useMemo(() => new Set(reveal === undefined ? [] : [reveal]), [reveal]);
+  return (
+    <NoTooltips>
+      {outline.source === undefined ? null : (
+        <VerificationFilterBody
+          addressActs={acts}
+          addressed={{ named, tell: onAddressDrawn }}
+          checks={[]}
+          context={named}
+          namesLine={[]}
+          published={published}
+          reads={{ state: "answered" }}
+          readsSettled
+          reveal={reveal}
+          source={outline.source}
+          view={root}
+          whole={undefined}
+        />
+      )}
+      <CanonicalOutlineControls outline={outline} />
+    </NoTooltips>
+  );
+}
+
+function StandaloneVerificationSlot({
   acts,
   issue,
   onAddressDrawn,
   route,
 }: ViewSlotProps): ReactNode {
   // The Verification view: the issue's one tree as the Verification view leaves it, each statement
-  // with the checks that serve it and each check beside its newest result.
+  // with the checks that serve it and each check's results nested below that check.
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
@@ -90,6 +135,7 @@ export function ViewVerificationSlot({
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(tells ? { addressed } : {})}
           checks={checks}
+          historical={address.version !== undefined}
           context={view.context}
           namesLine={names}
           published={published}

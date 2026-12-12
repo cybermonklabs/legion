@@ -1,4 +1,5 @@
 import type { Actor } from "../../../api/types";
+import { DECISION_STATE_WORDS } from "../../decision-card/decision-card-words";
 import { type NodeState, nodeStateWord } from "../page-words";
 import type { DecisionsEntry, NamedEntry } from "./decisions-parts";
 
@@ -25,6 +26,7 @@ export function entryStanding(
   entry: DecisionsEntry | NamedEntry,
   nameOf: (actor: Actor) => string
 ): EntryStanding | undefined {
+  if (entry.life === "overtaken" || entry.life === "gone") return undefined;
   const token =
     entry.kind === "ask"
       ? entry.node.state
@@ -32,6 +34,8 @@ export function entryStanding(
         ? entry.standing
         : undefined;
   if (token === undefined) return undefined;
+  if (token === "change_requested" && entry.kind === "decision" && entry.change !== undefined)
+    return { token, words: `${DECISION_STATE_WORDS.changed_by} ${nameOf(entry.change.by)}` };
   const word = nodeStateWord(token);
   const keeper =
     token === "kept" && entry.kind === "decision" && entry.keptBy !== undefined

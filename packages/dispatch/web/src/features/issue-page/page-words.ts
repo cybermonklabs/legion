@@ -94,6 +94,7 @@ export * from "./page-words-s";
 export * from "./page-words-t";
 export * from "./page-words-threads";
 export * from "./page-words-u";
+export * from "./page-words-views";
 export * from "./page-words-w";
 export * from "./page-words-x";
 export * from "./page-words-y";
@@ -296,7 +297,7 @@ export function sentenceCase(name: string): string {
   return name === "" ? name : `${name[0]?.toUpperCase() ?? ""}${name.slice(1)}`;
 }
 
-/** The six controls of the filter row in the order the row draws them (R2): Dashboard, which the
+/** The view controls in the order the row draws them (R2): Dashboard, which the
  *  page opens on (dispatch://INFRA-5702/spec#b-r-new-page), then Conversation, which is the page
  *  with no filter on, then the four filters in the order of his answer of 2026-11-11 20:57Z, "the
  *  spec, the verification, the plan, the decisions"
@@ -308,6 +309,8 @@ export const PRESET_ORDER = freeze([
   "verification",
   "plan",
   "decisions",
+  "graph",
+  "documents",
   "threads",
 ] as const);
 
@@ -322,6 +325,8 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
   conversation: "Conversation",
   dashboard: "Dashboard",
   decisions: "Decisions",
+  documents: "Documents",
+  graph: "Graph",
   plan: "Plan",
   spec: "Spec",
   threads: "Threads",
@@ -510,6 +515,11 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     blocked_by: "blocked issue",
     child_of: "child issue",
     followed_by: "follower",
+    constrained_by: "constrained by",
+    has_kind: "lens kind",
+    prevented_by: "prevented by",
+    triggered_by: "triggered by",
+    triggered: "triggered",
     needs: "needed by",
     owned_by: "owned item",
     replies_to: "reply",
@@ -525,6 +535,12 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     comment: "comment",
     component: "component",
     issue: "issue",
+    constraint: "constraint",
+    criterion: "criterion",
+    lens: "lens",
+    lens_block: "finding",
+    lens_kind: "lens kind",
+    risk: "risk",
     message: "message",
     session: "agent",
   },
@@ -559,6 +575,8 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   /** The page with no filter on, on an issue whose tree holds nothing under it. */
   conversation: "This issue holds nothing yet.",
   decisions: "This issue has no decisions yet.",
+  documents: "This issue has no documents yet.",
+  graph: "This issue holds nothing yet.",
   /** What the node menu says where its filter leaves none of the issue's files (R3). */
   files_filtered: "No file or document matches this filter.",
   /** What a view says where the filter by words (`?q=`) leaves nothing of what it draws: the
@@ -919,8 +937,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Answers an agent's decision with a change, on the decision's own node (R7). It opens the
    *  composer below, whose comment is anchored to the decision's own words. */
   change_decision: "Change",
-  /** The direct children's count in the header's properties line, before the issue's own
-   *  numbers: "Children 2 of 7 done" (R13). */
+  /** The direct children's count in the header's properties line and in the head of the body's
+   *  children section, before the issue's own numbers: "Children 2 of 7 done" (R13, R17.24);
+   *  and the name of that section and of the control that folds and opens it (R17.22). */
   children: "Children",
   /** The word between the words a shared control draws and the issue's key, in the name the
    *  control answers to inside `NoTooltips`: "Set components of CORE-1", "Saving components of
@@ -1121,8 +1140,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** What a row's byline, a parent line and a chip say after an edited post's time or words:
    *  ` · edited` (INFRA-1523, R2), as every surface's byline says it. */
   post_edited: POST_MARK_WORDS.edited,
-  /** The row of six controls, Dashboard, Conversation and the four filters, as a reader hears it
-   *  named (R2). */
+  /** The view controls, by the name a reader hears for their toolbar (R2). */
   presets: "Filters",
   /** What the priority says before the key of the issue it is inherited from, after the level:
    *  "P0 · from ACME-1" (`PrioritySource`), in the header's priority and in Details' row. */
@@ -1155,6 +1173,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   replying_to: "Replying to:",
   /** Marks a comment's thread done, in the panel's facts of the focused row. */
   resolve: "Resolve",
+  /** The line a question's row draws for a decision block that restates the person's answer to
+   *  it, which has no row of its own, before that decision's first line (R19.5). */
+  restated_as: "Restated as a decision:",
   /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
    *  that is safe (the old conversation's delivery line). */
   retry: "Retry",
@@ -1522,6 +1543,20 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
   readonly types: Record<NodeType, string>;
 };
 
+/** Neutral outline kinds and life marks added beyond the legacy tree's type vocabulary. */
+export const OUTLINE_GLYPH_NAMES = joinWords("OUTLINE_GLYPH_NAMES", {
+  block: "Text",
+  criterion: "Criterion",
+  lens: "Lens",
+  finding: "Finding",
+  risk: "Risk",
+  constraint: "Constraint",
+  proposed: "Proposed",
+  overtaken: "Overtaken",
+  "only-you": "Only you",
+  gone: "Gone",
+} as const);
+
 /** Every type whose state the page draws, which is every key of `NODE_STATE_WORDS`. */
 const STATE_TYPES = freeze(keysOf(NODE_STATE_WORDS));
 
@@ -1564,7 +1599,7 @@ function glyphNames(): Readonly<Record<string, string>> {
   for (const kind of keysOf(GLYPH_TOKENS.authors)) {
     names[GLYPH_TOKENS.authors[kind]] = `${CONTROL_LABELS.written_by} ${AUTHOR_KIND_WORDS[kind]}`;
   }
-  return names;
+  return { ...names, ...OUTLINE_GLYPH_NAMES };
 }
 
 /**
@@ -1605,6 +1640,7 @@ export const UNASKED_SOURCES: readonly unknown[] = freeze([
   NODE_TYPE_NAMES,
   BLOCK_TYPE_NAMES,
   NODE_STATE_WORDS,
+  OUTLINE_GLYPH_NAMES,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,
   CONTENTS_MARK_WORDS,

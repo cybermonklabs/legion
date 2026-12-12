@@ -538,6 +538,355 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   --grep='every list of options a reader picks from holds a text box that narrows it, at 1440 and 390'
 ```
 
+## Redesigned issue-page fixtures
+
+`e2e/issue-page-redesign.e2e.ts` uses `e2e/redesign/public-source.ts` to seed synthetic records through supported product routes.
+Each fixture name gets its own project within a scenario, and repeated loads of that name reuse its fixture.
+
+`BF-01` uses the plan fixture so every node-based view has a specific words surface to compare.
+It waits for that fixture node's words before each frame measurement and requires both rectangles.
+Documents records the words comparison as inapplicable because it draws resource entries, while retaining the other frame assertions.
+
+`OR-05` derives expected membership from complete canonical walks, including every cursor page and older-comment window.
+A closed, view-independent classification excludes named non-row identities, wire-marked memos, data-only kinds, and every descendant whose parent closure reaches a memo or margin thread; unknown kinds throw.
+Each earlier view loads its canonical and local pages, then checks its settled drawn ids against the expected set without adding to it.
+Graph must retain every expected identity in its complete server walk and loaded rows; surface-hosted descendants remain required in the server walk but are exempt from row checks.
+
+`GV-07` shares that classification and browser page loader, but takes its complete independent API walk from Graph itself, including results and all plan tasks.
+The public plan fixture supplies its owner, anchored margin comment, seeded plan descendant and wire-marked memos without a native manifest; unknown kinds and unseeded issue identities still throw.
+`OR-05` keeps its native capability gate, canonical witnesses and earlier-view membership claims.
+`GV-07` requires every API-admitted node through `nodeRow`, retaining the exact-SHA legacy identity mapping and its collision refusal.
+It compares every flattened UI row's ancestor path with API-derived placements, including serving parents, nearest drawn ancestors, descendant checks and results repeated under shared checks.
+Every Graph `[data-decision-statements] a` must resolve from its owning row and actual address to a recorded, directed `shaped` tuple using API block and document metadata.
+Decision cards remain allowed, and the provenance-free statement must have no shaping link.
+The API attachment records the first admitted node with a canonical child as the erasure-control identity; isolated frontend controls must fail membership or placement for erasure, and provenance for an invented decision link, not setup.
+
+`OR-17`'s read mark is a PUT, and the API client sends `Idempotency-Key` only with a POST or a PATCH (`goesUnderKey`, `web/src/api/client.ts`).
+`outline/read-dwell-success` reads the mark's key from the write store instead, with `watchStoredPuts` (`e2e/keyed-writes.ts`) installed after the hold, so the watcher reads the key before the hold takes the request.
+It requires exactly one stored PUT, with the mark's body and a nonempty key, beside its own count of the requests, the body and head sent, the stored mark and no second write on a return to the end.
+
+Only the two positive Conversation setups wait for successful app reads before taking reader control.
+They observe the browser's own GETs for `asks?state=all`, unfiltered `comments`, unpaged `messages`, and `events?limit=1&order=desc` for the fixture issue.
+Each response must succeed, finish its body and decode as its actual JSON shape; the head's first `seq` must be positive.
+Asks and comments validate each item's `id`; messages validate each item's `message.id`.
+Failed requests, HTTP errors, incomplete bodies and invalid JSON fail setup; none counts as readiness.
+The paused-clock polls keep `runFor(1)` so query answers can reach the page.
+On the pinned base, the setup also witnesses the natural opening focus on a `[data-node-row]`.
+On the current frontend, it instead requires the successful initial `/api/v2/issues/<key>/tree?view=conversation&frame=1`, validated by the exported `decodeOutlineResponse` for the requested issue and view, and rendered Conversation rows, without demanding or forcing autofocus.
+Only then does `recordInput` end the base's continuing placement hold, followed by a settled geometry sample.
+These observations do not expose the writer's private enabled effect; the correctly keyed PUT after the prescribed dwell remains the end-to-end proof.
+The intentionally missing-read case keeps its failed read, no-write and persistence assertions without this success gate.
+
+`outline/read-dwell-boundary` gives the first row its existing `200vh` minimum height before positioning the marker at a requested share of `0.74`.
+The marker keeps its `100px` height and `200vh` bottom margin, and the setup samples the achieved share before the dwell: it must be greater than zero and less than `0.75`.
+The real IntersectionObserver and dwell retain the two below-threshold 1,000 ms dwells, full visibility, the exact 999 ms advance without a write, Home and focus moving the marker offscreen, two more dwells without a write, and persisted mark zero.
+
+`outline/read-mark-host-inventory` opens each served host at its real route and waits for that host's rendered content, not Conversation-only reads.
+Plan and Threads may instead settle on their own failed-read line, scoped to the issue's content column for Plan and `[data-thread-list]` for Threads.
+Both that host's no-PUT and marker evidence record the observed state as `rendered` or `read-failed`; a failed-read state is not ready-path proof.
+For each host it drives End and the dwell, asserts and records the host-specific no-PUT guard, then asserts and records marker absence; persisted mark zero remains required.
+The pinned base compares Spec, Verification, Plan, Decisions and Threads.
+Graph and Documents are recorded separately as `no-base-surface`, neither passed nor pending: the pinned base's `parseIssuePath` and `VIEW_SLOTS` contain neither view, and `IssueOutlinePage` renders `NotFoundPage` for those routes.
+The base's `/artifacts` suffix selects Conversation in `issueAddress`, so it is no substitute for Documents.
+The current frontend and final runs retain all seven hosts and all marker, write and persisted-state assertions.
+Graph and Documents each require the current-frontend control that mounts the real `IssueReadMark` in the shared view frame.
+Each control must send an actual PUT and fail at its host's no-write assertion; a setup or marker-absence failure, or no actual PUT, makes the control unavailable, not passed.
+
+`DISPATCH_E2E_LEGACY_BASE_FRONTEND` selects the frozen base renderer.
+Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
+Unset or empty values keep canonical-only identities and locators.
+Any other nonempty value throws when the helper module is imported.
+Block-row mappings cover both admission and exclusion assertions, expected DOM parents, Plan order comparisons, document-decision rows and `data-decisions-part` lookups.
+They use each fixture node's stored slug and block metadata; missing metadata or two canonical identities mapping to one renderer identity fail setup.
+Repeated placements of the same canonical node remain valid.
+Canonical fixture identities, ask and comment identities, references, API requests and serving relationships do not change.
+
+`LI-08` and `RO-01` require each host's successful browser data and a visible fixture witness before running that host's absence assertions.
+`e2e/redesign/host-readiness.ts` installs request, response, request-failure and navigation listeners before each full navigation.
+It arms only on the intended main-frame document request, after any independent Plan probe, and starts owning app API GET request objects when that navigation commits at its target URL.
+An old page's same-document/hash navigation during the probe cannot arm collection; late responses or abort failures from its requests cannot prove or fail the new host, even at the same URL in the same Frame.
+Static assets are not retained.
+All four listeners are removed on success, pending and error paths.
+The helper waits for completed bodies, requires HTTP success and JSON, and validates the actual response shape and identity.
+Independent `source.request` and `page.request` reads are not browser-readiness evidence.
+The current frontend's own `GET /api/v2/issues/<encoded-key>/tree?view=<host>&frame=1` must succeed; `decodeOutlineResponse` checks the requested issue, view and canonical schema after the helper checks and records the actual HTTP result.
+The witness must then stand visibly inside that host, not just in the shell or a hidden marker.
+
+The pinned base uses its real legacy reads instead.
+Every host first requires its own successful issue response; `primarySpec` and `roleDocument` resolve document UUIDs from that response's actual role IDs and artifacts.
+The remaining required reads are:
+
+| Host | Frozen-base browser reads | Positive fixture witness |
+| --- | --- | --- |
+| Spec | Coverage, results, decisions, `asks?state=all`, Spec blocks and Verification blocks | Unique mapped requirement row and its stored words inside `[data-spec-body]` |
+| Verification | Coverage, results and Verification blocks | Unique mapped requirement row and its stored words inside `[data-verification-body]`; the shared check need not be globally unique |
+| Conversation | Coverage, results, decisions, `asks?state=all`, unfiltered comments, unpaged messages and every actually selected Spec/Verification/Plan document's blocks | Open fixture ask UUID and question inside `[data-issue-body]` |
+| Decisions | Decisions and `asks?state=all` | Open fixture ask UUID and question inside `[data-decisions-body]` |
+| Plan | Spec blocks and any actual Plan document's blocks | Exact visible `This issue has no plan tasks yet.` line in the issue column; the base empty Plan tree must also have `aria-busy="false"` |
+| Graph | No base surface, as in the OR-17 comparison above | Current frontend only: unique canonical requirement row and its stored words inside `[data-graph-body]` |
+
+The open ask is chosen because Conversation keeps it on the tree's frontier and Decisions puts it outside the initially folded agent section.
+Those source-backed reasons explain the witness choice; the assertions require its unique visible row, ask type and stored question inside the selected host, not separate frontier or section predicates.
+
+Block identities use `nodeRow` and `rendererNodeId`, including only the exact frozen-SHA mapping described above.
+Shared query observers do not require duplicate requests, and no block request is invented for an absent document.
+Ordinary and lenses seed no Plan document or tasks.
+Their successful empty Plan state is required; an arbitrary empty tree, failed read or timeout never establishes readiness.
+The canonical empty paragraph precedes `[data-plan-body]`, so its locator uses the actual issue column.
+
+Only Plan can remain pending, and only through the unchanged `requirePlanView` probe's exact HTTP 400 `INVALID_QUERY` refusal, exact top-level message and valid serving-head receipt.
+That independent probe records `capability-1-plan-view`; a successful probe still requires the host's own browser response and rendered witness.
+The cases record a refused Plan host as pending, run the other hosts, and throw `PendingCapability(1)` only after their final guards.
+`LI-08` keeps its final positive Spec statement guard; `RO-01` keeps its before/after/reload persisted Spec comparisons.
+`RO-05` keeps its capability-3 gate, catches only the actual row-1 `PendingCapability` from `RO-01`, runs unchanged `RO-03`, then rethrows that same pending error.
+Other `RO-01` errors propagate immediately, and any `RO-03` error takes precedence over retained Plan pending.
+Frozen-base Graph is `no-base-surface`, neither a negative pass nor capability pending, while the current-frontend Graph guard stays required.
+
+Each host attaches `li-08-host-<view>-readiness` or `ro-01-host-<view>-readiness`, then its corresponding `-negative` outcome.
+Ready records contain the actual browser responses and visible fixture witness.
+Failed readiness records fail the case and mark the negative as not run; negative failures also fail rather than becoming pending.
+A negative failure refers to its already written readiness record instead of attaching the full response bodies again.
+Pending and excluded hosts record why their negative did not run.
+`RO-01` retains Spec Enter and double-click attempts, with a separate outcome for each.
+Its absence guards select the early `[data-node-editor]` root and `ProofDocument`'s `article[aria-label="Document"]`, including an article mounted before `data-document-drawn` is set.
+`NodeEditor` draws that root before its dynamic imports construct the `[data-node-editor-box]` textbox or make it mutable; legal answer and reply composers do not carry it.
+The guards also select `root(page).locator("[data-node-row] [data-editor-box]")`, the row-owned whole-document stage.
+`StagedDocument` mounts this existing `EditorBox` marker before `whoAmIQuery` data allows `ProofDocument` to mount, so the guard catches the loading stage too.
+The row scope excludes standalone or cached documents outside rows and does not ban answer or reply composers.
+Both Spec entry attempts and every successful host check these writer surfaces; each host's negative evidence records `wholeDocumentStages: 0`.
+The original Spec-only `root(page).locator('[contenteditable="true"]')` checks remain after both entry attempts, in addition to these writer-surface guards.
+Other hosts use neither nonexistent document markers nor a generic no-textbox/contenteditable ban.
+These absence assertions do not prove every asynchronous update has finished: `useNodeEditing` reports editing from an effect.
+`onEditorConstructed` hands over its editor before block drawing; `onEditorHandle` and `data-document-drawn` identify the later built document, not a successful settlement state established by an absence assertion.
+Documents is outside `RO-01`; `RO-03` keeps its separate positive document-editing proof.
+
+`PL-05` resolves its live, cycle and overtaken tasks from fixture metadata before checking order or absence.
+On the pinned base it requires every noncycle live task individually and one cycle row whose tokens equal the mapped fixture cycle identities.
+That row's representative identity must belong to the recorded cycle.
+On the current frontend it requires every live task individually, including cycle members, without requiring the legacy cycle-row marker.
+Every overtaken task must be present once and follow the complete expected live placement set.
+Its row must hold no planned bar and no numeric `data-plan-start`.
+The current frontend must also draw the exact canonical `[data-plan-task-id]` wrapper without `data-plan-position`.
+Plan's planned-bar locators use `plannedBar` (`e2e/redesign/plan.ts`), which looks only inside the row or other container it is given, never across the issue.
+On the pinned base it matches every `[data-plan-bar]` there: the base draws one bar at the task's planned position in each step's chart row, marked with the task's id, and draws no actual bar.
+On the current frontend it matches only `[data-plan-bar="planned"]` or `[data-gantt-bar="planned"]`, so the actual bar stays a check of its own (`actualBar`).
+
+`PL-11` tests literal unfolding, not navigation to Details or Documents.
+At 390px it uses one fixture step's own `button[data-node-bullet]`: require Fold and one visible `[data-plan-step-detail]`, press Fold, then require Unfold, `aria-expanded="false"` on the row and its control, and no detail.
+It presses Unfold exactly once, then requires one visible detail with one link naming that step's canonical id, and Fold with `aria-expanded="true"` on both elements.
+The step's always-visible words cannot satisfy this assertion.
+The mouse and touch contexts use genuine clicks and taps, respectively.
+`pl-11-opening-closed` records the observed state before the one Unfold press; `pl-11-opening` records the observed opened state.
+For a reproducible extra-Unfold control, change the step's own fold callback in `PlanViewBody.tsx` so its first Unfold returns without toggling while the initial Fold still toggles.
+That control must fail `one Unfold press draws the step's own detail without a second press`, not a fixture or capability guard.
+
+The exact frozen base has no Fold/Unfold or closed-step detail surface in `PlanFilterBody.tsx`'s Chart.
+Its `pl-11-opening` record is `no-base-comparison-surface` with `executed: false`, not an opening pass or capability refusal.
+The base still runs the keyboard/visual comparison over both bar rows and its visually focusable cycle row.
+Skipping that cycle row with the actual arrow keys remains an order assertion failure, not an unsupported surface.
+
+Both contexts sweep viewport widths 390, 760, 761, 900 and 1440, retaining each context's configured height and touch configuration.
+These are the established finite widths from `outline/plan-view.test.tsx`, not a claim about every possible width.
+The current frontend requires all 141 fixture tasks, including the descendant, in the complete independent Plan walk, then loads the browser's pages with `loadOutlinePages`.
+The base compares all 140 owner tasks, with its three cycle members represented by their one real cycle row.
+All identities come from the fixture's stored document/block reads; only the exact frozen frontend uses `rendererNodeId` mapping and its collision checks.
+An empty, truncated or duplicate row set cannot pass.
+
+Each width measures every navigable row, including rows outside the viewport, and sorts their measured top/left positions.
+Surface-relative coordinates remain comparable when focusing a row scrolls an ancestor.
+After one initial row focus, real ArrowDown presses walk the full list; ArrowDown at the end, Home, ArrowUp at the beginning and End check its boundaries.
+A temporary keydown/keyup observer records trusted input and the actual focused row element before and after every press; it never moves focus.
+The source-backed keydown handlers move focus synchronously, so keyup observes each transition without a per-row sleep.
+Every recorded transition must equal its measured visual neighbor or boundary, and focus on a row's link cannot count as row focus.
+`pl-11-keyboard-<width>` records the configured and actual viewport, allocated BodyFrame width, Plan container width, all row rectangles and identities with raw `tabindex` attributes, sorted visual ids, and the actual focus trace with viewport/scroll positions.
+Each width's comparisons run immediately after its record is written.
+The first failing comparison throws after that record, leaving later widths unobserved.
+A passing run walks and compares every row and boundary key at all five widths.
+The base has no BodyFrame allocation to report: that field is null, while its actual Plan container is still measured.
+Listeners are removed after each walk, and a `finally` restores and settles the context's configured viewport before capture; `pl-11-restored-viewport` records that restoration.
+`pl-11-task-identities` records canonical/renderer identities and the current frontend's independent served pages; `pl-11-loaded-pages` records its browser paging.
+The row uses the suite's 60000 ms `testTimeout` and sets no timeout of its own.
+The independent `requirePlanView` probe holds it pending only for HTTP 400 with top-level `code` `INVALID_QUERY`, the exact top-level `error` `view takes conversation, graph, spec, verification, decisions; "plan" is none of them` and a valid serving-head receipt.
+Every other answer reaches the actual data, opening and keyboard assertions.
+
+`DI-04` alone also maps the answered ask's packet within its exact UUID row on that pinned base.
+It requires one `[data-node-content]` packet and reads the stored answer from `[data-node-answer] [data-answer-text]`.
+It requires a nonempty stored answer, counts its visible occurrences after settlement and checks the drawn packet for visible high, medium or low level words.
+The current frontend still requires `[data-ask-body]` and forbids `[data-decision-level]`.
+`CV-01`, `CV-04` and `DI-03` keep their strict shared-ask packet and radio selectors on both frontends.
+They never map to the base's private option buttons.
+
+`SP-01` and `SP-03` read a statement's shaping decision, on the current frontend, in the one `[data-spec-item]` whose own row is the statement (`specItem`, `e2e/redesign/page.ts`).
+Their shared `expectSpecItem` guard requires that item to be unique.
+Inside that item they read the `[data-spec-decision]` packet whose `[data-spec-source]` names the decision's node, so a packet of another item does not count; the packet must also be unique.
+`SP-01` follows that packet's "whole decision" link, requires the decision's row where it leads, and goes Back to the statement.
+On the pinned base, `SP-01` reads the statement row's `[data-spec-because]` line and follows its `[data-spec-because-link]`, and `SP-03` reads the decision's `[data-spec-cell]` that names the statement in `data-spec-statements`.
+
+`LI-10` requires nonempty statement and constraint identities, constraint words, and a reference naming that exact constraint.
+An independent `readOutlineWalk` of Graph must contain the directed `constrained_by` tuple between those identities.
+On the current frontend, `expectSpecItem` requires the statement's own unique Spec item; only the `[data-constrained-by]` immediately after its exact row in the statement column counts, not the provenance column or another statement's line.
+In Graph, that line must immediately follow the exact statement row's `[data-node-renderer]` wrapper, because `SharedNodeItem` wraps the row but not its sibling `CanonicalLenses`.
+The pinned base keeps its mapped `nodeRow` scope and the required “Constrained by” assertion.
+Both views require one statement row, one owned constraint scope and one chip with the full constraint words and exact `lensGraphHref`; Graph still presses that chip and requires the exact constraint's unique row to take focus in the viewport.
+No issue-wide text search, fallback locator or new DOM marker supplies the association.
+
+`specProvenanceColumn` selects the statement's complete sibling `[data-spec-because]` column on the current frontend, or the pinned base's `[data-spec-cell][role="treeitem"]` whose `data-spec-statements` names its mapped row.
+`SP-04`, `SP-05`, `DI-03` and `DN-08` use `expectSpecColumn` to require the statement's own item first on the current frontend, then one associated column on both frontends, before reading its content.
+`SP-04` keeps the provenance-free statement's identity and words, reads its honest no-decision line from that column, and rejects decision packets, sources, cards and links there, including a placeholder drawn beside the statement.
+`SP-04` also rejects `[data-decision-card]` and `[data-spec-because] a` inside the statement's own row.
+
+`SP-05` and `DI-03` each insert their own ask block into their scenario's spec through `editArtifact`, with Amber and Birch options and a `shaped` reference to the inspected statement.
+`addShapingAsk` discovers its real ask ID through `listIssueAsks`, selecting the ask whose `block_artifact` is the spec and whose `block_id` is that block: an issue's own block ask has no `artifact_id`.
+The ask's ID, API reads and writes stay the ask's UUID.
+It also carries the ask's stored block and its document's slug, which the pinned base's block-row mapping uses: that base draws a block ask as the row `<slug>#b-<block>`.
+`SP-05` and `DI-03` read the ask's row through `nodeRow`, and `chooseAnswer` takes that renderer node; `CV-04` passes its existing issue-level ask record, which has no slug or block, so its row stays the ask's UUID on both frontends.
+`expectAskShapesStatement` requires that answered ask's tie in `getIssueDecisions`.
+`SP-05` answers it for setup, follows its own Spec packet's link, checks the landing ask's identity, then changes that answer through the shared card's Change answer, Birch radio and Save answer controls.
+On the pinned base it also requires the exact `/issues/<KEY>/asks/<askId>` pathname after following the mapped link.
+On the current frontend the identified landing row and shared-card checks establish the same record without requiring a particular pathname.
+It reads that exact ask's changed selection and words through the API, a fresh load, Spec context and Inbox's Answers view.
+The pinned base names additional shaping decisions in the statement's inline because line, each as a link whose words are cut at 32 characters.
+`SP-05` selects the link whose path is its ask's own, with or without a query, not the leading decision's link.
+Both `SP-05` answers and the `DI-03` answer fit within 32 characters and omit Amber and Birch.
+Free text therefore cannot satisfy their selected-option DOM assertions.
+`DI-03` first requires the exact open Inbox row, keeps `chooseAnswer`'s strict Amber radio and Answer controls, then reads the same ask through its API, fresh Decisions row, Inbox answer and Spec packet.
+It also keeps the existing recorded agent decision's words in the statement's column.
+`expectInboxAsk`, also used by `CV-04`, still requires the answered ask to leave the open Inbox and its issue's asks read to succeed.
+After navigation it waits for `inboxList(page)` to be visible before checking absence, so an initial pending or failed asks read cannot count as absence.
+This waits for the asks/sign-in list state, not for thread or credential reads.
+Its Answers assertion requires the exact `[data-answer-row="<askId>"]` with a Change answer control, so an earlier answer or another ask cannot supply the selected option or question.
+
+`DN-08` requires nonempty statement, person and agent identities and words, and checks that both decisions really shape that statement.
+It selects both entries by exact `node.id` and checks `decided_by.kind`: `person` for the person's decision and `session` for the agent's.
+Both entries have `kind: "agent"` because they are decision blocks; that field does not identify who decided.
+It reads both identified packets in the statement's one complete column on the current frontend.
+On the pinned base it reads the complete ordered run from the statement row's inline because line, not the cell that holds only the leading decision.
+Both words must be present and both text indexes nonnegative before the person-before-agent comparison.
+In Decisions it requires the person's own grouping, no waiting state, no Keep or Change, no review count or level, and no review wording.
+Its Decisions row and grouping are found through `rendererNodeId(person)`.
+API lookups, edits and exact reference readback keep canonical identities.
+It then sends one `retype` edit to the person's decision artifact and stored block ID, keeping every read `shaped` reference and setting `replaced: true` without rewriting the words or supplying the server-owned `decided_by`.
+The existing `readDecision` helper reads that same decision back to require unchanged node and document identities, person attribution, words and shaping references, with `replaced: true` and no waiting state.
+The final Decisions-view assertions still require "Replaced" and reject "Waiting for review", "Kept by" and "Changed by".
+
+`VT-01` validates the complete nonempty `/coverage` and `/results` requirement, check and result identities, stored result parents and serving relationships against the fixture.
+It compares every placement's full ancestor path, retaining repeated results under each requirement their check serves.
+`VT-04` requires the requirement's whole proof-context words, no independent Edit statement, Keep or Change controls, and one owned Open in Spec link with the exact encoded Spec address that retains `issue_page=new`.
+It presses that link and requires the same requirement's rendered Spec row to be focused in the viewport before returning through `openView`.
+
+`VT-03` keeps the complete requirement-card count and selects the ordinary fixture's second requirement, `r-two`, its serving check and that check's newest recorded result.
+It establishes their identities, nesting and whole visible text before reading all three rectangles as one settled measurement.
+The check must follow and indent within its requirement; the result must follow and indent at least as far as its check.
+An independent assertion rejects visible Spec provenance cells, inline shaping-decision regions and provenance headers, even when responsive CSS stacks them vertically.
+Hidden unused headers are allowed, and evidence attribution, verdict, repository and commit text is not prohibited.
+The copied-provenance control is a required separate proof step, not a repository script.
+That proof must visibly copy the actual Spec decision/provenance source column into Verification at each tested viewport.
+Its visible `[data-spec-cell]` must fail the named assertion, “Verification has no visible Spec shaping-decision/provenance region, even when stacked”, before the flow measurement.
+No execution of that separate control is claimed here.
+
+`VT-06` fails the read its frontend draws the checks from: on the pinned base the issue's results read, and on the current frontend the canonical tree read in Verification's scope (`view=verification`).
+It holds that GET from a reload, checks that the held request is that read, aborts it, and requires each aborted attempt to report its failure, a Retry and no Passed state.
+Once the Retry no longer reads busy, it presses Retry, which must send the same read again and get an answer.
+The checks must then return with no Passed state and no Retry, and the page must not navigate between the press and that recovery.
+After that recovery the case reads the Verification document at its named cut, as a check of its own.
+The cut is the missing fixture's own: `seedMissingEvidence` (`e2e/fixtures/redesign/missing-evidence.ts`) writes the five checks in `verification.md`, names that version with `POST /api/v1/artifacts/<id>/versions`, and then replaces the words of `c-out-of-date`, `Amber out-of-date evidence.`, with `Birch changed-definition evidence.`.
+The public source keeps, as `missingEvidence`, the `number` that write answered, the changed check's canonical identity (its document's `ref_key`, `#`, its stored block id) and both words.
+The words of `c-historical` never change, so they cannot tell the cut from the current version, and neither can a Spec version.
+The changed check must be one of the fixture's checks, in the same document and block, and the current page must first draw its whole words as `Birch changed-definition evidence.`.
+The case then sends `GET /api/v2/issues/<encoded-KEY>/tree?view=verification&frame=1&v=<cut>` with `Dispatch-Trees: 1` itself, on both frontends, reads `/healthz`, and attaches `capability-1-historical-verification`.
+The attachment holds `head` (`/healthz`'s `commit`), the read's method, path and headers, the answer's status, `code` and `message` (the API's top-level `code` and `error` values, respectively) and its body text, and whether it was the exact refusal.
+A `/healthz` that fails, or answers with no 40-character lowercase hexadecimal `commit`, fails the case.
+Only an HTTP 400 answer whose JSON holds the top-level `code` `INVALID_QUERY` and the top-level string `error` `v selects historical content, which this route does not serve` exactly leaves the case pending on capability row 1.
+Any other answer runs the case's historical assertions, including a 200, another 400, a 404 and a body that is not JSON.
+The read must answer 200, echo `view` `verification` and hold the changed check once, its `text` holding `Amber out-of-date evidence.` and not `Birch changed-definition evidence.`.
+The case then opens Verification with `v=<cut>`, requires that check's row to draw its whole words as `Amber out-of-date evidence.` and none of `Birch changed-definition evidence.`, and only then requires every check drawn with no Passed state.
+
+`DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
+When unset, the source supplies no capability evidence, so guarded cases remain pending.
+An unreadable file, malformed JSON or an invalid shape fails setup instead of treating the capability as absent.
+The file is an object keyed by positive decimal capability-ledger row numbers; each value has exactly these fields:
+
+- `path`: the live product read to probe, starting with `/`.
+- `property`: an array of property keys to follow in the probe's JSON answer; an empty array selects the whole answer.
+- `expected`: the required JSON value, including `null` where that is the expected answer.
+- `carryingCommits`: an array of lowercase, 40-character commit hashes for the provider changes.
+- `readyCases`: an array of nonempty case-name strings recording the independent ready-path proof.
+- `testedHead`: the lowercase, 40-character commit hash the provider served during that proof.
+
+`requireCapability` still probes the live `path` and reads `/healthz`.
+The selected value must match `expected`, `/healthz`'s `commit` must match `testedHead`, and `carryingCommits` and `readyCases` must both be nonempty.
+Use the serving provider's commit for `testedHead`, not the separately selected frontend commit.
+The evidence file alone does not make a capability ready.
+`PL-01`, `PL-02`, `PL-06`, `PL-07` (including `plan/read-order`), `PL-08` and `PL-11` neither read the evidence file nor call `requireCapability`.
+On the current frontend, each sends that frontend's own Plan read, `GET /api/v2/issues/<KEY>/tree?view=plan&frame=1` with `Dispatch-Trees: 1`, before it opens Plan.
+On the current frontend, `PL-05` sends the same Plan read before opening Plan, but only after its existing `requireCapability` gate for row 1 passes.
+`PL-07`'s `plan/read-order` variant sends this probe before installing its held request.
+It sends no `Dispatch-Web-Build`: the page's client names its loaded entry chunk there, Dispatch only writes that value on the request's access-log line, and this read runs before any page loads.
+Only an HTTP 400 answer whose JSON holds the top-level `code` `INVALID_QUERY` and the top-level string `error` `view takes conversation, graph, spec, verification, decisions; "plan" is none of them` exactly leaves the case pending on capability row 1.
+Before it is pending, the case reads `/healthz` and attaches `capability-1-plan-view`.
+The attachment holds `head` (`/healthz`'s `commit`), the read's method, path and headers, and the answer's status and body text.
+A `/healthz` that fails, or answers with no 40-character lowercase hexadecimal `commit`, fails the case.
+Any other answer runs the case's own Plan assertions, including a 200, another 400 and a body that is not JSON.
+The pinned base sends no such read and keeps its own Plan path.
+`plan/read-order` holds the selected frontend's real initial browser GET: the pinned base's exact `/api/v1/artifacts/<plan.artifact.id>/blocks` with no query, or the current frontend's exact `/api/v2/issues/<encoded-KEY>/tree` with only `view=plan` and `frame=1` in either order.
+It does not hold another issue's or artifact's read, another view's read, or any continuation, history or node read.
+Its before-response absence and after-release visibility assertions require `No estimate`; the pinned base draws `No size` instead, so the case fails there.
+
+`PL-09` and `PL-10` do not call `requireCapability`.
+Each creates `size-probe.md` on its fixture's issue (`plan` for `PL-09`, `ordinary` for `PL-10`), holding one plan task, then reads `GET /api/v1/artifacts/<id>/text?blocks=true` for its stored opening and returned block id.
+The probe and `PL-09` use the same size-write builder: `POST /api/v1/artifacts/<id>/edits` with the browser session, replacing the task's rendered words with its complete typed block and retaining the original opening's attributes and task words.
+The edit route matches rendered words, not a directive-opening substring.
+Each attempt adds just its requested size to the original size-less opening, so neither an accepted probe nor an earlier attempt adds a duplicate size attribute to a later write.
+An accepted probe changes only its separate document, never the case's original plan or target task.
+`PL-09` uses `dashboardOrigin` for both its invalid and valid writes; it opens Plan only when supplied stored-form targets need row assertions, not to obtain an Origin header.
+It retains all four real invalid writes (`2d`, `0m`, `-1m`, `10001m`), their refusal-status and size-message assertions, the exact unchanged-store comparison, and the accepted `45m` write with API attribute readback.
+`PL-13`, `PL-15`, `PL-16` and `PL-17` use the same builder, with one original-text read per batch.
+`PL-13` still sends its `1h` and `30m` operations in one POST, and `PL-15` still sends its six accepted-size operations in one POST; `PL-16` and `PL-17` retain their `45m` writes.
+Their existing capability gates, reloads, readbacks, timing geometry and issue-identity assertions are unchanged; none gains a size-probe gate.
+
+Only an HTTP 400 answer whose JSON holds the `code` `INVALID_OP` and the `error` `operation 0: invalid document operation field "with": markdown is not a Proof document: outside Proof schema: typed block "plan_task" does not declare attribute "size"` exactly can leave the size path pending on capability row 8.
+Every answer is attached as `size-probe-answer` with its returned probe identities before provenance reads, so a failed head or schema read does not lose the answer's actual status, code, message or unchanged body text.
+After those reads, `capability-8-size-probe` records the document's returned id, slug and `ref_key`, the returned block id and canonical identity, the write's method, path, headers and body, the answer, and whether it was the exact refusal.
+For every answer, not only that refusal, this enriched attachment holds `head` (`/healthz`'s `commit`) and `schemaVersion`, the `version` answered by `GET /api/v1/schema/blocks`.
+`/healthz`'s `schema_version` is the store migration and is not used as the block-schema version.
+A failed `/healthz`, a missing or invalid `commit`, or a failed or malformed block-schema read fails the case instead of leaving it pending.
+On the exact refusal, the served schema must also declare `plan_task` with an attributes object, no own `size` attribute, and a version below 16.
+A declared `size` or schema version 16 or later contradicts that refusal and fails the case.
+With valid provenance, every other answer, including a 200 or any other 400, returns to the case's own assertions.
+`PL-10` reuses the probe's head and schema without fetching them again.
+It retains its served-size-declaration and carrying-commit assertions, requires recorded ready-path cases and a `testedHead` equal to the actual serving commit, and asserts that the independent write answered 200 and its real block reads back `45m`.
+Its `pl-10-real-size-path` attachment records that commit as `providerHead` alongside the tested head, block-schema version and probe identities.
+
+`PL-09`'s stored-form clause reads `plan.storedSizes`: actual producer-returned plan tasks with exact stored values `1h30` and `2d`, each with its document id.
+It runs before the size probe, so a supplied list is checked even where the size write is refused.
+The public source supplies none, so the case attaches `pl-09-stored-forms` with `pending` `no stored-form producer at this provider`.
+If its write clauses then pass without a producer, it throws `PendingCapability` with that exact message and structural `row` field 8; the message itself contains no row number.
+A supplied empty, partial or malformed list fails rather than counting as a missing producer.
+The list must contain one task for each exact value, with distinct nonempty canonical ids, actual document `ref_key`/block identities, this issue as owner, a plan-task block type and exact stored-value API readback.
+Shared documents are read once, in target order.
+Each exact Plan row must be drawn once, say No estimate and draw no planned bar.
+Actual bars remain allowed because recorded steps do not depend on an estimate.
+
+Without `PLAYWRIGHT_BASE_URL`, the source identifies the harness stack as `isolated`.
+With `PLAYWRIGHT_BASE_URL`, it defaults to `production`, which refuses fault-injection scenarios.
+Set `DISPATCH_E2E_STACK=isolated` only when that external URL names an isolated test stack and fault injection is permitted there.
+This declaration does not change capability readiness.
+
+`holdRequest` (`e2e/redesign/page.ts`) lets a request of another method go on at once, and holds each request of its method until `release`, then lets it go on or hands it to the scenario's `refuse`.
+Its `dispose` releases the hold, waits until every request the route took has finished its action, including one that arrived during the wait, and only then removes that one route.
+Playwright continues a request still in a route's hands when the page loses its last route (playwright-core 1.64.1, `Route.removeHandler`), so a callback that then continued, aborted or fulfilled the same request would fail with `Route is already handled!`.
+A single failed action makes `dispose` reject with that error after the route is removed.
+Several failed actions are reported together in an `AggregateError`, in request-arrival order.
+
+The `decisions` fixture builds 19 of the 22 `DI-02` variants through supported product routes, then fails setup explicitly for the three it cannot write:
+
+- `agent-reserved` needs the native visibility writer from capability rows 2 and 3.
+- `no-author` needs legacy or unproven actor state that supported writers cannot create.
+- `no-text-sum` needs legacy keep state that supported writers cannot create.
+
+These are fixture-setup gaps, not product-assertion failures or passing browser proof.
+The fixture uses neither SQL nor a substitute writer to create those states.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

@@ -52,7 +52,6 @@ export function NodeFacts({
           fact={fact}
           // A node may record two screenshots and nothing else tells them apart, so the key is
           // the fact's own place in the list.
-          // biome-ignore lint/suspicious/noArrayIndexKey: a fact has no id of its own
           key={`${fact.name}:${index}`}
           tabStops={tabStops}
         />

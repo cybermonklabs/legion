@@ -1,0 +1,11 @@
+HTTP/1.1 413 Request Entity Too Large
+Content-Length: 545
+Content-Type: application/json
+Date: Thu, 10 Dec 2026 06:17:50 GMT
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"code":"TREE_NODE_TOO_LARGE","error":"the block WIDE-4/verification-md#large cannot fit with its required context in a tree page bounded to 2000000 bytes; read on from cursor or read the document whole","node":{"kind":"block","id":"WIDE-4/verification-md#large"},"encoded_bytes":2000830,"bound":2000000,"cursor":"eyJwIjoiV0lERS00IiwicyI6IjFjMWM1ZDRlYmRmYTZmNWI4NDc2OTExZDczNTg5ZWFhNDBiNGY1ZTcxYjZjYWU2NDY3MDVmYjc2ZmRhYmRiYjAiLCJyIjoiZmE4ZjU4YmEwYzVmMmRmN2VkYTI5NDAyYTc2NjM0YzAiLCJrIjoiYmxvY2siLCJpIjoiV0lERS00L3ZlcmlmaWNhdGlvbi1tZCNhZnRlciJ9"}

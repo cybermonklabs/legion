@@ -1,0 +1,5 @@
+GET /api/v1/issues/WIDE-4/tree?cursor=eyJwIjoiV0lERS00IiwicyI6IjFjMWM1ZDRlYmRmYTZmNWI4NDc2OTExZDczNTg5ZWFhNDBiNGY1ZTcxYjZjYWU2NDY3MDVmYjc2ZmRhYmRiYjAiLCJyIjoiZmE4ZjU4YmEwYzVmMmRmN2VkYTI5NDAyYTc2NjM0YzAiLCJrIjoiYmxvY2siLCJpIjoiV0lERS00L3ZlcmlmaWNhdGlvbi1tZCNhZnRlciJ9 HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:43147
+X-Dispatch-User: alice
+

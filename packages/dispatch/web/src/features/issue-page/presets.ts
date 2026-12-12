@@ -39,11 +39,13 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  *  Dashboard, which draws no view of the tree (dispatch://INFRA-5702/spec#b-r-new-page), and
  *  Threads, which draws the issue's threads and no view of the tree either
  *  (dispatch://INFRA-5704/spec#b-r-control). */
-export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
+export type Filter = Extract<Preset, "spec" | "verification" | "plan" | "decisions">;
 
-/** Whether `preset` is a filter rather than the page with no filter on, Dashboard or Threads. */
+/** Whether this view counts a selected kind of the canonical outline. */
 export function isFilter(preset: Preset): preset is Filter {
-  return preset !== "conversation" && preset !== "dashboard" && preset !== "threads";
+  return (
+    preset === "spec" || preset === "verification" || preset === "plan" || preset === "decisions"
+  );
 }
 
 /** The kinds each filter draws as rows of its own (R2). */
@@ -143,7 +145,9 @@ export function presetView(
 }
 
 /** The page with no filter on: the whole tree but the memo, or under a words filter each match
- *  with the chain above it as context. */
+ *  with the chain above it as context. A decision that says it shaped a statement whose own
+ *  origin names another is no gap Conversation draws: "Sources disagree" is drawn nowhere
+ *  (R16.15), and each of the two sources stays reachable from the statement. */
 function conversationView(
   root: TreeNode,
   wanted: string,
@@ -161,7 +165,10 @@ function conversationView(
     if (!own && children.length === 0) return undefined;
     if (own) matched.add(node.id);
     else context.add(node.id);
-    return { ...node, children, held: heldBy(children) };
+    const gaps = node.gaps.includes("shaped_disagreement")
+      ? node.gaps.filter((gap) => gap !== "shaped_disagreement")
+      : node.gaps;
+    return { ...node, children, gaps, held: heldBy(children) };
   };
   const filtering = wanted !== "";
   const pruned = prune(root);

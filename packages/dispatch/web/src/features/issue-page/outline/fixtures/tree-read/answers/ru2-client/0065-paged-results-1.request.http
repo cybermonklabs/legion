@@ -1,0 +1,4 @@
+GET /api/v1/issues/WIRE-1/tree?kind=result&cursor=eyJwIjoiV0lSRS0xIiwicyI6ImM0MGYzNGJmNDViYjA1NTJkODc2M2FkZDU4ZDdiZTU5ZjE4YzBlNjUxNzE0YmRkZjQ4NzY4ZTk0ZTk1YmYxMmUiLCJyIjoiZmE4ZjU4YmEwYzVmMmRmN2VkYTI5NDAyYTc2NjM0YzAiLCJrIjoicmVzdWx0IiwiaSI6ImMyZTczOTJkLWQ4NzMtNGFkMy1iYjk5LTcyN2QwOWM0NTBmNCIsImtpbmRzIjpbInJlc3VsdCJdfQ HTTP/1.1
+Content-Type: application/json
+X-Dispatch-User: alice
+

@@ -54,7 +54,6 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
           {part.members.length === 0 ? null : (
             <span className={pageQuietText} data-legion-wait="">
               {part.members.map((member, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: two members can hold one text, so a member's place is its identity
                 <Fragment key={index}>
                   {index === 0 ? " " : BETWEEN}
                   <span {...authorText}>{member}</span>
@@ -73,7 +72,6 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
         <span>
           <span {...pageChrome}>{LEGION.waits_for} </span>
           {part.keys.map((key, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the daemon can name a key twice, so a key's place is its identity
             <Fragment key={index}>
               {index === 0 ? null : ", "}
               <span {...authorText}>{key}</span>

@@ -21,6 +21,8 @@ import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
+import type { FilterView, OutlineSource } from "./outline/outline-source";
+import { COUNTED_VIEWS, viewCounts, visibleCountedViews } from "./outline/view-counts";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -33,9 +35,9 @@ import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
 /**
- * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
+ * The view row (R2, R11, R20, and the prototype's view tabs): Dashboard - the
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
- * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
+ * Conversation, then Spec, Verification, Plan, Decisions, Graph, Documents and Threads;
  * the four filters draw signals, Threads draws its count where it has one
  * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
  * the right end.
@@ -50,7 +52,7 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * turns it off, and pressing Conversation turns every view off. Each control's state is an
  * address of its own (`issue-address.ts`'s `presetPath`), so pressing one is navigation and a
  * view survives a reload and a link. The toolbar is one tab stop, the control that is pressed;
- * the arrow keys, Home and End move between the seven, and Enter and Space press.
+ * the arrow keys, Home and End move between the controls, and Enter and Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
  * the word a voice user says. A control's signal is beside the button in the same box, as a
@@ -60,11 +62,11 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * counts are read (`Signal`), so no control moves when they arrive. Threads holds no room: it
  * draws its signal only where it has one.
  *
- * The row has two shapes and no third. From 1280 px it is the row of seven, which is where R2
+ * The row has two shapes and no third. From 1280 px it is the row of controls, where R2
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
- * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
+ * opens their shared display menu (`DisplayMenu`), one radio each, the one on
  * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
  * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
  * the row is one line at every width. The menu is placed, named and dismissed by the rules every
@@ -80,6 +82,8 @@ export function IssuePresets({
   issueKey,
   outline,
   signals,
+  source,
+  supportedViews = COUNTED_VIEWS,
   threads,
 }: {
   active: Preset;
@@ -87,12 +91,11 @@ export function IssuePresets({
   /** The Outline control, beside the one control below 1024 px where the Contents pane is not
    *  drawn (R14), and undefined wherever no Outline control is drawn. */
   outline?: ReactNode;
-  /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
-   *  draws no signal, since what waits on the reader is counted in the header
-   *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
-   *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
-   *  then each filter holds its signal's room empty. */
+  /** Optional state flags and count nouns. Main-kind totals come only from source.counts. */
   signals?: Readonly<Record<Filter, PresetSignal>>;
+  /** The held canonical answer supplies totals, independently of loaded rows or comment pages. */
+  source?: Pick<OutlineSource, "counts">;
+  supportedViews?: readonly FilterView[];
   /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
    *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so
    *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
@@ -101,8 +104,11 @@ export function IssuePresets({
 }): ReactNode {
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const counts = viewCounts(source, supportedViews);
+  const countedViews = visibleCountedViews(counts);
+  const order = PRESET_ORDER.filter((preset) => !isFilter(preset) || countedViews.includes(preset));
   const openKeys = useShortcutHelpOpener();
-  // The row of seven is drawn exactly where the one control is not.
+  // The full row is drawn exactly where the one control is not.
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
@@ -117,7 +123,10 @@ export function IssuePresets({
   // What `preset`'s control draws after its name: a filter its signal, in the room it holds from
   // its first draw; Threads its count where it has one; Dashboard and Conversation nothing.
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
-    if (isFilter(preset)) return { preset, signal: signals?.[preset] };
+    if (isFilter(preset)) {
+      const count = counts[preset].available ? counts[preset].count : undefined;
+      return { preset, signal: count === undefined ? undefined : { ...signals?.[preset], count } };
+    }
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
@@ -142,9 +151,9 @@ export function IssuePresets({
     );
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
-    const at = PRESET_ORDER.indexOf(from);
-    const to = step(event.key, at, PRESET_ORDER.length);
-    const next = to === undefined ? undefined : PRESET_ORDER[to];
+    const at = order.indexOf(from);
+    const to = step(event.key, at, order.length);
+    const next = to === undefined ? undefined : order[to];
     if (next === undefined) return;
     event.preventDefault();
     toggles.current[next]?.focus();
@@ -177,7 +186,7 @@ export function IssuePresets({
   if (!row) {
     // A view chosen in the menu is pressed as its toggle is.
     const choose = (value: string) => {
-      const preset = PRESET_ORDER.find((candidate) => candidate === value);
+      const preset = order.find((candidate) => candidate === value);
       if (preset !== undefined) press(preset);
     };
     return (
@@ -211,7 +220,7 @@ export function IssuePresets({
                 onChosenPress: (value) => {
                   if (value === "conversation") press("conversation");
                 },
-                options: PRESET_ORDER.map((preset) => {
+                options: order.map((preset) => {
                   const drawn = drawnSignal(preset);
                   return {
                     detail:
@@ -261,7 +270,7 @@ export function IssuePresets({
         data-testid="issue-presets"
         role="toolbar"
       >
-        {PRESET_ORDER.map((preset) => {
+        {order.map((preset) => {
           const on = preset === active;
           const drawn = drawnSignal(preset);
           const signal = drawn?.signal;

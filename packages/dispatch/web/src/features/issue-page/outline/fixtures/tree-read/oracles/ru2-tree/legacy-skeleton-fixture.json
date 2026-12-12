@@ -1,0 +1,378 @@
+{
+  "fixture": {
+    "issue": "RUONE-1",
+    "spec": "8cef7503-644c-42f5-a625-9b7658de7b92",
+    "spec_key": "RUONE-1/spec",
+    "verification": "0fc38b37-4305-45cf-9aa5-95c4bef98106",
+    "plan": "09e581ac-6cc5-41b1-a6d6-e1c0da609de2",
+    "notes": "6e2b00a4-a85f-4ed2-a6fc-d894baa18126",
+    "answered": "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2",
+    "declined": "f6b798a0-b471-4d29-8311-06917f9bbf2d",
+    "approval": "8a0c2ecf-5034-48fb-b645-251672d654f7",
+    "head_comment": "13d00150-853f-40b8-8d06-1cc7574f1370",
+    "reply": "adc19cdc-ddd5-4329-9d91-f718595c246f",
+    "nested_reply": "3a700961-64b5-44f0-8068-13e83829c901",
+    "block_reply": "7f23c6ce-1d1d-4f5a-a2d6-143e7539c3b6",
+    "ask_comment": "cf8ef947-d00d-47ce-be32-61ca01af500c",
+    "ask_thread_reply": "2b398ca3-5530-4af1-9c18-c430151428c4",
+    "text_context_comment": "308cec45-1b83-44dd-b935-5c7e1c9a49b1",
+    "message": "58a5244a-fbb5-434e-9812-cc11678ef614",
+    "message_block_reply": "95845be2-7e15-48be-8852-22ba7327e44a",
+    "excluded": [
+      "d2f96dc6-8a90-4f24-b339-eb6422da4249",
+      "b54b8420-a7b5-49d3-bc62-6568099cc6e7",
+      "319d195c-9936-4c0c-8363-f4a6e2444d65"
+    ],
+    "order": [
+      {
+        "kind": "issue",
+        "id": "RUONE-1"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/spec#memo",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "ask",
+        "id": "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "comment",
+        "id": "cf8ef947-d00d-47ce-be32-61ca01af500c",
+        "parent_kind": "ask",
+        "parent_id": "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2"
+      },
+      {
+        "kind": "comment",
+        "id": "2b398ca3-5530-4af1-9c18-c430151428c4",
+        "parent_kind": "comment",
+        "parent_id": "cf8ef947-d00d-47ce-be32-61ca01af500c"
+      },
+      {
+        "kind": "ask",
+        "id": "f6b798a0-b471-4d29-8311-06917f9bbf2d",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "ask",
+        "id": "8a0c2ecf-5034-48fb-b645-251672d654f7",
+        "parent_kind": "artifact",
+        "parent_id": "RUONE-1/spec"
+      },
+      {
+        "kind": "comment",
+        "id": "13d00150-853f-40b8-8d06-1cc7574f1370",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "comment",
+        "id": "adc19cdc-ddd5-4329-9d91-f718595c246f",
+        "parent_kind": "comment",
+        "parent_id": "13d00150-853f-40b8-8d06-1cc7574f1370"
+      },
+      {
+        "kind": "comment",
+        "id": "3a700961-64b5-44f0-8068-13e83829c901",
+        "parent_kind": "comment",
+        "parent_id": "adc19cdc-ddd5-4329-9d91-f718595c246f"
+      },
+      {
+        "kind": "comment",
+        "id": "7f23c6ce-1d1d-4f5a-a2d6-143e7539c3b6",
+        "parent_kind": "comment",
+        "parent_id": "13d00150-853f-40b8-8d06-1cc7574f1370",
+        "replies_to_block": {
+          "kind": "comment_block",
+          "id": "comment/13d00150-853f-40b8-8d06-1cc7574f1370#b1"
+        }
+      },
+      {
+        "kind": "comment",
+        "id": "82a63f05-b6e3-4295-a6ee-21de04058ef6",
+        "parent_kind": "artifact",
+        "parent_id": "RUONE-1/spec"
+      },
+      {
+        "kind": "message",
+        "id": "58a5244a-fbb5-434e-9812-cc11678ef614",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "message",
+        "id": "e19f5204-5a46-4ba0-88ce-3173467f1202",
+        "parent_kind": "message",
+        "parent_id": "58a5244a-fbb5-434e-9812-cc11678ef614"
+      },
+      {
+        "kind": "message",
+        "id": "95845be2-7e15-48be-8852-22ba7327e44a",
+        "parent_kind": "message",
+        "parent_id": "58a5244a-fbb5-434e-9812-cc11678ef614",
+        "replies_to_block": {
+          "kind": "message_block",
+          "id": "message/58a5244a-fbb5-434e-9812-cc11678ef614#b1"
+        }
+      },
+      {
+        "kind": "message",
+        "id": "78018eeb-8ccb-4855-9921-bf6f2cef6652",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "message",
+        "id": "d874d19e-62fe-4954-adee-3291f4576c0e",
+        "parent_kind": "message",
+        "parent_id": "78018eeb-8ccb-4855-9921-bf6f2cef6652"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/spec#r1",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/spec#d1",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/spec#g1",
+        "parent_kind": "block",
+        "parent_id": "RUONE-1/spec#d1"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/verification-md#same",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      },
+      {
+        "kind": "block",
+        "id": "RUONE-1/plan-md#same",
+        "parent_kind": "issue",
+        "parent_id": "RUONE-1"
+      }
+    ],
+    "contexts": [
+      "artifact:RUONE-1/spec",
+      "comment:308cec45-1b83-44dd-b935-5c7e1c9a49b1",
+      "person:alice"
+    ],
+    "documents": {
+      "spec": "8cef7503-644c-42f5-a625-9b7658de7b92",
+      "verification": "0fc38b37-4305-45cf-9aa5-95c4bef98106",
+      "plan": "09e581ac-6cc5-41b1-a6d6-e1c0da609de2"
+    },
+    "placement": {
+      "RUONE-1/plan-md#same": 880,
+      "RUONE-1/spec#d1": 831,
+      "RUONE-1/spec#g1": 833,
+      "RUONE-1/spec#memo": 827,
+      "RUONE-1/spec#r1": 829,
+      "RUONE-1/verification-md#same": 866
+    },
+    "block_documents": {
+      "RUONE-1/plan-md#same": {
+        "artifact_id": "09e581ac-6cc5-41b1-a6d6-e1c0da609de2",
+        "slug": "plan-md",
+        "position": 0
+      },
+      "RUONE-1/spec#d1": {
+        "artifact_id": "8cef7503-644c-42f5-a625-9b7658de7b92",
+        "slug": "spec",
+        "position": 4
+      },
+      "RUONE-1/spec#g1": {
+        "artifact_id": "8cef7503-644c-42f5-a625-9b7658de7b92",
+        "slug": "spec",
+        "position": 6
+      },
+      "RUONE-1/spec#memo": {
+        "artifact_id": "8cef7503-644c-42f5-a625-9b7658de7b92",
+        "slug": "spec",
+        "position": 0
+      },
+      "RUONE-1/spec#r1": {
+        "artifact_id": "8cef7503-644c-42f5-a625-9b7658de7b92",
+        "slug": "spec",
+        "position": 2
+      },
+      "RUONE-1/verification-md#same": {
+        "artifact_id": "0fc38b37-4305-45cf-9aa5-95c4bef98106",
+        "slug": "verification-md",
+        "position": 0
+      }
+    },
+    "texts": {
+      "13d00150-853f-40b8-8d06-1cc7574f1370": "A comment block.",
+      "2b398ca3-5530-4af1-9c18-c430151428c4": "A reply in the question's thread.",
+      "3a700961-64b5-44f0-8068-13e83829c901": "A nested reply.",
+      "58a5244a-fbb5-434e-9812-cc11678ef614": "A message block.",
+      "78018eeb-8ccb-4855-9921-bf6f2cef6652": "An agent thread.",
+      "7f23c6ce-1d1d-4f5a-a2d6-143e7539c3b6": "A block reply.",
+      "82a63f05-b6e3-4295-a6ee-21de04058ef6": "Document discussion.",
+      "95845be2-7e15-48be-8852-22ba7327e44a": "A message block reply.",
+      "RUONE-1": "An unswitched tree",
+      "RUONE-1/plan-md#same": ":::plan_task{#same}\nShip the read.\n:::",
+      "RUONE-1/spec#d1": ":::decision{#d1 uncertainty=\"low\" replaced=\"false\"}\nUse the source readers.\n:::\n",
+      "RUONE-1/spec#g1": ":::reading{#g1}\nThe reader preserves identities.\n:::",
+      "RUONE-1/spec#memo": ":::callout{#memo kind=\"note\" title=\"\"}\nRead the existing sources.\n:::",
+      "RUONE-1/spec#r1": ":::requirement{#r1}\nKeep the whole answer.\n:::",
+      "RUONE-1/verification-md#same": ":::check{#same serves=\"dispatch://RUONE-1/spec#b-r1\" surface=\"api\" run=\"go test ./tree\" when=\"before_merge\"}\nRead the tree.\n:::",
+      "adc19cdc-ddd5-4329-9d91-f718595c246f": "A reply.",
+      "cf8ef947-d00d-47ce-be32-61ca01af500c": "Question discussion.",
+      "d874d19e-62fe-4954-adee-3291f4576c0e": "A person joins.",
+      "e19f5204-5a46-4ba0-88ce-3173467f1202": "A message reply.",
+      "f6b798a0-b471-4d29-8311-06917f9bbf2d": "Change its words?",
+      "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2": "Keep the source?"
+    },
+    "authors": {
+      "13d00150-853f-40b8-8d06-1cc7574f1370": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "2b398ca3-5530-4af1-9c18-c430151428c4": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "3a700961-64b5-44f0-8068-13e83829c901": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "58a5244a-fbb5-434e-9812-cc11678ef614": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "78018eeb-8ccb-4855-9921-bf6f2cef6652": {
+        "kind": "session",
+        "id": "tree-agent"
+      },
+      "7f23c6ce-1d1d-4f5a-a2d6-143e7539c3b6": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "82a63f05-b6e3-4295-a6ee-21de04058ef6": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "8a0c2ecf-5034-48fb-b645-251672d654f7": {
+        "kind": "session",
+        "id": "tree-agent"
+      },
+      "95845be2-7e15-48be-8852-22ba7327e44a": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/plan-md#same": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/spec#d1": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/spec#g1": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/spec#memo": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/spec#r1": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "RUONE-1/verification-md#same": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "adc19cdc-ddd5-4329-9d91-f718595c246f": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "cf8ef947-d00d-47ce-be32-61ca01af500c": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "d874d19e-62fe-4954-adee-3291f4576c0e": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "e19f5204-5a46-4ba0-88ce-3173467f1202": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "f6b798a0-b471-4d29-8311-06917f9bbf2d": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      }
+    },
+    "made_at": {
+      "13d00150-853f-40b8-8d06-1cc7574f1370": "2026-12-10T06:17:33.184314Z",
+      "2b398ca3-5530-4af1-9c18-c430151428c4": "2026-12-10T06:17:33.40006Z",
+      "3a700961-64b5-44f0-8068-13e83829c901": "2026-12-10T06:17:33.38767Z",
+      "58a5244a-fbb5-434e-9812-cc11678ef614": "2026-12-10T06:17:33.283192Z",
+      "78018eeb-8ccb-4855-9921-bf6f2cef6652": "2026-12-10T06:17:33.326889Z",
+      "7f23c6ce-1d1d-4f5a-a2d6-143e7539c3b6": "2026-12-10T06:17:33.218591Z",
+      "82a63f05-b6e3-4295-a6ee-21de04058ef6": "2026-12-10T06:17:33.262602Z",
+      "8a0c2ecf-5034-48fb-b645-251672d654f7": "2026-12-10T06:17:33.156371Z",
+      "95845be2-7e15-48be-8852-22ba7327e44a": "2026-12-10T06:17:33.314619Z",
+      "RUONE-1": "2026-12-10T06:17:32.798287Z",
+      "RUONE-1/plan-md#same": "2026-12-10T06:17:32.936324Z",
+      "RUONE-1/spec#d1": "2026-12-10T06:17:32.798287Z",
+      "RUONE-1/spec#g1": "2026-12-10T06:17:32.798287Z",
+      "RUONE-1/spec#memo": "2026-12-10T06:17:32.798287Z",
+      "RUONE-1/spec#r1": "2026-12-10T06:17:32.798287Z",
+      "RUONE-1/verification-md#same": "2026-12-10T06:17:32.906439Z",
+      "adc19cdc-ddd5-4329-9d91-f718595c246f": "2026-12-10T06:17:33.202821Z",
+      "cf8ef947-d00d-47ce-be32-61ca01af500c": "2026-12-10T06:17:33.235769Z",
+      "d874d19e-62fe-4954-adee-3291f4576c0e": "2026-12-10T06:17:33.34051Z",
+      "e19f5204-5a46-4ba0-88ce-3173467f1202": "2026-12-10T06:17:33.297421Z",
+      "f6b798a0-b471-4d29-8311-06917f9bbf2d": "2026-12-10T06:17:33.071096Z",
+      "fb2f74b6-91a1-4f8e-a4fa-c0f3151e61b2": "2026-12-10T06:17:33.035678Z"
+    }
+  },
+  "workflow_excluded": [
+    "87ba87cc-623a-43af-baf4-2e324cefb719",
+    "bef673cb-01ce-44cd-b2f8-4c13ac11e143"
+  ]
+}

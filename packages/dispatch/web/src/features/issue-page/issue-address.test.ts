@@ -63,6 +63,8 @@ test("each control of the filter row carries its own address (R2, R20)", () => {
   expect(presetPath("CORE-1", "verification")).toBe("/issues/CORE-1/verification");
   expect(presetPath("CORE-1", "plan")).toBe("/issues/CORE-1/plan");
   expect(presetPath("CORE-1", "decisions")).toBe("/issues/CORE-1/decisions");
+  expect(presetPath("CORE-1", "graph")).toBe("/issues/CORE-1/graph");
+  expect(presetPath("CORE-1", "documents")).toBe("/issues/CORE-1/documents");
 });
 
 test("the address says which filter it opens, which document, and which node it names", () => {
@@ -76,7 +78,7 @@ test("the address says which filter it opens, which document, and which node it 
   // A route naming the issue's own spec by its slug opens the spec itself, in place of the
   // outline, as every document's own address does; `/spec` is the Spec filter (R3, R20).
   const spec = issueAddress({ key: "CORE-1", kind: "artifact", slug: "spec" }, "?v=2", "", "spec");
-  expect(spec.preset).toBe("conversation");
+  expect(spec.preset).toBe("documents");
   expect(spec.document).toBe("spec");
   expect(spec.version).toBe(2);
   expect(issueAddress({ key: "CORE-1", kind: "spec" }, "", "", "spec").document).toBeUndefined();

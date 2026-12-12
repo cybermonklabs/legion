@@ -1,7 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
-import { Link, Navigate, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { useDelayedFocus } from "../../../components/reader-acts";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -11,7 +12,9 @@ import {
 } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
+import { buildIssuePath } from "../../refs/page-routes";
 import { focusIsLoose } from "../../shell/roving";
+import { useMediaQuery } from "../../shell/useDialog";
 import {
   type AddressFallback,
   landingPath,
@@ -19,12 +22,18 @@ import {
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
+import { CONTENTS_PANE_QUERY } from "../contents-frame";
 import { useCurrentPoint } from "../current-point";
+import { GraphViewBody } from "../graph-view/GraphViewBody";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import { ChildrenSection } from "../outline/ChildrenSection";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
@@ -33,14 +42,61 @@ import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
+import { reachPart } from "../useIssueKeymap";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
+import { InShortSlot } from "./contents";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
-export function BodySlot({ issue, route }: SlotProps): ReactNode {
+export function BodySlot(props: SlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneBodySlot {...props} />
+  ) : (
+    <CanonicalBodySlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalBodySlot({
+  issue,
+  outline,
+  route,
+}: SlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const acts = useFollowingReaderActs();
+  const { width } = useBodyFrame();
+  const reveal = useCanonicalTarget(issue, route, outline);
+  const reread = useCallback(() => void outline.invalidate(), [outline]);
+  return (
+    <NoTooltips>
+      <div className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col" data-issue-body="">
+        {(issue.children?.length ?? 0) === 0 ? null : (
+          <ChildrenSection childIssues={issue.children ?? []} />
+        )}
+        <GraphViewBody
+          addressActs={acts}
+          addressedNodeId={reveal}
+          allocatedFrameWidthPx={width}
+          issueKey={issue.key}
+          isClosed={issue.closed_at !== null}
+          nodeEditorTransport={undefined}
+          onSettled={reread}
+          ownerMode="document"
+          source={outline.source}
+          view="conversation"
+        />
+        <CanonicalOutlineControls outline={outline} />
+      </div>
+    </NoTooltips>
+  );
+}
+
+function StandaloneBodySlot({ issue, route }: SlotProps): ReactNode {
   // The outline: the issue's one tree as the Conversation view leaves it, folded to the
   // frontier, in place of the rows drawn with every branch open before it. The spec's summary
-  // callout is no row of it: the Spec view draws it as the issue's three sentences.
+  // callout is no row of it: its three sentences stand on the memo's surface, in the Contents
+  // pane from 1024 px up and above the outline below that (`InShortSlot`), and the children's
+  // section stands above the outline where the issue has children (`ChildrenSection`).
   const { hash, search } = useLocation();
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
@@ -139,6 +195,27 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
+  // Below 1024 px no Contents pane stands beside the outline, so the issue's three sentences and
+  // the two rows under them stand above it, where a phone's reader reads what the issue is
+  // without a press (root R8, `InShortSlot`).
+  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  // The children's section at the top of the body, where the issue has children (R17.22). The
+  // children's address and `t h` move the focus to it (R17.26): the address as the section is
+  // drawn for it, in the outline's stead, which lands on no row of its own for it; `t h` from
+  // anywhere on the page, as a chord reaches its part (`reachPart`).
+  const childIssues = issue.children ?? [];
+  const childrenNamed = childIssues.length > 0 && address.target?.kind === "children";
+  const navigate = useNavigate();
+  const watchChildren = useDelayedFocus();
+  const toChildren = useCallback(() => {
+    const landing = watchChildren(
+      (into) =>
+        into instanceof Element &&
+        (into.matches("main") || into.closest("[data-children-section]") !== null)
+    );
+    navigate(buildIssuePath({ key, kind: "children" }));
+    requestAnimationFrame(() => reachPart("children", landing));
+  }, [key, navigate, watchChildren]);
   return (
     <NoTooltips>
       {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
@@ -164,35 +241,46 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
             takesFocus={takesFocus}
           />
         ) : (
-          <IssueTree
-            addressActs={acts}
-            addressKey={following}
-            artifacts={artifacts}
-            context={view.context}
-            emptyLine={
-              address.filter === ""
-                ? EMPTY_STATE_LINES.conversation
-                : namesHeld
-                  ? EMPTY_STATE_LINES.no_match
-                  : undefined
-            }
-            failedReads={failed}
-            filtering={view.filtering}
-            focusReveal
-            // The words filter's Escape comes before the outline is left.
-            holdsEscape={address.filter !== ""}
-            isClosed={isClosed}
-            {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
-            onEditing={onEditing}
-            point={point}
-            published={published}
-            readsHeld={readsHeld}
-            readsSettled={readsSettled}
-            {...(request === undefined ? {} : { request })}
-            reveal={ancestor ?? addressed.reveal}
-            root={view.root}
-            rootRow={view.rootRow}
-          />
+          <>
+            {paned ? null : <InShortSlot issue={issue} route={route} />}
+            {childIssues.length === 0 ? null : (
+              <ChildrenSection
+                childIssues={childIssues}
+                focusKey={following}
+                {...(childrenNamed ? { takesFocus } : {})}
+              />
+            )}
+            <IssueTree
+              addressActs={acts}
+              addressKey={following}
+              artifacts={artifacts}
+              context={view.context}
+              emptyLine={
+                address.filter === ""
+                  ? EMPTY_STATE_LINES.conversation
+                  : namesHeld
+                    ? EMPTY_STATE_LINES.no_match
+                    : undefined
+              }
+              failedReads={failed}
+              filtering={view.filtering}
+              focusReveal
+              // The words filter's Escape comes before the outline is left.
+              holdsEscape={address.filter !== ""}
+              isClosed={isClosed}
+              {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+              {...(childIssues.length === 0 ? {} : { onChildren: toChildren })}
+              onEditing={onEditing}
+              point={point}
+              published={published}
+              readsHeld={readsHeld}
+              readsSettled={readsSettled}
+              {...(request === undefined ? {} : { request })}
+              reveal={childrenNamed ? undefined : (ancestor ?? addressed.reveal)}
+              root={view.root}
+              rootRow={view.rootRow}
+            />
+          </>
         )}
       </div>
       {panels}

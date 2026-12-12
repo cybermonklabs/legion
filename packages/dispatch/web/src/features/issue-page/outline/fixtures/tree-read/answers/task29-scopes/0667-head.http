@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Cache-Control: private, no-cache
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 02:22:16 GMT
+Etag: "4accfb8832e5bbeeaeb97c18630ea46747b658efb468a449f000bca028788e0f"
+Link: </api/v2/openapi>; rel="service-desc"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"issue":"NSCOPES-1","converted":false,"documents":{"spec":"7768e6f9-d3ac-4c6e-871b-4942f8e58b73","verification":"af5232b7-35f2-40b8-879d-c51cb043f8c2","plan":"f5f3906a-1491-41e7-a00c-73b1b9183602"},"view":"spec","counts":{"spec":3,"verification":3,"decisions":6},"nodes":[{"kind":"block","id":"NSCOPES-1/spec#outer","block_id":"outer","supertag":"callout","role":"context","parent":null,"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-11T02:21:50.512056Z","placement_seq":835,"attributes":{"kind":"note","project":"NSCOPES","state":"live","title":"","visibility":"project"},"text":"::::callout{#outer kind=\"note\" title=\"\"}\nRequirement context.\n\n:::requirement{#r1}\nFirst requirement.\n:::\n::::","document":{"artifact_id":"7768e6f9-d3ac-4c6e-871b-4942f8e58b73","slug":"spec","position":4}}],"document_nodes":[],"tuples":[],"cursor":"eyJwIjoiTlNDT1BFUy0xIiwicyI6ImUzNmEyMGM2MTczYmM3M2ZmZDQzZDNkNDkxM2Y2ZmYxYmQ4Mzg3YjQzZDdmODA5YTdjNzFjMjMxMjFhMmYwZGIiLCJyIjoiZmE4ZjU4YmEwYzVmMmRmN2VkYTI5NDAyYTc2NjM0YzAiLCJmIjoiMjAyNi0xMi0xMVQwMjoyMTo1MS42NzYwNTZaLDQyZjhjMWIzLTJjOWQtNGFjZC04MDEyLTI4NjZmNTQ0ZmJhMyIsImMiOiIyMDI2LTEyLTExVDAyOjIxOjUxLjY3NjA1NlosNDJmOGMxYjMtMmM5ZC00YWNkLTgwMTItMjg2NmY1NDRmYmEzIiwiayI6ImJsb2NrIiwiaSI6Ik5TQ09QRVMtMS9zcGVjI3IxIiwidmlldyI6InNwZWMiLCJmcmFtZSI6dHJ1ZX0","remaining":5,"comments_before":null}

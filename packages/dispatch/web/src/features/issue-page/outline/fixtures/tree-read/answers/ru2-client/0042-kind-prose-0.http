@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Thu, 10 Dec 2026 06:24:49 GMT
+Content-Length: 294
+
+{"issue":"WIRE-1","converted":false,"documents":{"spec":"6a617e88-a1ee-48a1-9733-853d5524ecef","verification":"43ec8655-6fac-4860-b9c0-127d6c4287c0","plan":"88c22f35-41c7-45d9-b244-5eda02f215e0"},"nodes":[],"document_nodes":[],"tuples":[],"cursor":null,"remaining":null,"comments_before":null}

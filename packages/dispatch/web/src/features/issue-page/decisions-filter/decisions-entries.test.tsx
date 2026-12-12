@@ -135,16 +135,9 @@ function idsOf(parts: DecisionsParts): Record<keyof DecisionsParts, string[]> {
 
 const D = (block: string) => decisionNode(block).id;
 
-// R8: the seam gives the view's four parts from the reads the page's tree already made. Bob's
-// answers stand under the reader's decisions, newest first among the reader's own. Two answers
-// of one moment stand in the order their nodes first stand in the tree, read depth first: Bob's
-// is under the statement at the tree's top and the reader's is the issue's last ask, so Bob's
-// stands first, which neither the reader's entries first nor a walk level by level gives. The
-// spec's blocks place a Change by the decision whose block holds its anchor: two decisions
-// that wait open with the same words, and the reader's Change was written in the second one's
-// block, so the second leaves the review list for her decisions and the first still waits. The
-// quote alone would put the Change on the first.
-test("the seam gives four parts from today's reads and makes no request", async () => {
+// The five parts retain other people's decisions separately. The spec's blocks place a Change
+// by its recorded anchor, even where two decisions open with the same words.
+test("the seam gives five separate parts from today's reads and makes no request", async () => {
   const tie = "2026-11-11T09:00:00Z";
   // Two decisions that wait, each opening with the same paragraph.
   const opening = "The rail stays 56 px wide.";
@@ -216,15 +209,8 @@ test("the seam gives four parts from today's reads and makes no request", async 
       specBlocks(made)
     );
     const ids = idsOf(parts);
-    expect(ids.yours).toEqual([
-      D("asked"),
-      "a-late",
-      "a-bob",
-      "a-early",
-      "a-tie-bob",
-      "a-tie-mine",
-    ]);
-    expect(ids.others).toEqual([]);
+    expect(ids.yours).toEqual([D("asked"), "a-late", "a-early", "a-tie-mine"]);
+    expect(ids.others).toEqual(["a-bob", "a-tie-bob"]);
     expect(ids.open_questions).toEqual(["q-open"]);
     expect(ids.review).toEqual([D("review")]);
     expect(ids.agents).toEqual([D("minor")]);

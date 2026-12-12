@@ -6,17 +6,23 @@ import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { useBodyFrame } from "../body-frame/BodyFrame";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalOutline } from "../outline/outline-client";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import { CanonicalSpecBody } from "../spec-filter/CanonicalSpecBody";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
+import { specFailedRead } from "../spec-filter/spec-items";
 import { nodesInOrder } from "../tree-keys";
 import { blocksKey, type ReadKey } from "../tree-read-state";
+import { CanonicalOutlineControls, useCanonicalTarget } from "./canonical-outline";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -29,7 +35,48 @@ import type { ViewSlotProps } from "./stage";
  * and the node the address names, which the view keeps whatever the words filter leaves and puts
  * the focus on.
  */
-export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewSpecSlot(props: ViewSlotProps): ReactNode {
+  const page = usePageOutline();
+  return page === undefined ? (
+    <StandaloneSpecSlot {...props} />
+  ) : (
+    <CanonicalSpecSlot {...props} outline={page.outline} />
+  );
+}
+
+function CanonicalSpecSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  outline,
+  route,
+}: ViewSlotProps & { readonly outline: CanonicalOutline }): ReactNode {
+  const { width } = useBodyFrame();
+  const reveal = useCanonicalTarget(issue, route, outline);
+  return (
+    <NoTooltips>
+      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col">
+        {outline.source === undefined ? null : (
+          <CanonicalSpecBody
+            addressActs={acts}
+            allocatedFrameWidthPx={width}
+            onAddressDrawn={onAddressDrawn}
+            ownerMode="document"
+            reveal={reveal}
+            source={outline.source}
+          />
+        )}
+        <CanonicalOutlineControls
+          failureMessage={specFailedRead(outline.failure)?.message}
+          outline={outline}
+        />
+      </div>
+    </NoTooltips>
+  );
+}
+
+/** Standalone consumers retain the existing renderer; the live shell always supplies its owner. */
+function StandaloneSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
@@ -65,12 +112,14 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`), from the outline's reads above. The body
-  // draws a line of its own for the coverage, the spec's blocks, the results, the Verification
-  // document's blocks, the decisions and the asks (`SpecFilterBody`). It draws a row for every
-  // node the view keeps below the issue: each statement, and any other node the address names,
-  // which the view keeps whatever the words filter leaves (`presetView`) and draws by its kind. So
-  // where the view may tell, it says it draws the node where its view holds it, and that it draws
-  // none where the tree holds no node the address names (`reveal` undefined).
+  // draws its own lines for each of these reads (`SpecFilterBody`): one, "Could not load the
+  // statements.", for the coverage, the spec's blocks, the decisions and the asks, with no second
+  // line for the decisions (R19.25), and one for the results and the Verification document's
+  // blocks. It draws a row for every node the view keeps below the issue: each statement, and
+  // any other node the address names, which the view keeps whatever the words filter leaves
+  // (`presetView`) and draws by its kind. So where the view may tell, it says it draws the node
+  // where its view holds it, and that it draws none where the tree holds no node the address
+  // names (`reveal` undefined).
   // It says so before the browser paints, so where the reads were held as the view was drawn, as
   // on Back to its address, no statement is painted in the outline's place.
   const documents = [primarySpec(issue), roleDocument(issue, "verification")];

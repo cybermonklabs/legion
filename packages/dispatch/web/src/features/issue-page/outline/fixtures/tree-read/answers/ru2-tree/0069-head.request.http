@@ -1,0 +1,6 @@
+GET /api/v1/issues/NVIEWS-1/tree?view=decisions HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:34657
+Dispatch-Trees: 1
+X-Dispatch-User: alice
+

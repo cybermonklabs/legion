@@ -1,0 +1,5 @@
+GET /api/v1/issues/WIDE-3/tree?comments_before=2026-12-10T06%3A17%3A44.724079Z%2Ce072cf39-a0c6-4f5d-96e0-fe4ce9092482 HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:43147
+X-Dispatch-User: alice
+

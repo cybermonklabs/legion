@@ -1,0 +1,11 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Thu, 10 Dec 2026 06:24:55 GMT
+Content-Length: 260
+
+{"code":"INVALID_QUERY","error":"kind \"criterion\" is no kind the read tells apart: give one in each kind= of ask, callout, check, decision, plan_role, plan_task, reading, requirement, comment, message, issue, lens, risk, constraint, result, finding, prose"}

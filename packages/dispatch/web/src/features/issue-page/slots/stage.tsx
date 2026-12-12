@@ -4,9 +4,11 @@ import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { focusForFollowing, useDelayedFocus } from "../../../components/reader-acts";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
+import { CanonicalBodyThreads } from "../body-frame/CanonicalBodyThreads";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
+import { usePageOutline } from "../outline/CanonicalOutlineProvider";
 import type { Preset } from "../page-words";
 import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
@@ -16,6 +18,8 @@ import { FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
+import { ViewDocumentsSlot } from "./view-documents";
+import { ViewGraphSlot } from "./view-graph";
 import { ViewPlanSlot } from "./view-plan";
 import { ViewSpecSlot } from "./view-spec";
 import { ViewThreadsSlot } from "./view-threads";
@@ -72,9 +76,14 @@ export function StageSlot({
   const following = useFollowing();
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   const { preset } = address;
+  const canonical = usePageOutline() !== undefined;
   // Whether the address names a node beside the view's own address and opens no document, which
   // is the outline's to land on wherever the view draws none of it.
-  const beside = address.target !== undefined && address.document === undefined;
+  const beside =
+    !canonical &&
+    preset !== "documents" &&
+    address.target !== undefined &&
+    address.document === undefined;
   // The first answer in each following chooses the slot for the rest of that following.
   // Both slots keep its reader-act watch, per the module doc of `components/focus-place.ts`.
   const told = useRef<string | undefined>(undefined);
@@ -94,17 +103,19 @@ export function StageSlot({
   const swapped = undrawn === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
+  const body =
+    View === undefined ? (
+      <StageBox>
+        <BodySlot {...props} />
+      </StageBox>
+    ) : (
+      <ViewStage acts={acts} key={preset}>
+        <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
+      </ViewStage>
+    );
   return (
     <DocumentStages>
-      {View === undefined ? (
-        <StageBox>
-          <BodySlot {...props} />
-        </StageBox>
-      ) : (
-        <ViewStage acts={acts} key={preset}>
-          <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
-        </ViewStage>
-      )}
+      {canonical ? <CanonicalBodyThreads issue={props.issue}>{body}</CanonicalBodyThreads> : body}
     </DocumentStages>
   );
 }
@@ -138,6 +149,8 @@ export const VIEW_SLOTS: ViewSlots = {
   conversation: undefined,
   dashboard: ViewDashboardSlot,
   decisions: ViewDecisionsSlot,
+  documents: ViewDocumentsSlot,
+  graph: ViewGraphSlot,
   plan: ViewPlanSlot,
   spec: ViewSpecSlot,
   threads: ViewThreadsSlot,
@@ -156,6 +169,8 @@ export const SLOT_FILLED: SlotsFilled = {
   conversation: true,
   dashboard: true,
   decisions: true,
+  documents: true,
+  graph: true,
   plan: true,
   spec: true,
   threads: true,
@@ -323,6 +338,7 @@ function StageBox({
   children: ReactNode;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
+  const canonical = usePageOutline()?.outline;
   const box = given ?? own;
   // The line calls this while React takes it off the page, before what replaces it is drawn: the
   // focus is placed once that render is on the page.
@@ -339,7 +355,15 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box}>
+      <div
+        className="contents"
+        onFocusCapture={(event) => {
+          const row = event.target.closest<HTMLElement>("[data-node-row]");
+          const id = row?.dataset.nodeId;
+          if (id !== undefined) canonical?.rememberFocus(id);
+        }}
+        ref={box}
+      >
         {children}
       </div>
     </FailedLineLeaves.Provider>

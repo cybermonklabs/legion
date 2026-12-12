@@ -16,8 +16,11 @@ import {
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { BodyFrame } from "./body-frame/BodyFrame";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { issueAddress } from "./issue-address";
+import { CanonicalOutlineProvider } from "./outline/CanonicalOutlineProvider";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
@@ -29,13 +32,16 @@ import { ViewRowSlot } from "./slots/view-row";
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
- *  so a row can tell from the first frame which page drew a state. */
+ *  so a row can tell from the first frame which page drew a state, and `data-view` names the view
+ *  its address opens (`issueAddress`'s `preset`: `conversation`, a filter, Dashboard or Threads). */
 export function IssueOutlinePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
+  const view =
+    route === undefined ? undefined : issueAddress(route, search, hash, undefined).preset;
   return (
     <FollowingReaderActsProvider>
-      <div data-issue-page="">
+      <div data-issue-page="" data-view={view}>
         {route === undefined ? (
           <NotFoundPage />
         ) : (
@@ -112,20 +118,22 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <HeaderSlot {...props} />
-      <ViewRowSlot {...props} />
-      <div className="flex min-w-0 items-start">
-        <IssueContentsPane {...props} />
-        <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-        >
-          <StageSlot {...props} />
-          <FootSlot {...props} />
-        </div>
-      </div>
-      <DetailsSlot {...props} />
+      <CanonicalOutlineProvider {...props}>
+        <HeaderSlot {...props} />
+        <ViewRowSlot {...props} />
+        <BodyFrame className="flex min-w-0 items-start">
+          <IssueContentsPane {...props} />
+          <div
+            className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+            data-testid="issue-column"
+            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          >
+            <StageSlot {...props} />
+            <FootSlot {...props} />
+          </div>
+        </BodyFrame>
+        <DetailsSlot {...props} />
+      </CanonicalOutlineProvider>
     </ProvidersSlot>
   );
 }

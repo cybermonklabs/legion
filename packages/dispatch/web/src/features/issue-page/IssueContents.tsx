@@ -417,7 +417,6 @@ export function ContentsList({
                 <i
                   aria-hidden="true"
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={level}
                   style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
                 />

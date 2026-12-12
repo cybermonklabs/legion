@@ -630,7 +630,6 @@ test("a Contents entry writes a resolved issue by its key alone, as its outline 
           null,
           createElement(Publisher, { published }),
           createElement(PublishedReferenceNames, {
-            // biome-ignore lint/correctness/noChildrenProp: the provider types `children` as a required prop, which createElement's positional children do not fill in a file that writes no JSX.
             children: createElement(
               Fragment,
               null,

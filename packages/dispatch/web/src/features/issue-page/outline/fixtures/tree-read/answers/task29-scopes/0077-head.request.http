@@ -1,0 +1,5 @@
+GET /api/v2/issues/NSCOPES-5/tree?view=graph HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:22449
+X-Dispatch-User: alice
+
