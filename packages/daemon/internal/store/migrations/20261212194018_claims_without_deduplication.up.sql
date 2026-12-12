@@ -1,0 +1,28 @@
+-- claims_live and claims_issue keep one entry for each row version, so an index scan can mark each
+-- dead entry it passes.
+--
+-- A btree with deduplication packs the entries of one key into one posting list, and an index scan
+-- marks a posting list dead only when every row it points to is dead, so the dead versions of a
+-- tree's or an issue's claims, packed with its live ones, are never marked. On INFRA's daemon,
+-- claims_live returned about 44,800 entries a scan for 3,150 heap rows fetched
+-- (pg_stat_user_indexes, 2026-12-12T11:11Z to 11:16Z). On a seed of INFRA's shape whose dead rows
+-- any scan could mark, an index scan of claims_live for the idle tick's read read 38,377 entries
+-- for 3,415 live claims on every scan after its first with deduplication on, and 3,985 once the
+-- alter had turned it off before the dead rows grew back (2026-12-12, PostgreSQL 18.6).
+--
+-- alter index ... set (deduplicate_items = off) takes a share update exclusive lock on the index
+-- alone, which no read or write of claims waits on, and rewrites nothing: claims and its indexes
+-- keep their relfilenode (TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite). The
+-- posting lists the index holds stay. An insert whose row falls inside a list's range still enters
+-- it, and the list's highest entry moves out of it, so no list holds more entries than it did and
+-- no new list forms; a vacuum removes a list's dead entries once no snapshot keeps their rows.
+--
+-- It builds no index. claims_architect, the live architects of each tree, is built by the daemon
+-- while it serves (store.Store.BuildClaimIndexes): a build in a migration holds a share lock on
+-- claims, which stops every claim write, for as long as it reads the table.
+--
+-- It carries no way back: a daemon built without this migration reads claims_live and claims_issue
+-- the same with deduplication off, and the setting changes no answer, so a rollback leaves them as
+-- they stand.
+alter index claims_live set (deduplicate_items = off);
+alter index claims_issue set (deduplicate_items = off);

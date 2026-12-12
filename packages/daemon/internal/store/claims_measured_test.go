@@ -435,7 +435,7 @@ type spreadSeed struct {
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
-// with liveReadSettings, and the same statement with the same values as PostgreSQL plans it alone.
+// with liveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
 type liveReadRow struct {
 	key         string
 	read, alone pgplan.Measurement
@@ -529,7 +529,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // and the serial measurements have their own rows in the table.
 // A migration that leaves claims fewer pages than main's fails it too.
 //
-// The reads of the project's live claims (liveReads) plan with liveReadSettings, and two bounds
+// The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
 // scans no claim sequentially. On a second seed of the same rows, whose live claims lie on every
 // page of claims (measuredSpreadSeed), each reads no more shared blocks a call through its store
@@ -878,9 +878,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+
 		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
-		"Each live read sent through its store function (%s, set local in a savepoint of its transaction), "+
+		"Each live read sent through its store function (random_page_cost %s in a savepoint of its transaction), "+
 		"beside the same statement with the same values sent with no planner setting changed:\n\n",
-		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, strings.Join(liveReadSettings, ", "))
+		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, liveReadPageCost)
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range spread.rows {
