@@ -136,8 +136,19 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_claude_envoy_build",
+    srcs = [
+        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
+        ".github/workflows/release.yaml",
+    ],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
     name = "reads_dispatch_harness",
     srcs = [
+        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
+        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -153,6 +164,15 @@ filegroup(
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_shared",
+    srcs = [
+        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
+        ".github/workflows/release.yaml",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 filegroup(
@@ -245,6 +265,17 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/appauth:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".github/workflows/cache-upload.yaml",
+    ],
+    visibility = [
+        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
     ],
 )
 
@@ -672,8 +703,10 @@ filegroup(
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
+        "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",
@@ -981,6 +1014,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:all_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
@@ -1103,6 +1137,7 @@ filegroup(
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
+        "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
@@ -1191,6 +1226,8 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
+        "//packages/envoy/testnatsstream:all_files",
+        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
@@ -1224,10 +1261,13 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
+        "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
@@ -1300,6 +1340,13 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The store's behavioral rollback test runs the operator's SQL without an extracted copy.
+# keep
+exports_files(
+    ["docs/rollbacks/20261130141605_deployment_roles.md"],
+    visibility = ["//packages/daemon/internal/store:__pkg__"],
 )
 
 # The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
