@@ -2916,7 +2916,7 @@ the slowest package of the race lane - 1773 s of the 1842 s the first step of en
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
 The suite runs whole on every admitted call, in three native `go test -json -race` legs.
-The event and lane-label policy decides admission, not a source-path filter.
+The event policy decides admission, not a source-path filter.
 No Bun: no test file here runs it. It runs under -race because a read that walks a live document without its lock races the room's
 peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,

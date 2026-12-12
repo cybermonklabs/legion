@@ -189,15 +189,14 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 	}
 }
 
-// Every review starts a Large PR lanes run whose three jobs skip on all but a trusted approval of a
-// large pull request: at a head's first review each is a check name new to the head, and at each
-// later review, and each reply to a review thread, a newer run of the same name. Every title or
-// body edit runs pr-title again and skips the Large PR label job: at the first edit of a labelled
-// pull request, a newer pr-title run that stays success beside the label job's skipped run, a
-// name new to the head. A settlement whose only change is such skipped runs, beside newer runs of
-// checks that keep the word success, wakes nobody, as it tells nobody (dispatch://INFRA-6293 R6),
-// on the wake rig (LEGION-208 implementing, its pull request #42 at head1, its implementer
-// released):
+// Jobs that skip at a review or at a title or body edit leave check runs under the recorded
+// unevaluated names of laneHold, laneLead and laneLabel: at a head's first review each is a check
+// name new to the head, and at each later review, and each reply to a review thread, a newer run
+// of the same name. Every title or body edit runs pr-title again: at the first edit after a push
+// that ran the label job, a newer pr-title run that stays success beside the label job's skipped
+// run, a name new to the head. A settlement whose only change is such skipped runs, beside newer
+// runs of checks that keep the word success, wakes nobody, as it tells nobody, on the wake rig
+// (LEGION-208 implementing, its pull request #42 at head1, its implementer released):
 //
 //   - a settlement of head1 that names build and a pr-title run concluded success wakes the
 //     implementer once;
