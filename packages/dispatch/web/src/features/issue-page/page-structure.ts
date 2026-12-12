@@ -98,6 +98,7 @@ export const PROPERTY_LABELS = freeze({
   /** The checklist of the issue's spec, its Markdown task list: how many of its items are
    *  checked, which the header drew as a chip before Details held it (R13). */
   tasks: "Checklist",
+  time: "Time",
   /** The issue's own title, which the identity block draws as itself; the name is what the
    *  shell's indicator calls a write of it. */
   title: "Title",

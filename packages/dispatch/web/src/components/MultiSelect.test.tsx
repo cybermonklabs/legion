@@ -12,7 +12,7 @@ import { installResizeObserver } from "@legion/design/testing/scroll-box";
 // biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
@@ -1921,6 +1921,55 @@ test("a close the host makes while the focus is outside the list leaves the focu
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a caller-owned search focus reaches each mounted input, and Escape keeps its row hand-off", async () => {
+  function PickerHost() {
+    const row = useRef<HTMLElement>(null);
+    const [open, setOpen] = useState(false);
+    const [search, setSearch] = useState<HTMLInputElement | null>(null);
+    const [returnToRow, setReturnToRow] = useState(false);
+    useEffect(() => {
+      if (open) search?.focus();
+    }, [open, search]);
+    useLayoutEffect(() => {
+      if (returnToRow) row.current?.focus();
+    }, [returnToRow]);
+    return (
+      <article aria-label="Agent" ref={row} tabIndex={-1}>
+        <MultiSelect
+          emptyMessage="Nothing here."
+          focusOnOpen={false}
+          label="Epic"
+          mode="single"
+          onOpenChange={(next, reason) => {
+            setOpen(next);
+            setReturnToRow(!next && reason === "escape");
+          }}
+          onPick={() => setOpen(false)}
+          open={open}
+          options={["api", "docs"]}
+          searchInputRef={setSearch}
+          searchLabel="Search epics"
+          value="api"
+        />
+      </article>
+    );
+  }
+  const user = userEvent.setup();
+  const view = render(<PickerHost />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    for (let opened = 0; opened < 2; opened += 1) {
+      await user.click(trigger);
+      expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("article", { name: "Agent" })).toHaveFocus();
+    }
   } finally {
     view.unmount();
   }

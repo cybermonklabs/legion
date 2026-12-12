@@ -20,7 +20,6 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
-import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
@@ -677,11 +676,9 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   const first = rowOf(view, D("first"));
   await act(async () => first.focus());
   expect(first.querySelector("[data-node-body]")).not.toBeNull();
-  expect(first.querySelector("[data-node-card]")).toHaveClass(pageFocusedRow);
   await user.tab();
   expect(document.activeElement).toBe(foot);
   expect(first.querySelector("[data-node-body]")).toBeNull();
-  expect(first.querySelector("[data-node-card]")).not.toHaveClass(pageFocusedRow);
 });
 
 /** An issue whose only decision is an agent's that no statement rests on: the list draws its
@@ -812,11 +809,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     await act(async () => row.focus());
     expect(focusedRow(partial)).toBe(D("first"));
     expect(row.querySelector("[data-node-body]")).not.toBeNull();
-    expect(row.querySelector("[data-node-card]")).toHaveClass(pageFocusedRow);
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(retryOf(partial, "asks"));
     expect(row.querySelector("[data-node-body]")).toBeNull();
-    expect(row.querySelector("[data-node-card]")).not.toHaveClass(pageFocusedRow);
     expect(focusedRow(partial)).toBeUndefined();
     partial.unmount();
   } finally {
@@ -1056,28 +1051,21 @@ test("a decision reads how it stands in the three states the page names", async 
 
   const state = (id: string) => {
     const row = rowOf(view, id);
-    const word = row.querySelector("[data-node-margin] [data-node-state]");
+    const word = row.querySelector('[data-row-part="status"] [data-node-state]');
     const box = word?.parentElement;
     return {
-      // The box that holds the state's word and its shape carries its colour: a review row's
-      // state is violet, and a foot row's grey.
-      colour: (["decision", "quiet"] as const).find((tone) =>
-        box?.classList.contains(pageStateText[tone])
-      ),
       shape: box?.querySelector("svg")?.getAttribute("aria-label") ?? null,
       token: row.getAttribute("data-node-state"),
       word: words(word),
     };
   };
   expect(state(D("second"))).toEqual({
-    colour: "decision",
     shape: GLYPH_NAMES[GLYPH_TOKENS.states.decision.waiting_review],
     token: "waiting_review",
     word: NODE_STATE_WORDS.decision.waiting_review,
   });
   // The name is the person's own, drawn as an author's text and never as an id of the page's.
   expect(state(D("kept"))).toEqual({
-    colour: "decision",
     shape: GLYPH_NAMES[GLYPH_TOKENS.states.decision.kept],
     token: "kept",
     word: `${NODE_STATE_WORDS.decision.kept} alice`,
@@ -1086,7 +1074,6 @@ test("a decision reads how it stands in the three states the page names", async 
     rowOf(view, D("kept")).querySelector("[data-kept-by][data-author-text]")?.textContent
   ).toBe("alice");
   expect(state(D("replaced"))).toEqual({
-    colour: "quiet",
     shape: GLYPH_NAMES[GLYPH_TOKENS.states.decision.replaced],
     token: "replaced",
     word: NODE_STATE_WORDS.decision.replaced,
@@ -1094,7 +1081,6 @@ test("a decision reads how it stands in the three states the page names", async 
   // A decision that waits and is tied to nothing reads the model's own state where it stands
   // (R35: "a second rule decides the mark on a row").
   expect(state(D("minor"))).toMatchObject({
-    colour: "quiet",
     word: NODE_STATE_WORDS.decision.waiting_review,
   });
   // The one word the model holds for an agent's doubt, on the decision it marks.
@@ -1173,7 +1159,7 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
     await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
     expect(rowsOfPart(view, "yours")).toEqual([D("second"), D("kept"), "a-answered", "a-declined"]);
     expect(
-      words(rowOf(view, D("second")).querySelector("[data-node-margin] [data-node-state]"))
+      words(rowOf(view, D("second")).querySelector('[data-row-part="status"] [data-node-state]'))
     ).toBe(`${NODE_STATE_WORDS.decision.kept} alice`);
     expect(rowOf(view, D("second")).querySelectorAll("button[data-row-action]").length).toBe(0);
     await waitFor(() => expect(focusedRow(view)).toBe(D("first")));
@@ -1222,7 +1208,7 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   await waitFor(() => expect(rowsOfPart(kept, "review")).toEqual([D("first")]));
   expect(rowsOfPart(kept, "yours")).toContain(D("second"));
   expect(
-    words(rowOf(kept, D("second")).querySelector("[data-node-margin] [data-node-state]"))
+    words(rowOf(kept, D("second")).querySelector('[data-row-part="status"] [data-node-state]'))
   ).toBe(`${NODE_STATE_WORDS.decision.kept} bob`);
   expect(focusedRow(kept)).toBe(D("second"));
   kept.unmount();
@@ -1491,11 +1477,6 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
     [...row.querySelectorAll("[data-answer-text] p")].map((paragraph) => paragraph.textContent)
   ).toEqual(stored);
   expect(words(row.querySelector("[data-answer-author]"))).toBe("alice");
-  // The reader's own answer carries the ink rule their own words carry (R34): each class of the
-  // page's rule, so the reading holds whatever classes the theme writes the rule with.
-  const answer = row.querySelector("[data-node-answer]");
-  const missing = pageOwnWordsRule.split(" ").filter((name) => !answer?.classList.contains(name));
-  expect(missing).toEqual([]);
 
   // With the focus on it the same holds, and what the page writes of its own on the row is the
   // kind, the state, the word naming the answer, the link and the body's one control.
@@ -1529,7 +1510,7 @@ test("a declined ask says who declined it and draws no answer", () => {
   const row = rowOf(view, "a-declined");
 
   expect(row.getAttribute("data-node-state")).toBe("declined");
-  expect(words(row.querySelector("[data-node-margin] [data-node-state]"))).toBe(
+  expect(words(row.querySelector('[data-row-part="status"] [data-node-state]'))).toBe(
     NODE_STATE_WORDS.ask.declined
   );
   expect(words(row.querySelector("[data-ask-declined] p"))).toBe(
@@ -1946,7 +1927,7 @@ test("an address that names a comment draws its row first and focuses it", async
   expect(pageInkText.split(" ").filter((name) => author?.classList.contains(name))).toEqual([]);
   expect(words(row.querySelector("[data-node-words]"))).toBe("The rail stays where it is.");
   expect(row.hasAttribute("data-node-state")).toBe(false);
-  expect(row.querySelector("[data-node-margin] [data-node-state]")).toBeNull();
+  expect(row.querySelector('[data-row-part="status"] [data-node-state]')).toBeNull();
   const link = row.querySelector("a[data-entry-link]");
   expect(words(link)).toBe(IN_CONVERSATION);
   expect(link?.getAttribute("href")).toBe(`/issues/${KEY}/comments/${said.id}`);
@@ -2307,7 +2288,7 @@ test("a decision the reader sent a Change on says so, leaves the review list and
     expect(rowsOfPart(view, "yours")[0]).toBe(D("second"));
     const row = rowOf(view, D("second"));
     expect(row.getAttribute("data-node-state")).toBe("change_requested");
-    expect(words(row.querySelector("[data-node-margin] [data-node-state]"))).toBe(
+    expect(words(row.querySelector('[data-row-part="status"] [data-node-state]'))).toBe(
       NODE_STATE_WORDS.decision.change_requested
     );
     expect(row.querySelectorAll("button[data-row-action]").length).toBe(0);

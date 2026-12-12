@@ -1,6 +1,9 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
+  type RefCallback,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -151,6 +154,9 @@ interface SharedProps {
   /** The text box's current value was refused, rather than the list or one of its picks. */
   readonly searchInvalid?: boolean;
   readonly searchLabel: string;
+  /** The mounted native search input, including a portal that mounts after the open commit.
+   *  A host that owns a delayed focus landing can wait for this ref and its options together. */
+  readonly searchInputRef?: Ref<HTMLInputElement>;
   /** Visible hint when the search label does not describe the format of a typed value. */
   readonly searchPlaceholder?: string;
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
@@ -257,6 +263,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
+    searchInputRef,
     searchInvalid,
     searchLabel,
     searchPlaceholder = searchLabel,
@@ -295,6 +302,23 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const attachInput = useCallback<RefCallback<HTMLInputElement>>(
+    (element) => {
+      inputRef.current = element;
+      if (typeof searchInputRef === "function") {
+        const cleanup = searchInputRef(element);
+        if (typeof cleanup === "function") {
+          return () => {
+            inputRef.current = null;
+            cleanup();
+          };
+        }
+        return;
+      }
+      if (searchInputRef) searchInputRef.current = element;
+    },
+    [searchInputRef]
+  );
   const wasOpen = useRef(false);
   // What an open reads of this render: the value it starts on.
   const opensOn = useRef<string | undefined>(undefined);
@@ -408,13 +432,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       value === undefined ? null : { among: null, query: opensWith.current, resized: null, value };
     opensWith.current = "";
   }, [open]);
-  // Closing returns the focus to the trigger when the close left it nowhere - the list that held
-  // it is gone - and leaves a focus that is somewhere. A focus still on the text box the close
-  // took away is nowhere (`focusLost`): an engine that moves the focus off a removed element only
-  // at its next rendering update still names the box focused when this effect runs, before that
-  // update, and a Tab out of the box would otherwise leave the focus there, to fall onto the page,
-  // rather than on the trigger. A press outside moves the focus after this runs, so the focus ends
-  // where that press put it.
+  // This close owns the return to the trigger. Base UI's deferred return would overwrite a
+  // host's layout-effect hand-off, or enter a tabbable child of its non-tabbable row instead.
+  // A connected focus stays where the host or reader put it; a removed text box is lost focus
+  // even in an engine that names it until the next rendering update (`focusLost`).
   const lastClosingRef = useRef<ListClosing | null>(null);
   useEffect(() => {
     if (!open && wasOpen.current && lastClosingRef.current !== "press" && focusLost()) {
@@ -756,14 +777,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   return (
     <Popover
       open={open}
-      restoreFocusTo={() => {
-        if (lastClosingRef.current === "press" || lastClosingRef.current === "pick") return false;
-        const focused = document.activeElement;
-        if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
-          return focused;
-        }
-        return triggerRef.current ?? false;
-      }}
+      restoreFocusTo={() => false}
       onOpenChange={(next, details) => {
         // A caller-owned focus may return to its row while the list is still loading.
         // Tab, Escape and outside presses retain their explicit dismissal routes.
@@ -898,7 +912,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               }}
               onKeyDown={handleKeyDown}
               placeholder={searchPlaceholder}
-              ref={inputRef}
+              ref={attachInput}
               role="combobox"
               type="search"
               value={query}

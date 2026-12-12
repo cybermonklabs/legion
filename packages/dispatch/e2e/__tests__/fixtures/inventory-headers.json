@@ -190,7 +190,11 @@
     {
       "component": "RowMargin",
       "file": "features/issue-page/NodeRow.tsx",
-      "classification": "row"
+      "classification": "row",
+      "replacedBy": {
+        "component": "NodeRow",
+        "file": "features/issue-page/NodeRow.tsx"
+      }
     },
     {
       "component": "ThreadRow",

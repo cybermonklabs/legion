@@ -1,4 +1,6 @@
+import { Row } from "@legion/design/components/Row";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
+import { TREE_ITEM, TreeRoot } from "@legion/design/components/Tree";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { appKeymap } from "@legion/design/shell/keymap";
 import { moveTheScroll } from "@legion/design/shell/readers-place";
@@ -107,7 +109,6 @@ import { holdWhereItStands } from "./hold-where-it-stands";
 import { focusedTreeItem, statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
-  type SpecGroup,
   type SpecMark,
   type SpecParent,
   type SpecSaid,
@@ -693,7 +694,7 @@ export function SpecFilterBody({
     };
   };
   const drawnBody = (
-    <div className="mt-3.5 mb-[120px] flex w-full min-w-0 flex-col" data-spec-body="">
+    <div className="isolate mt-4 mb-8 flex w-full min-w-0 flex-col" data-spec-body="">
       {/* Each line of the reads that stand failed, in the page's words, as every view drawn in
           the stage says one (`FailedReadLine`): over the tree and never in it, since an alert
           inside a tree would break the tree's own structure of rows. The view's own reads'
@@ -735,35 +736,37 @@ export function SpecFilterBody({
       ))}
       <Legend />
       <div
-        className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
+        className={`sticky top-[var(--issue-identity-height,calc(var(--space-1)*0))] z-popup ${SPEC_COLUMNS} border-b pt-2 pb-2 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
         data-spec-head=""
       >
         <span className={CAP} {...pageChrome}>
           {SPEC_WORDS.decided_by}
         </span>
-        <span className={`pl-[26px] ${CAP}`} {...pageChrome}>
+        <span className={`pl-(--size-indent) ${CAP}`} {...pageChrome}>
           {sentenceCase(NODE_TYPE_NAMES.requirement)}
         </span>
       </div>
       {/* The issue's three sentences and the two rows under them, the first group, in the
           statements' column, as the prototype's `renderSpec` puts them after the column heads. */}
-      <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
-        <IssueThreeThings
-          counts={counts}
-          issueKey={issue.key}
-          lineNames={lineNames}
-          look="spec"
-          // The sentences come with the batched names read, which waits until no read of the
-          // tree is still out (`slots/contents.tsx`).
-          summary={summary}
-        />
+      <div className={`${SPEC_COLUMNS} mt-4`}>
+        <div className="col-start-2 min-w-0 max-[901px]:col-start-auto">
+          <IssueThreeThings
+            counts={counts}
+            issueKey={issue.key}
+            lineNames={lineNames}
+            look="spec"
+            // The sentences come with the batched names read, which waits until no read of the
+            // tree is still out (`slots/contents.tsx`).
+            summary={summary}
+          />
+        </div>
       </div>
       {/* The outline the page draws under the Spec filter, which is this body's two columns:
           one tree, named as the tree every other filter draws, so a reader meets one outline
           on every address (R2, `IssueTree.tsx`). Its items are each statement and each
           decision beside them, which is what the focus moves between (R5's `w`); the layout
           between them carries no role of its own. */}
-      <div
+      <TreeRoot
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         data-spec-tree=""
@@ -875,37 +878,58 @@ export function SpecFilterBody({
           }
         }}
         ref={tree}
-        role="tree"
         tabIndex={-1}
       >
         {groups.map((group) => (
-          <Group
-            drawStatement={(statement, decision) => (
-              <Statement
-                {...rowProps(statement.node)}
-                context={context.has(statement.node.id)}
-                decision={decision}
-                key={statement.node.id}
-                marked={marked}
-                statement={statement}
-                wordsPress={wordsPressRow === statement.node.id}
-              />
-            )}
-            group={group}
+          <section
+            className="mt-4 min-w-0"
+            data-parent-id={group.parent?.id}
+            data-spec-group=""
             key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
-            known={decidedHeld}
-            onCellFocus={focusCell}
-            openCell={openCell}
-          />
+            role="presentation"
+          >
+            {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
+            {group.runs.map((run) => (
+              <div
+                className={SPEC_COLUMNS}
+                data-spec-run=""
+                key={run.statements[0]?.node.id ?? ""}
+                role="presentation"
+              >
+                <DecisionCell
+                  decision={run.decision}
+                  focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
+                  known={decidedHeld}
+                  onFocus={(cell, itself) =>
+                    focusCell(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
+                  }
+                  statements={run.statements}
+                />
+                <div className="flex min-w-0 flex-col" role="presentation">
+                  {run.statements.map((statement) => (
+                    <Statement
+                      {...rowProps(statement.node)}
+                      context={context.has(statement.node.id)}
+                      decision={run.decision}
+                      key={statement.node.id}
+                      marked={marked}
+                      statement={statement}
+                      wordsPress={wordsPressRow === statement.node.id}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
         ))}
         {others.map((node) => (
           <OtherRow {...rowProps(node)} key={node.id} node={node} />
         ))}
-      </div>
+      </TreeRoot>
       {statementsHeld && statements.length === 0 ? (
         // What the page says where the filter's query matched nothing under the issue, in the
         // words the outline says it in (`IssueTree.tsx`).
-        <p className={`py-1 text-sm ${pageMutedText}`} data-spec-empty="" {...pageChrome}>
+        <p className={`py-1 type-body ${pageMutedText}`} data-spec-empty="" {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}
@@ -932,7 +956,11 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
 }
 
 /** A link inside a line of words, which the hair-coloured underline marks as one. */
-const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
+const INLINE_LINK = "dispatch-inline-link underline decoration-border underline-offset-2";
+
+/** The decision column and the wider words column share one responsive grid. */
+const SPEC_COLUMNS =
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,3fr)] gap-x-4 max-[901px]:grid-cols-[minmax(0,1fr)]";
 
 /** Which way each key the keymap moves between rows with moves from a cell: on to the
  *  statement after its run, or back to the one before it. */
@@ -1062,21 +1090,19 @@ function markWord(mark: SpecMark): string {
  *  nor shape alone tells a reader what one says (R6). */
 function Legend(): ReactNode {
   return (
-    <p
-      className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 max-[901px]:ml-0 ${pageQuietText}`}
-      data-spec-legend=""
-    >
-      {MARK_ORDER.map((mark) => (
-        <span
-          className="inline-flex items-center gap-[5px]"
-          data-spec-legend-mark={mark}
-          key={mark}
-        >
-          <NodeGlyph className={`size-3 shrink-0 ${MARK_TONES[mark]}`} token={markToken(mark)} />
-          <span {...pageChrome}>{markWord(mark)}</span>
-        </span>
-      ))}
-    </p>
+    <div className={SPEC_COLUMNS}>
+      <p
+        className={`col-start-2 mb-1 flex flex-wrap gap-4 type-meta max-[901px]:col-start-auto ${pageQuietText}`}
+        data-spec-legend=""
+      >
+        {MARK_ORDER.map((mark) => (
+          <span className="inline-flex items-center gap-1" data-spec-legend-mark={mark} key={mark}>
+            <NodeGlyph className={`size-3 shrink-0 ${MARK_TONES[mark]}`} token={markToken(mark)} />
+            <span {...pageChrome}>{markWord(mark)}</span>
+          </span>
+        ))}
+      </p>
+    </div>
   );
 }
 
@@ -1167,87 +1193,32 @@ function dotted(parts: readonly LinePart[]): ReactNode {
   ));
 }
 
-/** The statements under one parent: that parent's own line as the group's heading, then one row
- *  of the grid per run of statements one decision shaped. */
-function Group({
-  drawStatement,
-  group,
-  known,
-  onCellFocus,
-  openCell,
-}: {
-  drawStatement: (statement: SpecStatement, decision: SpecDecision | undefined) => ReactNode;
-  group: SpecGroup;
-  /** Whether the decisions read and the asks read hold an answer, which is when a run with no
-   *  decision can say that none shaped it. */
-  known: boolean;
-  /** Takes a focus inside a run's cell, with the decision the cell draws, and the run whose
-   *  cell draws what only the focus draws where the cell itself has the focus. */
-  onCellFocus: (
-    cell: HTMLElement,
-    decision: SpecDecision | undefined,
-    open: string | undefined
-  ) => void;
-  /** The run whose cell has the focus itself, by its first statement. */
-  openCell: string | undefined;
-}): ReactNode {
-  return (
-    <section
-      className="mt-[18px] min-w-0"
-      data-parent-id={group.parent?.id}
-      data-spec-group=""
-      role="presentation"
-    >
-      {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
-      {group.runs.map((run) => (
-        <div
-          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
-          data-spec-run=""
-          key={run.statements[0]?.node.id ?? ""}
-          role="presentation"
-        >
-          <DecisionCell
-            decision={run.decision}
-            focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
-            known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
-            }
-            statements={run.statements}
-          />
-          <div className="flex min-w-0 flex-col" role="presentation">
-            {run.statements.map((statement) => drawStatement(statement, run.decision))}
-          </div>
-        </div>
-      ))}
-    </section>
-  );
-}
-
 /** The node a group of statements hangs under, which the filter draws as no row (R2): its kind,
  *  who made it and when, and its first line. */
 function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
-    <div
-      className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] max-[901px]:ml-0 max-[901px]:pl-0"
-      data-spec-group-heading=""
-      role="presentation"
-    >
-      <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
-        {dotted([
-          { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
-          { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
-          { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
-        ])}
-      </p>
-      <p
-        className={`min-w-0 text-[15px] leading-6 font-semibold break-words ${pageInkText}`}
-        // A parent with no words is named by its kind's word, which is the page's own, never by
-        // its id; any words the parent's author wrote are theirs, whatever they say.
-        {...(parent.line === "" ? pageChrome : authorText)}
+    <div className={`${SPEC_COLUMNS} mb-1`}>
+      <Row
+        className="col-start-2 min-w-0 pl-(--size-indent) max-[901px]:col-start-auto max-[901px]:pl-0"
+        data-spec-group-heading=""
+        role="presentation"
       >
-        {parent.line === "" ? NODE_TYPE_NAMES[parent.type] : parent.line}
-      </p>
+        <p className={`min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}>
+          {dotted([
+            { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
+            { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
+            { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
+          ])}
+        </p>
+        <p
+          className={`min-w-0 type-prose font-semibold break-words ${pageInkText}`}
+          // A parent with no words is named by its kind's word, which is the page's own, never by
+          // its id; any words the parent's author wrote are theirs, whatever they say.
+          {...(parent.line === "" ? pageChrome : authorText)}
+        >
+          {parent.line === "" ? NODE_TYPE_NAMES[parent.type] : parent.line}
+        </p>
+      </Row>
     </div>
   );
 }
@@ -1298,12 +1269,13 @@ function DecisionCell({
   // for the cell itself alone. The cell's scrollers keep their Tab stop, named, while it does
   // (`RowText`'s `focused`), so a reader on the keyboard can scroll one.
   const [holdsFocus, setHoldsFocus] = useState(false);
-  const rule = decision === undefined ? pageHairBorder : "border-page-decision";
+  const rule = decision === undefined ? pageHairBorder : "border-merged";
   const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={1}
-      className={`relative self-stretch rounded-l-[4px] border-r-2 pt-1 pr-3.5 pb-2 pl-0.5 text-xs leading-[18px] max-[901px]:my-1.5 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-0.5 max-[901px]:pr-0 max-[901px]:pl-2.5 ${
+      className={`relative self-stretch rounded-control border-r-2 pt-1 pr-4 pb-2 pl-1 type-meta max-[901px]:my-2 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-1 max-[901px]:pr-0 max-[901px]:pl-2 ${
         decision?.said === "agent" ? "border-dashed" : ""
       } ${rule} ${pageMutedText}`}
       data-decision-id={decision?.id}
@@ -1327,19 +1299,18 @@ function DecisionCell({
         onFocus(event.currentTarget, event.target === event.currentTarget);
       }}
       onPointerDown={press}
-      role="treeitem"
       tabIndex={-1}
     >
       <span
         aria-hidden="true"
-        className={`absolute top-0 -right-0.5 h-0.5 w-2 max-[901px]:hidden ${cap}`}
+        className={`absolute top-0 -right-1 h-px w-2 max-[901px]:hidden ${cap}`}
       />
       <span
         aria-hidden="true"
-        className={`absolute -right-0.5 bottom-0 h-0.5 w-2 max-[901px]:hidden ${cap}`}
+        className={`absolute -right-1 bottom-0 h-px w-2 max-[901px]:hidden ${cap}`}
       />
       <div
-        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-[3px] max-[901px]:static"
+        className="sticky top-[calc(var(--issue-identity-height,calc(var(--space-1)*0))+var(--space-8)+var(--space-3))] flex min-w-0 flex-col gap-1 max-[901px]:static"
         // What the reader sees of the cell, which a hold of the cell keeps where it stands
         // (`holdWhereItStands`).
         data-spec-cell-words=""
@@ -1360,7 +1331,7 @@ function DecisionCell({
             </p>
             {decision.words === undefined ? (
               <p
-                className={`min-w-0 text-sm leading-[21px] [overflow-wrap:anywhere] ${pageInkText}`}
+                className={`min-w-0 type-prose [overflow-wrap:anywhere] ${pageInkText}`}
                 data-spec-quote=""
               >
                 <Quote decision={decision} />
@@ -1370,7 +1341,7 @@ function DecisionCell({
               // drawn whole with no limit of lines (R5) in the words' box the page styles a
               // node's drawn words by (`styles.css`).
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
-                <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
+                <div className={`type-prose ${pageInkText}`} data-node-words="">
                   <RowText
                     focused={holdsFocus}
                     markdown={decision.words.markdown}
@@ -1382,7 +1353,7 @@ function DecisionCell({
             )}
             {focused && decision.whole !== undefined ? (
               <p
-                className={`min-w-0 text-sm leading-[21px] whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
+                className={`min-w-0 type-prose whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
                 data-spec-whole-answer=""
                 {...authorText}
               >
@@ -1445,7 +1416,7 @@ function DecisionCell({
           </>
         )}
       </div>
-    </div>
+    </Row>
   );
 }
 
@@ -1531,18 +1502,19 @@ function Statement({
   // (`NodeRow.tsx`).
   const trail = edges ? (
     <span
-      className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+      className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline type-meta ${pageQuietText}`}
       data-node-trail=""
     >
       <NodeEdges node={edged} />
     </span>
   ) : null;
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={1}
       className={`grid min-w-0 ${
         toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none max-[761px]:gap-x-1.5 ${
+      } items-start gap-x-2 rounded-control py-1 pr-2 outline-none max-[761px]:gap-x-2 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1562,20 +1534,19 @@ function Statement({
       onFocus={(event) => onFocus(event.currentTarget)}
       onPointerDown={press}
       ref={row}
-      role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-6 w-[18px] items-center justify-center max-[761px]:w-4">
+      <span className="flex h-6 w-(--size-slot) items-center justify-center max-[761px]:w-(--size-mark)">
         <i
           aria-hidden="true"
-          className={`block size-[7px] rounded-full ${
+          className={`block size-2 rounded-full ${
             context ? pageKindBullet.context : pageKindBullet.statement
           }`}
         />
       </span>
       <div className="flex min-w-0 flex-col">
         <div
-          className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}
+          className={`type-prose ${context ? pageQuietText : pageWordsText}`}
           data-node-words=""
           ref={words}
         >
@@ -1605,11 +1576,11 @@ function Statement({
           the row does not move when the mark comes. */}
       {marked ? (
         <NodeGlyph
-          className={`mx-auto mt-[5px] size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`}
+          className={`mx-auto mt-1 size-(--size-mark) shrink-0 ${MARK_TONES[statement.mark]}`}
           token={markToken(statement.mark)}
         />
       ) : null}
-    </div>
+    </Row>
   );
 }
 
@@ -1618,8 +1589,9 @@ function Statement({
  *  as wide as its own words, where it draws one, and its mark; each narrower below 761 px. */
 const STATEMENT_COLUMNS = {
   counted:
-    "grid-cols-[18px_minmax(0,1fr)_auto_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
-  plain: "grid-cols-[18px_minmax(0,1fr)_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_22px]",
+    "grid-cols-[var(--size-slot)_minmax(0,1fr)_auto_var(--size-control-fine)] max-[761px]:grid-cols-[var(--size-mark)_minmax(0,1fr)_auto_var(--size-slot)]",
+  plain:
+    "grid-cols-[var(--size-slot)_minmax(0,1fr)_var(--size-control-fine)] max-[761px]:grid-cols-[var(--size-mark)_minmax(0,1fr)_var(--size-slot)]",
 } as const;
 
 /**
@@ -1634,7 +1606,7 @@ const STATEMENT_COLUMNS = {
 function CheckCount({ count, to }: { count: number; to: string }): ReactNode {
   return (
     <Link
-      className={`${INLINE_LINK} text-xs leading-6 whitespace-nowrap ${pageQuietText}`}
+      className={`${INLINE_LINK} type-meta whitespace-nowrap ${pageQuietText}`}
       data-spec-checks={count}
       tabIndex={-1}
       to={to}
@@ -1677,35 +1649,37 @@ function OtherRow({
   const press = useOnScreenUnderHeads(row, focused, editing === undefined);
   useOutOfTabOrder(words, editing === undefined);
   return (
-    <div
-      aria-level={1}
-      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none max-[901px]:ml-0 max-[901px]:pl-0 ${
-        focused ? pageFocusedRow : ""
-      }`}
-      data-editable={editable ? "" : undefined}
-      data-node-id={node.id}
-      data-node-row=""
-      data-node-type={node.type}
-      data-row-key={rowKey}
-      data-spec-other=""
-      // Any focus inside the row is the reader on it, as on a statement.
-      onFocus={(event) => onFocus(event.currentTarget)}
-      onPointerDown={press}
-      ref={row}
-      role="treeitem"
-      tabIndex={tabStop ? 0 : -1}
-    >
-      <p className={`text-xs leading-5 ${pageQuietText}`} {...pageChrome}>
-        {NODE_TYPE_NAMES[node.type]}
-      </p>
-      {editing !== undefined ? (
-        <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-      ) : (
-        <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
-        </div>
-      )}
-      <RowReport line={report} />
+    <div className={`${SPEC_COLUMNS} mt-4`}>
+      <Row
+        {...TREE_ITEM}
+        aria-level={1}
+        className={`col-start-2 min-w-0 rounded-control py-1 pr-2 pl-(--size-indent) outline-none max-[901px]:col-start-auto max-[901px]:pl-0 ${
+          focused ? pageFocusedRow : ""
+        }`}
+        data-editable={editable ? "" : undefined}
+        data-node-id={node.id}
+        data-node-row=""
+        data-node-type={node.type}
+        data-row-key={rowKey}
+        data-spec-other=""
+        // Any focus inside the row is the reader on it, as on a statement.
+        onFocus={(event) => onFocus(event.currentTarget)}
+        onPointerDown={press}
+        ref={row}
+        tabIndex={tabStop ? 0 : -1}
+      >
+        <p className={`type-meta ${pageQuietText}`} {...pageChrome}>
+          {NODE_TYPE_NAMES[node.type]}
+        </p>
+        {editing !== undefined ? (
+          <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+        ) : (
+          <div className={`type-prose ${pageWordsText}`} data-node-words="" ref={words}>
+            <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
+          </div>
+        )}
+        <RowReport line={report} />
+      </Row>
     </div>
   );
 }
@@ -1716,12 +1690,7 @@ function OtherRow({
 function RowReport({ line }: { line: string | undefined }): ReactNode {
   if (line === undefined) return null;
   return (
-    <p
-      className={`text-xs leading-5 ${pageMutedText}`}
-      data-row-report=""
-      role="status"
-      {...pageChrome}
-    >
+    <p className={`type-meta ${pageMutedText}`} data-row-report="" role="status" {...pageChrome}>
       {line}
     </p>
   );
@@ -1752,7 +1721,7 @@ function Because({
   const after = decision?.by !== undefined || decision?.at !== undefined || changed;
   return (
     <p
-      className={`mb-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
+      className={`mb-1 min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}
       data-spec-because=""
     >
       {decision === undefined ? null : (

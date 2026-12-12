@@ -1136,7 +1136,7 @@ test.describe("agents page", () => {
       // Ctrl+Enter in the field, and the reader's move to the other agent's mark in the same task,
       // after the field's own handling of the key has sent the message.
       const reviewerMark = "Select Reviewer for broadcast";
-      await composer.evaluate((field, mark) => {
+      await composer.evaluate((field, sessionId) => {
         field.dispatchEvent(
           new KeyboardEvent("keydown", {
             bubbles: true,
@@ -1146,8 +1146,10 @@ test.describe("agents page", () => {
             key: "Enter",
           })
         );
-        document.querySelector<HTMLElement>(`[aria-label="${mark}"]`)?.focus();
-      }, reviewerMark);
+        document
+          .querySelector<HTMLElement>(`[data-agent-row="${sessionId}"] [data-agent-select]`)
+          ?.focus();
+      }, reviewerSession.session_id);
       await expect.poll(send.posts, "the send never went out").toBe(1);
       const reviewerBox = reviewer.getByRole("checkbox", { name: reviewerMark });
       await expect(

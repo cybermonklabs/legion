@@ -98,12 +98,6 @@ export const designApp: DesignApp = {
       ["issue", "kind", "who", "time", "status", "actions"],
       writeStates
     ),
-    header("RowMargin", "features/issue-page/NodeRow.tsx", "row", [
-      "kind",
-      "who",
-      "time",
-      "status",
-    ]),
     header("ThreadRow", "features/issue-page/threads/ThreadRow.tsx", "row", [
       "issue",
       "kind",
