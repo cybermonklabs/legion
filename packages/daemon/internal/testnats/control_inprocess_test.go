@@ -205,7 +205,7 @@ func TestTheInProcessNkeyStartKeepsItsUsersPermissions(t *testing.T) {
 	adminSeed, adminPublic := testnkeys.User(t)
 	const allowed, denied = "control.allowed", "control.denied"
 	_, uri := StartNkeyAuthorizedUsersInProcess(t,
-		NkeyUser{Public: public, Permissions: `{ publish: { allow: ["control.allowed", "control.denied"], deny: ["control.denied"] } }`},
+		NkeyUser{Public: public, Permissions: `{ publish: { allow: ["control.denied"], deny: ["control.denied"] } }`},
 		NkeyUser{Public: adminPublic})
 	admin := nkeyClient(t, uri, adminSeed, t.Name()+" admin")
 	defer admin.Close()
