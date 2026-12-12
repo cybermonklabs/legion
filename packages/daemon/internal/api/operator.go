@@ -333,7 +333,7 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // The decision runs on a context of its own (decision), so the route's answer does not cancel it:
 // it outlives the caller's connection, it ends at the daemon's drain, and a suspension cancels the
 // start it runs, as it cancels every start (supervise's stopStart). It takes a store mark of its
-// own (pg.ForConcurrentWorker), because it runs on a goroutine beside the request. The claim
+// own (pg.Worker), because it runs on a goroutine beside the request. The claim
 // stays recorded as a route's decision (RouteDecisions) until that decision ends, as it stayed
 // while the route waited for it, so the daemon's stop treats the claim as it did before. Where
 // the route answered before the end, the end is logged (logStartEnded), and the claim's state —
@@ -346,7 +346,7 @@ func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token clai
 		decided()
 		return false, stopping, nil
 	}
-	launched, done := m.HandleStart(pg.ForConcurrentWorker(ctx), ev)
+	launched, done := m.HandleStart(pg.Worker(ctx, pg.ClassAPI), ev)
 	select {
 	case err := <-done:
 		decided()

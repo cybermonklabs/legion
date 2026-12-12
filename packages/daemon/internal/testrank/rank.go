@@ -160,7 +160,7 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 		if !ok {
 			continue
 		}
-		if err := DrainAdmission(pg.ForConcurrentWorker(t.Context()), pool, a, handlers...); err != nil {
+		if err := DrainAdmission(pg.Worker(t.Context(), pg.ClassSupervise), pool, a, handlers...); err != nil {
 			t.Fatal(err)
 		}
 	}

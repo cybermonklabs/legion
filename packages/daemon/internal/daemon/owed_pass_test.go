@@ -695,7 +695,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	r.admission.UseOwedPassTimer(w.owedPasses)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeForOwedPasses(pg.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 	// Registered after the stop, so it runs before it.
 	t.Cleanup(func() {

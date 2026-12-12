@@ -27,9 +27,6 @@ func (p *Pool) PG() *pg.Pool { return p.pg }
 // PG returns the Postgres layer underlying the store.
 func (s *Store) PG() *pg.Pool { return s.pool.pg }
 
-// ForConcurrentWorker gives a worker its own connection mark and no transaction scope.
-func ForConcurrentWorker(ctx context.Context) context.Context { return pg.ForConcurrentWorker(ctx) }
-
 // FactTurn lets one fact at a time wait for the database's fact lock.
 func (p *Pool) FactTurn(ctx context.Context) (func(), error) {
 	select {

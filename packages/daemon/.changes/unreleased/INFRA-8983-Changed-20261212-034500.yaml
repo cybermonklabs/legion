@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    The daemon's connection pool and its transaction code now live in one layer, which counts the
+    connections each kind of work holds. The pool, the transaction, the commit-outcome machinery
+    and the one retry loop of the daemon's store moved out of the store package, and both the
+    daemon's pool and Dispatch's pool now refuse a nested acquire through one shared guard. Every
+    pooled connection is handed out in one place, which counts the connections a class holds now
+    and the time each acquire waited, in buckets with a bound at 0.05 s. Each transaction counts
+    in the class its caller names (facts, outbox, api, supervise or boot), a transaction that
+    names none counts as unmarked, and each transaction that takes the fact lock counts in facts,
+    a boot step that takes it among them. No class limits another: nothing waits for a budget.
+time: 2026-12-12T03:45:00Z
+custom:
+    Issue: INFRA-8983

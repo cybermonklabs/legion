@@ -697,7 +697,7 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handle
 				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
 			}
 			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(pg.ForConcurrentWorker(t.Context()), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 		}

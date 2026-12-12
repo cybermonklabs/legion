@@ -153,7 +153,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 
 	holding, ended := make(chan time.Time, 1), make(chan error, 1)
 	go func() {
-		ended <- store.Transact(pg.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended <- store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {
 			holding <- time.Now()
 			_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 			return err

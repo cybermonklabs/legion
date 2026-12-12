@@ -209,7 +209,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 
-	r := &olderLauncherRig{t: t, ctx: pg.ForConcurrentWorker(ctx), pool: pool, st: st, rt: rt, clock: clock, token: token,
+	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
 		specs:       &builtSpecs{specs: specs{stateDir: t.TempDir(), project: olderLauncherProject, prompts: composer, appOwners: noAppOwners}},
 		workflowLog: workflowLog, notices: &outboxPublisher{}, dispatch: &outboxDispatch{}}
 	sup := newSupervisor(ctx, st, olderLauncherProject, t.TempDir(), quietLogger())
@@ -221,7 +221,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: true,
 		RefreshGate:        supervise.NewRefreshGate(0),
-		Worker:             func(ctx context.Context) context.Context { return pg.ForConcurrentWorker(ctx) },
+		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 			r.mu.Lock()
 			r.told = append(r.told, cause)
@@ -285,7 +285,7 @@ func (r *olderLauncherRig) stopInTheFreshSpawn(ev supervise.Event) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	ctx, stop := context.WithCancel(pg.ForConcurrentWorker(r.ctx))
+	ctx, stop := context.WithCancel(pg.Worker(r.ctx, pg.ClassSupervise))
 	defer stop()
 	decided := make(chan error, 1)
 	go func() { decided <- r.machine.Handle(ctx, ev) }()

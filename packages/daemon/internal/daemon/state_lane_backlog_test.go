@@ -141,7 +141,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 			return ctx.Err()
 		}
 		publishedAtProducerStart = publishedCount()
-		workerCtx := pg.ForConcurrentWorker(ctx)
+		workerCtx := pg.Worker(ctx, pg.ClassSupervise)
 		for i := backlogTransactions; i < len(transactions); i++ {
 			want := &transactions[i]
 			ids, err := r.commitIDs(workerCtx, r.records, writeTransaction(want))
@@ -175,7 +175,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	started := time.Now()
 	producerFinished := false
 	for {
-		drained, _ := r.runner.drain(pg.ForConcurrentWorker(ctx), "LEGION", stateKinds)
+		drained, _ := r.runner.drain(pg.Worker(ctx, pg.ClassSupervise), "LEGION", stateKinds)
 		if !drained || ctx.Err() != nil {
 			t.Fatalf("the state lane did not drain (%v); log:\n%s", ctx.Err(), r.logged.String())
 		}

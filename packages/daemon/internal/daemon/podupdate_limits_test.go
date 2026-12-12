@@ -564,7 +564,7 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 		<-release
 	})
 	defer releaseMachine()
-	relaunch := pg.ForConcurrentWorker(rig.ctx)
+	relaunch := pg.Worker(rig.ctx, pg.ClassSupervise)
 	go func() {
 		m, _ := rig.sup.Machine(architect)
 		_ = m.Handle(relaunch, supervise.RuntimeObservation{
@@ -667,7 +667,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 		<-release
 	})
 	defer releaseMachine()
-	relaunch := pg.ForConcurrentWorker(rig.ctx)
+	relaunch := pg.Worker(rig.ctx, pg.ClassSupervise)
 	go func() {
 		m, _ := rig.sup.Machine(architect)
 		_ = m.Handle(relaunch, supervise.RuntimeObservation{

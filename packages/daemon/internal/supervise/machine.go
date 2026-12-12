@@ -1831,8 +1831,9 @@ type Deps struct {
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
 	// through the store. The daemon gives each such goroutine a hold mark of its own for its
-	// connection pool (pg.ForConcurrentWorker, which this package cannot import: the store
-	// imports it). nil applies the decision on the machine's context unchanged.
+	// connection pool, and the class its connections count in (pg.Worker, which this package
+	// cannot import: the store imports it). nil applies the decision on the machine's context
+	// unchanged.
 	Worker func(context.Context) context.Context
 	// BoundWrite is ctx for one claim or delivery write, or claim read, of a decision (bounded):
 	// the wait for a connection of the store ends acquire after it begins, and the call itself

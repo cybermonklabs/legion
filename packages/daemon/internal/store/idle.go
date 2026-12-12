@@ -458,7 +458,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, nil
 	}
 	var wrote bool
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
 			return err
@@ -742,7 +742,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		return false, err
 	}
 	var told bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

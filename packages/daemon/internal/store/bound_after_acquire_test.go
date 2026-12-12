@@ -47,7 +47,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		t.Helper()
 		holding, ended := make(chan time.Time, 1), make(chan error, 1)
 		go func() {
-			ended <- Transact(ForConcurrentWorker(ctx), one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			ended <- Transact(pg.ForConcurrentWorker(ctx), one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				holding <- time.Now()
 				_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 				return err
@@ -66,7 +66,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the bound over the whole write cuts it in the queue", func(t *testing.T) {
 		ended, _ := holdTheConnection(t)
-		bounded, cancel := context.WithTimeout(ForConcurrentWorker(ctx), write)
+		bounded, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
@@ -84,7 +84,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the bound after the connection lets it wait and land", func(t *testing.T) {
 		ended, heldAt := holdTheConnection(t)
-		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
@@ -103,7 +103,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the bound after the connection still cuts a slow write", func(t *testing.T) {
-		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		started := time.Now()
 		err := Transact(bounded, one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -123,7 +123,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the acquire bound ends a wait nobody frees", func(t *testing.T) {
 		ended, _ := holdTheConnection(t)
-		bounded, cancel := pg.BoundAfterAcquire(ForConcurrentWorker(ctx), 300*time.Millisecond, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 300*time.Millisecond, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateIdle

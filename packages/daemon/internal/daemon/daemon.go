@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
@@ -501,7 +500,7 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 // at that call (poolguard.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(poolguard.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), bootTimeout)
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -580,7 +579,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
-	err = bootprobe.Run(poolguard.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
+	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
@@ -615,7 +614,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer hold.release(ctx)
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
-	// own, since they run beside each other (pg.ForConcurrentWorker).
+	// own, since they run beside each other (pg.Worker).
 	boot, cancelBoot := bootBudget(ctx)
 	defer cancelBoot()
 	if plan.claimsCheck != nil {
@@ -909,7 +908,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
 		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
 		// next step.
-		workflow.renameAtBoot(poolguard.WithTransactionTracking(ctx), s.runtime)
+		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
@@ -933,7 +932,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// probes and the cutover repair after them run one after another on this goroutine, so they
 		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
 		// ctx.
-		probing := poolguard.WithTransactionTracking(ctx)
+		probing := pg.Track(ctx, pg.ClassBoot)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
@@ -1065,7 +1064,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			settling := poolguard.WithTransactionTracking(ctx)
+			settling := pg.Track(ctx, pg.ClassBoot)
 			restoring, cancelRestoring := pg.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
@@ -2926,7 +2925,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own,
 		// and every claim write of a decision counts in the supervise class.
-		Worker: pg.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		// A claim write's bound counts from its connection: a boot relaunches every unfinished
 		// claim at once through the one pool, and a bound that counted the queue for it cut the
 		// last writes for the writes ahead of them (supervise.Deps.BoundWrite).
@@ -3353,7 +3352,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		defer s.wg.Done()
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
-		s.reconcileOrphans(pg.ForConcurrentWorker(s.supervisor.ctx))
+		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
@@ -4117,9 +4116,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			return nil
 		}
 		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (pg.ForConcurrentWorker) and its one
+		// it reads under a hold mark of its own (pg.Worker) and its one
 		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(pg.ForConcurrentWorker(serving), strandedReportTimeout)
+		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
 		defer cancel()
 		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
 		if p.strandedReported != nil {
@@ -4144,25 +4143,25 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
-		// (pg.ForConcurrentWorker): a mark they shared would have one loop's open transaction
+		// (pg.Worker): a mark they shared would have one loop's open transaction
 		// refuse the rest their first connection.
-		group.Go(func() error { return workflow.run(pg.ForConcurrentWorker(serving)) })
+		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
 		// The boot fact runs beside the already-started API server, so a slow census of claims
 		// never delays /healthz. A failure while the
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
-			workflow.runBooted(pg.ForConcurrentWorker(serving), bootID)
+			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
 			return nil
 		})
 	}
 	if keeper != nil {
 		group.Go(func() error {
-			keeper.run(pg.ForConcurrentWorker(serving), p.orphanSweep)
+			keeper.run(pg.Worker(serving, pg.ClassSupervise), p.orphanSweep)
 			return nil
 		})
 	}
 	group.Go(func() error {
-		watchController(pg.ForConcurrentWorker(serving), st, cfg, p, s.log)
+		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
 	return group.Wait()
@@ -4755,7 +4754,7 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // commit hooks register (pg.OnCommit). A lock not taken is the error what names, wrapping the
 // lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}

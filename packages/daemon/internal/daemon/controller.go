@@ -114,7 +114,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 func (k *controllerKeeper) keep() error {
 	// Each look is a fresh call on k.ctx, beside the ready route, so it takes a hold mark of its
 	// own, which its create and its request share as they run one after another.
-	ctx := pg.ForConcurrentWorker(k.ctx)
+	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
 	m, ok := k.supervisor.Machine(token)
 	if !ok {
@@ -251,7 +251,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	}
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(pg.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:

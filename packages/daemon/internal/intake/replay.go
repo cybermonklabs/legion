@@ -132,7 +132,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	}
 	// A replay is one entry point of the daemon's pool, with a hold mark of its own, as one
 	// message's handling is (consumeMessage).
-	ctx = pg.ForConcurrentWorker(context.WithoutCancel(ctx))
+	ctx = pg.Worker(context.WithoutCancel(ctx), pg.ClassFacts)
 	var claim record.IntakeReplayClaim
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -251,7 +251,7 @@ func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, c
 		return nil, &RequestError{Err: fmt.Errorf("a discard's reason is at most %d characters, and this one has %d", discardReasonRunes, runes)}
 	}
 	var ids []int64
-	if err := g.write(pg.ForConcurrentWorker(ctx), func(ctx context.Context, tx pgx.Tx) error {
+	if err := g.write(pg.Worker(ctx, pg.ClassFacts), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Now())
 		return err
