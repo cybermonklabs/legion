@@ -32,8 +32,9 @@ import (
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	var bodyEnded time.Time
-	t.Cleanup(func() { t.Logf("TEARDOWN-TOTAL %s", time.Since(bodyEnded)) })
-	defer func() { bodyEnded = time.Now() }()
+	stopSampler := func() {}
+	t.Cleanup(func() { stopSampler(); t.Logf("TEARDOWN-TOTAL %s", time.Since(bodyEnded)) })
+	defer func() { bodyEnded = time.Now(); stopSampler = startTeardownSampler() }()
 	issuer, identity := firstMessageIdentity(t)
 	listener := testbuild.EnvoyBinary(t, "./cmd/listener")
 	r := startRig(t, rigOptions{

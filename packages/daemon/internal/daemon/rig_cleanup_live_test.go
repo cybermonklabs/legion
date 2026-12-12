@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,6 +25,9 @@ import (
 // that the worker has stopped.
 func TestTheRigStopsWorkersBeforeItsDaemonProxy(t *testing.T) {
 	// Not parallel: startRig restores the process environment for the live proof.
+	bodyEnded, stopSampler := time.Time{}, func() {}
+	t.Cleanup(func() { stopSampler(); t.Logf("TEARDOWN-TOTAL %s", time.Since(bodyEnded)) })
+	defer func() { bodyEnded = time.Now(); stopSampler = startTeardownSampler() }()
 	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin})
 	target, err := url.Parse(r.cfg.DaemonURL)
 	if err != nil {
