@@ -175,6 +175,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
 
+## [parked-prompt.sh](docs/parked-prompt.md)
+
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)

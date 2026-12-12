@@ -87,7 +87,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence,
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeAgentBusy,
-			ConnSequence: conn.Sequence()}
+			RequestID: frame.ID, ConnSequence: conn.Sequence()}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -104,7 +104,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		conn := h.conn()
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeUnrecognised,
-			ConnSequence: conn.Sequence()}
+			RequestID: frame.ID, ConnSequence: conn.Sequence()}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -127,7 +127,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy",
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "busy",
-			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence()}
+			Outcome: runtime.OutcomeAgentBusy, RequestID: frame.ID, Replayed: true, ConnSequence: replaced.Sequence()}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}

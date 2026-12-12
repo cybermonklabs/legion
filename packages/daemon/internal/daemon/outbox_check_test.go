@@ -1350,8 +1350,15 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Run("a confirmed task is left in place", func(t *testing.T) {
 		r := newLookRetirement(t)
 		confirmed := r.lookTask()
-		confirmed.DeliveredAt, confirmed.ConfirmedAt = time.Now(), time.Now()
-		machine := r.claimIn(supervise.StateWorking, "", confirmed, supervise.Budgets{})
+		machine := launchedClaimAs(t, r.sup, r.root.Tree, r.root.Key, claim.RoleTester, "ses-tester", r.token)
+		if err := machine.Handle(r.ctx, supervise.RequestDeliver{Claim: r.token, ID: confirmed.ID, Task: confirmed.Task,
+			Generation: confirmed.Generation, CheckLook: confirmed.CheckLook, LookID: confirmed.LookID}); err != nil {
+			t.Fatalf("deliver look 1's task: %v", err)
+		}
+		machine.Wait()
+		if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
+			t.Fatalf("start the tester's turn: %v", err)
+		}
 		r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
 		r.retire(false)
 		if got := machine.Claim(); got.Pending == nil || got.Pending.ID != confirmed.ID || got.State != supervise.StateWorking {

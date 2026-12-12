@@ -3,6 +3,7 @@ package supervise
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -522,14 +523,14 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	})
 }
 
-// A turn the in-flight rule takes for the pending task while the send in flight is an older task's
-// credits none of that send's news (turnAnswers). The send of a task carrying news is past its
-// adoption and on its way when a turn starts, which confirms that task with the news the send
-// carries. A newer task carrying news takes the confirmed task's place while the send is still
-// out, the turn ends, and another turn starts before the send returns: the start is taken for the
-// newer task, since a send is in flight, and its confirmation records no copy at all, since the
-// send in flight carried the older task's news under the older task's id.
-func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsNews(t *testing.T) {
+// A newer task waits behind an older task whose send is out. The send
+// of a task carrying news is past its adoption and on its way when a turn starts, which confirms
+// that task with the news the send carries (turnAnswers). That turn can be the agent's own, and Oh
+// My Pi may still run the older task's prompt, so a newer task carrying news is refused behind the
+// older one rather than taking its place: the older task stays pending, confirmed, with its own
+// send's news credited. Once the send is answered and the older prompt's result comes, the older
+// task retires, and the newer start sent again is queued and sent.
+func TestANewerTaskWaitsBehindAnOlderTaskWhoseSendIsOut(t *testing.T) {
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
@@ -546,22 +547,33 @@ func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsN
 		t.Fatalf("pending after a turn started with its send in flight = %+v, want %s confirmed with the news its send carries", p, older)
 	}
 
-	if err := h.m.Handle(h.ctx, newsStart("outbox:42", 42)); err != nil {
-		t.Fatalf("the newer task: %v", err)
+	if err := h.m.Handle(h.ctx, newsStart("outbox:42", 42)); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("the newer task while the older task's send is out = %v, want %v", err, ErrDeliveryPending)
 	}
-	if err := h.m.Handle(h.ctx, StreamTurnEnd{Claim: testToken}); err != nil {
-		t.Fatalf("the older task's turn ends: %v", err)
+	if p := h.pending(); p.ID != older || p.ConfirmedAt.IsZero() || !bytes.Equal(p.Carried, []byte(queuedNews)) {
+		t.Fatalf("pending after the newer task was refused = %+v, want %s confirmed with its own send's news", p, older)
 	}
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
-		t.Fatalf("a turn starts with the older task's send still out: %v", err)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ID != older || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, []byte(queuedNews)) {
+		t.Fatalf("stored delivery after the newer task was refused = %+v (held %t), want %s confirmed with its own send's news", stored, ok, older)
 	}
-	stored, ok := h.store.delivery(testToken)
-	if !ok || stored.ID != "outbox:42" || stored.ConfirmedAt.IsZero() {
-		t.Fatalf("stored delivery after the second start = %+v (held %t), want outbox:42 taken by that turn", stored, ok)
+
+	gated.release <- struct{}{} // Oh My Pi acknowledges the older task's prompt
+	h.settle(h.m)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if p := h.claim().Pending; p == nil || p.ID != older {
+		t.Fatalf("pending after the turn ended = %+v, want %s kept until its prompt's result", p, older)
 	}
-	if len(stored.Carried) != 0 {
-		t.Fatalf("outbox:42's confirmation records the copy %s, want none: the send in flight carried %s's news, under its id", stored.Carried, older)
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: older, AgentInvoked: true})
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("pending after the older prompt's result = %+v, want %s retired", p, older)
 	}
-	gated.release <- struct{}{}
-	h.m.Wait()
+
+	h.conns.Register(testToken, h.conn)
+	h.must(newsStart("outbox:42", 42))
+	if p := h.pending(); p.ID != "outbox:42" {
+		t.Fatalf("pending after the newer start was sent again = %+v, want outbox:42 queued", p)
+	}
+	if sent := h.conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != "outbox:42" {
+		t.Fatalf("the newer start's send = %+v, want outbox:42 sent once", sent)
+	}
 }

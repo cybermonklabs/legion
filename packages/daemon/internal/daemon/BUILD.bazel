@@ -636,6 +636,7 @@ go_test(
         "parent_waits_live_test.go",
         "parent_waits_no_slot_test.go",
         "parked_decision_test.go",
+        "parked_prompt_live_test.go",
         "pause_checks_test.go",
         "pause_foreign_test.go",
         "pause_held_delivery_test.go",
