@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bustest.go",
         "client.go",
+        "legacy.go",
         "narrow.go",
         "provision.go",
     ],
@@ -18,6 +19,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
