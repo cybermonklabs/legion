@@ -461,15 +461,14 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 		return text
 	}
-	plannerParts := []string{part("pod.md"), copied, part("composed/planner-5.md"), part("common.md")}
-	if text := launch(s, "S1-2", claim.RolePlanner, plannerParts); !strings.Contains(text, "\n\n"+original+"\n") {
+	configured := func(role claim.Role) []string {
+		return []string{part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part("composed/" + string(role) + "-5.md"), part("common.md")}
+	}
+	if text := launch(s, "S1-2", claim.RolePlanner, configured(claim.RolePlanner)); !strings.Contains(text, "\n\n"+original+"\n") {
 		t.Error("first planner launch lacks the prompt file's words")
 	}
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		parts := []string{
-			part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part("composed/" + string(role) + "-5.md"), part("common.md"),
-		}
-		if text := launch(s, fmt.Sprintf("S1-%d", 10+i), role, parts); !strings.Contains(text, "\n\nJob text for "+string(role)+".\n") {
+		if text := launch(s, fmt.Sprintf("S1-%d", 10+i), role, configured(role)); !strings.Contains(text, "\n\nJob text for "+string(role)+".\n") {
 			t.Errorf("first %s launch lacks its prompt file's words", role)
 		}
 	}

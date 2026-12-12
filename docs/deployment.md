@@ -1007,7 +1007,7 @@ The daemon's state shows the configured `settings.role_prompt_files` paths, not 
 If a path looks like a credential, the state shows its setting key instead.
 
 A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion protocol and `roles/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
-The configured file replaces the role's craft, the part of `roles/<role>.md` before its cut heading: `## Workflow` for the planner, whose workflow steps are Legion's protocol too, and `## Working with Legion` for the implementer, tester and reviewer.
+The configured file replaces the role's job text, the part of `roles/<role>.md` before its cut heading: `## In Legion` for the implementer, tester and reviewer, and `## Workflow` for the planner, whose workflow steps are Legion's protocol too.
 The role's Legion protocol is the rest of `roles/<role>.md`, from that heading on.
 So a replaced reviewer keeps the workspace and evidence instructions in the `Working with Legion` section of `roles/reviewer.md`.
 It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.

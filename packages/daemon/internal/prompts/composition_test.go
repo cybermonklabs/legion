@@ -75,7 +75,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, _ []byte) error {
 		title, heading := "# ", "## "
-		if name == "pod.md" || name == "common.md" {
+		if name == podPart || name == commonPart {
 			title, heading = "## ", "### "
 		}
 		var part strings.Builder
@@ -103,6 +103,21 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
+// sectionLines are the lines of a composed text that are neither blank nor a heading, each after the
+// name of the section it stands in.
+func sectionLines(text string) []string {
+	var lines []string
+	section := ""
+	for _, line := range strings.Split(text, "\n") {
+		if heading, ok := strings.CutPrefix(line, "## "); ok {
+			section = heading
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, section+": "+line)
+		}
+	}
+	return lines
+}
+
 // checkJoins fails t unless paths names one text, made from source (syntheticParts), that opens with
 // the title of the part titled, then holds in each section the line of each of parts there, in the
 // order of parts, and no other line, its chunks meeting at one blank line and the text ending with
@@ -121,15 +136,7 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	if got, _, _ := strings.Cut(text, "\n"); got != title {
 		t.Errorf("the text's title is %q, want the title of %s, %q", got, titled, title)
 	}
-	var got []string
-	section := ""
-	for _, line := range strings.Split(text, "\n") {
-		if heading, ok := strings.CutPrefix(line, "## "); ok {
-			section = heading
-		} else if line != "" && !strings.HasPrefix(line, "#") {
-			got = append(got, section+": "+line)
-		}
-	}
+	got := sectionLines(text)
 	var want []string
 	for _, name := range partSections {
 		for _, part := range parts {
@@ -233,6 +240,62 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 			parts, err := composer.Compose(row.role, row.isRoot)
 			checkJoins(t, source, parts.RolePromptPaths, err, row.parts[0], row.parts)
 		})
+	}
+}
+
+// An own part's `## In Legion` line heads no section of any composed text. The part's
+// `### Principles` and `### Workflow` after it join the Principles and Workflow sections, each after
+// the part's text above that line and before the pod part and the common part, as a second own part
+// would, and its `## Working with Legion` holds that section's text alone.
+func TestAnOwnPartsInLegionPartJoinsThePrinciplesAndWorkflowSections(t *testing.T) {
+	t.Parallel()
+	source := syntheticParts(t)
+	own := string(claim.RoleImplementer) + ".md"
+	legion := own + "'s Legion part"
+	var part strings.Builder
+	part.WriteString("# " + own + "\n")
+	for _, section := range partSections[:workingWithLegion] {
+		fmt.Fprintf(&part, "\n## %s\n\n%s in %s\n", section, own, section)
+	}
+	part.WriteString("\n## " + inLegion + "\n")
+	for _, section := range partSections[:workingWithLegion] {
+		fmt.Fprintf(&part, "\n### %s\n\n%s in %s\n", section, legion, section)
+	}
+	fmt.Fprintf(&part, "\n## %[1]s\n\n%[2]s in %[1]s\n", partSections[workingWithLegion], own)
+	source[own] = []byte(part.String())
+	composer, err := newComposer(t.TempDir(), source)
+	if err != nil {
+		t.Fatalf("snapshot and assemble the parts: %v", err)
+	}
+	for _, row := range everyComposition() {
+		paths, err := row.compose(composer)
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("compose the %s = %q, %v; want one assembled text", row.name, paths, err)
+		}
+		body, err := os.ReadFile(paths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(body), "\n")
+		for _, heading := range []string{"## " + inLegion, "### Principles", "### Workflow"} {
+			if slices.Contains(lines, heading) {
+				t.Errorf("the %s's text holds the line %q", row.name, heading)
+			}
+		}
+		if row.name != string(claim.RoleImplementer) {
+			continue
+		}
+		var want []string
+		for i, section := range partSections {
+			want = append(want, section+": "+own+" in "+section)
+			if i != workingWithLegion {
+				want = append(want, section+": "+legion+" in "+section)
+			}
+			want = append(want, section+": "+podPart+" in "+section, section+": "+commonPart+" in "+section)
+		}
+		if got := sectionLines(string(body)); !slices.Equal(got, want) {
+			t.Errorf("the %s's text holds, by section:\n\t%s\nwant:\n\t%s", row.name, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+		}
 	}
 }
 

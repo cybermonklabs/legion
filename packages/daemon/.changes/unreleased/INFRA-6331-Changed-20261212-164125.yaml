@@ -1,13 +1,13 @@
 kind: Changed
 body: |-
   Each Legion role's prompt is one file under the daemon's `roles/`: the implementer's, the
-  tester's and the reviewer's craft and their work with Legion, two files each before, now share
-  `roles/<role>.md`, with the Legion part under its `## Working with Legion` heading. The part every
-  role gets is `roles/common.md`. A `role_prompt_files` file replaces the role file's text before
-  `## Workflow` for the planner, and before `## Working with Legion` for the implementer, the tester
-  and the reviewer; the launch keeps the rest of the file. Under a repository role file's
-  `mode: replace`, the implementer, the tester and the reviewer now also keep their Legion
-  principles and workflow steps, which sit in that section.
+  tester's and the reviewer's job text and their Legion part, two files each before, now share
+  `roles/<role>.md`, with the Legion part under its `## In Legion` heading. The part every role
+  gets is `roles/common.md`. A `role_prompt_files` file replaces the role file's job text: its text
+  before `## In Legion` for the implementer, the tester and the reviewer, and before `## Workflow`
+  for the planner; the launch keeps the rest of the file. Every launch's role text is as before,
+  except that a configured implementer's, tester's or reviewer's Legion part now opens at
+  `## In Legion`, with its principles and steps under `### Principles` and `### Workflow`.
 time: 2026-12-12T16:41:25Z
 custom:
     Issue: INFRA-6331

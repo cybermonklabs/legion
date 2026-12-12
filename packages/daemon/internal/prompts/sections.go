@@ -28,10 +28,20 @@ type rolePromptKey struct {
 
 var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 
+// workflow is the index in roleSections of the section that holds a role's steps.
+const workflow = 1
+
 // workingWithLegion is the index in roleSections of the section that tells a role how it works
 // with Legion: its task, its handoff and its `legion` operations. Under a repository role file's
 // `mode: replace` it is all a launch keeps of Legion's text (Composer.WorkingWithLegion).
 const workingWithLegion = 2
+
+// inLegion heads the Legion part of a role's own file that also holds the role's job text. It
+// keeps that Legion part in the sections the composer already writes: its `### Principles` and
+// `### Workflow` join the Principles and Workflow sections, as a shared part's do, so the one file
+// composes as a job part and a Legion part would. It also marks where a configured job prompt's
+// replacement ends (configuredProtocol). No composed text holds the heading.
+const inLegion = "In Legion"
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+2)
@@ -108,6 +118,8 @@ type roleText struct {
 // Keep the subsection headings and text within a section. Fold only the named sections.
 // Each chunk of a part whose title is not the prompt's carries that title as its subsection
 // heading, so a shared part reads under its own name in each section it adds to.
+// An own part's `## In Legion` line ends its chunk and is dropped; the part's `### ` section
+// headings after it route as a shared part's do, until its next `## ` section heading.
 func roleTextOf(parts []string, source map[string][]byte, subOwner bool) roleText {
 	var text roleText
 	text.title, _, _ = bytes.Cut(source[parts[0]], []byte("\n"))
@@ -130,10 +142,22 @@ func roleTextOf(parts []string, source map[string][]byte, subOwner bool) roleTex
 		if shared {
 			section = workingWithLegion
 		}
+		// legion is whether the part's `## In Legion` line came, with no `## ` section heading since.
+		legion := false
 		start := body
 		for len(body) != 0 {
 			line, rest, _ := bytes.Cut(body, []byte("\n"))
-			if next := headingSection(line, shared); next >= 0 {
+			next := headingSection(line, shared)
+			switch {
+			case next >= 0:
+				legion = false
+			case !shared && string(line) == "## "+inLegion:
+				add(section, start[:len(start)-len(body)])
+				start, legion = rest, true
+			case legion:
+				next = headingSection(line, true)
+			}
+			if next >= 0 {
 				add(section, start[:len(start)-len(body)])
 				section, start = next, rest
 			}
@@ -192,14 +216,14 @@ func headingSection(line []byte, shared bool) int {
 }
 
 // configuredProtocol is the Legion protocol of a role that `role_prompt_files` takes: its own part
-// from its cut heading on, the text a configured job prompt leaves in place of the craft above that
-// heading. The cut is `## Working with Legion` for the implementer, the tester and the reviewer, and
-// `## Workflow` for the planner, whose workflow steps are Legion's protocol too; nil where the part
-// has no such heading.
+// from its cut heading on, the text kept when a configured job prompt takes the place of the job
+// text above that heading. The cut is `## In Legion` for the implementer, the tester and the
+// reviewer, and `## Workflow` for the planner, whose workflow steps are Legion's protocol too; nil
+// where the part has no such heading.
 func configuredProtocol(role claim.Role, part []byte) []byte {
-	cut := "\n## Working with Legion\n"
+	cut := "\n## " + inLegion + "\n"
 	if role == claim.RolePlanner {
-		cut = "\n## Workflow\n"
+		cut = "\n## " + roleSections[workflow] + "\n"
 	}
 	start := bytes.Index(part, []byte(cut))
 	if start < 0 {

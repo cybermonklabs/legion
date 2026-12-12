@@ -36,7 +36,9 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 
    For a contract change, add `## Contract change census`: each producer and reader, and your searches and their scope. Add also the change that each reader needs, and the order of the rollout. Put each developer check that a matched guide asks for in the body, with its command and output. Use the section that the repository's body form names, else `## Verification`. Copy no review, thread or check result into the body: each has a record of its own.
 
-## Working with Legion
+## In Legion
+
+### Principles
 
 - **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge: a red job or a finding returns to you. A held phase stops the whole tree.
 - **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
@@ -57,7 +59,7 @@ When work returns to you with findings, a red test or a red job, fix it with `sk
 
 At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
 
-### Mechanics
+## Working with Legion
 
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
