@@ -21,9 +21,8 @@ import { actionBar, connectedDot, documentEditor, placeCaret, selectTextIn } fro
 import { sql } from "./psql";
 import { asUser } from "./users";
 
-// No e2e/test reset: it calls test-only routes, which this server has none of. The driver runs
-// this file on this change's own database after e2e/math-unchanged.e2e.ts, so its project is its
-// own.
+// No e2e/test reset: it calls test-only routes, which this server has none of. The driver gives
+// this file a database of its own (e2e/math-acceptance.ts).
 test.skip(
   process.env.DISPATCH_E2E_TEST_HOOKS !== "0",
   "requires an ordinary server without test hooks"

@@ -146,10 +146,7 @@ const evidence = mkdtempSync(join(tmpdir(), "math-evidence-"));
 console.log(`Math acceptance evidence: ${evidence}`);
 try {
   for (const variant of mode === "ordinary" ? ["base", "head"] : ["reading", "creating"]) {
-    const database = `math_release_${randomUUID().replaceAll("-", "_")}`;
-    const url = new URL(server);
-    url.pathname = `/${database}`;
-    const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: url.href };
+    const env: NodeJS.ProcessEnv = { ...process.env };
     for (const name of [
       "PLAYWRIGHT_BASE_URL",
       "PLAYWRIGHT_DATABASE_URL",
@@ -175,9 +172,16 @@ try {
       env.DISPATCH_E2E_SERVER_BIN = process.env.DISPATCH_MATH_BASE_SERVER_BIN;
       env.DISPATCH_E2E_SERVER_WEB_DIST = process.env.DISPATCH_MATH_BASE_WEB_DIST;
     }
-    await sqlAt(server, [`create database ${database}`]);
-    try {
-      for (const spec of specs[mode].filter((name) => variant !== "base" || !headOnly[name])) {
+    // Each spec gets a database of its own: a server with no test hooks answers the listener's
+    // roster from the database's stored answer while it is fresh (readRouteRoster), so a second
+    // server on the first one's database would list the first run's sessions, not this run's.
+    for (const spec of specs[mode].filter((name) => variant !== "base" || !headOnly[name])) {
+      const database = `math_release_${randomUUID().replaceAll("-", "_")}`;
+      const url = new URL(server);
+      url.pathname = `/${database}`;
+      env.DATABASE_URL = url.href;
+      await sqlAt(server, [`create database ${database}`]);
+      try {
         const child = spawn(
           "bunx",
           [
@@ -198,17 +202,15 @@ try {
         child.once("error", finished.reject);
         child.once("exit", (code) => finished.resolve(code ?? 1));
         const code = await finished.promise;
-        if (code !== 0) {
-          process.exitCode = code;
-          break;
+        if (code !== 0) process.exitCode = code;
+      } finally {
+        try {
+          await dropDatabase(server, `${database}_broker`);
+        } finally {
+          await dropDatabase(server, database);
         }
       }
-    } finally {
-      try {
-        await dropDatabase(server, `${database}_broker`);
-      } finally {
-        await dropDatabase(server, database);
-      }
+      if (process.exitCode) break;
     }
     if (process.exitCode) break;
   }
