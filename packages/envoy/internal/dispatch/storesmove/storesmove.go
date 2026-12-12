@@ -21,7 +21,9 @@
 //     node rows they name as projections alone, and the record of their old seqs. Each batch's
 //     transaction begins on that connection (store.BeginOn) and is a graph transaction of the
 //     move's own writer (moverWriter), which its write opens with every node it writes and every
-//     from-end it appends from, and its commit seals.
+//     from-end it appends from, and its commit seals. A batch that waits on a lock longer than
+//     half a second, a head another transaction holds among them, rolls back whole and runs again,
+//     and after BatchAttempts attempts the boot fails naming the head and the backend that holds it.
 //   - The swap (swap.go). One transaction under the old tables' locks copies what the record lacks,
 //     runs the census before the drop (census.go), and, where it reads no difference, drops the
 //     record and the four tables, and creates four views of the same names and columns and the two
@@ -91,17 +93,25 @@ var moverWriter = store.ServiceGraphWriter("stores-moved")
 // graphcensus.backfillBatch, so a batch holds its row locks about as long as one request does.
 const DefaultBatch = 200
 
-// The swap's bounds. Each attempt waits at most swapLockTimeout for each lock, below the default
-// deadlock_timeout of one second, so an attempt gives up before a deadlock check fails the other
-// transaction; it then pauses SwapPause, holding nothing, as the migration runner pauses between
-// its attempts, and tries again, for up to SwapWindow, SwapAttempts attempts in all. The previous
-// release continues serving during the roll; a request or an administrative session may hold a
-// lock the swap needs. A timed-out attempt rolls back before the pause.
+// The bounds of the swap and of each batch of the copy. Each attempt of either waits at most
+// swapLockTimeout for each lock, below the default deadlock_timeout of one second, so an attempt
+// gives up before a deadlock check fails the other transaction; it then pauses SwapPause, holding
+// nothing, as the migration runner pauses between its attempts, and tries again. The swap does so
+// for up to SwapWindow, SwapAttempts attempts in all. The previous release continues serving during
+// the roll; a request or an administrative session may hold a lock the swap or a batch needs. A
+// timed-out attempt rolls back before the pause.
+//
+// The boot gives the move no deadline of its own (cmd/dispatch's openDatabase calls Move on the
+// boot's context), so SwapWindow is the move's one budget, and BatchAttempts keeps the attempts of
+// one batch inside it: a batch whose every attempt gives up waits swapLockTimeout and pauses
+// SwapPause between two, BatchAttempts × (swapLockTimeout + SwapPause) at most, which is
+// SwapAttempts × (500 ms + 2 s) = 120 × 2.5 s = 300 s = SwapWindow.
 const (
 	swapLockTimeout = 500 * time.Millisecond
 	SwapPause       = pgmigrate.LockTimeoutRetryPause
 	SwapWindow      = 5 * time.Minute
 	SwapAttempts    = int(SwapWindow / (swapLockTimeout + SwapPause))
+	BatchAttempts   = SwapAttempts
 )
 
 // Options are the move's test settings, each zero in a deployment (cmd/dispatch's
@@ -131,6 +141,9 @@ type Result struct {
 	// Copied and Batches count the tuples the copy moved and its batches, and SwapCopied the
 	// tuples the swap moved under its locks.
 	Copied, Batches, SwapCopied int
+	// BatchGiveUps counts the attempts of the copy's batches that gave up waiting for a lock and
+	// ran again.
+	BatchGiveUps int
 	// SwapAttempts counts the swap's attempts, the one that swapped included.
 	SwapAttempts int
 	// Census is the census before the drop the swap took, nil where nothing moved.
@@ -172,7 +185,7 @@ func Move(ctx context.Context, databaseURL string, options Options) (*Result, er
 	started := time.Now()
 	slog.Info("dispatch: the move of the priority store and the workflow store into the graph store begins", "batch", mover.batch)
 	result := &Result{Moved: true}
-	result.Copied, result.Batches, err = mover.copy(ctx, conn)
+	result.Copied, result.Batches, result.BatchGiveUps, err = mover.copy(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +210,7 @@ func Move(ctx context.Context, databaseURL string, options Options) (*Result, er
 	}
 	slog.Info("dispatch: the stores' move analyzed graph_tuples", "took", time.Since(analyzeStarted).String())
 	slog.Info("dispatch: the move of the priority store and the workflow store into the graph store ended",
-		"copied", result.Copied, "batches", result.Batches, "swap_copied", result.SwapCopied,
+		"copied", result.Copied, "batches", result.Batches, "batch_give_ups", result.BatchGiveUps, "swap_copied", result.SwapCopied,
 		"swap_attempts", result.SwapAttempts, "took", time.Since(started).String())
 	return result, nil
 }

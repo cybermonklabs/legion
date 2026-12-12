@@ -198,6 +198,72 @@ func TestTheBootStepDropsTheMovedStoresObjectsOnlyAfterStoresMoved(t *testing.T)
 	})
 }
 
+// formerStoreNames is the Postgres regular expression of the four names the boot step takes from
+// the schema once the move stands (StoresMovedRetirement), as a function's body can name each: a
+// whole word (\m and \M bound it), under its schema or bare, so priority_tuples_values and the
+// like are not among them.
+const formerStoreNames = `\m(public\.)?(priority_nodes|priority_tuples|workflow_nodes|workflow_tuples)\M`
+
+// functionsNamingFormerStores reads every function of pool's schema whose body (pg_proc.prosrc)
+// names one of the four names formerStoreNames matches, each as "<function> names <name>", sorted.
+func functionsNamingFormerStores(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		select distinct p.proname::text || ' names ' || lower(found[2])
+		from pg_proc p
+		cross join lateral regexp_matches(p.prosrc, $1, 'gi') found
+		where p.pronamespace = current_schema()::regnamespace
+		order by 1`, formerStoreNames)
+	if err != nil {
+		t.Fatalf("read the functions' bodies: %v", err)
+	}
+	defer rows.Close()
+	var named []string
+	for rows.Next() {
+		var function string
+		if err := rows.Scan(&function); err != nil {
+			t.Fatalf("read the functions' bodies: %v", err)
+		}
+		named = append(named, function)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the functions' bodies: %v", err)
+	}
+	return named
+}
+
+// TestNoFunctionNamesAFormerStoreTableOnceTheBootStepRetiresIt holds the retirement of the four
+// names the move kept for the release before (dispatch://INFRA-1098's R32 and the architect's
+// decision dispatch://INFRA-1098/comment/d37a304f-1a04-46a4-9319-ea3c672323ed) to the stored
+// functions as well as to the catalog's objects: over a database the move swapped and whose boot
+// step then retired the four views (the released case of
+// TestTheBootStepDropsTheMovedStoresObjectsOnlyAfterStoresMoved), no function of the schema names
+// priority_nodes, priority_tuples, workflow_nodes or workflow_tuples, so none fails on a relation
+// the database no longer holds. The same read over a database the migrations built, before the
+// move, logs each reader of the old tables the move must replace, and must find
+// priority_members_recompute reading priority_tuples (20261206095642_priority_members_order), which
+// the swap replaces with a body that reads graph_tuples (storesmove's priority_members.sql), so
+// the read is shown to find the reader it guards against.
+func TestNoFunctionNamesAFormerStoreTableOnceTheBootStepRetiresIt(t *testing.T) {
+	t.Parallel()
+	unmoved := storetest.Open(t)
+	readers := functionsNamingFormerStores(t, unmoved.Pool)
+	t.Logf("before the move, %d functions name a table of the four: %v", len(readers), readers)
+	if !slices.Contains(readers, "priority_members_recompute names priority_tuples") {
+		t.Errorf("before the move the read finds %v, want priority_members_recompute naming priority_tuples among them, which the migrations installed", readers)
+	}
+
+	database := movedStoresDatabase(t)
+	announceBuild(t, database.Pool, "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5", []string{processes.CapabilityStoresMoved})
+	retireStoresMoved(t, database.Pool, false)
+	requireStoresMovedObjects(t, database.Pool, nil)
+	named := functionsNamingFormerStores(t, database.Pool)
+	t.Logf("after the move and the boot step, %d functions name a table of the four: %v", len(named), named)
+	for _, function := range named {
+		t.Errorf("after the move and the boot step's retirement, %s, which the database no longer holds", function)
+	}
+}
+
 // requireNoWorkflowInboundIndex fails t where pool's database holds an index named
 // graph_tuples_workflow_inbound, whatever table it stands on.
 func requireNoWorkflowInboundIndex(t *testing.T, pool *store.Pool) {

@@ -1739,6 +1739,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_tree_reads_test.go",
         "stores_moved_drop_test.go",
+        "stores_moved_membership_test.go",
         "stores_moved_revision_test.go",
         "subscribers_forms_test.go",
         "subscribers_subject_test.go",

@@ -3302,6 +3302,7 @@ The priority and workflow stores move after the migrations and before `net.Liste
 The migrations create the empty `stores_moved_seqs` progress table, the `priority`, `step` and `plan` supertags and their attributes, the compatibility index, and extended statistics; no migration copies an old store row.
 One connection holds the session advisory lock `stores-moved` for the whole move, so another boot waits, then finds views or no old names and moves nothing.
 The copy commits at most 200 tuples and their old-sequence records per transaction.
+Each copy batch is a graph transaction of the service writer `stores-moved`, and bounds each lock wait at 500 ms: a batch that waits longer, for the head of a node another request holds among others, rolls back whole, pauses two seconds and runs again, and after 120 attempts the boot fails with `storesmove.HeadHeldError`, naming each held head and the holder's backend pid and `application_name`.
 It preserves the tuples' writers, times, causes and assertion flags, and each node's tuple order.
 Before copying priority tuples it draws the graph sequence past the greatest old priority sequence, so a pre-move `advances` revision cannot equal the revision after the move.
 The swap bounds each lock wait at 500 ms, locks `graph_nodes` before the four old tables, copies missing tuples and compares both stores in both directions, counted and digested.

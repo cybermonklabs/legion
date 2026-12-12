@@ -3,6 +3,7 @@ package storesmove
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -10,11 +11,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/storesmove/storesmovetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -364,7 +368,7 @@ func TestTheSwapMovesATupleWrittenAfterTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newMover(Options{})
-	copied, _, err := m.copy(ctx, conn)
+	copied, _, _, err := m.copy(ctx, conn)
 	if err != nil {
 		t.Fatalf("copy: %v", err)
 	}
@@ -399,6 +403,408 @@ func TestTheSwapMovesATupleWrittenAfterTheCopy(t *testing.T) {
 		t.Errorf("run A holds %d part_of tuples in the store, want 1", n)
 	}
 	requireMovedShape(t, pool)
+}
+
+// heldIssue is the issue whose head a holder holds in TestTheCopyAndTheSwapComposeWithAHeadHolder:
+// its advances relation (storesmovetest.Write) is a from-end the copy's batch of the priority store
+// declares, and a tuple out of it written after the copy is one the swap's catch-up declares.
+const heldIssue = "MOVE-1"
+
+// holderBound is the deadline of each run of the copy and of the swap beside a holder: far past
+// what any case takes on a correct product (finishedWithin, SwapPause, swapLockTimeout), so it ends
+// only a run whose bound of the product is gone, which then fails its case by name rather than
+// holding the test binary until its own deadline.
+const holderBound = 30 * time.Second
+
+// finishedWithin is how long after its holder commits the copy must have finished: the pause a
+// batch that gave up takes before it runs again, and a few seconds for the batch itself.
+const finishedWithin = SwapPause + 3*time.Second
+
+// heldHead is a transaction of another writer that holds the head of an issue in graph_node_heads.
+type heldHead struct {
+	tx  pgx.Tx
+	pid uint32
+}
+
+// holderWho is the writer the holder's tuples carry.
+var holderWho = model.Actor{Kind: "user", ID: "holder@example.com", Proven: true}
+
+// mentionOutOf is a tuple out of issue that no census of the move compares: the census compares
+// the tuples out of a priority, a run or a plan and the advances into a priority (census.go's
+// tuplesCompared), so a holder that appends it leaves the census as the move leaves it. An advances
+// tuple a holder appended to graph_tuples before the swap would be one no old tuple is, a
+// difference of the census by design.
+func mentionOutOf(issue, to string, at time.Time) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: graphstore.KindIssue, FromID: issue, Kind: "mentions", ToKind: graphstore.KindIssue, ToID: to,
+		At: at, Who: holderWho, SourceEvent: graphstore.NoEvent, Asserted: true,
+	}
+}
+
+// holdHead begins, on database's pool, a transaction that holds the head of issue and of each issue
+// of also, and that t's end rolls back. It is written as B's writers write a graph transaction: it
+// is enabled (store.EnableGraphTransaction, as api/issue_create.go enables its own), and its one
+// write phase (store.RunWrite) appends a tuple out of issue through graphstore.QueueWrite, the
+// write graphstore.Write sends for prioritystore.Advance, so graphstore registers issue as the
+// tuple's from-end and the phase's first statement, graph_tx_open, takes its head; each of also is
+// registered on the same phase (store.WriteBatch.RegisterGraphNode), as a writer whose later batch
+// writes a node registers it on the batch that opens, so the open takes those heads too. Before
+// it, another graph transaction appends a tuple out of issue and commits, so the head's row stands,
+// as it does for every node a graph transaction wrote before, and the holder's open updates a row
+// other sessions read, whose xmax names the holder.
+func holdHead(t *testing.T, database *store.Store, issue string, also ...string) *heldHead {
+	t.Helper()
+	ctx := context.Background()
+	writer := store.ServiceGraphWriter("head-holder-test")
+	at := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
+	earlier, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write before the holder: %v", err)
+	}
+	defer func() { _ = earlier.Rollback(context.Background()) }()
+	if err := store.EnableGraphTransaction(earlier, writer); err != nil {
+		t.Fatalf("enable the write before the holder: %v", err)
+	}
+	if err := graphstore.Write(ctx, earlier, nil, []graphstore.Tuple{mentionOutOf(issue, "MOVE-2", at)}); err != nil {
+		t.Fatalf("write a tuple out of issue/%s before the holder: %v", issue, err)
+	}
+	if err := earlier.Commit(ctx); err != nil {
+		t.Fatalf("commit the write before the holder: %v", err)
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := store.EnableGraphTransaction(tx, writer); err != nil {
+		t.Fatalf("enable the holder: %v", err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, id := range also {
+			b.RegisterGraphNode(graphstore.KindIssue, id)
+		}
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{mentionOutOf(issue, "MOVE-3", at.Add(time.Minute))})
+		return nil
+	}); err != nil {
+		t.Fatalf("hold the head of issue/%s: %v", issue, err)
+	}
+	held := count(t, database.Pool, `select count(*) from graph_node_heads where kind = 'issue' and id = $1 and xmax <> '0'::xid`, issue)
+	if held != 1 {
+		t.Fatalf("issue/%s's head row reads no running holder (%d rows with an xmax), want the holder's", issue, held)
+	}
+	return &heldHead{tx: tx, pid: tx.Conn().PgConn().PID()}
+}
+
+// commit commits the holder, which ends its hold of every head it took.
+func (h *heldHead) commit(t *testing.T) {
+	t.Helper()
+	if err := h.tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the holder: %v", err)
+	}
+}
+
+// movingConn is a connection of the move's own to database that holds stores-moved, as a runner of
+// the move does, and that t's end closes.
+func movingConn(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := store.Connect(ctx, urlOf(database), "stores-moved-test")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if err := takeLock(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// answerOf runs call on a goroutine of its own, under a context holderBound ends, and answers on
+// the channel it returns. t's cleanups cancel that context and wait for call to return before
+// they close the connection it runs on or end a holder it waits for.
+func answerOf[T any](t *testing.T, call func(ctx context.Context) T) <-chan T {
+	ctx, cancel := context.WithTimeout(context.Background(), holderBound)
+	answered, returned := make(chan T, 1), make(chan struct{})
+	go func() {
+		defer close(returned)
+		answered <- call(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-returned
+	})
+	return answered
+}
+
+// copyAnswer is what one run of the copy answered, and how long it took.
+type copyAnswer struct {
+	copied, batches, gaveUp int
+	err                     error
+	took                    time.Duration
+}
+
+// startCopy runs m's copy on conn on a goroutine of its own (answerOf).
+func startCopy(t *testing.T, m mover, conn *pgx.Conn) <-chan copyAnswer {
+	return answerOf(t, func(ctx context.Context) copyAnswer {
+		started := time.Now()
+		copied, batches, gaveUp, err := m.copy(ctx, conn)
+		return copyAnswer{copied: copied, batches: batches, gaveUp: gaveUp, err: err, took: time.Since(started)}
+	})
+}
+
+// queuedBehind waits until conn's backend queues behind a lock holder's transaction holds
+// (storetest.WaitForQueuedBehind), and fails t where the call on answered answers first: that call
+// never waited for the head the holder holds.
+func queuedBehind[T any](t *testing.T, holder *heldHead, conn *pgx.Conn, answered <-chan T, what string) {
+	t.Helper()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder.tx, conn.PgConn().PID(), answered); early {
+		t.Fatalf("%s answered %+v before it queued behind the holder of issue/%s's head (backend %d)", what, answer, heldIssue, holder.pid)
+	}
+}
+
+// copiedWithin waits finishedWithin for the copy to answer once its holder has committed, and
+// fails t unless it answered with no error.
+func copiedWithin(t *testing.T, answered <-chan copyAnswer) copyAnswer {
+	t.Helper()
+	answer, ok := testwait.Within(answered, finishedWithin)
+	if !ok {
+		t.Fatalf("the copy had not finished %s after the holder of issue/%s's head committed", finishedWithin, heldIssue)
+	}
+	if answer.err != nil {
+		t.Fatalf("the copy answered %v after %s", answer.err, answer.took)
+	}
+	t.Logf("the copy moved %d tuples in %d batches in %s, %d attempts of a batch giving up", answer.copied, answer.batches, answer.took, answer.gaveUp)
+	return answer
+}
+
+// heldIssueAdvances counts the advances tuples out of heldIssue that priority_tuples holds, read
+// before the swap makes the name a view over the store.
+func heldIssueAdvances(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	return count(t, pool, `select count(*) from priority_tuples where from_kind = 'issue' and from_id = $1`, heldIssue)
+}
+
+// requireHeldIssueTuples fails t unless graph_tuples holds both tuples out of heldIssue the holder
+// and the write before it appended, and an advances tuple out of heldIssue for each of the old
+// ones (heldIssueAdvances).
+func requireHeldIssueTuples(t *testing.T, pool *store.Pool, old int64) {
+	t.Helper()
+	if n := count(t, pool, `select count(*) from graph_tuples where from_kind = 'issue' and from_id = $1 and kind = 'mentions'`, heldIssue); n != 2 {
+		t.Errorf("issue/%s holds %d mentions tuples in graph_tuples, want the two the holder and the write before it appended", heldIssue, n)
+	}
+	if moved := count(t, pool, `select count(*) from graph_tuples where from_kind = 'issue' and from_id = $1 and kind = 'advances'`, heldIssue); moved != old || old == 0 {
+		t.Errorf("issue/%s holds %d advances tuples in graph_tuples and %d in priority_tuples before the swap, want each old one moved", heldIssue, moved, old)
+	}
+}
+
+// requireSwapped runs the swap on conn and fails t unless it swaps with a census before the drop
+// that reads no difference and counts every row the four tables hold, and answers it.
+func requireSwapped(t *testing.T, ctx context.Context, m mover, conn *pgx.Conn, pool *store.Pool) *Result {
+	t.Helper()
+	priorityTuples, priorityNodes := count(t, pool, `select count(*) from priority_tuples`), count(t, pool, `select count(*) from priority_nodes`)
+	workflowTuples, workflowNodes := count(t, pool, `select count(*) from workflow_tuples`), count(t, pool, `select count(*) from workflow_nodes`)
+	result := &Result{}
+	if err := m.swapWithRetries(ctx, conn, result); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	requireCensusOf(t, result.Census, priorityTuples, priorityNodes, workflowTuples, workflowNodes)
+	requireMovedShape(t, pool)
+	return result
+}
+
+// TestTheCopyAndTheSwapComposeWithAHeadHolder holds the move beside a transaction of another
+// writer that holds the head of a node the move declares, the composition INFRA-8072's write path
+// map asks of the copy and the swap (G13, G14: a combined schedule with predecessor head holders
+// must prove composition). The holder holds issue/MOVE-1's head (holdHead), a from-end the move
+// declares for MOVE-1's advances relation:
+//   - 1a: the holder ends once the copy's batch waits behind it: the batch waits for it and
+//     commits. Whether one attempt gave up first depends on how soon after the batch queued the
+//     holder's commit landed, which the scheduler decides, so the case logs that count and 1b
+//     holds the give-up;
+//   - 1b: the holder outlasts one bound and ends before the batch's attempts run out: an attempt
+//     gives up, and the batch runs again and commits;
+//   - 1c: the holder outlasts every attempt: the copy fails with a *HeadHeldError that names
+//     issue/MOVE-1 and the holder's backend, and nothing of the batch commits;
+//   - 2: the holder holds the head across one attempt of the swap, whose catch-up declares it: the
+//     attempt gives up at about its half second, a *lockWait whose statement that waited is
+//     graph_tx_open's, and the next, once the holder commits, swaps;
+//   - 3: a holder of the heads of MOVE-1 and MOVE-3 writes MOVE-3's node while the swap waits for
+//     MOVE-1's head behind it, so the holder waits for the swap's lock on graph_nodes: the swap gives
+//     up at its lock_timeout, below deadlock_timeout, so neither answers 40P01 (a deadlock), the
+//     holder's write lands, and the next attempt swaps.
+//
+// In each case but 1c, once the holder has committed, its tuples and MOVE-1's moved ones stand in
+// graph_tuples, and the swap's census before the drop reads no difference. Each run of the copy and
+// the swap takes a context holderBound ends, so a case whose product bound is gone fails by name.
+//
+// Not parallel: 1b, 2 and 3 hold a wait of about the half second swapLockTimeout bounds, which
+// the load of tests beside it could make them miss.
+func TestTheCopyAndTheSwapComposeWithAHeadHolder(t *testing.T) {
+	t.Run("1a a holder that ends while the batch waits", func(t *testing.T) {
+		database := storetest.Open(t)
+		storesmovetest.Write(t, database.Pool)
+		holder := holdHead(t, database, heldIssue)
+		conn := movingConn(t, database)
+		m := newMover(Options{})
+		answered := startCopy(t, m, conn)
+		queuedBehind(t, holder, conn, answered, "the copy")
+		holder.commit(t)
+		copiedWithin(t, answered)
+		requireHeldIssueTuples(t, database.Pool, heldIssueAdvances(t, database.Pool))
+		requireSwapped(t, context.Background(), m, conn, database.Pool)
+	})
+	t.Run("1b a holder that outlasts one bound", func(t *testing.T) {
+		database := storetest.Open(t)
+		storesmovetest.Write(t, database.Pool)
+		holder := holdHead(t, database, heldIssue)
+		conn := movingConn(t, database)
+		m := newMover(Options{})
+		m.batchAttempts = 4
+		answered := startCopy(t, m, conn)
+		queuedBehind(t, holder, conn, answered, "the copy")
+		// The attempt gives up: its backend leaves the queue behind the holder, and pauses before
+		// the batch runs again, while the copy has not answered.
+		testwait.Until(t, "the copy's batch to give up its wait for issue/"+heldIssue+"'s head", func() (string, bool) {
+			select {
+			case answer := <-answered:
+				t.Fatalf("the copy answered %+v while the holder held issue/%s's head, want its batch to give up and run again", answer, heldIssue)
+			default:
+			}
+			queued, err := storetest.QueuedBehind(context.Background(), holder.tx, conn.PgConn().PID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprintf("queued behind the holder: %t", queued), !queued
+		})
+		holder.commit(t)
+		answer := copiedWithin(t, answered)
+		if answer.gaveUp < 1 || answer.gaveUp >= m.batchAttempts {
+			t.Errorf("%d attempts of a batch gave up beside a holder that outlasted one, want at least one and fewer than its %d", answer.gaveUp, m.batchAttempts)
+		}
+		requireHeldIssueTuples(t, database.Pool, heldIssueAdvances(t, database.Pool))
+		requireSwapped(t, context.Background(), m, conn, database.Pool)
+	})
+	t.Run("1c a holder that outlasts every attempt", func(t *testing.T) {
+		database := storetest.Open(t)
+		pool := database.Pool
+		storesmovetest.Write(t, pool)
+		holder := holdHead(t, database, heldIssue)
+		conn := movingConn(t, database)
+		m := newMover(Options{})
+		m.batchAttempts = 2
+		answered := startCopy(t, m, conn)
+		queuedBehind(t, holder, conn, answered, "the copy")
+		answer := testwait.Receive(t, "the copy to fail beside the holder", answered)
+		t.Logf("the copy answered after %s: %v", answer.took, answer.err)
+		var held *HeadHeldError
+		if !errors.As(answer.err, &held) {
+			t.Fatalf("the copy answered %v after %s with the holder of issue/%s's head running, want a *HeadHeldError after its %d attempts",
+				answer.err, answer.took, heldIssue, m.batchAttempts)
+		}
+		if !slices.ContainsFunc(held.Held, func(head HeldHead) bool {
+			return head.Kind == graphstore.KindIssue && head.ID == heldIssue && head.PID == holder.pid
+		}) {
+			t.Errorf("the copy's error names the heads %+v, want issue/%s held by backend %d", held.Held, heldIssue, holder.pid)
+		}
+		if want := fmt.Sprintf("the head issue/%s is held by backend %d", heldIssue, holder.pid); !strings.Contains(answer.err.Error(), want) {
+			t.Errorf("the copy's error reads %q, want it to say %q", answer.err, want)
+		}
+		if held.Attempts != m.batchAttempts || answer.gaveUp != m.batchAttempts {
+			t.Errorf("the copy failed after %d attempts, %d of them giving up, want all %d", held.Attempts, answer.gaveUp, m.batchAttempts)
+		}
+		if n := count(t, pool, `select count(*) from stores_moved_seqs`); n != 0 {
+			t.Errorf("the record holds %d tuples after the batch gave up on each attempt, want none", n)
+		}
+		if n := count(t, pool, `select count(*) from graph_tuples where kind = 'advances'`); n != 0 {
+			t.Errorf("graph_tuples holds %d advances tuples after the batch gave up on each attempt, want none", n)
+		}
+		requireOldShape(t, pool)
+	})
+	t.Run("2 the swap beside a holder", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), holderBound)
+		defer cancel()
+		database := storetest.Open(t)
+		pool := database.Pool
+		fixtures := storesmovetest.Write(t, pool)
+		conn := movingConn(t, database)
+		m := newMover(Options{})
+		if _, _, _, err := m.copy(ctx, conn); err != nil {
+			t.Fatalf("copy: %v", err)
+		}
+		// A tuple out of the held issue that the copy did not move, left for the swap's catch-up.
+		storesmovetest.Advance(t, pool, heldIssue, "keep-it-up", true, fixtures.Who, fixtures.At.Add(time.Hour))
+		holder := holdHead(t, database, heldIssue)
+
+		started := time.Now()
+		err := m.swap(ctx, conn, &Result{})
+		took := time.Since(started)
+		t.Logf("the swap's attempt answered after %s with issue/%s's head held: %v", took, heldIssue, err)
+		if took > 4*time.Second {
+			t.Errorf("the attempt waited %s on issue/%s's head, want about the half second its lock_timeout bounds", took, heldIssue)
+		}
+		var gaveUp *lockWait
+		if !errors.As(err, &gaveUp) {
+			t.Fatalf("the swap's attempt answered %v beside the holder of issue/%s's head, want a *lockWait", err, heldIssue)
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || gaveUp.lock != "a lock its copy of what the record lacks met" || !strings.Contains(pgErr.Where, "graph_tx_open") {
+			t.Errorf("the attempt gave up waiting for %q, its statement %+v; want its catch-up's open, graph_tx_open, to have waited for the head", gaveUp.lock, pgErr)
+		}
+		requireOldShape(t, pool)
+		old := heldIssueAdvances(t, pool)
+
+		holder.commit(t)
+		if result := requireSwapped(t, ctx, m, conn, pool); result.SwapCopied != 1 {
+			t.Errorf("the swap moved %d tuples after the holder committed, want the one written after the copy", result.SwapCopied)
+		}
+		requireHeldIssueTuples(t, pool, old)
+	})
+	t.Run("3 no cycle between a holder and the swap", func(t *testing.T) {
+		database := storetest.Open(t)
+		pool := database.Pool
+		fixtures := storesmovetest.Write(t, pool)
+		conn := movingConn(t, database)
+		m := newMover(Options{})
+		if _, _, _, err := m.copy(context.Background(), conn); err != nil {
+			t.Fatalf("copy: %v", err)
+		}
+		// Two tuples left for the catch-up, out of the held issue and out of MOVE-3, so the swap's
+		// plan holds both heads.
+		second := "MOVE-3"
+		storesmovetest.Advance(t, pool, heldIssue, "keep-it-up", true, fixtures.Who, fixtures.At.Add(time.Hour))
+		storesmovetest.Advance(t, pool, second, "keep-it-up", true, fixtures.Who, fixtures.At.Add(time.Hour))
+		holder := holdHead(t, database, heldIssue, second)
+
+		attempted := answerOf(t, func(ctx context.Context) error { return m.swap(ctx, conn, &Result{}) })
+		queuedBehind(t, holder, conn, attempted, "the swap's attempt")
+		// The holder writes issue/MOVE-3's node, which waits for the swap's share row exclusive lock
+		// on graph_nodes while the swap waits for issue/MOVE-1's head behind the holder.
+		holderErr := graphstore.Write(context.Background(), holder.tx,
+			[]graphstore.Node{graphstore.IssueNode(second, fixtures.Project, holderWho, fixtures.At.Add(2*time.Hour))}, nil)
+		attemptErr := testwait.Receive(t, "the swap's attempt beside the holder to answer", attempted)
+		t.Logf("the holder's write of issue/%s answered %v; the swap's attempt answered %v", second, holderErr, attemptErr)
+		for what, err := range map[string]error{"the holder's write of issue/" + second: holderErr, "the swap's attempt": attemptErr} {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+				t.Errorf("%s answered a deadlock (SQLSTATE 40P01): %v", what, err)
+			}
+		}
+		if holderErr != nil {
+			t.Fatalf("the holder's write of issue/%s answered %v, want it to land once the swap's attempt gave up", second, holderErr)
+		}
+		var gaveUp *lockWait
+		if !errors.As(attemptErr, &gaveUp) {
+			t.Fatalf("the swap's attempt answered %v, want it to give up waiting (a *lockWait): it waits for a head the holder keeps until it commits", attemptErr)
+		}
+		holder.commit(t)
+		if result := requireSwapped(t, context.Background(), m, conn, pool); result.SwapCopied != 2 {
+			t.Errorf("the swap moved %d tuples after the holder committed, want the two written after the copy", result.SwapCopied)
+		}
+		if n := count(t, pool, `select count(*) from graph_nodes where kind = 'issue' and id = $1`, second); n != 1 {
+			t.Errorf("issue/%s stands as %d node rows after the holder committed, want the holder's one", second, n)
+		}
+	})
 }
 
 // TestTheMoveStatesTheIssueProjectOfARunWithNone moves a run and a plan whose rows hold no
