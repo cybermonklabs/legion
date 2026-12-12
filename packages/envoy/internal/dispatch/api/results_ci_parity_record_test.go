@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -198,11 +199,13 @@ func TestEachComparisonIsCountedByOutcome(t *testing.T) {
 // TestANewOrChangedMismatchLogsOneLine: The copy holds the run with a blank App slug, one field
 // that differs. Two reads of that unchanged mismatch log one line ci_parity_mismatch between them,
 // the first; a changed value - the copy's slug another App's - logs a second, naming the new value.
-// Then two records of one difference with the same values run at once (delivery.RecordCIParity),
-// a row for a key no read has recorded and one for a key a read recorded with those values: the
-// first holds its write in an open transaction, the second waits on the first's row, and once the
-// first commits the second answers no row, for which its caller logs no line. The first answers
-// the new key alone, and the key's count holds every record of it.
+// Then two records of one difference with the same values (delivery.RecordCIParity), each on a
+// connection of its own, queue behind a transaction of the test's that holds the key's row, and
+// run at once when it rolls back. For a key no read has recorded, which the holder holds by an
+// insert of the key's row it never commits, exactly one of the two, either one, answers the new
+// key, for which its caller logs one line. For a key a read recorded with those values, whose row
+// the holder locks, neither answers it, and its caller logs no line. The key's count holds every
+// record of it.
 func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newCIParityRig(t)
@@ -234,13 +237,21 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 		name string
 		// recorded is whether a read recorded the difference, with the same values, before the two.
 		recorded bool
-		// firstAnswers is whether the first of the two answers the difference, and count the
-		// key's count once both have recorded it.
-		firstAnswers bool
-		count        int64
+		// hold is the statement by which the holder's transaction holds the key's row, given the
+		// key's issue, check block, repository, head and field: for a new key an insert of its row,
+		// which the holder never commits, and for a recorded key a lock of its row.
+		hold string
+		// answers is how many of the two records answer the difference, and count the key's count
+		// once both have recorded it.
+		answers int
+		count   int64
 	}{
-		{name: "two records of a new key at once", recorded: false, firstAnswers: true, count: 2},
-		{name: "two records of an unchanged key at once", recorded: true, firstAnswers: false, count: 3},
+		{name: "two records of a new key at once", recorded: false, answers: 1, count: 2,
+			hold: `insert into ci_parity_mismatches (issue_key, check_block_id, repo, head_sha, field, first_seen, last_seen)
+				values ($1, $2, $3, $4, $5, now(), now())`},
+		{name: "two records of an unchanged key at once", recorded: true, answers: 0, count: 3,
+			hold: `select 1 from ci_parity_mismatches
+				where issue_key = $1 and check_block_id = $2 and repo = $3 and head_sha = $4 and field = $5 for update`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -253,49 +264,63 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 					t.Fatalf("record the difference before the two: %v", err)
 				}
 			}
-			// The second's pool is opened before the first's transaction begins, so its close, which
-			// waits for the second's connection, runs after that transaction's rollback lets the
-			// second go.
-			secondStore, secondPID := oneConnectionStore(t, rig.served.deps)
-			first, err := rig.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the first record's transaction: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = first.Rollback(context.Background()) })
-			firstAnswered, err := delivery.RecordCIParity(ctx, first, difference, nil, now)
-			if err != nil {
-				t.Fatalf("the first record, in its open transaction: %v", err)
-			}
-
 			type recorded struct {
 				answered []delivery.CIParityRow
 				err      error
 			}
-			second := make(chan recorded, 1)
-			go func() {
-				answered, err := delivery.RecordCIParity(ctx, secondStore.Pool, difference, nil, now)
-				second <- recorded{answered, err}
-			}()
-			if early, answered := storetest.WaitForQueuedBehind(t, first, secondPID, second); answered {
-				t.Fatalf("the second record answered %v (error %v) before it waited on the first's row", early.answered, early.err)
+			// Each record's pool is opened before the holder's transaction begins, so its close,
+			// which waits for the record's connection, runs after the holder's rollback, registered
+			// below, lets the record go: a row that fails releases the holder before it waits on
+			// either record.
+			var records [2]struct {
+				pool   *store.Pool
+				pid    uint32
+				answer chan recorded
 			}
-			if err := first.Commit(ctx); err != nil {
-				t.Fatalf("commit the first record: %v", err)
+			for index := range records {
+				own, pid := oneConnectionStore(t, rig.served.deps)
+				records[index].pool, records[index].pid, records[index].answer = own.Pool, pid, make(chan recorded, 1)
 			}
-			got := testwait.Receive(t, "the second record's answer, once the first committed", second)
-			if got.err != nil {
-				t.Fatalf("the second record, after it waited on the first's row: %v", got.err)
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the holder's transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			held := difference[0]
+			tag, err := holder.Exec(ctx, row.hold, held.IssueKey, held.CheckBlockID, held.Head.Repo, held.Head.HeadSHA, held.Field)
+			if err != nil {
+				t.Fatalf("hold the key's row: %v", err)
+			}
+			if tag.RowsAffected() != 1 {
+				t.Fatalf("the holder holds %d rows of the key, want its one row", tag.RowsAffected())
 			}
 
-			var want []delivery.CIParityRow
-			if row.firstAnswers {
-				want = difference
+			for index := range records {
+				go func() {
+					answered, err := delivery.RecordCIParity(ctx, records[index].pool, difference, nil, now)
+					records[index].answer <- recorded{answered, err}
+				}()
+				if early, answered := storetest.WaitForQueuedBehind(t, holder, records[index].pid, records[index].answer); answered {
+					t.Fatalf("record %d answered %v (error %v) before it waited on the holder's row", index+1, early.answered, early.err)
+				}
 			}
-			if !slices.Equal(firstAnswered, want) {
-				t.Errorf("the first record answered %v, want %v", firstAnswered, want)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("roll the holder back: %v", err)
 			}
-			if len(got.answered) != 0 {
-				t.Errorf("the second record answered %v after it waited on the first's row of the same values, want none", got.answered)
+			answering := 0
+			for index := range records {
+				got := testwait.Receive(t, fmt.Sprintf("record %d's answer, once the holder rolled back", index+1), records[index].answer)
+				switch {
+				case got.err != nil:
+					t.Errorf("record %d, after it waited on the holder's row: %v", index+1, got.err)
+				case slices.Equal(got.answered, difference):
+					answering++
+				case len(got.answered) != 0:
+					t.Errorf("record %d answered %v, want the difference %v or nothing", index+1, got.answered, difference)
+				}
+			}
+			if answering != row.answers {
+				t.Errorf("%d of the two records answered the difference, want %d", answering, row.answers)
 			}
 			if rows := rig.mismatches(t, key); len(rows) != 1 || rows[0].count != row.count {
 				t.Errorf("the difference's rows are %+v, want one, counted %d times", rows, row.count)
@@ -309,8 +334,9 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 // one line ci_parity_hour at INFO, from the hour's start to its end, naming every outcome, each with
 // its count, zeros included. The second hour holds no comparison, and its line counts zero of each.
 // Half an hour into the third, a read whose ask of GitHub for its check runs is held is still in
-// flight when the server's lifetime ends, and answers a match once let go: the line the server logs
-// once its background wait has run, from the third hour's start to the stop, counts that match.
+// flight when the server's lifetime ends, and answers a match once let go: the line
+// ciParityState.flush logs when it runs after that read has answered, from the third hour's start
+// to the stop, counts that match.
 func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 9, 10, 0, 0, 0, time.UTC)

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -66,7 +67,7 @@ const (
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID its one
 	// run at every commit, which GitHub lists passed (driveGitHub). Two stored open heads select
-	// one differing copy and one absent copy without replacing the old read-through fixture.
+	// one differing copy and one absent copy.
 	driveCIRun        = "drive-ci"
 	driveCIRunID      = 7001
 	driveCIHead       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
@@ -503,7 +504,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
-	w.seedCICopy(t, delivery.CIHeadOf(driveRepo, driveCIHead))
+	w.seedCICopy(t, delivery.CIHeadOf(refs.Renames{}, driveRepo, driveCIHead))
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {

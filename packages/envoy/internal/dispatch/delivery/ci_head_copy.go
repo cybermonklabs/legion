@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,18 +27,19 @@ const CIHeadAskAgainAfter = time.Hour
 // CIBackfillCounts counts it as waiting (CIHeadCounts.Waiting).
 const CIHeadLateAfter = time.Hour
 
-// CIHead is one head of the copy, its key in every table of the copy: a repository, lower-cased
-// under its canonical name, and a head SHA as GitHub writes it. CIHeadOf makes one.
+// CIHead is one head of the copy, its key in every table of the copy: a repository under its
+// canonical name, lower-cased, and a head SHA as GitHub writes it. CIHeadOf makes one from any
+// name of the repository.
 type CIHead struct {
 	Repo    string
 	HeadSHA string
 }
 
-// CIHeadOf is the copy's key of sha in repo: repo lower-cased, sha as given. The caller resolves
-// repo to its canonical name first (refs.Renames.Canonical), so a renamed repository's head has
-// one key.
-func CIHeadOf(repo, sha string) CIHead {
-	return CIHead{Repo: strings.ToLower(repo), HeadSHA: sha}
+// CIHeadOf is the copy's key of sha in repo: repo resolved to its canonical name under renames
+// (refs.Renames.Canonical) and lower-cased, and sha as given, so a renamed repository's head has
+// one key whichever of its names repo is. The zero renames resolve no name.
+func CIHeadOf(renames refs.Renames, repo, sha string) CIHead {
+	return CIHead{Repo: strings.ToLower(renames.Canonical(repo)), HeadSHA: sha}
 }
 
 // CopiedCheck is one check run of a head as the copy holds it: the contract's run, keyed in its
@@ -199,25 +201,18 @@ const enrollCIHeadsStatement = `
 	order by n
 	on conflict (repo, head_sha) do nothing`
 
-// batchSender is what RecordCIParity sends its batch on: the pool, or a transaction of the
-// caller's.
-type batchSender interface {
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-}
-
-// RecordCIParity records what one results read found at now, in one transaction on db of at most
-// two statements: each of rows in ci_parity_mismatches (recordCIParityStatement), and each of
-// enroll, the heads the copy holds no revision of, in ci_heads (enrollCIHeadsStatement), each
-// statement skipped where its list is empty. db is the pool, on which the two run as one implicit
-// transaction, or the caller's transaction, which they join and leave open. It answers the rows
-// whose key was new, or whose values differ from those the key's row held when this write took
-// its lock, in the order of their keys, so the caller logs one line for each: of two reads that
-// record one key's same values at once, the one that waited for the other's commit does not
-// answer the key. A key given twice is written once, with its last values, and a head given
-// twice is enrolled once. Each statement writes its rows in the order of their keys, so two reads
-// that record the same keys at once wait for each other in one order and never deadlock. Its
-// input is the rows and heads of one read.
-func RecordCIParity(ctx context.Context, db batchSender, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
+// RecordCIParity records what one results read found at now, on pool in one implicit
+// transaction of at most two statements: each of rows in ci_parity_mismatches
+// (recordCIParityStatement), and each of enroll, the heads the copy holds no revision of, in
+// ci_heads (enrollCIHeadsStatement), each statement skipped where its list is empty. It answers
+// the rows whose key was new, or whose values differ from those the key's row held when this
+// write took its lock, in the order of their keys, so the caller logs one line for each: of two
+// reads that record one key's same values at once, the one that waited for the other's commit
+// does not answer the key. A key given twice is written once, with its last values, and a head
+// given twice is enrolled once. Each statement writes its rows in the order of their keys, so two
+// reads that record the same keys at once wait for each other in one order and never deadlock.
+// Its input is the rows and heads of one read.
+func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, compareCIParityKeys)
 	rows = lastOfEachKey(rows)
@@ -258,8 +253,8 @@ func RecordCIParity(ctx context.Context, db batchSender, rows []CIParityRow, enr
 		store.QueueExec(batch, "enroll the heads", enrollCIHeadsStatement, repos, shas, now)
 	}
 	// A batch sent on the pool runs as one implicit transaction: pgx sends one Sync after its
-	// statements, and neither of them ends a transaction. Sent on a transaction, it runs in it.
-	if err := db.SendBatch(ctx, batch).Close(); err != nil {
+	// statements, and neither of them ends a transaction.
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record a results read's CI parity, %d mismatches and %d heads: %w", len(rows), len(enroll), err)
 	}
 	return answered, nil
@@ -564,8 +559,8 @@ func (r *ciCheckRow) copied() CopiedCheck {
 }
 
 // ciHeadsToAskDue is the moment a head became due for an ask, in UTC: a head never asked is due
-// from its enrollment, and a head asked before is due CIHeadAskAgainAfter, the literal interval
-// '1 hour', after its last ask. It is the first column of the index ci_heads_unheld (migration
+// from its enrollment, and a head asked before is due CIHeadAskAgainAfter, written as a literal
+// interval, after its last ask. It is the first column of the index ci_heads_unheld (migration
 // 20261209213309_ci_head_checks) word for word, as the planner reads an order from an index only
 // where the order's expression is the index's. An index holds only an immutable expression:
 // timezone('UTC', timestamptz) and a timestamp plus an interval are, where a timestamptz plus an

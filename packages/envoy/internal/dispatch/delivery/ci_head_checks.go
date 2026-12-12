@@ -31,9 +31,9 @@ const (
 	// reader asks again.
 	ciRevisionsFetchWait = 30 * time.Second
 	// ciRevisionsRequestWait bounds each JetStream API request of the reader, its bind's read of
-	// the durable among them: the ten seconds every production JetStream request of the module
-	// takes (internal/bus's RequestTimeout, which Dispatch may not import: it reaches Envoy only
-	// through Envoy's public packages).
+	// the durable among them, as internal/bus's RequestTimeout bounds every production JetStream
+	// request of the module: Dispatch may not import internal/bus, as it reaches Envoy only through
+	// Envoy's public packages.
 	ciRevisionsRequestWait = 10 * time.Second
 	// ciRevisionInProgressEvery is how often the reader tells NATS that a revision whose write waits
 	// on the database is still in hand (InProgress): half the acknowledgement wait the durable
@@ -91,8 +91,8 @@ type ciRevisionHandled struct {
 // CIRevisions reads intake's CI evidence revisions from ENVOY_CI_REVISIONS into ci_heads,
 // ci_head_checks and ci_head_statuses (Run). Every server process with NATS runs one, with no
 // lease: two revisions of one head apply one after the other under the lock of the head's row
-// (ApplyCIHeadRevision). It binds dispatch-ci-revisions (cievidence.DispatchDurable), making,
-// changing and deleting no consumer and no stream; provisioning makes the durable.
+// (ApplyCIHeadRevision). It binds cievidence.DispatchDurable, making, changing and deleting no
+// consumer and no stream; provisioning makes the durable.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
 	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
@@ -123,18 +123,11 @@ type CIRevisions struct {
 }
 
 // NewCIRevisions makes the reader on conn, its own connection as Dispatch's NATS user, whose inbox
-// prefix is _INBOX_envoy._dispatch_ci_revisions (natsgrant.DispatchCIRevisionsInbox, under
-// natsgrant.ReplyRoot); the publisher and intakes use nats.go's _INBOX. prefix. Dispatch's grant
-// permits the durable's info, pull and acknowledgements and subscribes the reader's prefix.
-// It permits no consumer create, update or delete on ENVOY_CI_REVISIONS, no stream call and no
-// stored-message or direct get of that stream (natsgrant.Dispatch).
-//
-// The server also gives conn to CIHeadReads, Dispatch's one sender of intake's read request.
-// It puts the contract's request at the head's key (cievidence.AskKey, kvask.Ask) in envoy_ci_state.
-// The first ask opens the bucket's handle, never creates the bucket; an already-waiting request
-// is no failure. natsgrant.ReadRequestCalls names the permitted calls: the bucket's stream info,
-// a put of a ci.ask. key, and a direct get of that key when the put finds it written, to tell a
-// waiting request from one intake answered and deleted.
+// prefix is natsgrant.DispatchCIRevisionsInbox, under natsgrant.ReplyRoot; the publisher and
+// intakes use nats.go's _INBOX. prefix. Dispatch's grant permits the durable's info, pull and
+// acknowledgements and subscribes the reader's prefix. It permits no consumer create, update or
+// delete on ENVOY_CI_REVISIONS, no stream call and no stored-message or direct get of that stream
+// (natsgrant.Dispatch). The server also gives conn to CIHeadReads.
 //
 // The reader writes the copy on pool under renames' canonical repository names. It counts each
 // message that is no revision on registry, where it is not nil. A nil c is clock.Real(), and a
@@ -148,11 +141,12 @@ func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, r
 		notARevision = registry.NewCounter(ciNotARevisionMetric,
 			"Messages on Dispatch's durable of intake's CI evidence revisions that are no revision, acknowledged with nothing written")
 	}
-	return &CIRevisions{
+	r := &CIRevisions{
 		conn: conn, pool: pool, renames: renames, notARevision: notARevision, clock: c,
 		logger: cmp.Or(logger, slog.Default()), durable: ciRevisionsDurableName, rebindAfter: ciRevisionsRebindAfter,
-		hour: NewCIHourCounts(ciRevisionsHourLine, ciRevisionOutcomeNames[:]),
 	}
+	r.hour = NewCIHourCounts(ciRevisionsHourLine, ciRevisionOutcomeNames[:], r.clock, func() *slog.Logger { return r.logger })
+	return r
 }
 
 // BindNamesFrom makes the reader bind, at each bind, the durable name gives rather than
@@ -168,9 +162,9 @@ func (r *CIRevisions) BindNamesFrom(name func() string) *CIRevisions {
 
 // RebindAfter makes the reader wait d after a bind that failed, rather than
 // ciRevisionsRebindAfter, for an end-to-end test whose window is seconds rather than minutes
-// (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks). A non-positive d leaves the
-// minute in place. A deployment never sets it: the minute bounds the lines a reader logs while its
-// durable is absent.
+// (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks). A non-positive d leaves
+// ciRevisionsRebindAfter in place. A deployment never sets it: ciRevisionsRebindAfter bounds the
+// lines a reader logs while its durable is absent.
 func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
 	if d > 0 {
 		r.rebindAfter = d
@@ -179,12 +173,12 @@ func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
 }
 
 // Run reads the revisions until ctx ends, one message at a time, and logs ci_revisions_hour at
-// INFO at the end of each hour on the reader's clock (CIHourCounts.Run). Its counts are applied,
-// not_newer, not_revisions and failed (ciRevisionOutcomeNames).
+// INFO at the end of each hour on the reader's clock (CIHourCounts.Run), with the count of each
+// outcome ciRevisionOutcomeNames names.
 // It binds the durable the name function gives with natsgo.Bind, which reads the durable and
 // makes none: a bind that fails, an absent durable or one the connection's grant refuses, is
-// logged at ERROR with the durable's name and tried again after a minute (ciRevisionsRebindAfter,
-// or RebindAfter's test wait). The server keeps serving. A pull that fails once bound, a durable
+// logged at ERROR with the durable's name and tried again after ciRevisionsRebindAfter, or
+// RebindAfter's test wait. The server keeps serving. A pull that fails once bound, a durable
 // deleted among the causes, ends that binding, and Run binds again at once under the name the
 // function then gives, without a restart.
 // The server ends ctx with the intakes at the signal and joins Run before closing the database
@@ -195,7 +189,7 @@ func (r *CIRevisions) Run(ctx context.Context) {
 	hourDone := make(chan struct{})
 	go func() {
 		defer close(hourDone)
-		r.hour.Run(ctx, r.clock, func() *slog.Logger { return r.logger })
+		r.hour.Run(ctx)
 	}()
 	defer func() {
 		<-hourDone
@@ -259,9 +253,9 @@ func (r *CIRevisions) pull(ctx context.Context, sub *natsgo.Subscription) error 
 // its repository's canonical name, at its stream time. Each check run and status is ordered
 // against the stored one by cievidence.CompareRun and cievidence.CompareStatus. The revision is
 // acknowledged only after commit. A revision committed before a crash writes nothing on redelivery.
-// While a write waits, keepInHand sends InProgress each minute (ciRevisionInProgressEvery).
-// A failed write gives the revision back for a minute (ciRevisionGiveBackAfter, NakWithDelay),
-// logged with its head and age at WARN, or ERROR once older than an hour (ciRevisionLateAfter).
+// While a write waits, keepInHand sends InProgress each ciRevisionInProgressEvery.
+// A failed write gives the revision back for ciRevisionGiveBackAfter (NakWithDelay), logged with
+// its head and age at WARN, or ERROR once older than ciRevisionLateAfter.
 // A write a shutdown cut short is no failure: the revision goes back to the stream at once.
 // The first revision of a head the backfill asked intake for logs ci_head_backfilled at INFO with
 // repo, head, revision, complete and since_ask, the elapsed time since the pre-recorded ask.
@@ -393,7 +387,7 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 		statuses[i] = CopiedStatus{Status: status}
 	}
 	return CIHeadRevision{
-		Head: CIHeadOf(renames.Canonical(head.Owner+"/"+head.Repo), head.SHA), Revision: int64(rev.Seq),
+		Head: CIHeadOf(renames, head.Owner+"/"+head.Repo, head.SHA), Revision: int64(rev.Seq),
 		Settled: rev.Settled, Complete: rev.Complete, RevisionAt: at, Checks: checks, Statuses: statuses,
 	}
 }

@@ -3,6 +3,8 @@ package delivery
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ciRetentionNow is the moment the retention tests run the retention at.
@@ -39,7 +41,7 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	heads := []CIHead{CIHeadOf("acme/widgets", ciKeptOpenHead), CIHeadOf("acme/widgets", ciKeptMergedHead)}
+	heads := []CIHead{CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptOpenHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptMergedHead)}
 	for _, head := range heads {
 		writeCIHeadRevision(t, ctx, pool, head, ciRetentionNow.Add(-30*24*time.Hour))
 	}
@@ -64,10 +66,10 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	old, recent := CIHeadOf("acme/widgets", ciEightDaysOldHead), CIHeadOf("acme/widgets", ciSixDaysOldHead)
+	old, recent := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciSixDaysOldHead)
 	writeCIHeadRevision(t, ctx, pool, old, ciRetentionNow.Add(-8*24*time.Hour))
 	writeCIHeadRevision(t, ctx, pool, recent, ciRetentionNow.Add(-6*24*time.Hour))
-	enrolled := CIHeadOf("acme/widgets", ciEnrolledHead)
+	enrolled := CIHeadOf(refs.Renames{}, "acme/widgets", ciEnrolledHead)
 	if _, err := RecordCIParity(ctx, pool, nil, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("enroll %s@%s: %v", enrolled.Repo, enrolled.HeadSHA, err)
 	}

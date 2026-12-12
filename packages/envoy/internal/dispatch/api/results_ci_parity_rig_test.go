@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -227,7 +228,7 @@ func (r ciParityRig) lists(sha string, runs ...map[string]any) {
 }
 
 func ciParityHead(sha string) delivery.CIHead {
-	return delivery.CIHeadOf(ciParityRepo, sha)
+	return delivery.CIHeadOf(refs.Renames{}, ciParityRepo, sha)
 }
 
 // ciCopiedRun is the run id of go-checks as the copy holds what completedRun lists of it: concluded

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -23,7 +24,7 @@ var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
 func ciNumberedHeads(repo string, first, n int) []CIHead {
 	heads := make([]CIHead, n)
 	for i := range heads {
-		heads[i] = CIHeadOf(repo, commitNumbered(first+i))
+		heads[i] = CIHeadOf(refs.Renames{}, repo, commitNumbered(first+i))
 	}
 	return heads
 }

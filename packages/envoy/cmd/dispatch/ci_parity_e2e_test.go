@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -537,7 +538,7 @@ func (rig *revisionsRig) answerAsk(t *testing.T, bucket natsgo.KeyValue, head *c
 // context, the newest of each (newestStatuses), each field the copy keeps.
 func (rig *revisionsRig) wantStatuses(t *testing.T, head *ciParityHead) {
 	t.Helper()
-	got := rig.statuses(t, delivery.CIHeadOf(head.head.Owner+"/"+head.head.Repo, head.head.SHA))
+	got := rig.statuses(t, delivery.CIHeadOf(refs.Renames{}, head.head.Owner+"/"+head.head.Repo, head.head.SHA))
 	want := newestStatuses(head.statuses)
 	if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want))) {
 		t.Errorf("ci_head_statuses holds the contexts %v of %s, want GitHub's %v", slices.Sorted(maps.Keys(got)), head.head, slices.Sorted(maps.Keys(want)))

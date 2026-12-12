@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -80,9 +79,12 @@ type ciCopyRun struct {
 	unresolved bool
 }
 
-// ciCopyRead is what a results read read of the copy: each head's copy by its key in the copy
-// (delivery.CIHeadOf), and the chosen run of each name there, or the error that made the read fail.
+// ciCopyRead is what a results read read of the copy: the key in the copy (delivery.CIHeadOf) of
+// each head it was given, by the head's repository and commit as the read holds them (ciHeadKey),
+// so the comparison keys a head as this read did; each head's copy by its key; and the chosen run
+// of each name there; or the error that made the read fail.
 type ciCopyRead struct {
+	keys  map[ciHeadKey]delivery.CIHead
 	heads map[delivery.CIHead]delivery.CopiedHead
 	runs  map[delivery.CIHead]map[string]ciCopyRun
 	err   error
@@ -100,8 +102,10 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 		return ciCopyRead{err: err}
 	}
 	keys := make([]delivery.CIHead, len(heads))
+	keyOf := make(map[ciHeadKey]delivery.CIHead, len(heads))
 	for index, head := range heads {
-		keys[index] = delivery.CIHeadOf(s.deps.Renames.Canonical(head.Repo), head.HeadSHA)
+		keys[index] = delivery.CIHeadOf(s.deps.Renames, head.Repo, head.HeadSHA)
+		keyOf[ciHeadKeyOf(head.Repo, head.HeadSHA)] = keys[index]
 	}
 	copies, err := delivery.ReadCIHeadCopies(reading, s.deps.Store.Pool, keys, slices.Sorted(maps.Keys(names)))
 	if err != nil {
@@ -119,7 +123,7 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 		}
 		runs[key] = chosen
 	}
-	return ciCopyRead{heads: copies, runs: runs}
+	return ciCopyRead{keys: keyOf, heads: copies, runs: runs}
 }
 
 // ciRunOfCopy is check, a run as the copy holds it, as the read of GitHub reads a run (ciRunOf).
@@ -142,12 +146,10 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 // and counts nothing. A present-time read-only read derives and serves GitHub's answer with the
 // same GitHub calls as its writer, but sends no statement to ci_heads, ci_head_checks,
 // ci_head_statuses or ci_parity_mismatches. It logs no mismatch, enrolls no head and stores none
-// of its request-local answers. The closed list of writes readWritesNothing permits is unchanged;
-// parity adds none to it. ciParityState.off also leaves out the comparison, for tests.
+// of its request-local answers. ciParityState.off also leaves out the comparison, for tests.
 // A read at a cut derives no CI answer, compares nothing and writes no parity or enrollment row.
 type ciParity struct {
 	issueKey string
-	renames  refs.Renames
 	copied   ciCopyRead
 	counts   [ciParityOutcomes]int64
 	rows     []delivery.CIParityRow
@@ -192,7 +194,7 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 		c.add(ciParityCopyUnreadable)
 		return
 	}
-	key := delivery.CIHeadOf(c.renames.Canonical(head.Repo), head.HeadSHA)
+	key := c.copied.keys[ciHeadKeyOf(head.Repo, head.HeadSHA)]
 	copied := c.copied.heads[key]
 	if !copied.Held {
 		// A head whose row the copy holds with no revision is enrolled already: only the retention
@@ -278,10 +280,10 @@ const (
 // Outcomes are counted before the detached record starts, so shutdown's final count flush need
 // not wait for a recorder to see its count. The record runs on ctx detached from its cancellation
 // and its access-log line (detachedFrom), so a read whose client went away still records what it
-// found, on a hold mark of its own (store.ForConcurrentWorker). It is bounded at 5 s by
+// found, on a hold mark of its own (store.ForConcurrentWorker). It is bounded by
 // githubapp.LimitRecordTimeout, which also bounds the one-statement write of GitHub's rate limit.
 // Each row it answers new or changed logs one ci_parity_mismatch line at INFO with issue, check,
-// repo, head, field, copy and github. Each value is cut to ciObservedOutputRunes (2,000 runes).
+// repo, head, field, copy and github. Each value is cut to ciObservedOutputRunes.
 // The lines are the parity run's record for a reader with no read of the database, and no fault
 // of Dispatch's, whose read served GitHub's answer, so they log at the access log's level.
 // A record that fails is logged at WARN and changes nothing the read answered; a copy that could
@@ -335,8 +337,8 @@ type ciParityState struct {
 	off bool
 }
 
-// ciParityMetric counts each comparison of one check at one head on
-// envoy_dispatch_ci_parity_total{outcome}, using the labels in ciParityOutcomeNames.
+// ciParityMetric counts each comparison of one check at one head, labelled by its outcome as
+// ciParityOutcomeNames names it.
 const ciParityMetric = "envoy_dispatch_ci_parity_total"
 
 func registerCIParity(registry *metrics.Registry) *metrics.Counter {
@@ -370,10 +372,10 @@ func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 // that line (delivery.CIHourCounts.Run). The loop logs nothing as it ends: flush logs the rest of
 // the hour after HTTP has drained.
 func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
-	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:])
+	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:], on, c.log)
 	hours, end := context.WithCancel(lifetime)
 	c.endHours = end
-	c.hours.Go(func() { c.hour.Run(hours, on, c.log) })
+	c.hours.Go(func() { c.hour.Run(hours) })
 }
 
 // stopHours ends and joins the hour loop without logging its remaining counts.
@@ -401,11 +403,8 @@ func (c *ciParityState) flush() {
 // and the shutdown reason; from is the hour's interval start. It logs no outcome-count fields,
 // and no final, partial or lower-bound hour line is emitted for this unfinished remainder.
 // Counts and mismatch rows or ci_parity_mismatch lines can be missing through process exit,
-// even if some late mismatch lines exist. Readers must treat a noticed interval or missing
-// expected final hour evidence as unknown, not a healthy zero or complete parity proof.
-// The notice identifies incomplete evidence, not measured production loss. The background wait
-// has already joined the hour loop; this notice waits for no unfinished HTTP producer or recorder.
-// A normal zero remainder may stay silent, and SIGKILL promises no final log.
+// even if some late mismatch lines exist. The background wait has already joined the hour loop;
+// this notice waits for no unfinished HTTP producer or recorder.
 func (c *ciParityState) incomplete(instance, reason string) {
 	if c.hour != nil {
 		c.log().Warn(ciParityIncompleteLine, "instance", instance, "from", c.hour.IntervalStart(), "reason", reason)

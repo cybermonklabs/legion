@@ -201,7 +201,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		var copied *ciCopyRead
 		reads, copied = s.readCIHeads(ctx, heads, names, !reader.readOnly && !s.ciParity.off)
 		if copied != nil {
-			parity = &ciParity{issueKey: issueKey, renames: s.deps.Renames, copied: *copied}
+			parity = &ciParity{issueKey: issueKey, copied: *copied}
 		}
 	}
 	var jobs map[string]map[ciHeadKey]jobAtHead

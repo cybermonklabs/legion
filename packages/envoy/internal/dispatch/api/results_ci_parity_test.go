@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // TestEachFieldOfTheParityListIsCompared: one row for each field of the parity list:
@@ -200,7 +201,7 @@ func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
 			if rows := liveHeadRows(t, database, ciParityHead(sha)); rows != wantRows {
 				t.Errorf("the canonical copy holds %v rows, want %v", rows, wantRows)
 			}
-			if rows := liveHeadRows(t, database, delivery.CIHeadOf(row.repo, sha)); rows != [3]int{} {
+			if rows := liveHeadRows(t, database, delivery.CIHeadOf(refs.Renames{}, row.repo, sha)); rows != [3]int{} {
 				t.Errorf("the old repository holds %v copied rows, want none", rows)
 			}
 		})

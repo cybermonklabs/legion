@@ -345,7 +345,7 @@ func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, 
 	}
 	read := liveHeadsRead{ordered: ordered}
 	for _, head := range heads {
-		read.heads = append(read.heads, delivery.CIHeadOf(served.deps.Renames.Canonical(head.Repo), head.HeadSHA))
+		read.heads = append(read.heads, delivery.CIHeadOf(served.deps.Renames, head.Repo, head.HeadSHA))
 	}
 	return read
 }
