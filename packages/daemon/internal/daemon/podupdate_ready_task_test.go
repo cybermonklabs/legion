@@ -16,14 +16,20 @@ package daemon
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -231,6 +237,99 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 				after, found, err, before.CompletedPhase)
 		}
 	})
+}
+
+// A boot resume remains leased while a replacement session registers and the silence sweep runs.
+func TestBootResumeHeldWhileFreshSessionGoesSilent(t *testing.T) {
+	t.Parallel()
+	rig, task := aWorkerWithItsPhasesTask(t)
+	if task == "" {
+		t.Fatal("the phase task is empty, so the prompt check cannot identify it")
+	}
+	worker := claim.RoleImplementer
+	token := rig.tokens[worker]
+	delivery := rig.claimOf(worker).Pending.ID
+	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+	rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
+	rig.awaitClaim(worker, "the completed assignment to retire", func(c supervise.Claim) bool {
+		return c.Pending == nil && c.CompletedPhase.Session != ""
+	})
+	rig.reportsNothingRunning(worker)
+	rig.handle(worker, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, NeverHold: true})
+	rig.awaitClaim(worker, "the daemon suspension to land", func(c supervise.Claim) bool { return c.State == supervise.StateSuspended })
+	engine := rig.engine
+	rig = rig.restart()
+	rig.engine = engine
+	rig.readiesAsTheBootBinds()
+	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	if _, err := intake.ApplyFact(rig.ctx, rig.pool, "daemon", "boot-silence-race", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+		t.Fatalf("apply the daemon boot: %v", err)
+	}
+	var bootRow int64
+	if err := rig.pool.QueryRow(rig.ctx, `select id from outbox where issue=$1 and kind='supervise'
+		and payload->>'op'='start' and payload->>'role'=$2 and payload->>'ruleResume'='true'`,
+		podUpdateIssue, string(worker)).Scan(&bootRow); err != nil {
+		t.Fatalf("read the boot resume row: %v", err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	runner := &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION",
+		supervisor: rig.sup, trees: rig.st, notices: &outboxPublisher{}, log: quietLogger(), now: rig.clock.Now,
+		failFinish: func(row record.OutboxRow) error {
+			if row.ID == bootRow {
+				close(entered)
+				<-release
+			}
+			return nil
+		},
+	}
+	done := make(chan error, 1)
+	go func() { done <- runner.RunOnce(store.ForConcurrentWorker(context.Background())) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the boot row finished without reaching its barrier: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the boot row did not reach its finish barrier")
+	}
+	var leased bool
+	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(lease_token, '') <> '' from outbox where id=$1`, bootRow).Scan(&leased); err != nil || !leased {
+		t.Fatalf("the boot row lease is %v, error %v; want it held while the session registers", leased, err)
+	}
+	generation := rig.claimOf(worker).Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-boot-fresh", SessionFile: "/sessions/boot-fresh.jsonl",
+			CapabilityHash: []byte(worker), PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-boot-fresh"},
+	} {
+		rig.handle(worker, ev)
+	}
+	rig.awaitClaim(worker, "the fresh session to register", func(c supervise.Claim) bool {
+		return c.State == supervise.StateReady && c.Session == "ses-boot-fresh"
+	})
+	rig.clock.advance(podUpdateSilence + time.Minute)
+	rig.sweepForSilence()
+	unblock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("finish the boot row: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the boot row did not finish after its barrier opened")
+	}
+	rig.drain()
+	conn := rig.workers[worker]
+	testwait.Eventually(t, "the fresh session to receive its phase task", func() bool { return len(conn.Prompts()) > 0 })
+	sent := conn.Prompts()
+	if len(sent) != 1 || !strings.HasSuffix(sent[0].Message, task) {
+		t.Fatalf("the fresh session received %+v, want exactly one phase task %q", sent, task)
+	}
 }
 
 // A completed assignment does not turn a worker waiting on another issue into a silent one,
