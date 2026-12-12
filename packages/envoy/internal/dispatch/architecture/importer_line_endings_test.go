@@ -161,8 +161,9 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 // On a build that creates math, a note's prose keeps every byte of its display formula's body, a
 // CR LF and a lone carriage return among them, and is projected with each other lone carriage
 // return a line feed and each other CR LF as committed (pmdoc.DisplayGrammar.LoneCRLineFeeds): the
-// component's row holds that text, the display tree stored for it is that text's, and the display
-// read of it draws the formula with the source the note wrote.
+// component's row holds that text, and the display read of it draws the formula with the source
+// the note wrote. Such a build stores no text_trees row for a text holding a `$`
+// (pmdoc.DisplayGrammar.CanStore), so a reader reads the prose itself.
 func TestAnImportKeepsEachCarriageReturnOfAProseDisplayFormula(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	defer pmdoc.CreateStagedForTest()()
@@ -182,36 +183,6 @@ func TestAnImportKeepsEachCarriageReturnOfAProseDisplayFormula(t *testing.T) {
 	}
 	if prose != want {
 		t.Fatalf("the component's row holds the prose %q, want %q", prose, want)
-	}
-	// The tree is read after the same commit is projected again through the boundary that takes a
-	// caller-owned model, as the test above reads its trees.
-	contents := map[string][]byte{}
-	for name, content := range files {
-		contents[name] = []byte(content)
-	}
-	parsed, err := notes.Parse(contents)
-	if err != nil {
-		t.Fatalf("parse the notes: %v", err)
-	}
-	source, err := importer.loadSourceByRepo(ctx, "CORE", archRepo)
-	if err != nil {
-		t.Fatalf("load the source for a repeated projection: %v", err)
-	}
-	if source.LastTreeSha == nil {
-		t.Fatal("the imported source has no tree SHA")
-	}
-	if _, err := importer.project(ctx, source, commitOne, *source.LastTreeSha, contents, parsed); err != nil {
-		t.Fatalf("project the same commit again: %v", err)
-	}
-	key := texttrees.Key{Sum: pmdoc.TextSum(want), Mode: pmdoc.DisplayLatest}
-	stored, err := texttrees.New(database.Pool).ReadKeys(ctx, []texttrees.Key{key})
-	if err != nil {
-		t.Fatalf("read the display tree of the formula's prose: %v", err)
-	}
-	if tree, held := stored[key]; !held {
-		t.Errorf("the table holds no display tree of the prose %q", want)
-	} else if wanted := pmdoc.DisplayJSON(want, pmdoc.DisplayLatest); !bytes.Equal(tree, wanted) {
-		t.Errorf("the stored display tree of the prose is\n\t%s\nwant\n\t%s", tree, wanted)
 	}
 	var sources []string
 	pmdoc.Walk(pmdoc.ReadForDisplay(want, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
