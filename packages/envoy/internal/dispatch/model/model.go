@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -3886,11 +3886,11 @@ type ChangedReference struct {
 // A body of at most that many units rides whole and answers false. A longer one is cut at the
 // last blank line inside the bound, else at the last line break inside it, else at the last
 // character boundary, and answers true; a cut that would leave nothing falls through to the rule
-// after it. The head is text.HeadUnits16's, of whole characters, so a character whose UTF-16 form
+// after it. The head is plain.HeadUnits16's, of whole characters, so a character whose UTF-16 form
 // is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
 // U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	head, cut := plain.HeadUnits16(body, contracts.DispatchEventBodyMax)
 	if !cut {
 		return body, false
 	}

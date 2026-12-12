@@ -11,9 +11,9 @@
 // both. The loop records the attempt when its pass ends (Finish), and each process keeps a copy of
 // the record (Copy) that the probe reads, so the probe sends nothing to the database.
 //
-// It imports the standard library, internal/dispatch/text and githubrate alone, the last of which
-// holds the standard library only, so the GitHub client can import it, and it reads nothing from
-// the environment.
+// It imports the standard library, internal/dispatch/text/plain and githubrate alone, each of
+// which holds the standard library only, so the GitHub client can import it, and it reads
+// nothing from the environment.
 package githubreads
 
 import (
@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Read names one of the GitHub reads the record holds, as the github_read_attempts table and
@@ -317,17 +317,17 @@ func (a *Attempt) Outcome() (sent, failed bool, cause string) {
 }
 
 // Cause is value made storable and cut to CauseLimit bytes. The text is made storable first
-// (text.StorableReplacement: invalid UTF-8 and U+0000 become U+FFFD, which a Postgres text column
-// needs), then cut at a whole character (text.HeadBytes) and ended with
+// (plain.StorableReplacement: invalid UTF-8 and U+0000 become U+FFFD, which a Postgres text column
+// needs), then cut at a whole character (plain.HeadBytes) and ended with
 // " … (cut from <n> bytes)", n being the storable text's length, inside the limit, so a reader
 // sees that it was cut and by how much.
 func Cause(value string) string {
-	value = text.StorableReplacement(value)
+	value = plain.StorableReplacement(value)
 	if len(value) <= CauseLimit {
 		return value
 	}
 	marker := " … (cut from " + strconv.Itoa(len(value)) + " bytes)"
-	head, _ := text.HeadBytes(value, CauseLimit-len(marker))
+	head, _ := plain.HeadBytes(value, CauseLimit-len(marker))
 	return head + marker
 }
 

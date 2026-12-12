@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -299,12 +299,12 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // never do, since the API's input layer refuses such a query parameter, 400 INVALID_UTF8 or its
 // U+0000 refusal, before the handler runs (storable_text.go), but the answerer's words reach
 // runSearch through no such layer (goingSearch). So the record keeps the words as text a column
-// stores (text.StorableReplacement: each run of bytes that are not UTF-8, and each U+0000,
+// stores (plain.StorableReplacement: each run of bytes that are not UTF-8, and each U+0000,
 // replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
 // search, whatever it answers, stores its record.
 //
 // It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone
-// (text.HeadUnits16), and answers true where that left some out. A route's words are never
+// (plain.HeadUnits16), and answers true where that left some out. A route's words are never
 // longer, since the route refuses longer ones, but an answerer search's can be: a question holds
 // up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
 // every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
@@ -313,7 +313,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // The words are kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is,
 // before they are cut, so the cut counts the text the record keeps.
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
+	return plain.HeadUnits16(pmdoc.LineFeeds(plain.StorableReplacement(written)), contracts.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.

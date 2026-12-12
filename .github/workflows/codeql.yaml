@@ -50,6 +50,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The Go extractor loads cgo packages and the bundle mdengine embeds.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       # Before init, as the starter workflow's comment says setup steps go: go.work asks for a Go
       # the runner image does not carry, and the Go extractor loads the packages with whatever
       # `go` is on the PATH. cache: false, as in every other Go job here, so setup-go saves no

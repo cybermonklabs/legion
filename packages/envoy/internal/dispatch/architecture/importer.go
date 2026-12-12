@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -974,7 +974,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 const maxFailureMessage = 4 << 10
 
 func capFailureMessage(failure error) string {
-	message := text.StorableReplacement(failure.Error())
+	message := plain.StorableReplacement(failure.Error())
 	if len(message) <= maxFailureMessage {
 		return message
 	}

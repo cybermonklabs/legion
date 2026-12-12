@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Pointer is one reference a typed block's `block[]` attribute holds (pmdoc.BlockPointer): the
@@ -2297,7 +2298,7 @@ func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, lo
 	nodes = make([]model.ArtifactBlock, 0, len(blocks))
 	seen := make(map[string]struct{}, len(blocks))
 	for _, block := range blocks {
-		if block.ID == "" || !text.Storable(block.ID) {
+		if block.ID == "" || !plain.Storable(block.ID) {
 			continue
 		}
 		if len(block.ID) > text.MaxBlockIDBytes {

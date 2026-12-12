@@ -148,7 +148,7 @@ const agentArtifactReferencePattern = new RegExp(
 );
 const agentArtifactPathPattern = /^\/agents\/([^/]+)\/artifacts\/([^/]+)$/;
 /** A component's reference after `dispatch://<PROJECT>/`: the component id, the lowercase slug
- *  the server reads (`text.ComponentIDPattern`). */
+ *  the server reads (`plain.ComponentIDPattern`). */
 const componentReferencePattern = /^component\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/;
 /** A person's login: their email lowercased, the stored form of a login (the server's
  *  `model.CanonicalLogin`). A login written any other way names nobody Dispatch holds. */

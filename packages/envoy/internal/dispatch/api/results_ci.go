@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
@@ -617,7 +618,7 @@ func gitHubErrorText(err error) string {
 }
 
 // gitHubReason is err's text as a refusal sentence carries it: gitHubErrorText, cut to its first
-// gitHubReasonBytes at a whole character (text.HeadBytes) where it is longer, saying so. The cut
+// gitHubReasonBytes at a whole character (plain.HeadBytes) where it is longer, saying so. The cut
 // is the one bound of every 502 GITHUB_UNREADABLE that names GitHub's error (linkedReadRefusal,
 // getAppInstallation) on the whole reason: an error GitHub answered with a page that is no JSON
 // carries the page as githubapp.ShownBody shows it, its first 512 characters, which may take
@@ -625,7 +626,7 @@ func gitHubErrorText(err error) string {
 // carries whatever text it holds.
 func gitHubReason(err error) string {
 	reason := gitHubErrorText(err)
-	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
+	head, cut := plain.HeadBytes(reason, gitHubReasonBytes)
 	if !cut {
 		return reason
 	}
