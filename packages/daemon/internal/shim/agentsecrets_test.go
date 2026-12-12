@@ -4,6 +4,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +35,9 @@ case "$1" in
     [ "$2" = "--out" ] || exit 64
     umask 077; printf 'fake key\n' >"$3/key.pem"; printf '%s\n' "` + fakeThumbprint + `"; exit 0 ;;
   renew)
-    shift; printf 'renew %s %s\n' "$$" "$*" >>"$AGENT_SECRETS_KEY_DIR/renew.log"
+    # One record per run: its pid, then each argument NUL-terminated, so a path with a space
+    # reads back as one argument.
+    shift; { printf 'renew %s\n' "$$"; printf '%s\0' "$@"; } >>"$AGENT_SECRETS_KEY_DIR/renew.log"
     if [ -n "$` + fakeRenewRecordsEnv + `" ]; then
       printf '%s|%s' "${BUN_OPTIONS-unset}" "${LEGION_NOT_DUMPABLE_PARENT-unset}" >"$AGENT_SECRETS_KEY_DIR/renew.env.tmp"
       mv "$AGENT_SECRETS_KEY_DIR/renew.env.tmp" "$AGENT_SECRETS_KEY_DIR/renew.env"
@@ -138,7 +142,9 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fields := strings.Fields(string(raw)); len(fields) != 4 || fields[2] != "--pod-token-file" || fields[3] != tokenFile {
+	pid, args, _ := strings.Cut(string(raw), "\n")
+	if _, err := strconv.Atoi(strings.TrimPrefix(pid, "renew ")); err != nil || !strings.HasPrefix(pid, "renew ") ||
+		!slices.Equal(strings.Split(strings.TrimSuffix(args, "\x00"), "\x00"), []string{"--pod-token-file", tokenFile}) {
 		t.Fatalf("renewer started as %q, want `renew --pod-token-file %s`", raw, tokenFile)
 	}
 	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-1"})
@@ -147,8 +153,8 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 		t.Fatalf("OMP received %v; the enrollment frames are the shim's alone", frameTypes(frames))
 	}
 	r.stop(t)
-	if raw, _ := os.ReadFile(filepath.Join(keyDir, "renew.log")); strings.Count(string(raw), "renew ") != 1 {
-		t.Fatalf("renew.log %q, want exactly one renewer", raw)
+	if after, err := os.ReadFile(filepath.Join(keyDir, "renew.log")); err != nil || !slices.Equal(after, raw) {
+		t.Fatalf("renew.log %q (%v), want exactly the one renewer already recorded in %q", after, err, raw)
 	}
 }
 
