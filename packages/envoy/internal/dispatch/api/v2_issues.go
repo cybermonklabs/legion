@@ -748,7 +748,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
-				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset}, "/items")
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
 				if !ok {
 					return
 				}

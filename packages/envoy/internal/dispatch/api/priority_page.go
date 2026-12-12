@@ -459,24 +459,25 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
 // every listing is (finishIssueListing). Both API versions use the same statement and scan,
-// and write their own envelope. A refusal is written here and answers ok false.
-func (s *server) readPriorityPage(
-	w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage, prefix string,
-) (issues []model.IssueSummary, total int, more, ok bool) {
+// and write their own envelope. A refusal is written here and answers ok false. It reads the
+// present alone: priority_members keeps no history, so both callers send a request at a cut to
+// the general listing instead, and the listing's at-cut arm, the one reader of a pointer
+// prefix, never runs here.
+func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", prefix)
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", "")
 	return issues, total, more, ok
 }
 
 // listPriorityPage answers the complete listing or page of one priority's issues in /api/v1's
 // shape, with next_after on a page where more rows follow.
 func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) {
-	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page, "/issues")
+	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page)
 	if !ok {
 		return
 	}

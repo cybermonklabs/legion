@@ -8,6 +8,7 @@ package api
 // sent again under its Idempotency-Key.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -230,9 +231,26 @@ func TestAV2ThreadFollowThatChangesNothingWritesNoEvent(t *testing.T) {
 	remove := tour.requireMounted(t, http.MethodDelete, threadFollowersPattern)
 	issue := tour.issue(t)
 	root := tour.comment(t, issue)
+	// asWritten is an answer less the write's recipients (write_recipients.go), which name the events
+	// a write appended: a second request that changes nothing appends none, so only the rest of its
+	// answer is the first answer's.
+	asWritten := func(t *testing.T, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		if response.Body.Len() == 0 {
+			return ""
+		}
+		body := decodeBody[map[string]json.RawMessage](t, response)
+		delete(body, "write_recipients")
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the answer %s: %v", response.Body.String(), err)
+		}
+		return string(encoded)
+	}
 	// twice sends route the request for session twice, unkeyed, and fails unless the first answers
 	// status, appending one event where changes says it changes the thread and none elsewhere, and
-	// the second answers what the first did and appends no event. It answers the first answer.
+	// the second answers what the first did, beside its recipients, and appends no event. It answers
+	// the first answer.
 	twice := func(t *testing.T, route apiRoute, session string, status int, changes bool) *httptest.ResponseRecorder {
 		t.Helper()
 		request := tourRequest{Path: map[string]string{"id": root, "session_id": session}, As: tourPerson("alice")}
@@ -246,7 +264,7 @@ func TestAV2ThreadFollowThatChangesNothingWritesNoEvent(t *testing.T) {
 			t.Fatalf("%s %s for %s appended %d events, want a change %v", route.Method, route.Pattern, session, wrote, changes)
 		}
 		again := tour.send(t, route, request, "")
-		if again.Code != first.Code || again.Body.String() != first.Body.String() {
+		if again.Code != first.Code || asWritten(t, again) != asWritten(t, first) {
 			t.Fatalf("%s %s for %s again answered %d %s, want what it answered first, %d %s",
 				route.Method, route.Pattern, session, again.Code, again.Body.String(), first.Code, first.Body.String())
 		}

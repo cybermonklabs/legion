@@ -95,13 +95,14 @@ func (rig *specSourceV2Rig) eventsOf(t *testing.T, project string) []string {
 	return events
 }
 
-// sourceWithoutProjectAndTimes is a spec source as a route answers it, decoded, without the members
-// two sources of two projects named by the same request differ in: its project and its times.
-func sourceWithoutProjectAndTimes(source map[string]any) map[string]any {
+// sourceAsWritten is a spec source as a route answers it, decoded, without the members two sources
+// of two projects named by the same request differ in: its project, its times and the write's
+// recipients (write_recipients.go), which name each write's own events.
+func sourceAsWritten(source map[string]any) map[string]any {
 	kept := map[string]any{}
 	for member, value := range source {
 		switch member {
-		case "project", "created_at", "updated_at":
+		case "project", "created_at", "updated_at", "write_recipients":
 		default:
 			kept[member] = value
 		}
@@ -132,7 +133,7 @@ func TestAV2SpecSourceAnswersWhatTheV1SourceAnswers(t *testing.T) {
 		}
 		rig.contract.hold(t, rig.routes[http.MethodPut], v2)
 		answered, want := decodeBody[map[string]any](t, v2), decodeBody[map[string]any](t, v1)
-		if answered["project"] != "CORE" || !reflect.DeepEqual(sourceWithoutProjectAndTimes(answered), sourceWithoutProjectAndTimes(want)) {
+		if answered["project"] != "CORE" || !reflect.DeepEqual(sourceAsWritten(answered), sourceAsWritten(want)) {
 			t.Errorf("PUT %s on %s answered %v through /api/v2, want CORE's source as /api/v1 answers EDGE's, %v",
 				save.repo, save.branch, answered, want)
 		}
@@ -337,9 +338,10 @@ func TestOnlyAPersonMovesOrRemovesAV2SpecSource(t *testing.T) {
 }
 
 // A save through /api/v2 of the branch a source already has, by another caller than the one that
-// named it, changes nothing: it answers 200 with the source as it stands, sends GitHub no request,
-// since there is nothing to prove, and appends no event. The same save through /api/v1 saves the
-// source again, proving its branch with GitHub, and appends one.
+// named it, changes nothing: it answers 200 with the source as it stands, beside the write's own
+// recipients (write_recipients.go), sends GitHub no request, since there is nothing to prove, and
+// appends no event. The same save through /api/v1 saves the source again, proving its branch with
+// GitHub, and appends one.
 func TestAV2SpecSourceSaveOfItsBranchByAnotherCallerWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSpecSourceV2Rig(t, "acme/app")
@@ -356,7 +358,10 @@ func TestAV2SpecSourceSaveOfItsBranchByAnotherCallerWritesNothing(t *testing.T) 
 		t.Fatalf("the shared token saves acme/app on main again through /api/v2: status=%d body=%s", again.Code, again.Body.String())
 	}
 	rig.contract.hold(t, rig.routes[http.MethodPut], again)
-	if got, want := decodeBody[map[string]any](t, again), decodeBody[map[string]any](t, named); !reflect.DeepEqual(got, want) {
+	got, want := decodeBody[map[string]any](t, again), decodeBody[map[string]any](t, named)
+	delete(got, "write_recipients")
+	delete(want, "write_recipients")
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the save of the branch acme/app has answered %v through /api/v2, want the source as it stands, %v", got, want)
 	}
 	if sent := rig.github.count() - requests; sent != 0 {
