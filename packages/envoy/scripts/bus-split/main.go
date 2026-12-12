@@ -50,7 +50,8 @@ func main() {
 	os.Exit(run(".", os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run runs the command of args in the git repository dir is in; a split's root is read from dir.
+// run runs the command of args from dir: a split's root is read from dir, and check, replay and
+// added read the git repository of the checkout dir is in.
 func run(dir string, args []string, stdout, stderr io.Writer) int {
 	t, err := readTable(splitJSON)
 	if err != nil {
@@ -61,7 +62,12 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return exitFailed
 	}
-	r := repository{dir: dir}
+	var r repository
+	open := func() error {
+		var err error
+		r, err = openRepository(dir)
+		return err
+	}
 	command, args := args[0], args[1:]
 	code := 0
 	switch {
@@ -73,8 +79,10 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 		err = split(root, t, stdout)
 	case command == "check" && len(args) == 2:
 		var same bool
-		if same, err = check(r, args[0], args[1], stdout); !same {
-			code = exitDifferent
+		if err = open(); err == nil {
+			if same, err = check(r, args[0], args[1], stdout); !same {
+				code = exitDifferent
+			}
 		}
 	case command == "replay":
 		flags := flag.NewFlagSet("replay", flag.ContinueOnError)
@@ -86,11 +94,15 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stderr, usage)
 			return exitFailed
 		}
-		code, err = replay(r, *base, *head, *onto, t, stdout)
+		if err = open(); err == nil {
+			code, err = replay(r, *base, *head, *onto, t, stdout)
+		}
 	case command == "added" && len(args) == 2:
 		var ok bool
-		if ok, err = added(r, args[0], args[1], stdout); !ok {
-			code = exitDifferent
+		if err = open(); err == nil {
+			if ok, err = added(r, args[0], args[1], stdout); !ok {
+				code = exitDifferent
+			}
 		}
 	default:
 		fmt.Fprint(stderr, usage)

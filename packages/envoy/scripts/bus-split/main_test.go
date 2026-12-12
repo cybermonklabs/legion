@@ -801,6 +801,27 @@ func TestAddedNamesEachNewOperationWithItsCaller(t *testing.T) {
 	}
 }
 
+// TestAddedFindsTheCallerFromTheModuleDirectory: run from packages/envoy, where the README runs
+// it, added finds the same caller as from the repository's root, since every path it gives git is
+// from the root.
+func TestAddedFindsTheCallerFromTheModuleDirectory(t *testing.T) {
+	dir, base := newRepository(t, addedBase())
+	head := commitFiles(t, dir, map[string]string{
+		busDir + "/tail.go": "package bus\n\nfunc (c *Client) TailEnvelopes() error { return nil }\n",
+		envoyDir + "/cmd/natstail/main.go": "package main\n\nimport \"github.com/sjawhar/envoy/internal/bus\"\n\n" +
+			"func tail(c *bus.Client) error { return c.TailEnvelopes() }\n",
+	}, "add a tail operation and its caller")
+	want := "bus Client.TailEnvelopes: packages/envoy/cmd/natstail/main.go\n" +
+		"each added operation has a caller\n"
+	for _, cwd := range []string{dir, filepath.Join(dir, filepath.FromSlash(envoyDir))} {
+		t.Run(filepath.Base(cwd), func(t *testing.T) {
+			if out, code := runIn(t, cwd, "added", base, head); code != 0 || out != want {
+				t.Errorf("added from %s exited %d:\n%s\nwant 0:\n%s", cwd, code, out, want)
+			}
+		})
+	}
+}
+
 func TestAddedListsANewErrorValueWithoutFailing(t *testing.T) {
 	files := addedBase()
 	dir, base := newRepository(t, files)

@@ -13,11 +13,23 @@ import (
 	"strings"
 )
 
-// A repository is the git repository a directory is in, which every git command runs in, with
-// env added to the environment the command inherits.
+// A repository is the git repository of a checkout, whose top level every git command runs in,
+// with env added to the environment the command inherits.
 type repository struct {
 	dir string
 	env []string
+}
+
+// openRepository is the repository of the checkout dir is in, rooted at the checkout's top level.
+// Every path the commands give git, a pathspec or an index path, is from the repository's root,
+// and git reads one relative to the directory it runs in: run from packages/envoy, a grep of
+// packages/envoy/ would search packages/envoy/packages/envoy/.
+func openRepository(dir string) (repository, error) {
+	out, err := repository{dir: dir}.git("", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return repository{}, fmt.Errorf("find the checkout %s is in: %w", dir, err)
+	}
+	return repository{dir: strings.TrimSpace(string(out))}, nil
 }
 
 func (r repository) git(stdin string, args ...string) ([]byte, error) {
