@@ -146,16 +146,18 @@ echo "JOB_INPUTS kind=$JOB_KIND head=$JOB_HEAD base=$JOB_BASE tools=$JOB_TOOLS m
 tools=$RUNNER_TEMP/tools
 repo=$(git -C /work/src remote get-url origin) || { echo 'JOB_STAGE_FAILED tools-fetch: /work/src has no origin'; exit 90; }
 # Only git's transport gets the origin URL. What the Job prints names the repository alone, and
-# git's own messages, which repeat the URL in their own spelling, have every URL in them replaced.
+# git's own messages, which repeat the URL or its host in their own spelling, have each replaced.
 name=${repo%/}; name=${name%.git}
 case $name in
-  *://*) name=${name#*://}; name=${name#*@}; name=${name#*/} ;;
-  *) name=${name#*@}; name=${name#*:} ;;
+  *://*) host=${name#*://}; host=${host#*@}; host=${host%%/*}; name=${name#*://}; name=${name#*@}; name=${name#*/} ;;
+  *) host=${name#*@}; host=${host%%:*}; name=${name#*@}; name=${name#*:} ;;
 esac
+host=${host%%:*}
+host_pattern=$(printf '%s' "$host" | sed -E 's/[][\.^$*+?(){}|/]/\\&/g')
 fetched=$({ git init -q "$tools" && git -C "$tools" remote add origin "$repo" &&
   git -C "$tools" fetch -q --depth 1 origin "$JOB_TOOLS" &&
   git -C "$tools" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD; } 2>&1) ||
-  { printf '%s\n' "$fetched" | sed -E "s#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]'\"]+#$name#g; s#[^[:space:]'\"@]+@[^[:space:]'\":/]+:[^[:space:]'\"]+#$name#g"
+  { printf '%s\n' "$fetched" | sed -E "s#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]'\"]+#$name#g; s#[^[:space:]'\"@]+@[^[:space:]'\":/]+:[^[:space:]'\"]+#$name#g; s#(^|[^[:alnum:].-])$host_pattern(:[0-9]+)?([^[:alnum:].-]|$)#\\1$name\\3#g"
     echo "JOB_STAGE_FAILED tools-fetch: cannot check out $JOB_TOOLS of $name at $tools"; exit 90; }
 tools_head=$(git -C "$tools" rev-parse HEAD)
 [ "$tools_head" = "$JOB_TOOLS" ] || { echo "JOB_STAGE_FAILED tools-commit: $tools is $tools_head, not $JOB_TOOLS"; exit 91; }

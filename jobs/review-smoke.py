@@ -78,7 +78,7 @@ def main():
     require((package / 'cli.js').is_file(), str(package) + ' is not installed')
     browser.ROWS_PROGRAM = checkout / 'scripts/e2e/lib/dispatch-browser-rows-job.py'
     verdicts = browser.rows_program()
-    with tempfile.TemporaryDirectory(prefix='jobs-review-smoke-', dir=os.environ['TMPDIR']) as directory:
+    with tempfile.TemporaryDirectory(prefix='jobs-review-smoke-', dir=os.environ.get('TMPDIR')) as directory:
         scratch = Path(directory)
         (scratch / 'node_modules/@playwright').mkdir(parents=True)
         (scratch / 'node_modules/@playwright/test').symlink_to(package.resolve(), target_is_directory=True)

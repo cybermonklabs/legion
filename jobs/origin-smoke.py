@@ -7,7 +7,7 @@ The origin is an HTTPS URL with a user on 127.0.0.1 port 9, where nothing listen
 fails at once and no outside service is contacted. git's own error repeats that URL in its own
 spelling (the check first proves it does). Then lib/job.py's checkout and file fetch, and
 launch.sh's tools fetch, each run and fail; their console, logs, results.json and failure text must
-name the repository (`owner/repo`) and hold no spelling of the URL or its user.
+name the repository (`owner/repo`) and hold no spelling of the URL, its user or its host.
 So must jobs.main where the script raises an unexpected exception that holds the URL, and its
 collect step another: its whole traceback stays, the URL written as the repository's name (the
 check first proves a raw traceback holds the URL).
@@ -31,7 +31,7 @@ sys.path.insert(0, str(HERE / 'lib'))
 import job as jobs  # noqa: E402
 
 URL = 'https://smoke-user@127.0.0.1:9/owner/repo.git'
-LEAKS = re.compile(r'smoke-user|127\.0\.0\.1:9/owner|://127\.0\.0\.1')
+LEAKS = re.compile(r'smoke-user|127\.0\.0\.1')
 COMMIT = 'a' * 40
 
 

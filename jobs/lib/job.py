@@ -71,26 +71,30 @@ def origin():
 
 @functools.cache
 def origin_spellings():
-    """The origin URL, its repository's name (`owner/repo`), and a pattern of each spelling of the
-    URL git writes in its messages: with or without its scheme, user, password, `.git` and closing
-    slash. A local path is no URL: it raises ValueError."""
+    """The origin URL, its repository's name (`owner/repo`), a pattern of each spelling of the URL
+    git writes in its messages, with or without its scheme, user, password, `.git` and closing
+    slash, and a pattern of its host alone, with or without a port. A local path is no URL: it
+    raises ValueError."""
     url = origin()
     bare = re.sub(r'(?:\.git)?/?$', '', url)
     scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', bare)
     rest = re.sub(r'^[^@/]*@', '', bare[scheme.end():] if scheme else bare)
     host, name = rest.split('/', 1) if scheme else rest.split(':', 1)
+    host_name = host.split(':', 1)[0]
     spelling = re.compile(r'(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^\s@\'"/]+@)?' + re.escape(host) + '[:/]' + re.escape(name)
                           + r'(?:\.git)?/?')
-    return url, name, spelling
+    # curl and git also name the origin's host alone after a failed connection or lookup.
+    host_spelling = re.compile(r'(?<![A-Za-z0-9.-])' + re.escape(host_name) + r'(?::\d+)?(?![A-Za-z0-9.-])')
+    return url, name, spelling, host_spelling
 
 
 def redacted(text):
-    """`text` with each spelling of the origin URL written as the repository's name."""
+    """`text` with each spelling of the origin URL and its host written as the repository's name."""
     try:
-        url, name, spelling = origin_spellings()
+        url, name, spelling, host = origin_spellings()
     except (OSError, ValueError, subprocess.CalledProcessError):
         return text
-    return spelling.sub(name, text.replace(url, name))
+    return host.sub(name, spelling.sub(name, text.replace(url, name)))
 
 
 def set_origin(*where):

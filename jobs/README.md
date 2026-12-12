@@ -205,7 +205,7 @@ The origin smoke needs only git, bash and Python, and contacts no outside servic
 python3 -B jobs/origin-smoke.py
 ```
 
-It first shows that git's own failure repeats the URL, then that `lib/job.py`'s checkout and file fetch and `launch.sh`'s tools fetch, each failing, print and keep only `owner/repo`.
+It first shows that git's own failure repeats the URL, then that `lib/job.py`'s checkout and file fetch and `launch.sh`'s tools fetch, each failing, print and keep only `owner/repo`, with the origin's host and host:port forms removed too.
 
 ## Against the previous round's scripts
 

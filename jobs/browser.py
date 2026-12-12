@@ -4,9 +4,10 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. six control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
-   an earlier helper; marker-padding and new-item-marker use pre-fix helper modules. Restore the
-   modules after each build, then build the checkout's own client and dispatch-e2e server;
+2. eight control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
+   an earlier helper; marker-padding, new-item-marker, reader-boundaries and kept-task-state use
+   pre-fix helper modules. Restore the modules after each build, then build the checkout's own
+   client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
