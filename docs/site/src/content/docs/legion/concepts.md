@@ -151,13 +151,14 @@ starts an architect on that child; no agent starts one. That architect owns the 
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
 gate and asks you nothing. The architect above it reviews the child's first spec and Verification
-version. After that, it reviews only a version that, against the child's newest version that it
-approved, adds or removes a requirement or changes what one requires, adds work the parent's spec
-does not ask for, drops work the child carries, or removes or weakens a check that serves a
-requirement. The child's architect sends it no other version, and tells the agent at work on the
-child's current phase of each other version at once. A question only you can answer goes up to the
-root's architect, which asks it on the root. Until the child's first phase starts, the architect
-above it keeps the child.
+version, and until it approves one, the child's workers follow the parent's spec. After that, it
+reviews only a version that, against the child's newest version that it approved, adds or removes
+a requirement or changes what one requires, adds work the parent's spec does not ask for, drops
+work the child carries, or removes or weakens a check that serves a requirement. Such a version
+guides the child's work only once it approves it. The child's architect sends it no other version,
+and tells the agent at work on the child's current phase of each other version at once. A question
+only you can answer goes up to the root's architect, which asks it on the root. Until the child's
+first phase starts, the architect above it keeps the child.
 
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
@@ -551,7 +552,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
 Work already in flight carries on while the gate is closed, including a merger already at work.
 The first phase of an issue that has not started and a merger that has not started wait until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
-A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
+A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again where the revision changes a task's steps or scope.
 The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
 The daemon only reads approvals and Dispatch's verdict on them, and nothing in Legion approves a spec on a person's behalf.
 The approval Dispatch records at your answer is Dispatch's carry of your approval, in your name.
