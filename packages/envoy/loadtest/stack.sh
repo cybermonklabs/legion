@@ -31,6 +31,13 @@
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#   stack.sh drain STEP_DIR BOUND_SECONDS
+#                           wait for replay embeddings, this build's upkeep and exact coverage;
+#                           record how the wait ended in STEP_DIR/drain.json.
+#   stack.sh pg-statements-extension
+#                           create pg_stat_statements in database dispatch, which a reset makes again
+#                           from its template (run-step.sh's comparison step, before loadgen
+#                           pg-statements).
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same environment, its log appended), wait for /healthz, record the new pid.
@@ -129,10 +136,11 @@
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
-# token). status, build-info, loadgen and replay-manifest take no lock.
+# replay-get, replay-prepare, drain and pg-statements-extension take the root's run lock
+# (common.sh) for their run, and are refused while another run holds it; run-step.sh's and
+# run-series.sh's own calls pass, and so does loadgen's restart-dispatch inside a step (loadgen
+# inherits the run's lock descriptor and gets its token). status, build-info, loadgen and
+# replay-manifest take no lock.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -603,12 +611,16 @@ start_postgres() {
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  # Set the preload here for every owned start, regardless of the installation's sample config, and
-  # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
-  # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
-  # 1.6.0), and an index holding one refuses every read until REINDEX.
+  # Set the preloads here for every owned start, regardless of the installation's sample config:
+  # pg_textsearch, and pg_stat_statements, the view the comparison's window statement reads
+  # (run-step.sh, loadgen pg-statements). pg_textsearch's segment compression is off, as
+  # production's Cloud SQL flag sets it: 1.5.1 cannot read a compressed posting block near a
+  # segment's end (timescale/pg_textsearch#584, fixed in 1.6.0), and an index holding one refuses
+  # every read until REINDEX. Commit timestamps are on for delivery from commit, whatever the data
+  # directory's postgresql.conf says.
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries=pg_textsearch,pg_stat_statements -c pg_textsearch.compress_segments=off \
+    -c track_commit_timestamp=on
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -880,6 +892,8 @@ build_dispatch_at() {
 
 # check_pg_bindir: inspect the selected native installation without installing or changing files.
 # Its own pg_config locates the extensions. A system pg_config can name another major's files.
+# pg_stat_statements is the contrib library the comparison's window statement reads (start_postgres
+# preloads it).
 check_pg_bindir() {
   local tool share lib ext
   for tool in postgres initdb pg_config psql pg_dump pg_restore; do
@@ -887,9 +901,9 @@ check_pg_bindir() {
   done
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  for ext in vector btree_gin pg_textsearch; do
+  for ext in vector btree_gin pg_stat_statements pg_textsearch; do
     if [ ! -f "$share/$ext.control" ] || [ ! -f "$lib/$ext.so" ]; then
-      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
+      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_stat_statements, and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
     fi
   done
   if ! grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*(#.*)?$" \
@@ -1212,6 +1226,16 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
+# cmd_pg_statements_extension creates pg_stat_statements in the database dispatch, as vm/vm.sh's
+# pg_collect_start creates it in the deployment's: every reset makes that database again from its
+# template, which holds no such extension, and the view lives in the database it was created in.
+# run-step.sh's comparison step runs it after the reset and before its statement collector.
+cmd_pg_statements_extension() {
+  need_stack
+  running postgres || die "Postgres is not running; stack.sh start first"
+  sql dispatch 'create extension if not exists pg_stat_statements' >/dev/null
+}
+
 cmd_stop() {
   [ -f "$STACK" ] || return 0
   local names=("$@") p
@@ -1247,7 +1271,7 @@ cmd_status() {
 }
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare | drain | pg-statements-extension) lock_root "$ROOT" ;;
 esac
 # Refuse a different installation or data major before a build or a database change.
 # stop/status remain available without PostgreSQL installed and on legacy roots.
@@ -1283,6 +1307,8 @@ case ${1:-} in
   replay-manifest) cmd_replay_manifest "${@:2}" ;;
   replay-get) cmd_replay_get "${@:2}" ;;
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
+  drain) cmd_drain "${@:2}" ;;
+  pg-statements-extension) cmd_pg_statements_extension ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
   loadgen) loadgen "${@:2}" ;;

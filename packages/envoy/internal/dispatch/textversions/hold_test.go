@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -773,11 +772,12 @@ func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}
 	config := Config{
-		Leases:   leases,
-		Horizon:  events.NewHorizon(db.Pool),
-		Latency:  sessionanswers.NewLatency(time.Now),
-		Serving:  process.serving,
-		Released: released,
+		Leases:        leases,
+		Horizon:       events.NewHorizon(db.Pool),
+		LoadSignal:    NewLoadSignal(leases),
+		PauseBackends: DefaultPauseBackends,
+		Serving:       process.serving,
+		Released:      released,
 	}
 	configure(&config)
 	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {

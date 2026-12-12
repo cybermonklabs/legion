@@ -175,10 +175,9 @@ type Options struct {
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
 // data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
-// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
-// migrates from the release before this one and seeds with this tool, and that release's schema
-// may hold no search_items or none of the indexes this release builds on it
-// (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// leaves both to the caller: it uses a database already migrated to this build's schema, with or
+// without the search upkeep triggers kept for the previous release, and builds no search index on
+// it (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this

@@ -6,8 +6,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (startup *startupState) openLeasePool() {
@@ -21,7 +23,9 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, the eight timers of the last shape, and the
+	// renewals and gate checks of the holds described after them, which run on their own periods
+	// whether or not anything is owed:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -41,13 +45,11 @@ func (startup *startupState) openLeasePool() {
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
-	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
-	//     on a process with an embedder once it has registered, and part of which it then repeats
-	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
-	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
-	//     which runs once overall under the lease search-items-fill, with no period, and which a
-	//     process that finds the lease held tries for again every five minutes until the fill's
-	//     record reads done.
+	//   - boot passes, which run at start: the task progress reconciliation (retrying, briefly,
+	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
+	//     once overall under the lease search-items-fill, with no period, and which a process that
+	//     finds the lease held tries for again every five minutes until the fill's record reads
+	//     done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -101,13 +103,15 @@ func (startup *startupState) openLeasePool() {
 	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
 	// loops, as during a roll, run one of them at a time, and each is exact beside the other's.
 	//
-	// Deliberately NOT leased, in three classes:
-	//   - already claims its own work, so two processes never do one unit of it twice: the
-	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	// The embedding queue and its coverage pass share a hold. The holder reads the fleet
+	// gate and renews on the lease pool, and only takes due batches while the gate is on.
+	// embedqueue.Run starts the coverage pass each time the process takes the hold, which only
+	// the active identity's process takes and only while the gate is on, and the pass then
+	// repeats part of itself on a timer of its own (runCoverage) for as long as the hold lasts.
+	//
+	// Other loops without a session-level lease:
+	//   - task progress reconciliation takes its rows `for no key update ... skip locked`.
+	//     The delivery and Legion state intakes deliver only under their durable's hold.
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -124,9 +128,8 @@ func (startup *startupState) openLeasePool() {
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories before this stage, repairIssueAsks after the parent status fix in
-	//     buildAppContext, and the embedding coverage pass (two processes' passes at once leave
-	//     what one leaves).
+	//     renameRepositories before this stage, and repairIssueAsks after the parent status fix in
+	//     buildAppContext.
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -229,6 +232,18 @@ func (startup *startupState) reserveLeases() {
 	// its hold's renewal (textversions.ReserveLeases).
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
+		os.Exit(1)
+	}
+	// The search upkeep worker's two callers - the worker's own and its hold's renewal
+	// (upkeep.ReserveLeases) - whether or not the fleet gate lets it work.
+	if leases.upkeep, err = upkeep.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for search upkeep", "error", err)
+		os.Exit(1)
+	}
+	// The embedding queue's two callers - its coordinator's own and its hold's renewal
+	// (embedqueue.ReserveLeases) - whether or not this configuration has an embedder.
+	if leases.embeddingQueue, err = embedqueue.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the embedding queue", "error", err)
 		os.Exit(1)
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this

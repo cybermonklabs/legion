@@ -4,7 +4,6 @@ go_library(
     name = "sessionanswers",
     srcs = [
         "commands.go",
-        "latency.go",
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
@@ -24,7 +23,6 @@ go_test(
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
-        "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",
         "sessionanswers_test.go",
