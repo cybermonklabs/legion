@@ -1,0 +1,332 @@
+[
+  {
+    "label": "r16-ta-1",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:comment:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown)$",
+    "titles": [
+      "comment: bullet list keys, native undo, exit and sent Markdown",
+      "comment: numbered list keys, native undo, exit and sent Markdown",
+      "comment: task list keys, native undo, exit and sent Markdown",
+      "reply: bullet list keys, native undo, exit and sent Markdown",
+      "reply: numbered list keys, native undo, exit and sent Markdown",
+      "reply: task list keys, native undo, exit and sent Markdown",
+      "ask answer: bullet list keys, native undo, exit and sent Markdown",
+      "ask answer: numbered list keys, native undo, exit and sent Markdown",
+      "ask answer: task list keys, native undo, exit and sent Markdown",
+      "decline note: bullet list keys, native undo, exit and sent Markdown",
+      "decline note: numbered list keys, native undo, exit and sent Markdown",
+      "decline note: task list keys, native undo, exit and sent Markdown"
+    ]
+  },
+  {
+    "label": "r16-ta-2",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:reason:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown)$",
+    "titles": [
+      "reason: bullet list keys, native undo, exit and sent Markdown",
+      "reason: numbered list keys, native undo, exit and sent Markdown",
+      "reason: task list keys, native undo, exit and sent Markdown",
+      "broadcast: bullet list keys, native undo, exit and sent Markdown",
+      "broadcast: numbered list keys, native undo, exit and sent Markdown",
+      "broadcast: task list keys, native undo, exit and sent Markdown",
+      "message: bullet list keys, native undo, exit and sent Markdown",
+      "message: numbered list keys, native undo, exit and sent Markdown",
+      "message: task list keys, native undo, exit and sent Markdown",
+      "agent live composer: bullet list keys, native undo, exit and sent Markdown",
+      "agent live composer: numbered list keys, native undo, exit and sent Markdown",
+      "agent live composer: task list keys, native undo, exit and sent Markdown"
+    ]
+  },
+  {
+    "label": "r16-ta-3",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:Tab\\ and\\ Shift\\+Tab\\ move\\ a\\ bare\\ marker\\ and\\ keep\\ the\\ focus|comment:\\ Tab\\ and\\ Shift\\+Tab\\ keep\\ a\\ caret\\ inside\\ the\\ words\\ and\\ move\\ one\\ before\\ them\\ to\\ their\\ start,\\ and\\ the\\ newline\\ key\\ puts\\ it\\ where\\ the\\ editor's\\ stands|comment:\\ Tab\\ and\\ Shift\\+Tab\\ move\\ every\\ list\\ item\\ a\\ selection\\ touches|comment:\\ Tab\\ on\\ a\\ selection\\ that\\ starts\\ on\\ a\\ list's\\ first\\ item\\ moves\\ the\\ items\\ after\\ it|comment:\\ Tab\\ and\\ Shift\\+Tab\\ on\\ a\\ selection\\ over\\ items\\ at\\ different\\ depths\\ move\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ after\\ Shift\\+ArrowDown\\ from\\ an\\ item's\\ first\\ word\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Shift\\+Tab\\ after\\ Shift\\+ArrowDown\\ from\\ an\\ item's\\ first\\ word\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ on\\ a\\ selection\\ of\\ only\\ Two's\\ marker\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Shift\\+Tab\\ on\\ a\\ selection\\ of\\ only\\ Two's\\ marker\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ on\\ a\\ selection\\ from\\ One's\\ words\\ into\\ Two's\\ marker\\ moves\\ One\\ alone,\\ as\\ the\\ editor\\ does|comment:\\ Shift\\+Tab\\ adopts\\ an\\ empty\\ bullet\\ item\\ as\\ the\\ document\\ editor\\ does|comment:\\ Shift\\+Tab\\ adopts\\ an\\ empty\\ numbered\\ item\\ as\\ the\\ document\\ editor\\ does)$",
+    "titles": [
+      "Tab and Shift+Tab move a bare marker and keep the focus",
+      "comment: Tab and Shift+Tab keep a caret inside the words and move one before them to their start, and the newline key puts it where the editor's stands",
+      "comment: Tab and Shift+Tab move every list item a selection touches",
+      "comment: Tab on a selection that starts on a list's first item moves the items after it",
+      "comment: Tab and Shift+Tab on a selection over items at different depths move what the editor moves",
+      "comment: Tab after Shift+ArrowDown from an item's first word moves what the editor moves",
+      "comment: Shift+Tab after Shift+ArrowDown from an item's first word moves what the editor moves",
+      "comment: Tab on a selection of only Two's marker moves what the editor moves",
+      "comment: Shift+Tab on a selection of only Two's marker moves what the editor moves",
+      "comment: Tab on a selection from One's words into Two's marker moves One alone, as the editor does",
+      "comment: Shift+Tab adopts an empty bullet item as the document editor does",
+      "comment: Shift+Tab adopts an empty numbered item as the document editor does"
+    ]
+  },
+  {
+    "label": "r16-ta-4",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:decline\\ note:\\ Tab\\ from\\ plain\\ text\\ reaches\\ Cancel)$",
+    "titles": [
+      "decline note: Tab from plain text reaches Cancel"
+    ]
+  },
+  {
+    "label": "r16-tc-1",
+    "entry": "e2e/textarea-list-continue.e2e.ts::(?:comment:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|comment:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|comment:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|reply:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|reply:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|reply:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|ask\\ answer:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|ask\\ answer:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|ask\\ answer:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|decline\\ note:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|decline\\ note:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|decline\\ note:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown)$",
+    "titles": [
+      "comment: bullet list continues on the newline key, with native undo and sent Markdown",
+      "comment: numbered list continues on the newline key, with native undo and sent Markdown",
+      "comment: task list continues on the newline key, with native undo and sent Markdown",
+      "reply: bullet list continues on the newline key, with native undo and sent Markdown",
+      "reply: numbered list continues on the newline key, with native undo and sent Markdown",
+      "reply: task list continues on the newline key, with native undo and sent Markdown",
+      "ask answer: bullet list continues on the newline key, with native undo and sent Markdown",
+      "ask answer: numbered list continues on the newline key, with native undo and sent Markdown",
+      "ask answer: task list continues on the newline key, with native undo and sent Markdown",
+      "decline note: bullet list continues on the newline key, with native undo and sent Markdown",
+      "decline note: numbered list continues on the newline key, with native undo and sent Markdown",
+      "decline note: task list continues on the newline key, with native undo and sent Markdown"
+    ]
+  },
+  {
+    "label": "r16-tc-2",
+    "entry": "e2e/textarea-list-continue.e2e.ts::(?:reason:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|reason:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|reason:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|broadcast:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|broadcast:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|broadcast:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|message:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|message:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|message:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown)$",
+    "titles": [
+      "reason: bullet list continues on the newline key, with native undo and sent Markdown",
+      "reason: numbered list continues on the newline key, with native undo and sent Markdown",
+      "reason: task list continues on the newline key, with native undo and sent Markdown",
+      "broadcast: bullet list continues on the newline key, with native undo and sent Markdown",
+      "broadcast: numbered list continues on the newline key, with native undo and sent Markdown",
+      "broadcast: task list continues on the newline key, with native undo and sent Markdown",
+      "message: bullet list continues on the newline key, with native undo and sent Markdown",
+      "message: numbered list continues on the newline key, with native undo and sent Markdown",
+      "message: task list continues on the newline key, with native undo and sent Markdown",
+      "agent live composer: bullet list continues on the newline key, with native undo and sent Markdown",
+      "agent live composer: numbered list continues on the newline key, with native undo and sent Markdown",
+      "agent live composer: task list continues on the newline key, with native undo and sent Markdown"
+    ]
+  },
+  {
+    "label": "r16-tc-3",
+    "entry": "e2e/textarea-list-continue.e2e.ts::(?:issue\\ page\\ composer:\\ bullet\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|issue\\ page\\ composer:\\ numbered\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|issue\\ page\\ composer:\\ task\\ list\\ continues\\ on\\ the\\ newline\\ key,\\ with\\ native\\ undo\\ and\\ sent\\ Markdown|comment:\\ the\\ newline\\ key\\ on\\ an\\ empty\\ item\\ of\\ the\\ first\\ level\\ between\\ two\\ items\\ ends\\ the\\ list\\ there:\\ \"\\-\\ One\\\\n\\-\\ \\\\n\\-\\ Three\"|comment:\\ the\\ newline\\ key\\ on\\ an\\ empty\\ item\\ of\\ a\\ sublist\\ with\\ an\\ item\\ after\\ it\\ leaves\\ a\\ paragraph\\ of\\ the\\ parent:\\ \"\\-\\ Parent\\\\n\\ \\ \\-\\ Before\\\\n\\ \\ \\-\\ \\\\n\\ \\ \\-\\ Tail\"|comment:\\ the\\ newline\\ key\\ on\\ the\\ empty\\ last\\ item\\ of\\ a\\ sublist\\ moves\\ it\\ out\\ to\\ the\\ first\\ level:\\ \"\\-\\ Parent\\\\n\\ \\ \\-\\ Before\\\\n\\ \\ \\-\\ \"|comment:\\ the\\ newline\\ key\\ inside\\ a\\ numbered\\ item's\\ words\\ splits\\ it:\\ \"1\\.\\ Bravo\\\\n2\\.\\ Tail\"|comment:\\ the\\ newline\\ key\\ inside\\ a\\ checked\\ task's\\ words\\ splits\\ it\\ into\\ a\\ checked\\ and\\ an\\ unchecked\\ task:\\ \"\\-\\ \\[x\\]\\ Bravo\"|comment:\\ the\\ newline\\ key\\ at\\ the\\ end\\ of\\ an\\ item's\\ words\\ that\\ a\\ blank\\ line\\ and\\ a\\ sublist\\ follow\\ gives\\ the\\ new\\ item\\ that\\ sublist,\\ as\\ the\\ editor\\ does:\\ \"\\-\\ Alpha\\\\n\\-\\ Zed\\\\n\\\\n\\ \\ \\-\\ \\\\n\\-\\ Charlie\"|comment:\\ the\\ newline\\ key\\ at\\ the\\ end\\ of\\ an\\ item's\\ words\\ that\\ a\\ blank\\ line\\ and\\ a\\ sublist\\ follow\\ gives\\ the\\ new\\ item\\ that\\ sublist,\\ as\\ the\\ editor\\ does:\\ \"\\-\\ Alpha\\\\n\\-\\ Zed\\\\n\\\\n\\ \\ 2\\.\\ Kid\\\\n\\-\\ Charlie\"|comment:\\ the\\ newline\\ key\\ on\\ the\\ empty\\ last\\ task\\ of\\ a\\ sublist\\ moves\\ it\\ out\\ to\\ the\\ first\\ level\\ as\\ an\\ unchecked\\ task,\\ as\\ the\\ editor\\ does|comment:\\ after\\ item\\ 999999999\\ the\\ newline\\ key\\ adds\\ a\\ plain\\ line)$",
+    "titles": [
+      "issue page composer: bullet list continues on the newline key, with native undo and sent Markdown",
+      "issue page composer: numbered list continues on the newline key, with native undo and sent Markdown",
+      "issue page composer: task list continues on the newline key, with native undo and sent Markdown",
+      "comment: the newline key on an empty item of the first level between two items ends the list there: \"- One\\n- \\n- Three\"",
+      "comment: the newline key on an empty item of a sublist with an item after it leaves a paragraph of the parent: \"- Parent\\n  - Before\\n  - \\n  - Tail\"",
+      "comment: the newline key on the empty last item of a sublist moves it out to the first level: \"- Parent\\n  - Before\\n  - \"",
+      "comment: the newline key inside a numbered item's words splits it: \"1. Bravo\\n2. Tail\"",
+      "comment: the newline key inside a checked task's words splits it into a checked and an unchecked task: \"- [x] Bravo\"",
+      "comment: the newline key at the end of an item's words that a blank line and a sublist follow gives the new item that sublist, as the editor does: \"- Alpha\\n- Zed\\n\\n  - \\n- Charlie\"",
+      "comment: the newline key at the end of an item's words that a blank line and a sublist follow gives the new item that sublist, as the editor does: \"- Alpha\\n- Zed\\n\\n  2. Kid\\n- Charlie\"",
+      "comment: the newline key on the empty last task of a sublist moves it out to the first level as an unchecked task, as the editor does",
+      "comment: after item 999999999 the newline key adds a plain line"
+    ]
+  },
+  {
+    "label": "r16-tc-4",
+    "entry": "e2e/textarea-list-continue.e2e.ts::(?:agent\\ live\\ composer:\\ Shift\\+Enter\\ with\\ the\\ reference\\ picker\\ open\\ continues\\ the\\ list\\ and\\ sends\\ nothing|issue\\ page\\ composer:\\ Shift\\+Enter\\ with\\ the\\ reference\\ picker\\ open\\ continues\\ the\\ list\\ and\\ sends\\ nothing|comment:\\ Enter\\ on\\ a\\ blank\\ marker\\ line\\ splits\\ an\\ item\\ that\\ holds\\ more\\ as\\ the\\ editor\\ does:\\ \"\\-\\ \\[\\ \\]\\\\n\\ \\ words\"|comment:\\ Enter\\ on\\ a\\ blank\\ marker\\ line\\ splits\\ an\\ item\\ that\\ holds\\ more\\ as\\ the\\ editor\\ does:\\ \"\\-\\ \\\\n\\ \\ \\-\\ B\"|comment:\\ Enter\\ at\\ the\\ end\\ of\\ an\\ item\\ whose\\ later\\ content\\ follows\\ a\\ blank\\ line\\ splits\\ it\\ as\\ the\\ editor\\ does:\\ \"1\\.\\ One\\\\n\\\\n\\ \\ \\ More\\ of\\ one\\\\n2\\.\\ Two\"|comment:\\ Enter\\ at\\ the\\ end\\ of\\ an\\ item\\ whose\\ later\\ content\\ follows\\ a\\ blank\\ line\\ splits\\ it\\ as\\ the\\ editor\\ does:\\ \"\\-\\ One\\\\n\\\\n\\ \\ \\-\\ Kid\\\\n\\-\\ Two\"|comment:\\ Enter\\ at\\ the\\ end\\ of\\ a\\ checked\\ task's\\ words\\ starts\\ an\\ unchecked\\ task,\\ as\\ the\\ editor\\ does)$",
+    "titles": [
+      "agent live composer: Shift+Enter with the reference picker open continues the list and sends nothing",
+      "issue page composer: Shift+Enter with the reference picker open continues the list and sends nothing",
+      "comment: Enter on a blank marker line splits an item that holds more as the editor does: \"- [ ]\\n  words\"",
+      "comment: Enter on a blank marker line splits an item that holds more as the editor does: \"- \\n  - B\"",
+      "comment: Enter at the end of an item whose later content follows a blank line splits it as the editor does: \"1. One\\n\\n   More of one\\n2. Two\"",
+      "comment: Enter at the end of an item whose later content follows a blank line splits it as the editor does: \"- One\\n\\n  - Kid\\n- Two\"",
+      "comment: Enter at the end of a checked task's words starts an unchecked task, as the editor does"
+    ]
+  },
+  {
+    "label": "r16-tt-1",
+    "entry": "e2e/textarea-list-typing.e2e.ts::(?:comment:\\ words\\ typed\\ at\\ the\\ start\\ of\\ a\\ line\\ of\\ two\\ markers\\ or\\ before\\ its\\ inner\\ marker\\ go\\ on\\ the\\ outer\\ item's\\ line:\\ pressSequentially|comment:\\ words\\ typed\\ at\\ the\\ start\\ of\\ a\\ line\\ of\\ two\\ markers\\ or\\ before\\ its\\ inner\\ marker\\ go\\ on\\ the\\ outer\\ item's\\ line:\\ insertText|comment:\\ words\\ an\\ input\\ method\\ composes\\ at\\ the\\ start\\ of\\ a\\ line\\ of\\ two\\ markers\\ or\\ before\\ its\\ inner\\ marker\\ go\\ on\\ the\\ outer\\ item's\\ line|comment:\\ words\\ pasted\\ at\\ the\\ start\\ of\\ a\\ line\\ of\\ two\\ markers\\ or\\ before\\ its\\ inner\\ marker\\ go\\ on\\ the\\ outer\\ item's\\ line|comment:\\ words\\ pasted\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ the\\ inner\\ item,\\ as\\ the\\ editor\\ does|comment:\\ words\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ the\\ inner\\ item:\\ pressSequentially|comment:\\ words\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ the\\ inner\\ item:\\ insertText|comment:\\ words\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ the\\ inner\\ item:\\ composition|comment:\\ words\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ what\\ is\\ under\\ it,\\ as\\ the\\ editor\\ does:\\ \"\\-\\ Alpha\\\\n\\-\\ \\-\\ Bravo\\\\n\\ \\ \\ \\ \\-\\ Kid\"|comment:\\ words\\ with\\ a\\ blank\\ before\\ them\\ on\\ a\\ line\\ of\\ two\\ markers\\ keep\\ what\\ is\\ under\\ it,\\ as\\ the\\ editor\\ does:\\ \"\\-\\ Alpha\\\\n\\-\\ \\-\\ Bravo\\\\n\\ \\ \\-\\ Second\"|comment:\\ Shift\\+Tab\\ on\\ the\\ inner\\ item\\ of\\ an\\ indented\\ line\\ of\\ two\\ markers\\ keeps\\ the\\ items,\\ as\\ the\\ editor\\ does|comment:\\ words\\ dropped\\ at\\ the\\ start\\ of\\ a\\ line\\ of\\ two\\ markers\\ or\\ before\\ its\\ inner\\ marker\\ go\\ on\\ the\\ outer\\ item's\\ line)$",
+    "titles": [
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially",
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: insertText",
+      "comment: words an input method composes at the start of a line of two markers or before its inner marker go on the outer item's line",
+      "comment: words pasted at the start of a line of two markers or before its inner marker go on the outer item's line",
+      "comment: words pasted with a blank before them on a line of two markers keep the inner item, as the editor does",
+      "comment: words with a blank before them on a line of two markers keep the inner item: pressSequentially",
+      "comment: words with a blank before them on a line of two markers keep the inner item: insertText",
+      "comment: words with a blank before them on a line of two markers keep the inner item: composition",
+      "comment: words with a blank before them on a line of two markers keep what is under it, as the editor does: \"- Alpha\\n- - Bravo\\n    - Kid\"",
+      "comment: words with a blank before them on a line of two markers keep what is under it, as the editor does: \"- Alpha\\n- - Bravo\\n  - Second\"",
+      "comment: Shift+Tab on the inner item of an indented line of two markers keeps the items, as the editor does",
+      "comment: words dropped at the start of a line of two markers or before its inner marker go on the outer item's line"
+    ]
+  },
+  {
+    "label": "r16-tx-1",
+    "entry": "e2e/textarea-list-controls.e2e.ts::(?:agent\\ live\\ composer:\\ the\\ box\\ carries\\ no\\ key\\ instruction\\ and\\ no\\ help\\ control\\ of\\ its\\ own|issue\\ page\\ composer:\\ the\\ box\\ carries\\ no\\ key\\ instruction\\ and\\ no\\ help\\ control\\ of\\ its\\ own|comment:\\ the\\ form\\ carries\\ no\\ attachment\\ or\\ send\\-key\\ instruction|issue\\ page\\ composer:\\ the\\ field's\\ accessible\\ description\\ carries\\ no\\ keyboard\\ instruction|issue\\ page\\ composer:\\ Send\\ describes\\ its\\ refusal\\ at\\ rest,\\ after\\ a\\ refused\\ press\\ and\\ after\\ clearing|list\\ indentation\\ respects\\ maxLength\\ without\\ truncating\\ text|a\\ held\\ comment\\ keeps\\ list\\ text\\ and\\ permits\\ native\\ Tab|Escape\\ keeps\\ its\\ existing\\ close\\ action\\ in\\ a\\ list:\\ decline\\ note|Escape\\ keeps\\ its\\ existing\\ close\\ action\\ in\\ a\\ list:\\ reason|the\\ keyboard\\ exit\\ arms\\ only\\ the\\ next\\ key)$",
+    "titles": [
+      "agent live composer: the box carries no key instruction and no help control of its own",
+      "issue page composer: the box carries no key instruction and no help control of its own",
+      "comment: the form carries no attachment or send-key instruction",
+      "issue page composer: the field's accessible description carries no keyboard instruction",
+      "issue page composer: Send describes its refusal at rest, after a refused press and after clearing",
+      "list indentation respects maxLength without truncating text",
+      "a held comment keeps list text and permits native Tab",
+      "Escape keeps its existing close action in a list: decline note",
+      "Escape keeps its existing close action in a list: reason",
+      "the keyboard exit arms only the next key"
+    ]
+  },
+  {
+    "label": "r16-doc-1",
+    "entry": "e2e/list-tab.e2e.ts::(?:top\\-level\\ items\\ stay\\ in\\ their\\ list:\\ first\\ bullet|top\\-level\\ items\\ stay\\ in\\ their\\ list:\\ second\\ bullet|top\\-level\\ items\\ stay\\ in\\ their\\ list:\\ second\\ numbered\\ item|top\\-level\\ items\\ stay\\ in\\ their\\ list:\\ range\\ of\\ bullets|Tab\\ does\\ not\\ indent\\ the\\ first\\ bullet\\ at\\ a\\ caret|Tab\\ skips\\ the\\ selected\\ first\\ bullet\\ and\\ indents\\ the\\ second|Tab\\ and\\ Shift\\+Tab\\ move\\ list\\ items\\ selected\\ from\\ a\\ plain\\ paragraph|Tab\\ indents\\ eligible\\ items\\ in\\ both\\ lists\\ after\\ Select\\ All|bullet\\ items\\ move\\ one\\ level|numbered\\ items\\ renumber\\ without\\ gaps\\ after\\ Tab|a\\ continuation\\ paragraph\\ indents\\ its\\ own\\ list\\ item|Tab\\ continues\\ a\\ numbered\\ sublist\\ despite\\ different\\ outer\\ numbers|Shift\\+Tab\\ keeps\\ later\\ siblings\\ under\\ the\\ outdented\\ item:\\ first\\ nested\\ bullet)$",
+    "titles": [
+      "top-level items stay in their list: first bullet",
+      "top-level items stay in their list: second bullet",
+      "top-level items stay in their list: second numbered item",
+      "top-level items stay in their list: range of bullets",
+      "Tab does not indent the first bullet at a caret",
+      "Tab skips the selected first bullet and indents the second",
+      "Tab and Shift+Tab move list items selected from a plain paragraph",
+      "Tab indents eligible items in both lists after Select All",
+      "bullet items move one level",
+      "numbered items renumber without gaps after Tab",
+      "a continuation paragraph indents its own list item",
+      "Tab continues a numbered sublist despite different outer numbers",
+      "Shift+Tab keeps later siblings under the outdented item: first nested bullet"
+    ]
+  },
+  {
+    "label": "r16-doc-2",
+    "entry": "e2e/list-tab.e2e.ts::(?:Shift\\+Tab\\ keeps\\ later\\ siblings\\ under\\ the\\ outdented\\ item:\\ middle\\ nested\\ bullet|Shift\\+Tab\\ keeps\\ later\\ siblings\\ under\\ the\\ outdented\\ item:\\ numbered\\ item\\ under\\ a\\ bullet|Shift\\+Tab\\ leaves\\ a\\ following\\ paragraph\\ at\\ its\\ original\\ depth|Shift\\+Tab\\ outdents\\ before\\ a\\ following\\ quote|Shift\\+Tab\\ outdents\\ a\\ selection\\ across\\ a\\ continuation\\ paragraph|items\\ selected\\ at\\ different\\ depths\\ each\\ move\\ one\\ level:\\ Tab\\ from\\ a\\ top\\-level\\ item\\ into\\ a\\ child\\ of\\ the\\ next|items\\ selected\\ at\\ different\\ depths\\ each\\ move\\ one\\ level:\\ Shift\\+Tab\\ from\\ a\\ nested\\ item\\ into\\ a\\ child\\ of\\ the\\ next|items\\ selected\\ at\\ different\\ depths\\ each\\ move\\ one\\ level:\\ Shift\\+Tab\\ over\\ a\\ whole\\ list\\ with\\ one\\ nested\\ item|items\\ selected\\ at\\ different\\ depths\\ each\\ move\\ one\\ level:\\ Tab\\ from\\ a\\ first\\ nested\\ item\\ into\\ the\\ next\\ top\\-level\\ item|select\\ all\\ and\\ Shift\\+Tab\\ outdent\\ each\\ nested\\ item:\\ document|select\\ all\\ and\\ Shift\\+Tab\\ outdent\\ each\\ nested\\ item:\\ priority\\ description|Tab\\ moves\\ a\\ new\\ empty\\ item\\ at\\ the\\ start\\ of\\ a\\ selection|Tab\\ moves\\ a\\ new\\ empty\\ item\\ at\\ the\\ end\\ of\\ a\\ selection)$",
+    "titles": [
+      "Shift+Tab keeps later siblings under the outdented item: middle nested bullet",
+      "Shift+Tab keeps later siblings under the outdented item: numbered item under a bullet",
+      "Shift+Tab leaves a following paragraph at its original depth",
+      "Shift+Tab outdents before a following quote",
+      "Shift+Tab outdents a selection across a continuation paragraph",
+      "items selected at different depths each move one level: Tab from a top-level item into a child of the next",
+      "items selected at different depths each move one level: Shift+Tab from a nested item into a child of the next",
+      "items selected at different depths each move one level: Shift+Tab over a whole list with one nested item",
+      "items selected at different depths each move one level: Tab from a first nested item into the next top-level item",
+      "select all and Shift+Tab outdent each nested item: document",
+      "select all and Shift+Tab outdent each nested item: priority description",
+      "Tab moves a new empty item at the start of a selection",
+      "Tab moves a new empty item at the end of a selection"
+    ]
+  },
+  {
+    "label": "r16-doc-3",
+    "entry": "e2e/list-tab.e2e.ts::(?:table\\ keys\\ do\\ not\\ change\\ list\\ nesting:\\ Tab\\ in\\ Left\\ header|table\\ keys\\ do\\ not\\ change\\ list\\ nesting:\\ Shift\\+Tab\\ in\\ Right\\ cell|table\\ keys\\ do\\ not\\ change\\ list\\ nesting:\\ Tab\\ in\\ Right\\ cell|table\\ keys\\ do\\ not\\ change\\ list\\ nesting:\\ Shift\\+Tab\\ in\\ Left\\ header|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Tab\\ in\\ a\\ heading|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Shift\\+Tab\\ in\\ a\\ heading|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Tab\\ in\\ a\\ quote|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Shift\\+Tab\\ in\\ a\\ quote|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Tab\\ in\\ a\\ code\\ block|nested\\ non\\-list\\ blocks\\ do\\ not\\ change\\ list\\ nesting:\\ Shift\\+Tab\\ in\\ a\\ code\\ block|plain\\ blocks\\ move\\ focus\\ and\\ list\\ boundaries\\ keep\\ focus|Tab\\ indents\\ an\\ eligible\\ item\\ in\\ a\\ text\\ selection\\ across\\ lists|decision\\ options\\ stay\\ options:\\ Tab)$",
+    "titles": [
+      "table keys do not change list nesting: Tab in Left header",
+      "table keys do not change list nesting: Shift+Tab in Right cell",
+      "table keys do not change list nesting: Tab in Right cell",
+      "table keys do not change list nesting: Shift+Tab in Left header",
+      "nested non-list blocks do not change list nesting: Tab in a heading",
+      "nested non-list blocks do not change list nesting: Shift+Tab in a heading",
+      "nested non-list blocks do not change list nesting: Tab in a quote",
+      "nested non-list blocks do not change list nesting: Shift+Tab in a quote",
+      "nested non-list blocks do not change list nesting: Tab in a code block",
+      "nested non-list blocks do not change list nesting: Shift+Tab in a code block",
+      "plain blocks move focus and list boundaries keep focus",
+      "Tab indents an eligible item in a text selection across lists",
+      "decision options stay options: Tab"
+    ]
+  },
+  {
+    "label": "r16-doc-4",
+    "entry": "e2e/list-tab.e2e.ts::(?:decision\\ options\\ stay\\ options:\\ Shift\\+Tab|Tab\\ reads\\ the\\ new\\ caret\\ before\\ indenting|Tab\\ stops\\ at\\ the\\ document\\ nesting\\ limit:\\ at\\ level\\ 50|Tab\\ stops\\ at\\ the\\ document\\ nesting\\ limit:\\ with\\ descendants\\ already\\ at\\ level\\ 50|Tab\\ indents\\ a\\ list\\ item\\ from\\ level\\ 49\\ to\\ level\\ 50|priority\\ description\\ keeps\\ its\\ top\\-level\\ list\\ item|a\\ priority\\ description\\ saves\\ and\\ reopens\\ a\\ renumbered\\ sublist|the\\ issue\\-page\\ row\\ editor\\ keeps\\ a\\ top\\-level\\ bullet\\ item\\ in\\ its\\ list|the\\ issue\\-page\\ row\\ editor\\ keeps\\ a\\ top\\-level\\ numbered\\ item\\ in\\ its\\ list|the\\ document\\ reference\\ picker\\ takes\\ Tab\\ before\\ list\\ indent)$",
+    "titles": [
+      "decision options stay options: Shift+Tab",
+      "Tab reads the new caret before indenting",
+      "Tab stops at the document nesting limit: at level 50",
+      "Tab stops at the document nesting limit: with descendants already at level 50",
+      "Tab indents a list item from level 49 to level 50",
+      "priority description keeps its top-level list item",
+      "a priority description saves and reopens a renumbered sublist",
+      "the issue-page row editor keeps a top-level bullet item in its list",
+      "the issue-page row editor keeps a top-level numbered item in its list",
+      "the document reference picker takes Tab before list indent"
+    ]
+  },
+  {
+    "label": "r16-rich-1",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:document:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo)$",
+    "titles": [
+      "document: bullet subtree, boundary no-ops, empty item and native undo",
+      "document: numbered subtree, boundary no-ops, empty item and native undo",
+      "document: task subtree, boundary no-ops, empty item and native undo",
+      "priority description: bullet subtree, boundary no-ops, empty item and native undo",
+      "priority description: numbered subtree, boundary no-ops, empty item and native undo"
+    ]
+  },
+  {
+    "label": "r16-rich-2",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:priority\\ description:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ each\\ Redo\\ of\\ Tab\\ and\\ Shift\\+Tab\\ puts\\ the\\ caret\\ where\\ the\\ key\\ left\\ it)$",
+    "titles": [
+      "priority description: task subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: bullet subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: numbered subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: task subtree, boundary no-ops, empty item and native undo",
+      "document: each Redo of Tab and Shift+Tab puts the caret where the key left it"
+    ]
+  },
+  {
+    "label": "r16-rich-3",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:the\\ keyboard\\ exit\\ arms\\ only\\ the\\ next\\ key\\ in\\ a\\ document|the\\ keyboard\\ exit\\ leaves\\ a\\ new\\ empty\\ item's\\ text\\ as\\ it\\ was|a\\ priority\\ description\\ reopens\\ a\\ nested\\ empty\\ item\\ under\\ its\\ parent|a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ under\\ its\\ emptied\\ parent|bullet\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item)$",
+    "titles": [
+      "the keyboard exit arms only the next key in a document",
+      "the keyboard exit leaves a new empty item's text as it was",
+      "a priority description reopens a nested empty item under its parent",
+      "a priority description keeps a sub-item under its emptied parent",
+      "bullet list: a priority description keeps a sub-item that Tab moves into an emptied sub-item"
+    ]
+  },
+  {
+    "label": "r16-rich-4",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:numbered\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item)$",
+    "titles": [
+      "numbered list: a priority description keeps a sub-item that Tab moves into an emptied sub-item"
+    ]
+  },
+  {
+    "label": "r16-help",
+    "entry": "e2e/keyboard.stub.e2e.ts",
+    "titles": [
+      "g then i goes to the Inbox, showing the pending chord until it completes @pr",
+      "an unfinished chord expires after a second and the next key stands alone @pr",
+      "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row @pr",
+      "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue @pr",
+      "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes @pr"
+    ]
+  },
+  {
+    "label": "task-live-flow",
+    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: a task box that the newline key empties, box against editor"
+  },
+  {
+    "label": "uppercase-box",
+    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: an uppercase box alone, box against editor"
+  },
+  {
+    "label": "task-lift-boundary",
+    "entry": "e2e/tester-r17-probe.e2e.ts::task boundary: a live-created empty task lifted with Shift\\+Tab keeps its later paragraph"
+  },
+  {
+    "label": "round28-refusal",
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: the newline key leaves an empty sub-item before the parent's later fence unchanged"
+  },
+  {
+    "label": "round28-html",
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Tab on an empty item before an indented HTML block changes nothing"
+  },
+  {
+    "label": "round28-lift",
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Shift\\+Tab puts the parent's later paragraph in the lifted item at its content column"
+  },
+  {
+    "label": "round27-box",
+    "entry": "e2e/tester-r17-probe.e2e.ts::round27: the newline key gives a bare task box its space"
+  },
+  {
+    "label": "valid-moves",
+    "entry": "e2e/tester-r17-probe.e2e.ts::valid move: "
+  },
+  {
+    "label": "v78-moves",
+    "entry": "e2e/tester-r17-probe.e2e.ts::v78 move: "
+  },
+  {
+    "label": "merge-agent-view",
+    "entry": "e2e/agent-view.e2e.ts"
+  },
+  {
+    "label": "merge-skill-completion",
+    "entry": "e2e/agent-skill-completion.e2e.ts"
+  }
+]

@@ -1,0 +1,68 @@
+[
+  {
+    "label": "control-nopaste-typed",
+    "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
+    "dist": "dist-nopaste",
+    "expect": 0
+  },
+  {
+    "label": "control-nopaste-paste",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: words pasted at the start of a line of two markers",
+    "dist": "dist-nopaste",
+    "expect": 1
+  },
+  {
+    "label": "control-nodrop-typed",
+    "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
+    "dist": "dist-nodrop",
+    "expect": 0
+  },
+  {
+    "label": "control-nodrop-drop",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: words dropped at the start of a line of two markers",
+    "dist": "dist-nodrop",
+    "expect": 1
+  },
+  {
+    "label": "control-blank-typed",
+    "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
+    "dist": "dist-blank",
+    "expect": 0
+  },
+  {
+    "label": "control-blank-paste",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: words pasted with a blank before them on a line of two markers keep the inner item",
+    "dist": "dist-blank",
+    "expect": 1
+  },
+  {
+    "label": "control-blank-insert",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: words with a blank before them on a line of two markers keep the inner item: insertText$",
+    "dist": "dist-blank",
+    "expect": 1
+  },
+  {
+    "label": "control-r14-typed",
+    "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
+    "dist": "dist-r14",
+    "expect": 0
+  },
+  {
+    "label": "control-r14-under",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: words with a blank before them on a line of two markers keep what is under it",
+    "dist": "dist-r14",
+    "expect": 1
+  },
+  {
+    "label": "control-r14-shift-tab",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: Shift.Tab on the inner item of an indented line of two markers keeps the items",
+    "dist": "dist-r14",
+    "expect": 1
+  },
+  {
+    "label": "control-r14-newline",
+    "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key at the end of an item.s words that a blank line and a sublist follow",
+    "dist": "dist-r14",
+    "expect": 1
+  }
+]
