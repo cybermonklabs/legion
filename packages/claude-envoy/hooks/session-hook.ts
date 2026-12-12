@@ -157,12 +157,18 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
+import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { endOnceWritten } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
-import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-bounds"
+import {
+  JJ_BASE_CHAIN_TIMEOUT_MS,
+  JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
+  OPEN_ASKS_TIMEOUT_MS,
+  OPEN_ASKS_TIMEOUT_VARIABLE,
+} from "./open-asks-bounds"
 
 // Every line this hook writes, the context Claude Code hands the model on stdout included, passes
 // the scrub of the secrets it holds (`@legion/contracts/held-secrets`).
@@ -366,7 +372,15 @@ async function openAsks(raw: unknown): Promise<void> {
       try {
         const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
           ...paneAttributionOptions(process.env),
-          resolveBase: () => userConfigChain(JJ_BASE_CHAIN_TIMEOUT_MS),
+          resolveBase: () =>
+            userConfigChain(
+              shorterInterval(
+                process.env,
+                JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
+                JJ_BASE_CHAIN_TIMEOUT_MS,
+                warnOnStderr,
+              ),
+            ),
         })
         // An overlay that could not be written leaves the file as it is: no line written, and
         // none removed. `CLAUDE_ENV_FILE` is
@@ -463,12 +477,23 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
+/** An `envoy:` line on stderr: what a hook says of a variable it refused. */
+function warnOnStderr(text: string): void {
+  process.stderr.write(`envoy: ${text}\n`)
+}
+
 /** The client of the open-asks read, for both modes that make it: bounded at
- *  `OPEN_ASKS_TIMEOUT_MS`, a broker's token trade inside that same bound (`./open-asks-bounds`),
- *  and named as these hooks. The one place this bundle hands `fetch` on. */
+ *  `OPEN_ASKS_TIMEOUT_MS`, or the shorter bound `OPEN_ASKS_TIMEOUT_VARIABLE` names, a broker's
+ *  token trade inside that same bound (`./open-asks-bounds`), and named as these hooks. The one
+ *  place this bundle hands `fetch` on. */
 function openAsksClient(dispatch: ActiveDispatchConfig): DispatchClient {
   return new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-    deadlineMs: OPEN_ASKS_TIMEOUT_MS,
+    deadlineMs: shorterInterval(
+      process.env,
+      OPEN_ASKS_TIMEOUT_VARIABLE,
+      OPEN_ASKS_TIMEOUT_MS,
+      warnOnStderr,
+    ),
     userAgent: HOOKS_USER_AGENT,
   })
 }

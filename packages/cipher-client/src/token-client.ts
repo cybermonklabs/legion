@@ -174,7 +174,26 @@ const UNREGISTERED_LOG_EVERY_MS = 30 * 60_000;
 /** The most one trade may take, from the subject token's read to the broker's answer, before it
  *  is a trade the broker did not answer: the Go client's `callTimeout`
  *  (packages/envoy/internal/cipherclient/environment.go). */
-export const TRADE_ATTEMPT_MS = 30_000;
+export const DEFAULT_TRADE_ATTEMPT_MS = 30_000;
+
+/** Tests only: the variable that names a shorter trade attempt than
+ *  {@link DEFAULT_TRADE_ATTEMPT_MS}, taken only as whole ms written in digits, from 1 to that
+ *  default; unset, or any other value, the attempt is the default. A device login's request
+ *  bound, its lock's staleness and heartbeat and its access margin are fractions or multiples of
+ *  the attempt and shorten with it, so a process that runs a device-login trade to its bound
+ *  (claude-envoy's open-asks hook rows) takes the same path in a fraction of the time. */
+export const TRADE_ATTEMPT_VARIABLE = "AGENT_SECRETS_TRADE_ATTEMPT_MS";
+
+/** The trade attempt of this process: what {@link TRADE_ATTEMPT_VARIABLE} names, else
+ *  {@link DEFAULT_TRADE_ATTEMPT_MS}. */
+export const TRADE_ATTEMPT_MS = tradeAttemptMs(process.env);
+
+/** The trade attempt `env` names (`TRADE_ATTEMPT_VARIABLE`). */
+function tradeAttemptMs(env: Readonly<Record<string, string | undefined>>): number {
+  const text = env[TRADE_ATTEMPT_VARIABLE] ?? "";
+  const ms = /^[1-9]\d*$/.test(text) ? Number(text) : Number.NaN;
+  return ms <= DEFAULT_TRADE_ATTEMPT_MS ? ms : DEFAULT_TRADE_ATTEMPT_MS;
+}
 
 /** How long one {@link BrokerTokenClient.proxyPlaceholder} given no signal waits out the
  *  broker's 503s before it answers the outage, so a caller that set no deadline of its own still

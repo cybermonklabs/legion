@@ -5,7 +5,11 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
-import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
+import {
+  RETRY_FIRST_WAIT_MS,
+  TRADE_ATTEMPT_MS,
+  TRADE_ATTEMPT_VARIABLE,
+} from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -14,7 +18,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
+import {
+  JJ_BASE_CHAIN_TIMEOUT_MS,
+  JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
+  OPEN_ASKS_TIMEOUT_MS,
+  OPEN_ASKS_TIMEOUT_VARIABLE,
+} from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
@@ -1533,9 +1542,32 @@ const CREDENTIAL_WAIT: CensusEntry = {
   inside: DISPATCH_READ,
 }
 
+/**
+ * The bounds the two rows below name in the hook's environment, so that the hook still runs jj,
+ * the token command and the read to their ends, in a fraction of their defaults' time: jj's and
+ * the read's through the hook's own variables (`../hooks/open-asks-bounds`), and the token
+ * command's through envoy-config's `ENVOY_COMMAND_TIMEOUT_MS`. At the defaults (3 s, 10 s and 3 s)
+ * the two rows took 13 s and 6 s.
+ */
+const SHORT_JJ_MS = 500
+const SHORT_COMMAND_MS = 1_000
+const SHORT_READ_MS = 1_000
+const SHORT_JJ_WAIT: CensusEntry = { file: JJ_WAIT.file, kind: JJ_WAIT.kind, ms: SHORT_JJ_MS }
+const SHORT_DISPATCH_READ: CensusEntry = {
+  file: DISPATCH_READ.file,
+  kind: DISPATCH_READ.kind,
+  ms: SHORT_READ_MS,
+}
+const SHORT_CREDENTIAL_WAIT: CensusEntry = {
+  file: CREDENTIAL_WAIT.file,
+  kind: CREDENTIAL_WAIT.kind,
+  atMost: SHORT_READ_MS - Math.min(1_000, SHORT_READ_MS / 2),
+  inside: SHORT_DISPATCH_READ,
+}
+
 // The open-asks hook's waits at their bounds, by the census of the starts and timed waits it made:
 // each wait ends on the hook's own clock (jj answers only at four times its bound, the token
-// command would print only at twice `COMMAND_TIMEOUT_MS`, and in the next row Dispatch takes the
+// command would print only at twice its bound, and in the next row Dispatch takes the
 // read and never answers it), and the census must hold exactly those starts and waits, with those
 // bounds, whether each ran to its bound or not. So a wait the hook makes past its bound, a start of
 // any other program, or one more wait of any length fails the row, and no clock of this machine's,
@@ -1549,7 +1581,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
   await mkdir(stateDir)
   const bin = await jjDirectory(
     scratch,
-    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
+    `sleep ${(4 * SHORT_JJ_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
   const requests: string[] = []
   const dispatch = Bun.serve({
@@ -1566,7 +1598,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
       dispatch: {
         enabled: true,
         serverUrl: `http://127.0.0.1:${dispatch.port}`,
-        token: `!sleep ${(2 * COMMAND_TIMEOUT_MS) / 1000}; printf ${DISPATCH_TOKEN}`,
+        token: `!sleep ${(2 * SHORT_COMMAND_MS) / 1000}; printf ${DISPATCH_TOKEN}`,
       },
     }),
   )
@@ -1582,12 +1614,14 @@ test("a hook whose jj and token command each run out their time waits on exactly
         CLAUDE_ENV_FILE: envFile,
         LEGION_STATE_DIR: stateDir,
         LEGION_ISSUE_TRAILER: "ACME-7",
+        [JJ_BASE_CHAIN_TIMEOUT_VARIABLE]: String(SHORT_JJ_MS),
+        ENVOY_COMMAND_TIMEOUT_MS: String(SHORT_COMMAND_MS),
       },
       [
         JJ_START,
-        JJ_WAIT,
+        SHORT_JJ_WAIT,
         // The token command's start, in a group of its own under the watch (spawnWatched), and
-        // the runner's timer that ends that group at `COMMAND_TIMEOUT_MS` (envoy-config.ts's
+        // the runner's timer that ends that group at the command's bound (envoy-config.ts's
         // runCommand): the read waits on the command without holding the process.
         {
           file: "packages/envoy-client/src/process-group.ts",
@@ -1598,7 +1632,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
         {
           file: "packages/envoy-client/src/envoy-config.ts",
           kind: "setTimeout",
-          ms: COMMAND_TIMEOUT_MS,
+          ms: SHORT_COMMAND_MS,
         },
       ],
       COMMAND_ROW_CEILINGS,
@@ -1606,7 +1640,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
 
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).not.toContain("export JJ_CONFIG=")
-    expect(result.stdout).toContain(`did not finish within ${COMMAND_TIMEOUT_MS / 1000} s`)
+    expect(result.stdout).toContain(`did not finish within ${SHORT_COMMAND_MS / 1000} s`)
     expect(requests).toEqual([])
   } finally {
     dispatch.stop(true)
@@ -1620,7 +1654,7 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
   await mkdir(stateDir)
   const bin = await jjDirectory(
     scratch,
-    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
+    `sleep ${(4 * SHORT_JJ_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
   const reads: string[] = []
   const dispatch = Bun.serve({
@@ -1644,8 +1678,10 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
         LEGION_ISSUE_TRAILER: "ACME-7",
         DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
         DISPATCH_TOKEN,
+        [JJ_BASE_CHAIN_TIMEOUT_VARIABLE]: String(SHORT_JJ_MS),
+        [OPEN_ASKS_TIMEOUT_VARIABLE]: String(SHORT_READ_MS),
       },
-      [JJ_START, JJ_WAIT, DISPATCH_READ, CREDENTIAL_WAIT],
+      [JJ_START, SHORT_JJ_WAIT, SHORT_DISPATCH_READ, SHORT_CREDENTIAL_WAIT],
       READ_ROW_CEILINGS,
     )
 
@@ -1902,18 +1938,26 @@ const TOKEN_CLIENT_SOURCE = "packages/cipher-client/src/token-client.ts"
 const DEVICE_LOGIN_SOURCE = "packages/cipher-client/src/device-login.ts"
 const DEVICE_LOGIN_LOCK_SOURCE = "packages/cipher-client/src/device-login-lock.ts"
 
+/** The trade attempt the device-login rows name in the hook's environment
+ *  (`TRADE_ATTEMPT_VARIABLE`), in place of the 30 s default, at which each row took 30 s. The
+ *  device login's request bound and its lock's heartbeat are fractions of it and shorten with it.
+ *  It is twice the read's 3 s bound, so the read still ends before the trade gives up, as it does
+ *  at the default; and a multiple of six, so the heartbeat, a sixth of it, is whole milliseconds. */
+const DEVICE_TRADE_ATTEMPT_MS = 6_000
+const DEVICE_TRADE_ENV = { [TRADE_ATTEMPT_VARIABLE]: String(DEVICE_TRADE_ATTEMPT_MS) }
+
 /** The device-login route's waits, the one route the hook's exit leaves to run
  *  (`endOnceWritten`): its trade holds the login's lock and may yet save a rotated refresh token.
  *  So its waits run to their bounds: the trade's attempt, the refresh's two requests
  *  (device-login.ts's BROKER_REQUEST_MS, armed in brokerConfiguration's customFetch), the lock's
- *  heartbeat (device-login-lock.ts:63) and the retry's jittered first wait. */
+ *  heartbeat (device-login-lock.ts's LOCK_HEARTBEAT_MS) and the retry's jittered first wait. */
 const DEVICE_LOGIN_ROUTE: readonly CensusEntry[] = [
   DISPATCH_READ,
   CREDENTIAL_WAIT,
-  { file: TOKEN_CLIENT_SOURCE, kind: "AbortSignal.timeout", ms: TRADE_ATTEMPT_MS },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_LOCK_SOURCE, kind: "setInterval", ms: 5_000 },
+  { file: TOKEN_CLIENT_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS },
+  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
+  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
+  { file: DEVICE_LOGIN_LOCK_SOURCE, kind: "setInterval", ms: DEVICE_TRADE_ATTEMPT_MS / 6 },
   { file: TOKEN_CLIENT_SOURCE, kind: "setTimeout", atMost: RETRY_FIRST_WAIT_MS },
 ]
 
@@ -1932,7 +1976,7 @@ async function leftAfterTheTrade(census: Census, login: string): Promise<void> {
     (wait) =>
       madeIn(wait) === TOKEN_CLIENT_SOURCE &&
       wait.kind === "AbortSignal.timeout" &&
-      wait.ms === TRADE_ATTEMPT_MS,
+      wait.ms === DEVICE_TRADE_ATTEMPT_MS,
   )
   expect(attempt?.outcome, "the trade's attempt").toBe("fired")
   const gaveUp = attempt?.endedAt ?? Number.POSITIVE_INFINITY
@@ -2070,6 +2114,7 @@ const BROKER_ROUTES: readonly {
         join(scratch, "legion", "device-login.json"),
         `http://${silent}`,
       ),
+      ...DEVICE_TRADE_ENV,
     }),
     check: (census, scratch) =>
       leftAfterTheTrade(census, join(scratch, "legion", "device-login.json")),
@@ -2089,6 +2134,7 @@ const BROKER_ROUTES: readonly {
       return {
         AGENT_SECRETS_URL: `http://${silent}`,
         AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+        ...DEVICE_TRADE_ENV,
       }
     },
     check: (census, scratch) =>
@@ -2300,8 +2346,8 @@ const REVIEWED_WAIT_SITES: readonly {
       "spawnWatched's start of a command in a group of its own; the caller that awaits it bounds " +
       "the wait: the `!` token command's runner (envoy-config.ts's runCommand) ends the group at " +
       "setTimeout(`commandTimeoutMs(env)`), COMMAND_TIMEOUT_MS's 10 s unless a test sets " +
-      "ENVOY_COMMAND_TIMEOUT_MS, which nothing the hook runs under sets; the census's command row " +
-      "holds that timer at exactly 10 s in the hook's own process",
+      "ENVOY_COMMAND_TIMEOUT_MS, as the census's command row does to run the timer to its end " +
+      "sooner; that row holds the timer at exactly the bound it names, in the hook's own process",
   },
   {
     file: "packages/envoy-client/src/dispatch-cwd.ts",
