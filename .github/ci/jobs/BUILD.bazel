@@ -153,6 +153,16 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_llvm",
+    srcs = [
+        ":action_install_crane",
+        ":action_setup_bun",
+        "//:.github/ci-images.yaml",
+        "//.github/actions/install-llvm:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_docker_plugin",
     srcs = [
         ":ci_tools",
@@ -557,6 +567,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
+        ":action_install_llvm",
         ":action_install_omp",
         ":action_install_tmux",
         ":action_install_uv",
@@ -582,6 +593,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
@@ -622,6 +634,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
@@ -653,6 +666,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
@@ -667,6 +681,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-multiprocess.yaml",
@@ -680,6 +695,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -780,6 +796,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_go_test_events_upload",
@@ -826,6 +843,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_ci_unit_result",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
@@ -885,6 +903,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
@@ -898,6 +917,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -918,6 +938,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -992,6 +1013,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -1290,6 +1312,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-text-checks.yaml",
@@ -1381,6 +1404,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-typecheck.yaml",
         "//packages/daemon:go.mod",
@@ -1472,6 +1496,7 @@ job_steps_test(
 job_steps_test(
     name = "lint_boundary_steps",
     data = [
+        ":action_install_llvm",
         # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
         "//.github/scripts:dispatch-modules-mode.sh",
@@ -1535,6 +1560,7 @@ go_srcs(
 job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
+        ":action_install_llvm",
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
         "//:go_work",
@@ -1544,6 +1570,8 @@ job_steps_test(
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:head_build_inputs",
         "//packages/envoy/internal/dispatch/text:head_build_inputs",
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
+        "//packages/proof-editor:srcs",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
 )

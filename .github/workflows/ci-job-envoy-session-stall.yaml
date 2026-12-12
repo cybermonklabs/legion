@@ -75,6 +75,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -111,7 +113,9 @@ jobs:
       # beside rows that read real clocks; each suite then links what it builds from this run's
       # build cache. A go build of more than one main package links each and writes no binary.
       - name: Build once the Go commands the suites below build
-        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        run: |
+          CGO_ENABLED=1 go build ./cmd/dispatch
+          CGO_ENABLED=0 go build ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
       # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
@@ -121,7 +125,7 @@ jobs:
       - name: Build natsd and the listener the Envoy stacks start
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        run: CGO_ENABLED=0 go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel

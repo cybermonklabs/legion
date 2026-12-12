@@ -1,4 +1,4 @@
-"""The Bun test macros.
+"""The Bun test macros, and the one Bun build rule.
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
@@ -13,6 +13,9 @@ runs there, so a file the target does not declare is missing when it runs. Every
 pinned Bun, .bun-version and //:bazel_pins; a target with the install (install = True, the
 default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
 manifests, patches/ and .bun-version), so a change to any of them reaches it.
+
+bun_build: one output a Bun command writes, as a build action (a genrule), for a file a
+  non-Bun target consumes, such as a bundle Go embeds.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -176,3 +179,44 @@ def bun_script_test(
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+
+def bun_build(
+        name,
+        out,
+        srcs,
+        command,
+        directory = ".",
+        **kwargs):
+    """One output a Bun command writes, as a build action.
+
+    bazel/bun/build.sh copies the files srcs declares into a directory of the action's own, links
+    the install's node_modules into it as the test runner does, and runs command there. The
+    action holds the pinned Bun, .bun-version and //:bun_install_inputs, so a change to Bun, the
+    lock, a manifest or a patch builds the output again; it reads the install's node_modules
+    beside @bun_deps//:package.json, as every Bun test target does.
+
+    Args:
+      name: the target's name.
+      out: the one file the command writes.
+      srcs: every file the command reads, the script among them.
+      command: the command's words; each @OUT@ becomes the output's absolute path, and a first
+        word `bun` runs the pinned Bun.
+      directory: the directory, from the root, the command runs in.
+      **kwargs: passed to genrule.
+    """
+    files = " ".join(["$(locations %s)" % src for src in srcs + ["//:.bun-version"]])
+    native.genrule(
+        name = name,
+        srcs = srcs + ["//:.bun-version"] + _INSTALL,
+        outs = [out],
+        tools = [
+            "//bazel/bun:build.sh",
+            "@bun//:bun",
+        ],
+        cmd = "$(location //bazel/bun:build.sh) $(location @bun//:bun) $(location @bun_deps//:package.json) {directory} $@ {files} -- {command}".format(
+            command = " ".join(["'%s'" % word for word in command]),
+            directory = directory,
+            files = files,
+        ),
+        **kwargs
+    )

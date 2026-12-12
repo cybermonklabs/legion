@@ -119,6 +119,8 @@ jobs:
         with:
           persist-credentials: false
       # why: .github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         name: Install Go for the paired Dispatch checks
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -453,6 +455,8 @@ jobs:
               exit 2
               ;;
           esac
+      - uses: ./.github/actions/install-llvm
+        if: steps.readme.outputs.edited == 'true'
       - id: setup-go
         if: steps.readme.outputs.edited == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

@@ -190,9 +190,18 @@ if [[ -z "$web_only" ]]; then
     fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
+  # A commit whose server embeds the Markdown engine builds the bundle from its own editor
+  # sources, with the install above, which is its own lockfile's: no commit holds engine.js. Its
+  # go build then links V8 through cgo, with the pinned clang's environment the caller sets
+  # (README.md, "Development"; .github/actions/install-llvm in CI). An older commit has no engine.
+  if [[ -f "$src/packages/proof-editor/scripts/build-engine-bundle.ts" ]]; then
+    (cd -- "$src/packages/proof-editor" && bun scripts/build-engine-bundle.ts) ||
+      fail "the Markdown engine bundle of $sha failed to build (bun scripts/build-engine-bundle.ts in packages/proof-editor)."
+  fi
+
   (cd -- "$src/packages/envoy" &&
     GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
-    fail "go build ./cmd/dispatch of $sha failed."
+    fail "go build ./cmd/dispatch of $sha failed. A commit that embeds the Markdown engine needs cgo and the pinned clang: CGO_ENABLED=1, CC, CXX, CGO_CXXFLAGS and CGO_LDFLAGS as README.md's Development section sets them."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch
   mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"

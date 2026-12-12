@@ -21,6 +21,16 @@ test --test_env=PATH
 # the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
 # tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
 test --test_env=LEGION_GH_PATH
+# A test that builds a Go command with the host go (cmdtest, the two-build, multiprocess and memory
+# harnesses) compiles Dispatch's Markdown engine, V8 through cgo, when the command links it. That
+# needs the pinned clang, whose environment .github/actions/install-llvm exports in CI and a
+# developer sets as README.md's Development section says; a bare --test_env passes each only where
+# it is set.
+test --test_env=CGO_ENABLED
+test --test_env=CC
+test --test_env=CXX
+test --test_env=CGO_CXXFLAGS
+test --test_env=CGO_LDFLAGS
 # A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value

@@ -98,9 +98,8 @@ out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispat
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
-lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
-os/user build other files without cgo, so they and every package above them have other keys, and
-on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
+lane, with cgo and the pinned clang for the Dispatch server and `CGO_ENABLED=0` for the other
+four binaries, so the family holds the objects of those exact commands and no others;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose three go commands build in the root workspace: the smoke test, and
 envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
@@ -685,9 +684,12 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
-"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
+What dispatch-browser.yaml's binaries job compiles, and nothing else: its cgo build of the Dispatch
+server, its two `CGO_ENABLED=0` builds of four other binaries (natsd, the bus of the alone job's
+`chromium-bus` leg, among them) in the "Build the binaries the browser suite runs" step, and the
+`go run` of its connections step. The server's line names the pinned clang under
+`/tmp/legion-llvm` and every cgo flag, and both jobs install that clang there with
+`.github/actions/install-llvm`; Go keys a cgo object on its compiler path and flags. The
 job runs for every caller of that file - ci.yaml's dispatch-browser and
 dispatch-browser-pr jobs and dispatch-browser-nightly.yaml - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
@@ -710,6 +712,11 @@ go-envoy-test (423 compiles) and 7.5 s on this family's entry (0 compiles). On C
 took 64-108 s on go-envoy-test over 22 binaries jobs of 2026-11-27, and the job's restore 12-27 s
 of a 721 MB entry (it was 3.18 GB, and 6 min 37 s of untar, in job 138563907113, before the fills
 stopped saving module zips).
+
+These measurements are from before the Dispatch server linked V8: its build then used
+`CGO_ENABLED=0` too. The first fill after that change compiles v8go and links the server with
+the pinned toolchain, and later readers reuse those objects only with the same clang path and
+flags the table gives.
 
 The family starts with no module cache, so its builds download only the 106 modules this closure
 reads, and the fill deletes their zips as every fill does

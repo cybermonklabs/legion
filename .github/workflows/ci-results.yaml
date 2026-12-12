@@ -81,6 +81,8 @@ jobs:
         with:
           persist-credentials: false
       # The Go the envoy module names, which builds spec-check and the tests.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

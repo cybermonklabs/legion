@@ -407,6 +407,11 @@ jobs:
           export -f pooled_quality_class_census
           .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
+      # Before setup-go, so the boundary step's golangci-lint, which compiles the export data of
+      # Dispatch's server packages and so v8go's C++, and every pooled go command after it, read
+      # the pinned clang's environment.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       # No setup-go cache: gofmt needs none, nor does the citation check's go run of its scanner,
       # which compiles only standard-library packages (4 s from an empty build cache, measured on
       # a development machine), and the notices step below keeps its own (go-notices, the restore
