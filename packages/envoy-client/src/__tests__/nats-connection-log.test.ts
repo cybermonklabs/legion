@@ -295,9 +295,13 @@ describe("a failed dial's line says why it failed", () => {
   // nats.js's timers held the row runs it once the dial has reached the server.
   test("a server that never answers: TIMEOUT", async () => {
     const nats = holdNatsTimers();
+    const before = muteConnections;
     try {
       const failing = realFailure(`nats://127.0.0.1:${mute.port}`);
-      await until("the dial to reach the server that never answers", () => muteConnections > 0);
+      await until(
+        "the dial to reach the server that never answers",
+        () => muteConnections > before
+      );
       nats.runOldest();
       const error = await settled("the dial once its handshake timer ran", failing);
       expect(natsFailureReason(error)).toBe("TIMEOUT");

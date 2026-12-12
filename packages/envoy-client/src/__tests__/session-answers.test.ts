@@ -807,20 +807,24 @@ async function failedRead(
 ): Promise<SessionAnswersRead> {
   if (!hangs) return read();
   jest.useFakeTimers();
-  let answered: SessionAnswersRead | undefined;
-  void read().then((value) => {
-    answered = value;
-  });
+  let completed = false;
+  const reading = read();
+  void reading.then(
+    () => {
+      completed = true;
+    },
+    () => {
+      completed = true;
+    }
+  );
   await turn();
   jest.advanceTimersByTime(deadlineMs - 1);
   await turn();
-  expect(answered).toBeUndefined();
+  expect(completed).toBe(false);
   jest.advanceTimersByTime(1);
   await turn();
-  if (answered === undefined) {
-    throw new Error(`the read had not answered with the clock at its ${deadlineMs} ms deadline`);
-  }
-  return answered;
+  expect(completed).toBe(true);
+  return reading;
 }
 
 describe("readSessionAnswers", () => {

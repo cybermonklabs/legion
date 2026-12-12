@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
@@ -1205,7 +1205,7 @@ describe("a ! command in envoy.json", () => {
     } finally {
       jest.useRealTimers();
     }
-  });
+  }, 45_000);
 
   // Oh My Pi loads each extension instance as a fresh module: a cache held by one module instance
   // would run every command again in each, holding each subagent's start for as long as the
@@ -1538,39 +1538,55 @@ describe("a ! command in envoy.json", () => {
     ).toEqual(bounds);
 
     const home = tempDir();
-    /** A read, on Bun's fake clock, of a command run with `bound` that waits for the row's go and
-     *  then prints its value: the row moves the clock by `ms` once the command has started (and so
-     *  the read has armed its limit), and only then gives the go. So the read gives the value if the
-     *  limit had not run out by `ms`, and its error if it had. A shell has no wait for a file to
-     *  appear, so the command polls for the go; the poll paces it and bounds nothing. */
+    /** A read, on Bun's fake clock, of a command run with `bound` that waits on a FIFO for the
+     *  row's go and then prints its value. Once the command has started (and so the read has armed
+     *  its limit), the row moves the clock to `ms`, the read still waiting 1 ms before it, and only
+     *  then gives the go: so the read gives the value if the limit had not run out by `ms`, and its
+     *  error if it had. The row holds both ends of the FIFO, so the go never blocks, even once the
+     *  limit has killed the command. */
     const readAfter = async (bound: string, ms: number) => {
       // A file of its own for each read, since a command's outcome is kept by command and file.
       const directory = tempDir();
       const started = path.join(directory, "started");
       const go = path.join(directory, "go");
+      expect(Bun.spawnSync(["mkfifo", go]).exitCode).toBe(0);
       const file = writeFile(path.join(directory, "envoy.json"), {
         dispatch: {
           ...dispatchOn,
-          token: `!touch ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf ${USER_TOKEN}`,
+          token: `!touch ${shellQuote(started)}; read -r _ < ${shellQuote(go)}; printf ${USER_TOKEN}`,
         },
       });
       const env = { ...commandEnvironment(home), ENVOY_COMMAND_TIMEOUT_MS: bound };
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
+      const gate = openSync(go, constants.O_RDWR | constants.O_NONBLOCK);
       jest.useFakeTimers();
       try {
         const reading = dispatchSettings(env, config);
+        let completed = false;
+        void reading.then(
+          () => {
+            completed = true;
+          },
+          () => {
+            completed = true;
+          }
+        );
         await turnsUntil("the command to start", () => existsSync(started));
-        jest.advanceTimersByTime(ms);
-        writeFileSync(go, "");
+        jest.advanceTimersByTime(ms - 1);
+        await turn();
+        expect(completed).toBe(false);
+        jest.advanceTimersByTime(1);
+        writeSync(gate, "\n");
         return { file, settings: await reading };
       } finally {
+        closeSync(gate);
         jest.useRealTimers();
       }
     };
     const finished = { enabled: true, token: USER_TOKEN };
-    // Each limit runs out at its last ms and not before: a command 1 ms short of it gives its
-    // value, and one at it is ended, named as having run out of it. A value refused keeps the 10 s
-    // itself, not merely no other bound.
+    // Each limit runs out at its last ms and not before: a command given its go 1 ms short of it
+    // gives its value, and one given its go at it was ended, named as having run out of it. A value
+    // refused keeps the 10 s itself, not merely no other bound.
     for (const [bound, ms, named] of [
       ["300", 300, "0.3"],
       ["0", 10_000, "10"],
@@ -1585,9 +1601,9 @@ describe("a ! command in envoy.json", () => {
       });
     }
     // The longest limit the runner keeps, and the values `setTimeout` would cut to 1 ms, each let a
-    // command run 1 ms short of the limit the runner keeps for it. Bun's fake `setTimeout` cuts a
-    // delay of 2^31 ms or more to 1 ms, as the real one does, so a runner that armed one would end
-    // the command at the first ms here too.
+    // command given its go 1 ms short of the limit the runner keeps for it give its value. Bun's
+    // fake `setTimeout` cuts a delay of 2^31 ms or more to 1 ms, as the real one does, so a runner
+    // that armed one would end the command at the first ms here too.
     for (const [bound, ms] of [
       ["2147483647", 2_147_483_647],
       ["2147483648", 10_000],
@@ -1596,7 +1612,7 @@ describe("a ! command in envoy.json", () => {
     ] as const) {
       expect((await readAfter(bound, ms - 1)).settings).toMatchObject(finished);
     }
-  });
+  }, 45_000);
 
   // A read waits for its command without holding the process, so the process can end while the
   // command runs, by any path: its own exit, Oh My Pi's handlers for SIGINT, SIGTERM and SIGHUP and

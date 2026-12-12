@@ -1,8 +1,5 @@
-// nats.js prints a peer's bytes, and a peer that is no nats-server can make those bytes the CONNECT
-// the session sent it, its broker token included. nats.js's reader loop ends with
-// `console.log("reader closed", err)` (protocol.js), and a parse error's message holds the bytes it
-// could not parse ("parse error [0]: <bytes>"), which would put the session's broker token on
-// pi-envoy's stdout.
+// An unparseable peer reply can echo the session's CONNECT, including its broker token. A parse
+// error carries those bytes, so printing the full error would expose the token.
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { settled, until } from "@legion/test-fixtures/wait";
