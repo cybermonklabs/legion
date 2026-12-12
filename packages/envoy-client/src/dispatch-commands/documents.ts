@@ -217,7 +217,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : `; ${unchangedOps.length === 1 ? "operation" : "operations"} ${unchangedOps.join(", ")} changed nothing`;
   // A change the live document no longer carries: a browser deletion that landed after this
   // edit's version was rendered and before it reached the room, which is past undoing, so the
-  // version records text the live document does not have (LEGION-269). `null` is a check that
+  // version records text the live document does not have. `null` is a check that
   // reached no verdict - the room is reloading, or holds a tree past the schema's depth bound,
   // which a re-read answers DOC_SCHEMA for; an older server omits the field and reads as it
   // always did.
@@ -448,7 +448,7 @@ export async function docReadCommand(
       resolved.owner.kind === "project"
         ? {
             project: resolved.artifact.project,
-            document: `${resolved.artifact.project}/${resolved.artifact.slug}`,
+            document: documentLabel(resolved.artifact.project, resolved.artifact.slug),
           }
         : { issue: resolved.issue?.key },
   };
@@ -642,10 +642,10 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // what the store would write. A text whose typed blocks' attributes differ from Dispatch's only
   // in their order is no other spelling: it goes up as Dispatch writes it (storedUpload). A
   // Markdown file's bytes take storedFileCheck, which asks the file round trip too: the store
-  // keeps a Markdown file as it spells it, so no spelling is refused, but one that differs as
-  // inline text is refused for goes up with a warning (`respelled`), and one that differs as
-  // inline text goes up with gets what such text gets; and Dispatch refuses there, in the
-  // upload's own words, what the upload of those bytes is refused for. Without --force each check
+  // keeps a Markdown file as it spells it, so no spelling is refused. Differences beyond a final
+  // line feed and typed-block attribute order produce a warning (`respelled`). Order-only changes
+  // name the reordered blocks as inline text does (`reordered`). Dispatch still refuses bytes the
+  // upload would refuse, in the upload's own words. Without --force each check
   // asks for the refusals of a new document, which this call makes; with it, the upload may
   // replace a document, which is judged by looser rules, so it asks for none of them, and Dispatch
   // answers as the most permissive replacement takes the text: with the rendering it stores, which

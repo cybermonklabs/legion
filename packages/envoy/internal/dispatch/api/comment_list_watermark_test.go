@@ -213,13 +213,12 @@ func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T)
 
 // The block index's re-index of an owed post moves the validator of the comment list showing a
 // reply that names one of its blocks, though it writes no row of comments, comment_mentions or
-// comment_deliveries and appends no event (refs.IndexOwedItemBlocks, INFRA-4345 R22). A reply
-// carries the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
-// a block of the comment it answers, or a part of the ask it was asked under. Each post is left
-// as an older build that cut its excerpts another way leaves it - the block's excerpt, and a sum
-// of what its blocks were read from that this build does not write - so the index rewrites the
-// excerpt, and nothing else writes between the two reads. Before the index raised the counter,
-// the list answered the first validator again, 304 to it, and the older text.
+// comment_deliveries and appends no event (refs.IndexOwedItemBlocks). A reply carries
+// the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
+// a block of the comment it answers, or a part of the ask it was asked under. Each post's stored
+// excerpt and body checksum differ from the current index output, so the index rewrites the
+// excerpt. Nothing else writes between the two reads; the list's validator must change with
+// the reply's text.
 func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	for _, post := range []struct {
@@ -286,10 +285,9 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 // no row of comments, comment_mentions or comment_deliveries, and it indexes the asks of many
 // owners in one batch with no owner lock over them all, so the batch raises the comment lists
 // replying to those parts once, after every other statement it sends
-// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast, INFRA-4345 R22). The ask is
-// left as a task of the release before LEGION-651 leaves it, reworded in its decided row, and the
-// reconciliation has indexed the rewording, which the list's reply to the question part shows
-// before the restoration.
+// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast).
+// The ask is reworded after its answer, and the reconciled question part shows that rewording
+// before restoration.
 func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -329,8 +327,8 @@ func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
 }
 
 // A batch that indexes two items raises the comment lists replying to their blocks after every
-// lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue, INFRA-4345
-// R22). The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
+// lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue).
+// The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
 // issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
 // then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
 // indexes, the held transaction's commit would wait on that counter row while the batch waits on
