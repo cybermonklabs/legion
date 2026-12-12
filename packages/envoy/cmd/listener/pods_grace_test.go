@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -158,11 +159,13 @@ func requireRelease(t *testing.T, pod stateTestPod, role, holder string, want st
 	}
 }
 
-// heldRoleDeleteKV is the role bucket with its first Delete of role held before anything is sent:
-// held closes as that Delete is called, and the Delete then waits for letGo and deletes as asked.
-// The role claim reaper's release of an expired claim is that Delete, called on the goroutine
+// heldRoleDeleteKV is the role bucket with its first delete of role held before anything is sent:
+// held closes as that delete is called, and the delete then waits for letGo and deletes as asked.
+// The role claim reaper's release of an expired claim is that delete, called on the goroutine
 // bus.BoundedOn starts for it, so a row lands what it needs between the pass's decision and the
-// write that carries it out.
+// write that carries it out. The release is sent under the pass's context through the handle's
+// jetstream handle (bus.KeyValue.DeleteWithin), so the hold is on the wrapper's jetstream twin
+// (heldRoleDeleteJS, which setRegistryRoleKV installs) as well as on its legacy Delete.
 type heldRoleDeleteKV struct {
 	natsgo.KeyValue
 	role  string
@@ -172,13 +175,34 @@ type heldRoleDeleteKV struct {
 }
 
 func (kv *heldRoleDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	kv.hold(key)
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// hold holds the first delete of the wrapper's role until letGo, closing held as it starts.
+func (kv *heldRoleDeleteKV) hold(key string) {
 	if key == kv.role {
 		kv.holds.Do(func() {
 			close(kv.held)
 			<-kv.letGo
 		})
 	}
-	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *heldRoleDeleteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &heldRoleDeleteJS{KeyValue: inner, kv: kv}
+}
+
+// heldRoleDeleteJS is heldRoleDeleteKV's jetstream twin: its delete of the role is held on the
+// wrapper's own channels (heldRoleDeleteKV.hold), as the legacy Delete is.
+type heldRoleDeleteJS struct {
+	jetstream.KeyValue
+	kv *heldRoleDeleteKV
+}
+
+func (j *heldRoleDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.kv.hold(key)
+	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
 // A release the role claim reaper's pass decided before its pod's lease stepped down, and sends
