@@ -11,26 +11,24 @@ first sections below.
 
 ## The suite, its two lanes and the budget rule every job follows
 
-Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
-GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which
-starts every report artifact name.
-Separate jobs build the Go binaries and dashboard once; consumers start beside them, do independent setup, then wait in place.
-The rows run on the shards, the three `-alone` projects, `chromium-bus`, and the multiprocess, embedder, ask-card and visual jobs.
+Every browser job of the Dispatch suite is in one place.
+ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
+The nightly workflow calls it with the full lane, under the job id dispatch-browser.
+On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
+Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no report artifact.
+Separate jobs build the Go binaries and the dashboard once; consumers start beside them, do independent setup, then wait in place.
+One caller can borrow the other's builds through `build-job` ([the binaries section](#binaries)).
+The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
 Shard and alone legs check their own output and the complete shard row lists.
-Exempt report jobs merge those blobs and publish all four readings without holding the required verdict.
+Exempt report jobs of ci.yaml merge the reports from the admitted shard and alone legs, publish all four readings and the run's flake rate, and hold no required verdict.
 
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
-If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
-A pull request without that full selection still runs its ordinary `pull-request` lane.
-The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
-each of which has the wall time for them. The reference rows are a preview on a pull request that
-gates nothing; the pull-request lane's own legs run them after their rows
-([their section](#the-third-lane-references)).
+The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
+Scheduled main also runs that caller alongside the full lane for the daily target pairs.
+Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
+The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
+The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -143,10 +141,10 @@ The reference rows are a second selection of the pull-request lane's shard legs:
 project over every row of the eleven spec files the reference framework's Verification document
 names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
 request that changes the reference framework gets those rows from CI at its head rather than from
-a run by hand. They run only where the pull-request lane runs, so not where the run runs the full
-lane, whose `chromium` project already holds every one of them, and they gate nothing:
-.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
-says why. The selection's spec files are written in one place, the `references)` arm of
+a run by hand.
+They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
+They gate nothing, as .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs explains.
+The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
 Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target
@@ -197,15 +195,17 @@ Normally `build-job` is empty and this call builds both artifacts.
 The binaries and dashboard jobs then carry one selection: the caller's units select shard or embedder work, pull-request references or ask-card work, or full-lane alone, multiprocess or visual work.
 That is every consumer's selection, since every consumer waits on both builds, and a consumer that runs while either producer is skipped fails in its wait.
 An empty `ci-ok-changes` runs both producers, as every job of the caller's lane runs then.
-The PR caller passes `dispatch-browser` as `build-job` whenever the full caller is selected in the same run.
-That skips the PR call's producers and makes all its consumers wait for and fetch the full caller's builds.
-The callers' conditions outside the daily audit are mutually exclusive; this also prevents duplicate builds if a router admits both.
-The daily audit runs every job whole, which lists every unit of both callers, so the full caller's producers run whenever the PR caller borrows them.
+The PR caller passes `dispatch-browser` as `build-job` when the full caller runs in the same run with an admitted unit: the changes job outputs `dispatch_browser` as `true` and its `bazel_units` holds a `dispatch-browser` key.
+Every full-lane unit (shard, alone, multiprocess, embedder and visual) is in the full call's producer selection, so the full call's producers run exactly then.
+That skips the PR call's producers and makes all its consumers wait for and fetch the full caller's builds, so the run builds them once.
+A pull request can run both callers, since the full lane's fast jobs do not cover the held shard rows.
+On a pull request whose reach holds only the full lane's held shard, `dispatch_browser` can still be `true` while `bazel_units` holds no `dispatch-browser` key; the full call's producers then skip, so the PR call builds its own.
+The daily run selects every unit of both callers, so there the PR call always borrows.
 All seven logical consumers, including references and ask-card, remain supplied: each consumer's own `if:` implies the producers' selection.
 
 The suite executes the placed binaries through `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR`.
 The shared action prints the prebuilt server path for every consumer.
-Multiprocess, embedder and visual forward it through Bazel with `--test_env=DISPATCH_E2E_SERVER_BIN`; ask-card's native command inherits it.
+Multiprocess, embedder and visual forward the three variables through Bazel with `--test_env=DISPATCH_E2E_SERVER_BIN`, `--test_env=DISPATCH_E2E_ISSUER_BIN` and `--test_env=DISPATCH_E2E_BROKER_BIN_DIR`: for the configured steps the flag lists of their configurations carry them (.github/ci/configurations.json), and their by-name steps carry them inline; ask-card's native command inherits them.
 
 ## Binaries budget
 
@@ -1719,8 +1719,12 @@ Its Bazel invocation forwards `DISPATCH_E2E_SERVER_BIN`.
 
 ## Ask card
 
-It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
+The ask card's four spec files run in the pull-request lane's native ask-card job when the configured plan selects `dispatch-browser-pr/ask-card`.
+They carry no `@pr`, so the normal pull-request shards do not duplicate them.
+The full lane's Chromium and iPhone shards cover them with the other untagged rows.
+The references lane covers different spec files.
+The job requires `inputs.lane == 'pull-request'` and its unit's selection; an empty `ci-ok-changes` input runs it directly for that lane.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It keeps the embedder job's shape: one Chromium install, its own contracts build, and a harness stack on the pinned Postgres image.
 Its server, connection limit and dashboard come from the shared build artifacts after the independent wait.

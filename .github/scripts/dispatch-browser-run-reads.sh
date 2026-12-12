@@ -104,7 +104,7 @@ case "$1" in
       route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=30"
       read_pages "$scratch" "$route" \
         "this run's jobs could not be read, so the legs this lane owed are unknown" jobs
-      # Match complete caller segments, including nested approval prefixes, and complete job
+      # Match complete caller segments, under at most one outer caller's name, and complete job
       # suffixes. Keep only the latest execution of each leg/job name.
       jq --arg caller "$caller" '
         def after_caller: split(" / ") as $segments | (0, 1) as $at

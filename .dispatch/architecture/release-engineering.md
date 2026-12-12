@@ -1,5 +1,5 @@
 ---
 title: Release engineering
 parent: legion
-paths: [.github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/dispatch-browser-builds, .github/actions/dispatch-browser-report, bazel/ci_tools.bzl]
+paths: [.github/workflows, .github/scripts, .github/ci, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/bazel-test, .github/actions/ci-unit-result, .github/actions/dispatch-browser-builds, .github/actions/dispatch-browser-report, bazel, bazel/ci_tools.bzl, tools/bazelci/cmd/bazel-shards, tools/bazelci/configurations]
 ---
