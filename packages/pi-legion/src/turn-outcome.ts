@@ -24,8 +24,8 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * ended it before its first provider request. Oh My Pi ends a run so when its router lets no
  * route serve the turn (the route stops `no_route`, `model_cooldown` and `context_overflow`), and
  * when its cost cap or its `--max-time` deadline stops the run (`packages/agent/src/agent-loop.ts`
- * 1666-1670, 1790-1820 and 2122-2181 of cybermonklabs/oh-my-pi at the pinned tag
- * `v18.18.6-sami.20261211-212232`). Each such run did none of the turn's work, and a clean report
+ * 1666-1670, 1790-1820 and 2128-2187 of cybermonklabs/oh-my-pi at the pinned tag
+ * `v18.18.6-sami.20261212-024039`). Each such run did none of the turn's work, and a clean report
  * of it ended the daemon's run of provider errors, so the daemon sent the task again with no
  * notice at six. Such a run is reported refused: a terminal end, with no reply of its own, whose
  * run sent no provider request since its `agent_start` (`requestSent`, the host's
@@ -38,6 +38,16 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
  * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
  * give this run that refusal's code or status.
+ *
+ * A run with nothing to answer is no refusal, and reports clean. The pinned host sends no request
+ * for a run whose context, once it took its input, closes on an assistant reply with no tool call
+ * left to answer, or holds nothing (`firstTurnOwed` and `owesModelCall` in `agent-loop.ts` at the
+ * pinned tag): it ends at its stop poll, as a model-return continuation does whose adopted input
+ * was all taken back while its route was chosen. Every stop before the first request records the
+ * run's input first (the route stop, the cost cap's gate, the deadline), and a retry drops the
+ * failed reply before it runs (`turn-recovery.ts`), so the context of a run stopped with work owed
+ * closes on that input, or on a reply whose tool call is unanswered. So an end whose context closes
+ * otherwise had nothing to answer, whatever stopped it, and reports clean (`owed`, below).
  *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
@@ -209,6 +219,13 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
       const end = runEnds.ended(event);
+      // Whether the run owed a request when it ended: the context closes on input, or on a reply
+      // whose tool call is unanswered (the header above). An end with no messages read says
+      // nothing, and is taken as owing one.
+      const tail = event.messages?.at(-1);
+      const owed =
+        event.messages === undefined ||
+        (tail !== undefined && (tail.role !== "assistant" || tail.stopReason === "toolUse"));
       const passCame = passed;
       passed = false;
       const goesOn = turnGoesOn(event);
@@ -229,6 +246,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         last === undefined &&
         !goesOn &&
         !requested &&
+        owed &&
         (passCame || event.awaitingAsyncWork === true);
       const refusal = stoppedBeforeRequest ? STOPPED_BEFORE_REQUEST : assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled

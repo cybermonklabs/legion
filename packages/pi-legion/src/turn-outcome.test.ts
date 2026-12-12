@@ -354,11 +354,12 @@ test("a clean hook continuation whose hidden run replies posts a second outcome"
 });
 
 // The cost cap or an expired deadline can stop a run before the model call without appending a
-// message. Its end shares the previous end's last message, but a run started between them. The run
-// sent no provider request, so it reports refused, as a route stop's run does.
+// message. Its end shares the previous end's last message, but a run started between them. That
+// message is a reply whose tool call is still unanswered (a resumed tail), so the run owed a
+// request; it sent none, so it reports refused, as a route stop's run does.
 test("a run stopped before appending a message posts its own outcome", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const reply = { role: "assistant", stopReason: "stop" };
+  const reply = { role: "assistant", stopReason: "toolUse" };
   const messages = [reply];
 
   runStarted(SESSION);
@@ -442,14 +443,68 @@ test("a run stopped before its first request whose end waits on a background job
   stopPassed(SESSION, answered);
   await report(SESSION, { messages: [answered] });
 
+  // The input the stopped run recorded, the same object in both publications of its end.
+  const input = { role: "user" };
   runStarted(SESSION);
-  await report(SESSION, { messages: [answered], willContinue: true, awaitingAsyncWork: true });
+  await report(SESSION, {
+    messages: [answered, input],
+    willContinue: true,
+    awaitingAsyncWork: true,
+  });
   stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [answered] });
+  await report(SESSION, { messages: [answered, input] });
 
   expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
     [1, "clean", undefined],
     [2, "refused", STOPPED],
+  ]);
+});
+
+// A run with nothing to answer sends no request on the pinned host and ends at its stop poll: one
+// that takes no input over a context that closes on a reply with no tool call left to answer, or
+// holds nothing, as a model-return continuation whose adopted input was all taken back while its
+// route was chosen (`firstTurnOwed`, `packages/agent/src/agent-loop.ts` of Oh My Pi
+// `v18.18.6-sami.20261212-024039`). Its pass has no reply and it sent no request, but it is no
+// refusal: nothing was owed, so nothing was refused. A run stopped before its first request with
+// work owed (input it recorded, or a tool call's result) still reports refused (above).
+test("a run with nothing to answer, which records nothing and sends no request, reports clean", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const answered = { role: "assistant", stopReason: "stop" };
+  runStarted(SESSION);
+  stopPassed(SESSION, answered);
+  await report(SESSION, { messages: [{ role: "user" }, answered] });
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [{ role: "user" }, answered] });
+
+  // A reply that called a tool (`toolUse`) owes the call's result, so a run that ends on it had
+  // work to do.
+  const calling = { role: "assistant", stopReason: "toolUse" };
+  runStarted(SESSION);
+  stopPassed(SESSION, calling);
+  await report(SESSION, { messages: [{ role: "user" }, answered, calling] });
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [{ role: "user" }, answered, calling] });
+
+  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
+    [1, "clean", undefined],
+    [2, "clean", undefined],
+    [3, "clean", undefined],
+    [4, "refused", STOPPED],
+  ]);
+});
+
+// The same on an empty context: a session with no history that takes no input owes nothing.
+test("a run with nothing to answer on an empty context reports clean", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [] });
+
+  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
+    [1, "clean", undefined],
   ]);
 });
 
@@ -471,11 +526,12 @@ test("a run that sent a request, and an aborted run, report clean with no reply"
   runStarted(SESSION);
   await report(SESSION, { messages: [answered] });
 
-  // A request of a session that holds no claim, a `task` subagent's, is no request of this run.
+  // A request of a session that holds no claim, a `task` subagent's, is no request of this run,
+  // which owed one for the input it recorded.
   runStarted(SESSION);
   requestSent("ses_subagent");
   stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [answered] });
+  await report(SESSION, { messages: [answered, { role: "user" }] });
 
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
     [1, "clean"],
@@ -574,11 +630,11 @@ test("a run whose start reaches the plugin before the end it continues still rep
 // A retry that the cost cap or an expired deadline stops before its first model call appends no
 // message, so its end carries the last message of the end it retries, and no start comes between
 // the two ends when the retry's start reached the plugin first. Its `session_stop` pass, which has
-// no reply, comes before its end and makes that end the retry's own. It sent no request, so it
-// reports refused.
+// no reply, comes before its end and makes that end the retry's own. That message is a reply whose
+// tool call is still unanswered, so the retry owed a request; it sent none, so it reports refused.
 test("a retry stopped before replying posts its own outcome even when its start arrived early", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const reply = { role: "assistant", stopReason: "stop" };
+  const reply = { role: "assistant", stopReason: "toolUse" };
   const messages = [reply];
   runStarted(SESSION);
   runStarted(SESSION);
@@ -596,10 +652,11 @@ test("a retry stopped before replying posts its own outcome even when its start 
 // The same retry when the host defers its end on a background job: that end comes before any
 // `session_stop` pass (`AgentSession.#settleStoppedAgentEnd`), and no start comes
 // between it and the end it retries. The earlier end already carried the same assistant message,
-// so the retry appended no reply, and it sent no request, so it reports refused.
+// so the retry appended no reply; it owed the answer to that reply's tool call and sent no
+// request, so it reports refused.
 test("a deferred retry stopped before replying posts its own outcome even when its start arrived early", async () => {
   const { report, runStarted, posted } = rig();
-  const reply = { role: "assistant", stopReason: "stop" };
+  const reply = { role: "assistant", stopReason: "toolUse" };
   const messages = [reply];
   runStarted(SESSION);
   runStarted(SESSION);
@@ -851,9 +908,9 @@ test("a dropped hook continuation reports the original refusal and status once",
 // The host publishes the end of a run that appended no reply with the whole context, so its last
 // assistant message is the run before's (`AgentSession.#settleAgentEnd`). The
 // daemon fails a claim for a `cyber_policy` refusal of an unprompted turn, so that run must not
-// carry the earlier refusal: its `session_stop` pass, with no reply, says it has none. It sent no
-// request, so it reports refused in this plugin's words, with neither that refusal's code nor its
-// status.
+// carry the earlier refusal: its `session_stop` pass, with no reply, says it has none. It recorded
+// its input and sent no request, so it reports refused in this plugin's words, with neither that
+// refusal's code nor its status.
 test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
   const { report, runStarted, stopPassed, posted } = rig({
     cyberPolicyRefusal: marksCyberRefusals,
@@ -877,7 +934,7 @@ test("a run stopped before replying reports no earlier cyber-policy refusal", as
 
   runStarted(SESSION);
   stopPassed(SESSION, undefined);
-  await report(SESSION, { messages: [...(earlier.messages ?? [])] });
+  await report(SESSION, { messages: [...(earlier.messages ?? []), { role: "user" }] });
   expect(posted[1]).toMatchObject({
     sequence: 2,
     outcome: "refused",
@@ -888,8 +945,9 @@ test("a run stopped before replying reports no earlier cyber-policy refusal", as
   expect(posted[1]).not.toHaveProperty("code");
 });
 
-// The host removes the failed reply when it schedules a retry. If the retry adds no reply and
-// waits on a background job, its first end carries an older refusal but comes before any stop pass.
+// The host removes the failed reply when it schedules a retry, so the retry's context closes on the
+// input that reply answered. If the retry adds no reply and waits on a background job, its first
+// end carries an older refusal but comes before any stop pass.
 test("a deferred retry with no reply does not report the refusal before the reply the host removed", async () => {
   const { report, runStarted, stopPassed, posted } = rig({
     cyberPolicyRefusal: marksCyberRefusals,
@@ -905,10 +963,11 @@ test("a deferred retry with no reply does not report the refusal before the repl
   stopPassed(SESSION, older);
   await report(SESSION, { messages: [older] });
   runStarted(SESSION);
-  await report(SESSION, { messages: [older, retryable], willContinue: true });
+  const input = { role: "user" };
+  await report(SESSION, { messages: [older, input, retryable], willContinue: true });
 
   runStarted(SESSION);
-  const deferred = [older];
+  const deferred = [older, input];
   await report(SESSION, { messages: deferred, willContinue: true, awaitingAsyncWork: true });
   expect(posted.map((body) => [body.sequence, body.outcome, body.httpStatus])).toEqual([
     [1, "refused", 503],
