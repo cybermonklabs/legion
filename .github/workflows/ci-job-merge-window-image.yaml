@@ -1,19 +1,18 @@
-name: CI job merge-window-image
+name: CI jobs merge-window-image and intake-images
 
-# The steps of `.github/workflows/ci.yaml#merge-window-image` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The merge window and intake image callers share this file to stay within the reusable-workflow cap.
+# Each passes its own job ID; only that job runs here. ci.yaml owns target selection.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# request a change to this file selects both image jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# Each job's last step reports ci-ok for its caller: on a merge-group run its own result
+# decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report), as every job of
+# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for them.
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -25,6 +24,10 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
+      job:
+        description: "The caller's job ID: merge-window-image or intake-images"
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -34,6 +37,7 @@ on:
 
 jobs:
   merge-window-image:
+    if: inputs.job == 'merge-window-image'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -72,5 +76,81 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: merge-window-image
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-images-amd64:
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      BAZEL_UNIT: intake-images/amd64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_receiver_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      # The target checks the normal image before adding the canonical Bazel listener to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the receiver image and actual-listener image control
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: amd64
+          flags: --test_env=INTAKE_RECEIVER_IMAGE
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-images-arm64:
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      BAZEL_UNIT: intake-images/arm64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_receiver_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      # The target checks the normal image before adding the canonical Bazel listener to a
+      # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
+      - name: Check the receiver image and actual-listener image control
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: arm64
+          flags: --test_env=INTAKE_RECEIVER_IMAGE
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

@@ -13,12 +13,14 @@ func Github(secret string, body []byte, signature string) bool {
 	if secret == "" || !strings.HasPrefix(signature, "sha256=") {
 		return false
 	}
-	expected := sha256mac(secret, body)
-	return hmac.Equal([]byte("sha256="+expected), []byte(signature))
+	return hmac.Equal([]byte(GithubSignature(secret, body)), []byte(signature))
 }
 
-func sha256mac(secret string, body []byte) string {
+// GithubSignature is the X-Hub-Signature-256 value GitHub sends with body under secret: sha256=
+// and the hex HMAC-SHA256 of the body. A sender of test deliveries signs with it, so the signature
+// it writes is the one Github checks.
+func GithubSignature(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
