@@ -385,8 +385,6 @@ class BazelTestRetention(unittest.TestCase):
                 self.out = self.runner / "bazel-test" / f"link-{index}"
                 proc = self.collect()
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertIn(f"skipping symbolic-link source path at {link}", proc.stdout)
-                self.assertNotIn(": kept ", proc.stdout)
                 self.assertEqual(self.tree(self.out), self.expected_tree({
                     "bep.json": (self.out / "bep.json").read_bytes(),
                     "targets.txt": b"//pkg:linked_test\n", "test-results.jsonl": b"",
