@@ -142,9 +142,23 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 }
 
 // delta checks counters after the case's final completion, barrier or observer cycle. Those events
-// make all preceding accounting visible; this is not a timed wait for a wrong counter to change.
+// make the receipts' accounting visible, but not every copy's: the listener counts sent and
+// redelivered when a copy's publish returns (framePublished), which can come after the session's
+// answer to that copy. So delta first waits for those two to grow by what want names, as they only
+// grow, and then reads every series once; this is not a timed wait for a wrong counter to change.
 func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, want outcomeCounts) {
 	t.Helper()
+	published := []string{outcomeSeries(outcomeSent), outcomeSeries(outcomeRedelivered)}
+	testwait.Until(t, fmt.Sprintf("listener port %d's sent and redelivered to grow by %g and %g", l.Port, want[published[0]], want[published[1]]), func() (string, bool) {
+		now := outcomeSnapshot(t, l)
+		var short []string
+		for _, key := range published {
+			if grown := now[key] - before[key]; grown < want[key] {
+				short = append(short, fmt.Sprintf("%s grew by %g", key, grown))
+			}
+		}
+		return strings.Join(short, "; "), len(short) == 0
+	})
 	after := outcomeSnapshot(t, l)
 	for key, previous := range before {
 		if got := after[key] - previous; got != want[key] {
