@@ -146,6 +146,15 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			},
 			denies: []string{"lost", "no session store"},
 		},
+		{
+			name:  "resume-directory-unknown of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "resume-directory-unknown", Session: session},
+			kind:  "session-forgotten",
+			says: []string{"The agent tester of LEGION-209, on its tester step, did not resume the session it recorded",
+				"The agent tester is running a fresh agent in the workspace", "Each later step of that agent runs in the fresh session."},
+			denies: []string{"lost", "The tester of"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)

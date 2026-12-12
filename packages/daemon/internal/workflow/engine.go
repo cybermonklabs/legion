@@ -2702,10 +2702,10 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		// Told as forgotten, in the existing kind: the session was not lost, and the store still
 		// holds it. The words say why it was not resumed.
 		kind = "session-forgotten"
-		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
+		told = fmt.Sprintf("%s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
 			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
-			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
-			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
+			"The daemon deleted nothing of that session or of the workspace. %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.%s",
+			subject, strconv.Quote(fact.Session), runner, later)
 		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
