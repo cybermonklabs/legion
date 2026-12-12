@@ -342,6 +342,7 @@ filegroup(
         "//packages/envoy/scripts:legacy-subjects-purge.sh",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
         "//scripts:e2e/automatic-upgrade-kind.sh",
+        "//scripts:e2e/broker-boot-recovery.sh",
         "//scripts:e2e/burstable-kind.sh",
         "//scripts:e2e/claude-backend-tmux.sh",
         "//scripts:e2e/controller-sweep-kind.sh",

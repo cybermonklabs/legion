@@ -324,6 +324,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		m.recorded(ctx, err)
 		return ReleasedNames{}, m.writeFailed("ReleaseHolds", err)
 	}
+	m.confirmWork(c.WorkAdvance)
 	// The write was the claim as memory holds it, the mark aside, so it is also any claim write
 	// the machine owed (settleOwedWrite) — but for a pause's stop the mark holds, which only its
 	// own transaction records (putStops), so the mark stays for the repair to make.
