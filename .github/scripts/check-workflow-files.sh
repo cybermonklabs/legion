@@ -117,12 +117,17 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12, 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
-# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
+# Rules 12 to 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
+# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call. The numbers 13, 15 and 16 are not used.
+# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 and 16 are not
+# used.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
 #      ci.yaml runs on no push;
+#  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
+#      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
+#      run, and such a job named other than merge_group_check_name gives, with another `if:` than
+#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -882,7 +887,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12, 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12 to 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -937,7 +942,8 @@ print(
     f"rule 11 read none"
 )
 print(
-    f"{ROUTER} and the workflows it calls gate no job or step on a push, and restore only what a "
+    f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
+    f"each check another workflow posts on a pull request, and restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
     f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"

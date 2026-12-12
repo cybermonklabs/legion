@@ -259,6 +259,26 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
+  # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
+  private-names:
+    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check no file names the private deployment repository, company, internal host or tailnet host
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
+
   # The arm64 class: every test with neither the x86_64 nor the browser tag. Each leg's steps run
   # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
   # other two test jobs, which name them by their anchors. No step condition reads the part: where

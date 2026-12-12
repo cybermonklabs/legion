@@ -6,8 +6,8 @@
 # job's needs (a job that needs `targets` starts only where `targets` succeeded, unless its `if:`
 # says otherwise) and each called workflow's own jobs. It asserts that the jobs the conditions
 # start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
-# The fixture's context holds the event fields alone, so a job condition that read anything else
-# (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
+# The fixture's context holds the event fields and the run attempt alone, so a job condition that
+# read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -76,6 +76,7 @@ class Case:
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
+                           "run_attempt": self.attempt,
                            "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
@@ -121,6 +122,8 @@ CASES = [
     Case("pull request", "pull_request", "refs/pull/42/merge", route="pull_request"),
     Case("draft pull request", "pull_request", "refs/pull/42/merge", draft=True, route="pull_request"),
     Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", route="group"),
+    Case("merge group re-run", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", attempt="2",
+         route="group"),
     Case("train by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar", route="group"),
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
@@ -187,6 +190,9 @@ def mismatches(document, case):
     want.discard("pr-title")
     if not case.draft:
         want.add("pr-title")
+    # private-names keeps its own condition too: a merge group's first attempt and the scheduled run.
+    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule":
+        want.add("private-names")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     if "envoy-go-race-docs" in begun:
@@ -224,6 +230,12 @@ class Routes(unittest.TestCase):
             ("ci-ok without the train",
              [("|| (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}",
                ") }}")], "train by sjawhar"),
+            ("private-names on every merge-group attempt",
+             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
+               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
+            ("private-names off the scheduled run",
+             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
+               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
              "pull request"),
@@ -259,6 +271,9 @@ class Shape(unittest.TestCase):
                 if "needs.targets.outputs" in json.dumps(value):
                     self.assertEqual(key, "timeout-minutes", f"job {name}'s {key} reads targets' outputs")
 
+    def test_a_run_starts_at_most_ten_jobs(self):
+        self.assertLessEqual(len(load(CI_TEXT)["jobs"]), 10)
+
     def test_matrices_are_literal(self):
         document = load(CI_TEXT)
         for job, legs in LEGS.items():
@@ -272,7 +287,9 @@ class Shape(unittest.TestCase):
         self.assertEqual(docs["jobs"]["envoy-go-race-docs-legs"]["strategy"]["matrix"], {"leg": [1, 2]})
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
+        # private-names is outside the verdict: its own check run is the required check.
         document = load(CI_TEXT)
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)

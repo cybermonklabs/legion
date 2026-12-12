@@ -14,8 +14,8 @@ where every one of these comments first stood.
 ## The jobs: every check a pull request or the merge queue runs
 
 What a run tests, and where, is the Bazel graph's. No path filter, label, list of jobs or catalog
-of configurations decides it, and no job's `if:` reads another job's output. ci.yaml holds eight
-jobs:
+of configurations decides it, and no job's `if:` reads another job's output. ci.yaml holds nine
+jobs, within the bound of ten a run may start:
 
 - `targets` (ubuntu-24.04-arm) is the run's first job, and every work job needs it. Its first
   step, .github/scripts/ci-route.sh, names the run's route and refuses a run no route admits
@@ -41,14 +41,18 @@ jobs:
   .github/workflows/ci-job-envoy-go-race-docs.yaml: Envoy's five native unit legs and the
   document service's three native race legs, kept native until their port to Bazel targets lands
   ([what they run](#what-the-envoy-go-job-runs)).
-- `ci-ok` is the verdict over every other job ([the verdict](#the-verdict-ci-ok)).
+- `private-names` runs on a merge group's first attempt and on the daily run, and posts the
+  `private-names` check a merge group gets from no other run
+  ([the private-names job](#the-private-names-job-on-a-merge-group)).
+- `ci-ok` is the verdict over every other job but `private-names`
+  ([the verdict](#the-verdict-ci-ok)).
 
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
-.github/workflows/private-names.yaml reports it (.github/ci-notes/private-names.md). ci.yaml posts
-no private-names: the private-name check of the tree is a Bazel test,
-`//.github/scripts:check_private_names`, which a test leg runs where the change reaches it, and
-.github/scripts/workflow_paths.py says what a merge group would need before the ruleset can
-require that name. The docs site's build on a push to main, and its GitHub Pages deploy, are
+.github/workflows/private-names.yaml reports it (.github/ci-notes/private-names.md); ci.yaml posts
+private-names on a merge group alone, and runs that job on the daily run under the name
+`private-names (schedule)`. The private-name check of a change's tree with the public rules is
+also a Bazel test, `//.github/scripts:check_private_names`, which a test leg runs where the
+change reaches it. The docs site's build on a push to main, and its GitHub Pages deploy, are
 docs-pages.yaml's, a workflow of its own with no `on.push.paths` filter so the site builds on each
 push to main.
 
@@ -1761,7 +1765,8 @@ ci-ok, one of the checks main's ruleset requires, is the `ci-ok` job's own check
 puts in this run's own check suite, where a check run created with POST /repos/.../check-runs under
 GITHUB_TOKEN joins the Actions App's first suite at that commit instead, which is another
 workflow's as often as not (.github/scripts/post-check-run.sh's header holds that measurement). It
-needs every other job of ci.yaml, and its step "Judge every job of this run" succeeds only where
+needs every other job of ci.yaml but `private-names`, whose own check run is the required check
+(#the-private-names-job-on-a-merge-group), and its step "Judge every job of this run" succeeds only where
 each of them succeeded, or was skipped while `targets` succeeded, so that its skip came from its
 own `if:`, which reads the event alone. Where `targets` failed (a refused route, a failed
 selection, a failed check of the graph, a priority conflict), every work job is skipped behind it,
@@ -1790,6 +1795,30 @@ created with the run but starts only once the last of its needs has ended. It ru
 ubuntu-24.04-arm, whose pool queues apart from the x86_64 one
 ([why](#why-targets-pr-title-and-ci-ok-run-on-arm64)). The shape is kept because a late verdict is
 right while one in another workflow's suite blocks the head until a person re-runs it.
+
+## The private-names job on a merge group
+
+.github/workflows/private-names.yaml reports `private-names` on each same-repository pull
+request's head, from a `pull_request_target` run that checks the head and its text with the
+deployment's own list (.github/ci-notes/private-names.md). No `pull_request_target` run comes on
+a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
+this job, and the merge bot reads it on its staging run. It runs on the group's first attempt,
+holds no secret, since a merge group runs a pull request's own workflow files, which could print
+one, and runs the rules check-private-names.sh spells over the group's tree
+(PRIVATE_NAME_PUBLIC_ONLY=yes). A secret does not go into a Bazel test either, whose environment
+joins the action and the shared cache, so the job is not a test target. Its name is an expression
+that is `private-names` only where a group's first attempt runs it. On the daily run it runs as
+`private-names (schedule)`, over main's tip with main's copy of this file, which no ruleset reads,
+and a failure of it shows in the run's conclusion. On every other run GitHub skips it and its
+check run carries the expression's text, never `private-names`: a skipped job's check run is a
+pass, and a pull request's head must get `private-names` from the list's run and nothing else.
+
+It needs no job, and ci-ok does not need it: its result is the group's `private-names` check run,
+so the verdict waits for nothing of it. Rule 13 of check-workflow-files.sh
+(`.github/scripts/ci_workflow_rules.py#check_merge_group_jobs`) holds that shape: the job of that
+id, its name `.github/scripts/workflow_paths.py#merge_group_check_name` and its `if:`
+`.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`, no needs, no secret, and no need of
+it in ci-ok. Rule 9 lets no other job carry the name. ci-route.test.sh holds where it starts.
 
 ## Why a dispatched run off main reports under names of its own
 
