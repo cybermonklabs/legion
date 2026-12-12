@@ -324,6 +324,17 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
 		builders := statementBuilders(t, ".")
 		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
+		exported := exportedStatementConstructors(t)
+		for name := range exported {
+			if _, ok := want[name]; !ok {
+				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
+			}
+		}
+		for name := range want {
+			if !exported[name] {
+				t.Errorf("exported constructor %s does not return Statement", name)
+			}
+		}
 		for name, kinds := range builders {
 			for _, kind := range kinds {
 				if want[name] != kind {
