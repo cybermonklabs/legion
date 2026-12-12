@@ -21,7 +21,12 @@ go_test(
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":githubtest"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",

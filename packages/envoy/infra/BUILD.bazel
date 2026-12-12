@@ -101,6 +101,7 @@ step_test(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    deadline = 1800,
     directory = "packages/envoy/infra",
     tags = [
         "exclusive",
@@ -115,5 +116,6 @@ step_test(
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
+    deadline = 1800,
     tags = ["exclusive"],
 )

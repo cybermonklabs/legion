@@ -28,7 +28,12 @@ go_test(
     data = [
         "//packages/daemon:legion_go_srcs",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":stream"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

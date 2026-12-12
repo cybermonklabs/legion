@@ -955,7 +955,10 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
+    deadline = 1800,  # keep
     embed = [":daemon"],
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -1123,6 +1126,9 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
 )
 
 # keep
@@ -1133,6 +1139,9 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -1166,11 +1175,14 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    deadline = 900,
+    env_inherit = ["HOME"],
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
-# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
-# daemon_test for the same reason.
+# The step-models-chain job's live tests, which only the e2e build tag compiles
+# (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
+# `installProofPlugins`): gotags builds this part, and everything it links, with it, as the job's
+# --config=e2e did. Kept off daemon_test for the same reason.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1188,6 +1200,14 @@ go_test_part(
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    deadline = 2400,
+    env_inherit = [
+        "HOME",
+        "LEGION_E2E_DAEMON_LOG",
+        "LEGION_E2E_STEP_MODELS_EVIDENCE",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    gotags = ["e2e"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

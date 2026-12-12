@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "seed",
@@ -48,7 +48,9 @@ go_test(
         "seededname_test.go",
         "store_contract_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":seed"],
+    race = "on",  # keep
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
         "no-sandbox",
@@ -81,5 +83,19 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/timestamppb",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# The tests of seed_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "seed_natslive_test",
+    of = "seed_test",
+    deadline = 1500,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

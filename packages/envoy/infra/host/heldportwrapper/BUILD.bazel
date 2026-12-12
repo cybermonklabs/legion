@@ -37,7 +37,9 @@ go_test(
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":heldportwrapper_lib"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -56,10 +58,10 @@ go_test(
 # (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
 # build: the root context through this Dockerfile's own Dockerfile.dockerignore, on the smoke
 # image (BASE), loaded into the runner's Docker under the job's tag
-# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE). The unit runs it after the smoke image and before the
-# live tests that read it (//packages/envoy/infra/host:host_test, which holds it in its data). Its
-# data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree)
-# and the smoke image it builds on.
+# (ENVOY_SMOKE_HELD_PORT_IMAGE, which it inherits). The unit runs it after the smoke image and
+# before the live tests that read it (//packages/envoy/infra/host:host_test, which holds it in its
+# data). Its data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by
+# its tree) and the smoke image it builds on.
 # keep
 step_test(
     name = "heldport_image",
@@ -83,6 +85,11 @@ step_test(
         "Dockerfile.dockerignore",
         "//packages/envoy:smoke_image",
         "//packages/envoy:tree",
+    ],
+    deadline = 900,
+    env_inherit = [
+        "ENVOY_SMOKE_HELD_PORT_IMAGE",
+        "ENVOY_SMOKE_IMAGE",
     ],
     tags = [
         "no-sandbox",

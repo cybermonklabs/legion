@@ -29,6 +29,7 @@ go_test(
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":listenerwire"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

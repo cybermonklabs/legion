@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "testnats",
@@ -181,7 +181,9 @@ go_test(
         "update_stream_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 1800,  # keep
     embed = [":testnats"],
+    race = "on",  # keep
     # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
     tags = [
         "no-sandbox",
@@ -305,6 +307,20 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tests of testnats_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "testnats_natslive_test",
+    of = "testnats_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step

@@ -12,6 +12,7 @@ bun_test(
         ["**"],
         exclude = ["*.test.ts"],
     ) + ["//packages/cipher-client:srcs"],
+    deadline = 900,
     directory = "packages/envoy",
     script = None,
     tags = ["x86_64"],

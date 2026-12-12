@@ -20,6 +20,7 @@ go_binary(
 go_test(
     name = "bazel-s3proxy_test",
     srcs = ["main_test.go"],
+    deadline = 900,  # keep
     embed = [":bazel-s3proxy_lib"],
     deps = ["//tools/bazelci/s3record"],
 )

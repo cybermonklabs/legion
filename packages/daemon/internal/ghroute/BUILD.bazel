@@ -39,7 +39,12 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":ghroute"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/execfile",

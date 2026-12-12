@@ -1166,9 +1166,8 @@ harness_test(
 
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
 # actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
-# over the checkout. The unit passes that copy's reference with
-# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
-# workflow, where .github/scripts/check-ci-images.sh reads it.
+# over the checkout. ACTIONLINT_IMAGE is that copy's digest reference, the value the unit passed
+# with --test_env: a change of that row's digest changes this reference too.
 step_test(
     name = "actionlint",
     command = [
@@ -1183,6 +1182,7 @@ step_test(
         "//:github_workflows",
         "//.github/actions:tree",
     ],
+    env = {"ACTIONLINT_IMAGE": "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"},
     tags = [
         "no-sandbox",
         "requires-network",

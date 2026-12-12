@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -36,7 +36,9 @@ go_test(
         # tests too.
         "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":host"],
+    race = "on",  # keep
     # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -54,6 +56,28 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
+# (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
+# machine. Not race: the race build is host_test's.
+# keep
+go_test_part(
+    name = "host_pulumilive_test",
+    of = "host_test",
+    args = ["-test.v"],
+    deadline = 900,
+    env_inherit = [
+        "ENVOY_INFRA_DOCKER_PLUGIN",
+        "ENVOY_SMOKE_HELD_PORT_IMAGE",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    gotags = ["pulumilive"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 

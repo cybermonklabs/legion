@@ -29,7 +29,12 @@ go_test(
         "loopback_test.go",
         "nats_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":testnats"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests start NATS containers through the runner's Docker.
     tags = [
         "no-sandbox",

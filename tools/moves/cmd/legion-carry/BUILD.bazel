@@ -46,6 +46,7 @@ go_test(
         "//:go_work",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion-carry_lib"],
     # why: legion-carry_test's TestASignalEndsTheCommandThroughItsDeferredCalls runs that go build
     # in its runfiles directory, whose files are links, and cmd/go embeds a linked file (tsbridge's

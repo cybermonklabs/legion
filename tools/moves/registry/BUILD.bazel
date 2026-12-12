@@ -15,6 +15,7 @@ go_test(
         "registry_test.go",
         "report_test.go",
     ],
+    deadline = 900,  # keep
     env_inherit = [
         "CI_COMPARISON_KIND",
         "GITHUB_EVENT_NAME",

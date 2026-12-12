@@ -11,7 +11,12 @@ go_library(
 go_test(
     name = "procgroup_test",
     srcs = ["procgroup_test.go"],
+    deadline = 900,  # keep
     embed = [":procgroup"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

@@ -133,7 +133,10 @@ go_test(
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":intake"],
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

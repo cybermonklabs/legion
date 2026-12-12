@@ -7,6 +7,7 @@ go_test(
         # The bucket bazel-remote wrote for one build (testdata/bazel-remote-bucket).
         "//tools:bazelci_testdata",  # keep
     ],
+    deadline = 900,  # keep
     deps = [
         ":bucket",
         "//tools/bazelci/bucket/bucketfake",

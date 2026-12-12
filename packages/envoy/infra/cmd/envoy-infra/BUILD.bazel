@@ -22,7 +22,9 @@ go_binary(
 go_test(
     name = "envoy-infra_test",
     srcs = ["main_test.go"],
+    deadline = 1800,  # keep
     embed = [":envoy-infra_lib"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

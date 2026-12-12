@@ -118,6 +118,8 @@ bun_test(
     ),
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     data = _LANE_DATA,
+    deadline = 3600,
+    env_inherit = ["LEGION_E2E_DISPATCH_STACK"],
     git_index = True,
     script = "test:main",
     tags = [
@@ -137,6 +139,8 @@ bun_test(
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _LANE_DATA,
+    deadline = 3600,
+    env_inherit = ["LEGION_E2E_DISPATCH_STACK"],
     git_index = True,
     script = "test:score",
     tags = [

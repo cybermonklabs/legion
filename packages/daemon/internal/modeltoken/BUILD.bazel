@@ -20,7 +20,12 @@ go_library(
 go_test(
     name = "modeltoken_test",
     srcs = ["modeltoken_test.go"],
+    deadline = 900,  # keep
     embed = [":modeltoken"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/fixtureenv"],
 )

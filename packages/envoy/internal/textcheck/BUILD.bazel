@@ -40,6 +40,7 @@ go_test(
         "//packages/envoy/infra:tree",  # keep
         "//skills:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -67,6 +68,7 @@ go_test_part(
         "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -86,4 +88,5 @@ go_test_part(
         "^TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut$$",
     ],
     data = ["//:tree"],
+    deadline = 900,
 )

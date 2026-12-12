@@ -547,6 +547,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -562,6 +563,7 @@ go_test_part(
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
+    deadline = 900,
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through

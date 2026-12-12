@@ -17,6 +17,7 @@ harness_test(
             "*.test.sh",
         ],
     ),
+    deadline = 900,
     env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
     parts = "--parts",
     shard_count = 8,

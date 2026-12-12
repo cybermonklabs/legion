@@ -11,6 +11,7 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:srcs",
     ],
+    deadline = 600,
     tags = ["x86_64"],
 )
 
@@ -37,6 +38,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/proof-editor:srcs",
     ],
+    deadline = 600,
     directory = "packages/envoy",
     tags = ["x86_64"],
 )
@@ -71,6 +73,7 @@ harness_test(
     src = "differential.test.sh",
     checkout = True,
     data = ["differential.sh"],
+    deadline = 600,
     tags = [
         "no-sandbox",
         "x86_64",

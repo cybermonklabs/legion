@@ -34,6 +34,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -49,6 +50,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cipher/requests:all_files",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -58,6 +60,7 @@ harness_test(
     name = "airlock_mutants_test",
     src = "airlock-mutants.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -75,6 +78,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/scripts/approve:all_files",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -88,6 +92,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -97,6 +102,7 @@ harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -106,6 +112,7 @@ harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -117,6 +124,7 @@ harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
+    deadline = 900,
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
@@ -128,6 +136,7 @@ harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -137,6 +146,7 @@ harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -146,6 +156,7 @@ harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -159,6 +170,7 @@ harness_test(
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -169,6 +181,7 @@ harness_test(
     name = "dispatch_export_test",
     src = "dispatch-export.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -182,6 +195,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/policy:all_files",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -196,6 +210,7 @@ harness_test(
         ":files",
         "//packages/envoy/infra/core:all_files",
     ],
+    deadline = 900,
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
@@ -207,6 +222,7 @@ harness_test(
     name = "legacy_subjects_purge_test",
     src = "legacy-subjects-purge.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -216,6 +232,7 @@ harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -225,6 +242,7 @@ harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -235,6 +253,7 @@ harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -244,6 +263,7 @@ harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -253,6 +273,7 @@ harness_test(
     name = "store_forms_check_test",
     src = "store-forms-check.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -262,6 +283,7 @@ harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
     data = [":files"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -289,6 +311,7 @@ harness_test(
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/holdrecord:all_files",
     ],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -328,6 +351,8 @@ harness_test(
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
         "no-sandbox",
         "requires-network",
@@ -372,6 +397,7 @@ step_test(
         ":e2e_refill_go_srcs",
         "//:go_work",
     ],
+    deadline = 3600,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -537,6 +563,11 @@ harness_test(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
+    deadline = 900,
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -563,6 +594,11 @@ harness_test(
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
     ],
     tags = [
         "no-sandbox",
@@ -600,6 +636,8 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
         "no-sandbox",
         "requires-network",
@@ -634,6 +672,8 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
         "no-sandbox",
         "requires-network",
@@ -667,6 +707,8 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
         "exclusive",
         "no-sandbox",
@@ -712,6 +754,7 @@ harness_test(
         "//:go_work",
         "//scripts/e2e/lib:all_files",
     ],
+    deadline = 360,
     tags = [
         "no-sandbox",
         "requires-network",

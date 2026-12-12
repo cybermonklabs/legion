@@ -52,6 +52,7 @@ go_test(
     data = [
         ":quality",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":quality_lib"],
     env = {"QUALITY_TEST_BINARY_RUNFILE": "$(rlocationpath :quality)"},  # keep
     deps = [

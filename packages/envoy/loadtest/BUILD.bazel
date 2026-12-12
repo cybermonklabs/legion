@@ -283,6 +283,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -347,6 +348,7 @@ harness_test(
         "run-step.sh",
         ":common_scripts",
     ],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
@@ -372,6 +374,7 @@ harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+    deadline = 900,
     deadline = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
@@ -394,6 +397,7 @@ harness_test(
         ["vm/**"],
         exclude = ["vm/*.test.sh"],
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
+    deadline = 900,
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
@@ -406,6 +410,7 @@ harness_test(
     name = "sample_test",
     src = "vm/sample.test.sh",
     data = ["vm/sample.sh"],
+    deadline = 900,
     tags = ["x86_64"],
 )
 
