@@ -157,6 +157,7 @@ Now `bun_test` runs every file except `open-asks-hook.test.ts` with `--parallel=
 `open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
 Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
 Bazel runs the two targets in either order and never at once, since both reserve all four CPUs of this runner, and each writes its own JUnit report.
+Job 150517883287, the first run with the two targets, took 6 min 34 s: `bun_test` 177.8 s, then `bun_test_open_asks` 106.8 s, then the job's other five targets, which waited for the CPUs, in 16 s, leaving 326 s under the limit.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
