@@ -42,8 +42,8 @@
 -- (internal/dispatch/docs/refs_forms.go) own the queues, their order and the tick's scheduling.
 -- The first bootstrap pass that runs without an error and leaves it empty ends its drain,
 -- logs that once and reads it no more for the process's life. An empty seed costs one read and count.
--- Its lease is `refs-forms-store`, which no earlier build takes: the paragraph of the store forms
--- queue's relay migration, `20261206140100_refs_forms_store_relay_trigger.up.sql`, says why.
+-- Its lease is `refs-forms-result` (docs.RefsFormsLease), which no earlier build takes: the
+-- result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger.up.sql`, says why.
 -- The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in
 -- `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 -- During a roll a process of the release before still drains `refs_forms_owed` with the grammar it

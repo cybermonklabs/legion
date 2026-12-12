@@ -37,14 +37,16 @@
 -- reason for issues). A failed build leaves an INVALID index of this name on priority_members,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
 --
--- The page cutover requires all three fills done: membership, fields and order. It serves
--- GET /api/v1/issues?advances=<id> with no other keys but open, limit, offset and after.
--- It joins issues for the page's keys alone after reading limit plus one entries, and counts
+-- The cutover requires all three fills done: membership, fields and order. Its statement
+-- (api/priority_page.go, priorityPageQuery) serves GET /api/v1/issues?advances=<id> with no other
+-- keys but open, limit, offset and after, paged or complete, and GET /api/v2/issues' offset pages
+-- of the same request (priorityPageRequest).
+-- A page joins issues for its keys alone after reading limit plus one entries, and counts
 -- total from the same priority's index entries. On the corpus of production's counts the first
 -- and next pages of 200 of the largest priority's open issues each read 201 entries without a
 -- sort, under custom and generic plans, and total fetched no heap row
 -- (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
--- Other request shapes, and this page until the fills are done, use the general listing
+-- Other request shapes, and these listings until the fills are done, use the general listing
 -- (TestAPriorityPageAnswersAsTheGeneralListing). That fallback answers no next_after even when
 -- more rows follow; callers page by total, limit and offset. A cursor page answers offset 0,
 -- because its issues follow the cursor's row rather than an offset.

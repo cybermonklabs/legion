@@ -838,9 +838,9 @@ const (
 	// This can be a page navigating away, a page or proxy timing out, or a client leaving during
 	// a commit whose outcome is unknown. Compare fieldElapsedMS with the dashboard's
 	// REQUEST_DEADLINE_MS to tell a slow request from a caller that moved on. A cancellation by
-	// Dispatch is not a client close: the API answers an unhandled cancellation as 500 and
-	// writeHandlerError logs "dispatch: API handler failed". A keyed write runs independently
-	// of the client and keeps the status it answered.
+	// Dispatch is not a client close: api's writeHandlerError (handler_errors.go) decides its
+	// status and log line. A keyed write runs independently of the client and keeps the status it
+	// answered.
 	fieldStatus = "status"
 
 	// fieldElapsedMS is the request's duration in milliseconds, up to the connection ending

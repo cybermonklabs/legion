@@ -31,11 +31,6 @@
 -- Building or dropping an index refuses and rewrites no row.
 -- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:a8ad4489ff8bfd433aa2e20413f2815a5eaee47aac453f287edf2601bfd60e89
 --
--- The oldest lacking age is not a count: it is the earliest `pending_since` of a window item that
--- is neither current nor dead. For each window kind the route probes the first entry of `kind = k
--- and not dead` in the unembedded half. In the embedded half it probes `kind = k and not dead and
--- model is null` and each `model = m` other than the configured identity's that the kind's live
--- matched classes name. Each takes one probe regardless of corpus size
--- (`internal/dispatch/embedqueue`, `coverageRead`).
+-- `coverageRead` in `internal/dispatch/embedqueue` defines the current coverage read paths.
 set local lock_timeout = '120s';
 drop index embeddings_window_embedded;

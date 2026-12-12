@@ -140,8 +140,8 @@
 -- past this release, the triggers stay and keep writing delta rows that no process folds, a few
 -- for each write statement, until a release with the counts loop runs again.
 --
--- The delta table sets `autovacuum_vacuum_threshold = 10000`. Two partial indexes on
--- `search_coverage_issues` serve the oldest-lacking-issue read.
+-- internal/dispatch/embedqueue (counts.go, coverage.go) holds the current maintenance and reads of
+-- these counts.
 --
 -- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
 -- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.

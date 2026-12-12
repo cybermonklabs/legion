@@ -6,15 +6,17 @@
 -- (dispatch://INFRA-2916, R13). The timeline lists each deploy run with its failed jobs and the job
 -- that failed first (delivery.FailedJobs and delivery.RootFailingJob), which can be any job the
 -- run holds, so it read every job of every deploy run GitHub created from the window's start,
--- where the production job each run is judged by is one row of it. It now reads each run's
--- production jobs by name through the primary key, as every other reader does, and its failed
--- jobs through this index (delivery.runJobsFailedForRunsQuery), so the read grows with the
--- runs' failures and not with every job they ran.
+-- where the production job each run is judged by is one row of it. With this index it read each
+-- run's production jobs by name (delivery.ListRunJobsForRuns) and its failed jobs through this
+-- index, so the read grew with the runs' failures and not with every job they ran. Migration
+-- 20261211100639 builds delivery_run_jobs_failing, which also holds timed-out jobs and now serves
+-- that read (delivery.runJobsFailedForRunsQuery), and 20261211125128 drops this index in the same
+-- release.
 --
--- The predicate is the read's own `conclusion = 'failure'`, written into its statement rather than
--- bound, so the planner proves the index from the statement under a generic plan too, and the
+-- The predicate was that read's own `conclusion = 'failure'`, written into its statement rather
+-- than bound, so the planner proved the index from the statement under a generic plan too, and the
 -- index holds the failed jobs alone: a few in a hundred of the table's rows. Its key is the read's
--- other two conditions, so the read is one descent of the index for each run it asks for. A job
+-- other two conditions, so the read was one descent of the index for each run it asked for. A job
 -- enters it when a write records its failure, which costs a write to this index on those writes
 -- alone.
 --

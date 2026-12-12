@@ -18,7 +18,7 @@
 -- one more index entry for each job a write records, and an update of a job's started_at,
 -- completed_at, apply_step or apply_step_conclusion, which no other index holds, is no longer a
 -- HOT update: it writes an entry of every index of the table, as an update of its conclusion
--- already did (delivery_run_jobs_failed's predicate reads it).
+-- already did (delivery_run_jobs_failing's predicate reads it, 20261211100639).
 --
 -- It is built `concurrently`, outside the runner's transaction, because delivery_run_jobs is the
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on

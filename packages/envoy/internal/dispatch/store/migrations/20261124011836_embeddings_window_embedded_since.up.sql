@@ -56,11 +56,8 @@
 -- Building or dropping an index refuses and rewrites no row.
 -- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:b543ff3e8a1fecb31eb6d139068eba69d3c8ba7657c4187044fd3f69f05e1ef4
 --
--- The coverage route reads kept counts (`20261124011834`). In the unembedded half it reads the
--- first entry of `kind = k and not dead`. In addition to its per-model probes in this index, it
--- probes `kind = k and not dead and model is null` once per window kind
--- (`internal/dispatch/embedqueue`, `coverageRead`). A lock-timeout retry can also clean up an
--- invalid index, rather than waiting for a later boot.
+-- `coverageRead` in `internal/dispatch/embedqueue` defines the current coverage read paths. A
+-- lock-timeout retry can also clean up an invalid index, rather than waiting for a later boot.
 create index concurrently if not exists embeddings_window_embedded_since
     on embeddings (kind, dead, model, pending_since)
     where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;

@@ -1,14 +1,25 @@
+-- replaces: 20261211023100_refs_forms_result_relay_trigger.up.sql sha256:3da5722371e425911472e41aa54707d08cda4b26f0ca82b4c58ecd7195b52599
 -- 20261211023100_refs_forms_result_relay_trigger.up.sql
 -- Relay every deleted refs_forms_owed row for a surviving source into refs_result_forms_owed.
 -- The previous release settles that first queue and clears both the Decisions and store forms
 -- queues without restoring result block edges. It cannot clear this queue, which only a build
 -- that reads `dispatch://result/<uuid>` drains. This build clears its own relayed row in the
 -- statement after the delete from refs_forms_owed: a statement trigger fires after its statement,
--- so a delete beside that first delete would run before the relay.
+-- so a delete beside that first delete would run before the relay. That statement is the one that
+-- clears the Decisions and store forms queues (refs.settleRelayedFormsStatement, which
+-- refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed run, and refs.ForgetDocument's).
 -- As in 20261206140100, a gone source owes no text, an issue message needs its issue, and a row
 -- already owed keeps its enqueued_at. The statement trigger inserts once even for a bulk delete.
+-- The forms duty drains this queue in the order docs.newFormsDrains gives, indexing each document
+-- with this build's own pass (docs.drainFormsDocument), under its own lease, `refs-forms-result`
+-- (docs.RefsFormsLease). The release before drains every queue but this one under
+-- `refs-forms-store`, and older builds drain fewer under `refs-forms-decisions` or `refs-forms`;
+-- under a shared lease a period such a build served would skip this build's pass (duty.Exclusive)
+-- and leave this queue waiting. After a rollback to the release before the relay keeps writing
+-- rows that build cannot clear, for a later build to drain.
 -- This migration takes refs_forms_owed's SHARE ROW EXCLUSIVE trigger lock alone, bounded by the
--- migration runner's lock timeout. It rewrites no stored row.
+-- migration runner's lock timeout, and holds that table's writes behind it until it commits. It
+-- rewrites no stored row.
 -- kept for one release: result-forms-ref-repair
 create or replace function refs_result_forms_relay() returns trigger language plpgsql as $$
 begin

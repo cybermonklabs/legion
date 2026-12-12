@@ -154,12 +154,12 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactInput refuses an unreadable multipart upload, such as a part header with a
-	// control character, with the parser's reason. A size refusal is [CapExceededTooLarge]
-	// (CAP_EXCEEDED in v1, REQUEST_TOO_LARGE in v2); failure to spool a file part to the
-	// temporary directory is logged as [InternalError].
-	// It also refuses a Markdown document uploaded to an agent conversation: conversations
-	// hold files and images, while a document belongs to an issue or project.
+	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
+	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
+	// handle body-read failures). A size refusal is [CapExceededTooLarge] (CAP_EXCEEDED in v1,
+	// REQUEST_TOO_LARGE in v2); a file part's failed spool to the temporary directory is logged as
+	// [InternalError]. It also refuses a Markdown document uploaded to an agent conversation:
+	// conversations hold files and images, while a document belongs to an issue or project.
 	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
