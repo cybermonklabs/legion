@@ -117,6 +117,7 @@ go_test(
         "closed_check_failed_test.go",
         "closed_child_backlog_test.go",
         "closed_root_child_move_test.go",
+        "controller_notice_class_test.go",
         "copy_writers_test.go",
         "defects_test.go",
         "design_news_store_test.go",
