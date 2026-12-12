@@ -2013,17 +2013,17 @@ may change, print a line; the verdict is the last: `ONE COPY` (exit 0) when ever
 
 `--capture --tree <commit>` runs the two legacy rows at `<commit>` alone, `L1` (its listener send
 naming no project, then its queued copy) and `L2` (the other order), and needs them to hold as a
-row of the table does. `--capture` prints, on one line that starts `CAPTURE `, the JSON of every
-attempt's answer and publishes, the stream's identity before and after the rows, every stored
-message's sequence, subject, headers and data, and every consumer's filter and positions. Run it at
-the base and at the head of a change, and give the two JSON documents to `--compare`, which prints
-`EQUAL` (exit 0) when they are equal but for the values a run varies, or a diff and `DIFFERENT`
-(exit 1). The values a run varies are an envelope's `event_id`, `source_event_id`, `trace_id` and
-`issued_at`, an answer's `last_seen` and `envelope_id`, and the stream's identity, each held equal by
-its shape alone: an empty string stays empty, and any other string or a number reads `<varies>`.
-Each stored message's data is compared twice: as the JSON it holds, in its key order, and as its
-bytes with those values of the envelope replaced, so an escape or a space that a decode hides
-differs too. A capture whose stream changed its identity during its own run is refused (exit 1).
+row of the table does.
+It also records scoped registration grants and refusals, then pulls and acknowledges a retained message through the route-created consumer.
+`--capture` prints one `CAPTURE` JSON line containing the requests, scope inputs, original response bytes, every publication's bytes and headers, stored messages, and consumer positions before and after acknowledgement.
+Run it at the base and at the head, then give the two JSON documents to `--compare`.
+It prints `EQUAL` (exit 0), or a diff and `DIFFERENT` (exit 1).
+Only `event_id`, `source_event_id`, `trace_id`, `issued_at`, `last_seen`, `envelope_id`, `updated_at` and `stream_id` vary.
+Normalization preserves empty values and distinguishes nonempty strings from numbers.
+Wire and stored data are compared both as decoded JSON and as bytes after replacing those field values.
+Other whitespace, refusal codes, scoped grants, subjects, headers and positions remain significant.
+Each capture must name one stream consistently throughout its own run.
+Separate captures create separate streams; their equality does not prove an in-place stream or consumer upgrade.
 
 A usage error exits 2 and reads and builds nothing. A run builds two or three test binaries of the
 largest packages: run it in a builds Job, not in a shared pod:
@@ -2034,11 +2034,11 @@ legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/
 legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <head>'
 ```
 
-`onecopy-scenario.test.sh` holds the argument rules behind a stand-in `go` and `git`, and the
-comparison on the base's and the head's captures under `testdata/onecopy` (its README names the
-runs that printed them): a renamed field, the same JSON in other bytes, a changed header, a changed
-consumer position, an emptied id and a second copy each compare `DIFFERENT`. CI runs it as
-`//packages/envoy/scripts:onecopy_scenario_test` in the `envoy-go-checks` job.
+`onecopy-scenario.test.sh` checks the argument rules behind stand-in `go` and `git` commands.
+It compares the committed captures, or two explicit capture paths.
+Mutations of fields, bytes, headers, positions, refusal codes, scope inputs, granted filters and acknowledgements must compare `DIFFERENT`.
+`testdata/onecopy/README.md` describes the captured exchanges, controls and provenance.
+CI runs the harness as `//packages/envoy/scripts:onecopy_scenario_test` in the `envoy-go-checks` job.
 
 ## Measuring search on a copy of the corpus
 

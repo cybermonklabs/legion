@@ -1,42 +1,6 @@
 #!/usr/bin/env bash
-# Holds the two writers of a direct message to one stored copy across releases, and records the
-# exchange they leave on the stream (dispatch://INFRA-8590/spec R4 and R7; the checks
-# shared-rules-v-onecopy and shared-rules-v-kept of its verification):
-#
-#   bash packages/envoy/scripts/onecopy-scenario.sh --production-dispatch <commit> [--capture]
-#   bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <commit>
-#   bash packages/envoy/scripts/onecopy-scenario.sh --compare <before capture> <after capture>
-#
-# The two writers are the listener's send route (POST /v1/messages/send, as Dispatch calls it, source
-# dispatch, Dispatch's principal) and Dispatch's own queued copy of a send that found no live session
-# (queueForUnknownSession in internal/dispatch/api, through a bus client as its AgentPublisher). Each
-# runs in a test binary of its own, from a scratch copy of packages/envoy (git archive of the
-# commit, as build-dispatch-build.sh takes one) into which the script copies its test file from
-# scripts/testdata/onecopy, so nothing here is in the listener's own test closure and the tracked
-# tree is never written. Every binary talks to one nats-server this script starts
-# (internal/testnats/cmd/natsd, built from this checkout), whose stream the first binary makes with
-# its tree's own configuration.
-#
-# --production-dispatch <commit> runs the One copy table of INFRA-8590's plan at this checkout's
-# HEAD, against the Dispatch build of <commit> (the org.opencontainers.image.revision of the
-# production pin agent-infra-dispatch:envoyImage): rows 1 to 4 put the head's listener send naming
-# project INFRA and a queued copy (the head's, then that build's) to one session under one key, in
-# both orders, and each must leave one stored copy, every publish under
-# ForwardMsgID(dedupe key, LegacyAgentSubject(session)), and the second answer the duplicate
-# verdict. Row 5, the control, runs both orders against that build with the head's listener rebuilt
-# with its publication id taken from the converted subject (a go overlay of internal/bus/nats.go),
-# and must store two copies: the check it runs then fails, as it must.
-#
-# --capture --tree <commit> runs the legacy rows at <commit> alone, a listener send naming no
-# project and the queued copy in both orders, and prints the stream they leave. --capture prints,
-# on one line that starts `CAPTURE `, every attempt's answer and publishes, every stored message's
-# subject, headers and data, the stream's identity before and after the rows and each consumer's
-# filter and positions, as JSON. --compare reads two such captures and says whether they are equal
-# but for the values a run varies (the fields `varying` below names, held equal by their shape).
-#
-# Exit status: 0 for ONE COPY and EQUAL, 1 for NOT ONE COPY, DIFFERENT or a run that failed, 2 for
-# a usage error, which reads and builds nothing. A run builds several test binaries: run it in a
-# builds Job, not in a shared pod.
+# Separate release builds must exercise their own routes and builders, not copies of them.
+# Run captures and mixed-release scenarios in a builds Job; --compare builds nothing.
 # shellcheck disable=SC2016 # each $name in a single-quoted jq program is jq's variable
 set -euo pipefail
 
@@ -93,40 +57,53 @@ fi
 
 command -v jq >/dev/null || fail "the command jq is necessary. Install it and run this script again."
 
-# The fields a run varies, each held equal by its shape alone: the ids and the time an envelope is
-# minted with (contracts.MessageEnvelope), the time the listener last saw the target
-# (listenerwire.SendResponse.LastSeen), the envelope id Dispatch's queued copy answers, and, in
-# capture.stream, the stream's identity, which each run's new stream is made with. A stored
-# message's data is compared twice: as the JSON it holds, which a diff reads field by field, and as
-# its bytes with each such value of the envelope's own replaced (bytes), which an escape or a
-# space a decode would hide changes.
+# Separate runs mint different envelope IDs, timestamps and stream IDs. Compare raw bytes as
+# well as decoded JSON so normalization does not hide a changed encoding.
 readonly normalize='
-def varying: "event_id", "source_event_id", "trace_id", "issued_at", "last_seen", "envelope_id";
-def shape: if (type == "string" and . != "") or type == "number" then "<varies>" else . end;
+def varying: "event_id", "source_event_id", "trace_id", "issued_at", "last_seen", "envelope_id", "updated_at", "stream_id";
+def shape: if type == "string" and . != "" then "<varies:string>" elif type == "number" then "<varies:number>" else . end;
 def norm: walk(if type == "object" then with_entries(if (.key | IN(varying)) then .value |= shape else . end) else . end);
-def bytes: reduce varying as $k (.; gsub("\"\($k)\":\"[^\"]+\""; "\"\($k)\":\"<varies>\"") | gsub("\"\($k)\":[0-9]+"; "\"\($k)\":<varies>"));
+def bytes: reduce varying as $k (.;
+  gsub("\"\($k)\":\"[^\"]+\""; "\"\($k)\":\"<varies:string>\"")
+  | gsub("\"\($k)\":[0-9]+"; "\"\($k)\":<varies:number>"));
+def wire: .bytes = (.data | bytes) | .data |= (fromjson | norm);
+def attempt: norm | .published |= map(wire);
 {
   registered: .setup.registered,
-  rows: [.rows[] | {row, expect, first: (.first | norm), second: (.second | norm)}],
+  rows: [.rows[] | {row, expect, first: (.first | attempt), second: (.second | attempt)}],
   stream: {
     stream_id: (.stream.stream_id | shape),
-    messages: [.stream.messages[] | .bytes = (.data | bytes) | .data |= (fromjson | norm)],
+    messages: [.stream.messages[] | wire],
     consumers: .stream.consumers
-  }
+  },
+  retained: (.retained
+    | .stream_id |= shape
+    | .exchanges |= map(norm | .bytes |= bytes)
+    | .send |= attempt
+    | .delivery |= (.stream_id |= shape | .message |= wire))
 }'
 
 if ((${#compare[@]} > 0)); then
   for file in "${compare[@]}"; do
     [[ -f "$file" && -r "$file" ]] || fail "$file is not a file this script can read."
-    jq -e '(.setup.stream_id | type) == "string" and (.rows | type) == "array" and (.stream.messages | type) == "array" and (.stream.consumers | type) == "array"' "$file" >/dev/null 2>&1 ||
+    jq -e '
+      (.setup.stream_id | type) == "string" and (.rows | type) == "array"
+      and (.stream.messages | type) == "array" and (.stream.consumers | type) == "array"
+      and (.retained.exchanges | type) == "array" and (.retained.delivery.consumer_after | type) == "object"
+    ' "$file" >/dev/null 2>&1 ||
       fail "$file is no capture of this script: give the JSON of a CAPTURE line."
     jq -e '.setup.stream_id != "" and .setup.stream_id == .stream.stream_id' "$file" >/dev/null ||
       fail "the stream's identity moved within the run $file records: $(jq -r '"\(.setup.stream_id) before the rows, \(.stream.stream_id) after them"' "$file")."
+    jq -e '
+      .setup.stream_id as $id
+      | .retained.stream_id == $id and .retained.delivery.stream_id == $id
+        and all(.retained.exchanges[] | select(.name == "named-granted"); .answer.delivery.stream_id == $id)
+    ' "$file" >/dev/null || fail "a retained exchange names another stream in $file."
   done
   before=$(jq "$normalize" "${compare[0]}") || fail "${compare[0]} could not be read as a capture."
   after=$(jq "$normalize" "${compare[1]}") || fail "${compare[1]} could not be read as a capture."
   if [[ "$before" == "$after" ]]; then
-    printf 'EQUAL: every answer, publish, stored subject, header and data, and every consumer and its positions, but for the values a run varies, each of the same shape; the stream kept its identity through each run\n'
+    printf 'EQUAL: every answer, refusal, scoped grant, wire and stored byte string, subject, header and consumer position matches after explicit ID/time normalization; each run kept its own stream identity\n'
     exit 0
   fi
   diff -u --label "${compare[0]}" --label "${compare[1]}" <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true
@@ -145,8 +122,7 @@ readonly listener_template=cmd/listener/onecopy_scenario_test.go
 readonly dispatch_template=internal/dispatch/api/onecopy_scenario_test.go
 readonly project=INFRA
 
-# resolve <commit> prints the full sha of commit. A builds Job's clone holds little beyond the ref
-# it tests, so a full sha the checkout lacks is fetched from origin first.
+# A builds Job's shallow clone may not contain the other release.
 resolve() {
   local sha
   if sha=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}"); then
@@ -160,7 +136,6 @@ resolve() {
   git -C "$root" rev-parse --verify --quiet "$1^{commit}" || fail "$1 is not a commit of origin."
 }
 
-# release prints the legion-envoy-v* tags at sha, or "no release tag".
 release() {
   local tags
   tags=$(git -C "$root" tag --points-at "$1" --list 'legion-envoy-v*' | paste -sd ' ' -)
@@ -204,8 +179,6 @@ cleanup() {
 trap cleanup EXIT
 mkdir -- "$work/bin" "$work/out"
 
-# extract <name> <sha> <template>... puts packages/envoy of sha in $work/<name>, with each template
-# copied into it from scripts/testdata/onecopy.
 extract() {
   local name=$1 sha=$2 template module
   shift 2
@@ -219,8 +192,6 @@ extract() {
   done
 }
 
-# build <binary> <name> <package> [go test flag]... builds the test binary of package in the tree
-# $work/<name> with that tree's own module (GOWORK=off) and toolchain (GOTOOLCHAIN=auto).
 build() {
   local binary=$1 name=$2 package=$3
   shift 3
@@ -229,9 +200,6 @@ build() {
     fail "the test binary of $package did not build in $name."
 }
 
-# run_test <out> <name> <package> <binary> <test> [VAR=value]... runs test alone, in its package's
-# directory of the tree $work/<name>, against this run's server, and fails with its log unless it
-# passes and writes its result to <out>.
 run_test() {
   local out=$1 dir=$work/$2/packages/envoy/$3 binary=$4 test=$5
   shift 5
@@ -252,8 +220,7 @@ build dispatch.test code internal/dispatch/api
 if [[ -n "$production" ]]; then
   extract production "$production_sha" "$dispatch_template"
   build dispatch-production.test production internal/dispatch/api
-  # The control: the head's listener with its publication id taken from the subject it stores on,
-  # the converted one for a send naming a project, in place of that subject's old form.
+  # A converted-subject ID must break the same one-copy assertion the unchanged queued path passes.
   readonly id_line='return ForwardMsgID(item.DedupeKey, publicationSubject(item.Topic))'
   nats_go=$work/code/packages/envoy/internal/bus/nats.go
   [[ "$(grep -cF -- "$id_line" "$nats_go")" == 1 ]] ||
@@ -267,7 +234,6 @@ fi
 note "building natsd from $root"
 (cd -- "$root/packages/envoy" && go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd) || fail "natsd did not build."
 
-# describe <writer> prints what one attempt of writer is.
 describe() {
   case "$1" in
   head-listener) printf "the head's listener send naming project %s" "$project" ;;
@@ -279,7 +245,6 @@ describe() {
   esac
 }
 
-# attempt <out> <writer> <target> <key> runs one attempt of writer for the session target under key.
 attempt() {
   local out=$1 writer=$2 session=(ONECOPY_TARGET="$3" ONECOPY_KEY="$4")
   case "$writer" in
@@ -336,14 +301,36 @@ for row in "${rows[@]}"; do
   jq -c -n --arg row "$name" --arg expect "$expect" --slurpfile first "$work/out/$name-first.json" --slurpfile second "$work/out/$name-second.json" \
     '{row: $row, expect: $expect, first: $first[0], second: $second[0]}' >>"$work/out/rows.jsonl"
 done
+printf 'null\n' >"$work/out/retained.json"
+if [[ -n "$capture" ]]; then
+  run_test "$work/out/scopes.json" code cmd/listener listener.test TestOnecopyScoped
+  attempt "$work/out/retained-send.json" tree-listener ses_onecopy_scoped onecopy-scoped
+  run_test "$work/out/delivery.json" code cmd/listener listener.test TestOnecopyConsume ONECOPY_TARGET=ses_onecopy_scoped
+  jq -e '
+    .status == 200 and (.duplicate | not) and (.published | length) == 1
+    and .published[0].subject == "notifications.agent.ses_onecopy_scoped"
+    and .published[0].msg_id == "agent.ses_onecopy_scoped.onecopy-scoped:notifications.agent.ses_onecopy_scoped"
+  ' "$work/out/retained-send.json" >/dev/null || fail "the retained send did not store one legacy publication."
+  jq -c --slurpfile send "$work/out/retained-send.json" --slurpfile delivery "$work/out/delivery.json" \
+    '. + {send: $send[0], delivery: $delivery[0]}' "$work/out/scopes.json" >"$work/out/retained.json"
+  jq -r '.exchanges[] | "retained \(.name): status \(.status), grant \(.grant | tojson)\n  response bytes: \(.bytes | tojson)"' "$work/out/retained.json"
+  jq -c '{send, delivery}' "$work/out/retained.json"
+fi
 run_test "$work/out/read.json" code cmd/listener listener.test TestOnecopyRead
 jq -s . "$work/out/rows.jsonl" >"$work/out/rows.json"
+if [[ -n "$capture" ]]; then
+  jq -e --slurpfile retained "$work/out/retained.json" '
+    $retained[0] as $r
+    | any(.messages[];
+        .sequence == $r.delivery.message.sequence and .subject == $r.delivery.message.subject
+        and .headers == $r.delivery.message.headers and .data == $r.delivery.message.data)
+      and any(.consumers[]; . == $r.delivery.consumer_after)
+      and $r.send.published[0].data == $r.delivery.message.data
+      and $r.send.published[0].headers == $r.delivery.message.headers
+  ' "$work/out/read.json" >/dev/null || fail "the retained delivery differs from the wire, stored message or final consumer position."
+fi
 
-# A row expecting one copy holds when both attempts published, under one dedupe key, every publish
-# under ForwardMsgID(dedupe key, LegacyAgentSubject(session)), the stream holds one copy on either
-# form of the session's agent subject, the first answer is a stored send and the second the
-# duplicate verdict. The control (two) holds when the stream holds two copies and the listener's
-# publish went under the subject it was stored on, a converted one.
+# Both destination forms must deduplicate against the legacy subject, including across releases.
 judged=$(jq -c --slurpfile store "$work/out/read.json" '
   def copies($t): [$store[0].messages[] | .subject | select(. == "notifications.agent.\($t)" or
     (startswith("notifications.agent.") and endswith(".\($t)") and (split(".") | length) == 4))] | length;
@@ -380,7 +367,6 @@ while IFS= read -r line; do
   [[ "$(jq -r '.reasons | length' <<<"$line")" == 0 ]] || held=
 done <<<"$judged"
 
-# Nothing the rows run may make the stream again: its identity after them is the one the setup read.
 stream_before=$(jq -r '.stream_id' "$work/out/setup.json")
 stream_after=$(jq -r '.stream_id' "$work/out/read.json")
 if [[ -n "$stream_before" && "$stream_before" == "$stream_after" ]]; then
@@ -394,7 +380,8 @@ fi
 if [[ -n "$capture" ]]; then
   printf 'CAPTURE %s\n' "$(jq -c -n --arg tree "$code_sha" --arg production "$production_sha" \
     --slurpfile setup "$work/out/setup.json" --slurpfile rows "$work/out/rows.json" --slurpfile stream "$work/out/read.json" \
-    '{tree: $tree, production_dispatch: $production, setup: $setup[0], rows: $rows[0], stream: $stream[0]}')"
+    --slurpfile retained "$work/out/retained.json" \
+    '{tree: $tree, production_dispatch: $production, setup: $setup[0], rows: $rows[0], stream: $stream[0], retained: $retained[0]}')"
 fi
 if [[ -n "$held" ]]; then
   control=

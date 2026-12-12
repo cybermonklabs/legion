@@ -1,9 +1,6 @@
 package api
 
-// onecopy-scenario.sh copies this file into a scratch copy of internal/dispatch/api, at the head and
-// at each Dispatch build it holds the head to, and runs its test alone against the one nats-server
-// it started: it is no test of this package's own suite. It calls nothing of contracts' builders,
-// so it compiles against each build's own AgentSendEnvelope, whatever its parameters.
+// The driver must use each release's queued producer, whose AgentSendEnvelope signature can differ.
 
 import (
 	"context"
@@ -32,15 +29,14 @@ func onecopyEnv(t *testing.T, name string) string {
 }
 
 type onecopyPublish struct {
-	Subject   string `json:"subject"`
-	MsgID     string `json:"msg_id"`
-	DedupeKey string `json:"dedupe_key"`
+	Subject   string              `json:"subject"`
+	MsgID     string              `json:"msg_id"`
+	DedupeKey string              `json:"dedupe_key"`
+	Headers   map[string][]string `json:"headers"`
+	Data      string              `json:"data"`
 }
 
-// onecopyWatch subscribes, on a connection of its own, to both forms of target's agent subject. A
-// stored publish is a core message on its subject too, so what the subscription receives is each
-// publish as the stream received it, the Nats-Msg-Id it goes under included, a duplicate the
-// stream drops among them.
+// A core subscription also observes the duplicate publications JetStream does not retain.
 func onecopyWatch(t *testing.T, url, target string) func() []onecopyPublish {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -70,7 +66,10 @@ func onecopyWatch(t *testing.T, url, target string) func() []onecopyPublish {
 				if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 					t.Fatalf("decode the publish on %s: %v", msg.Subject, err)
 				}
-				published = append(published, onecopyPublish{Subject: msg.Subject, MsgID: msg.Header.Get(natsgo.MsgIdHdr), DedupeKey: envelope.DedupeKey})
+				published = append(published, onecopyPublish{
+					Subject: msg.Subject, MsgID: msg.Header.Get(natsgo.MsgIdHdr), DedupeKey: envelope.DedupeKey,
+					Headers: msg.Header, Data: string(msg.Data),
+				})
 			default:
 				return published
 			}
@@ -78,10 +77,6 @@ func onecopyWatch(t *testing.T, url, target string) func() []onecopyPublish {
 	}
 }
 
-// TestOnecopyDispatchQueued queues one message for ONECOPY_TARGET under the attempt key ONECOPY_KEY
-// as Dispatch queues a targeted message whose send found no live session: queueForUnknownSession,
-// which builds the envelope (queuedEnvelope) and publishes it through the server's AgentPublisher,
-// here a bus client as cmd/dispatch connects one.
 func TestOnecopyDispatchQueued(t *testing.T) {
 	t.Parallel()
 	url := onecopyEnv(t, "ONECOPY_NATS_URL")
