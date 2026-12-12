@@ -53,11 +53,14 @@ type IssueRuns struct {
 
 // IssuesSteps answers, by issue, every run of every step of each issue of keys, in the order the
 // runs happened (compareRuns), and the count of the tuples of the issue's runs. An issue Legion
-// never ran answers none. It reads the `part_of` tuples into those issues through
-// graph_tuples_as_of_in, whose predicate the literal to_kind implies, and joins each to its node
-// row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
-// the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
-// count (legionfacts' run_tuples).
+// never ran answers none. It reads the `part_of` tuples of steps into those issues through
+// graph_tuples_workflow_inbound, keyed by the issue, the relation and the near end's kind, whose
+// predicate the literal to_kind and from_kind imply, and joins each to its node row, so it reads
+// one `part_of` tuple for each of their own runs and no other child of the issues. Its bound, in
+// rows read: of graph_tuples, one `part_of` tuple for each run answered and the tuples of each run
+// answered once; of graph_nodes, one row for each run answered. The metrics' fallback timeline
+// reads it for the runs of the steps of the roles a deployment defines, and the Legion facts
+// consumer keeps the count (legionfacts' run_tuples).
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
 }
@@ -417,8 +420,9 @@ type IssuePlans struct {
 //
 // It is one statement of two arms, so the count sees the snapshot the versions are read in: a
 // plan write that commits while the statement runs is in both or in neither. The first answers
-// each `part_of` tuple of a plan node into an issue of keys (graph_tuples_as_of_in, whose
-// predicate the literal to_kind implies) with its node's row and each of the node's `tasks` and
+// each `part_of` tuple of a plan node into an issue of keys (graph_tuples_workflow_inbound, keyed
+// by the issue, the relation and the near end's kind, whose predicate the literal to_kind and
+// from_kind imply) with its node's row and each of the node's `tasks` and
 // `version` value tuples (graph_tuples_as_of_out, keyed by the node and the two literal kinds), or
 // one row with no tuple for a node that holds neither, each tuple's value cast to what it holds;
 // the second answers PlanTuplesOf of each key once. Go pairs a `tasks` tuple with the `version`
@@ -428,8 +432,9 @@ type IssuePlans struct {
 //
 // Its bound, in rows read: of graph_tuples, the `part_of` tuples of the issues' plan nodes
 // (one for each node answered), each answered node's `tasks` and `version` tuples once, and for
-// each key one probe of graph_tuples_as_of_in with that issue's `part_of` tuples and every tuple
-// of its plan nodes once; of graph_nodes, one row for each node answered, by its key.
+// each key one probe of graph_tuples_workflow_inbound with the `part_of` tuples of that issue's plan
+// nodes alone and every tuple of its plan nodes once; of graph_nodes, one row for each node
+// answered, by its key.
 func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
 		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
@@ -588,8 +593,9 @@ func RunTuplesOf(issue string) string {
 // issueTuplesOf is the SQL term that counts the tuples of the nodes of kind nodeKind of one issue,
 // the issue whose key the SQL expression issue gives: every value tuple and every relation of each
 // node of that kind that an asserted `part_of` tuple ties to that issue (nodeTuples). It reads the
-// `part_of` tuples into the issue through graph_tuples_as_of_in, whose predicate the literal
-// to_kind implies, so it costs the issue's own nodes' tuples and nothing else.
+// `part_of` tuples of nodes of that kind into the issue through graph_tuples_workflow_inbound, keyed
+// by the issue, the relation and the near end's kind, whose predicate the literal to_kind and
+// nodeKind imply, so it reads the issue's own nodes of that kind and their tuples and nothing else.
 func issueTuplesOf(nodeKind, issue string) string {
 	return `(select count(*)
 		from graph_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples

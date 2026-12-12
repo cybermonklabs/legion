@@ -1557,13 +1557,14 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 // laterGraphTuplesIndexes are the indexes of graph_tuples a migration after the first declares,
 // held as laterGraphNodesIndexes' are to a concurrent build in a non-transactional migration of its
 // own, since graph_tuples holds every tuple of a deployment by then. graph_tuples_workflow_inbound
-// is the index of the workflow store's old tuples table that the release before's read of an
-// issue's runs and plans needs, through the view that took the table's name
-// (workflowstore.ProjectPlans at the release before: the view's rows are the tuples out of a step
-// or a plan, and the read keys them by the issue they are part of and by the near end's kind). It
-// is partial on the near end being a step or a plan, so no other tuple pays a write for it, and on
-// to_kind <> 'value', which keeps a value, a plan's tasks among them, out of a key a btree bounds.
-// startup.StoresMovedRetirement drops it with the views.
+// is the index of the workflow store's old tuples table, over the tuples out of a step or a plan,
+// keyed by the issue they are part of and by the near end's kind. The reads of an issue's runs and
+// plans take it: this build's (workflowstore.IssuesPlans and readSteps, which name the near end's
+// kind) and the release before's through the view that took the table's name
+// (workflowstore.ProjectPlans at the release before). It is partial on the near end being a step or
+// a plan, so no other tuple pays a write for it, and on to_kind <> 'value', which keeps a value, a
+// plan's tasks among them, out of a key a btree bounds. startup.StoresMovedRetirement keeps it when
+// it drops the views.
 var laterGraphTuplesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_tuples_workflow_inbound", table: "graph_tuples",

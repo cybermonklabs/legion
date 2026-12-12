@@ -357,7 +357,7 @@ The accounting tests, SQL comments and diagnostics use these labels for distinct
 
 **The priority and workflow stores move at boot, not in a migration.**
 `20261212100000_stores_moved` creates the empty progress table and the three supertags with their attribute nodes and tuples.
-`20261212100001_graph_tuples_workflow_inbound_index` builds the index the previous release reads through its workflow view, and `20261212100002_graph_tuples_kinds_statistics` creates multivariate statistics at target 1000.
+`20261212100001_graph_tuples_workflow_inbound_index` builds the index the reads of an issue's runs and plans take, this build's and the previous release's through its workflow view, and `20261212100002_graph_tuples_kinds_statistics` creates multivariate statistics at target 1000.
 No migration copies a row from `priority_nodes`, `priority_tuples`, `workflow_nodes` or `workflow_tuples`.
 After migrations, `internal/dispatch/storesmove` copies their rows in committed batches of 200 tuples, compares them under the swap's locks, and replaces their names with writable views.
 A mismatch rolls the swap back before any drop and fails the boot.

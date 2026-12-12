@@ -55,6 +55,7 @@ go_test(
         "parent_standing_flip_test.go",
         "pass_line_test.go",
         "pass_reads_bound_test.go",
+        "pass_reads_index_test.go",
         "plans_test.go",
         "precision_test.go",
         "pruned_cursor_test.go",

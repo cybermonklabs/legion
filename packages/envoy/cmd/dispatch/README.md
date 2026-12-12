@@ -2464,8 +2464,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Two triggers complete the visibility, state and project of a workflow node that the previous release writes.
   Every database connection of this build carries `dispatch.stores_moved_writer=on`, so those triggers pass over this build's writes.
   The swap also moves the current priority-membership recompute and its immediate and deferred triggers to `graph_tuples`, preserving the stored membership and issue-order fields.
-  A later boot drops the compatibility views, the two workflow triggers and their functions, and `graph_tuples_workflow_inbound` only when the newest announcement of another commit lists `stores_moved`, or when that boot created the database from empty.
-  It keeps the objects after a failed drop and tries again at the next boot.
+  A later boot drops the compatibility views and the two workflow triggers and their functions only when the newest announcement of another commit lists `stores_moved`, or when that boot created the database from empty.
+  It keeps `graph_tuples_workflow_inbound`, which this build's reads of an issue's runs and plans read through as the previous release's reads through the views do.
+  It keeps the views and triggers after a failed drop and tries again at the next boot.
   Neither the issue-tree arms of `graph_edges` nor `decisions_documents()` is retired by this move.
   The read-cost driver holds the previous release's reads through the views to twice their old-table cost.
 
