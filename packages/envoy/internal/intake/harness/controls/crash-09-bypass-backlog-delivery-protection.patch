@@ -1,0 +1,47 @@
+--- a/packages/envoy/internal/intake/processor/reclaim.go	2026-12-12 02:55:37.972621803 +0000
++++ b/packages/envoy/internal/intake/processor/reclaim.go	2026-12-12 02:55:37.990621898 +0000
+@@ -94,20 +94,37 @@
+ 		return false, fmt.Errorf("not a body attempt name: %q", name)
+ 	}
+ 	attempt := strings.TrimSuffix(delivery.Filter(delivery.Route(parts[0])), ">") + parts[1] + "." + parts[3]
+-	_, err := p.config.Bus.JS().GetLastMsg(bus.IntakeDeliveriesStream, attempt, nats.Context(ctx))
+-	if err == nil {
+-		return false, nil
++	// Negative control (ip-v-crash): bypass BOTH delivery presence read and
++	// delivery fence ONLY for the paused body-token backlog case while leaving
++	// the held read and held fence intact.
++	bypassPausedBacklog := false
++	if delivery.Route(parts[0]) == delivery.Slack && strings.HasPrefix(parts[1], "body") {
++		if jsNew, err := jetstream.New(p.config.Bus.Connection()); err == nil {
++			if c, err := jsNew.Consumer(ctx, bus.IntakeDeliveriesStream, bus.IntakeSlackDurable); err == nil {
++				if info, err := c.Info(ctx); err == nil && info.Paused {
++					bypassPausedBacklog = true
++				}
++			}
++		}
+ 	}
+-	if !errors.Is(err, nats.ErrMsgNotFound) {
+-		return false, err
++	if !bypassPausedBacklog {
++		_, err := p.config.Bus.JS().GetLastMsg(bus.IntakeDeliveriesStream, attempt, nats.Context(ctx))
++		if err == nil {
++			return false, nil
++		}
++		if !errors.Is(err, nats.ErrMsgNotFound) {
++			return false, err
++		}
+ 	}
+ 	key := parts[0] + "." + parts[1]
+ 	named, revision, err := p.heldStore.NamesObject(ctx, key, name)
+ 	if err != nil || named {
+ 		return false, err
+ 	}
+-	if err := p.reclaimFence(ctx, bus.IntakeDeliveriesStream, bus.IntakeDeliveryFenceSubject, attempt, 0); err != nil {
+-		return false, err
++	if !bypassPausedBacklog {
++		if err := p.reclaimFence(ctx, bus.IntakeDeliveriesStream, bus.IntakeDeliveryFenceSubject, attempt, 0); err != nil {
++			return false, err
++		}
+ 	}
+ 	heldSubject := "$KV." + bus.IntakeHeldBucket + "."
+ 	if err := p.reclaimFence(ctx, "KV_"+bus.IntakeHeldBucket, heldSubject+bus.IntakeHeldFenceKey, heldSubject+key, revision); err != nil {

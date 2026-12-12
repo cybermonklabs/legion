@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/intake/processor/deliveries.go b/packages/envoy/internal/intake/processor/deliveries.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/processor/deliveries.go
++++ b/packages/envoy/internal/intake/processor/deliveries.go
+@@ -441,11 +441,7 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
+ 	kind, _ := payload["type"].(string)
+ 	eventID, _ := payload["event_id"].(string)
+ 	if kind != "event_callback" || eventID == "" {
+-		if kind == "event_callback" && !h.callbackDiagnosed {
+-			p.config.Logger.Info("intake slack callback without event id", slog.String("route", string(d.Route)),
+-				slog.String("delivery", receiptLabel(d)))
+-			h.callbackDiagnosed = true
+-		}
++		// Negative control (ip-v-crash): omit callback receipt-token diagnostic.
+ 		h.mapped(ctx, &d)
+ 		return nil, nil
+ 	}

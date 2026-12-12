@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/intake/processor/reclaim.go b/packages/envoy/internal/intake/processor/reclaim.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/processor/reclaim.go
++++ b/packages/envoy/internal/intake/processor/reclaim.go
+@@ -94,13 +94,12 @@ func (p *Processor) fenceObject(ctx context.Context, name string) (bool, error)
+ 		return false, fmt.Errorf("not a body attempt name: %q", name)
+ 	}
+ 	attempt := strings.TrimSuffix(delivery.Filter(delivery.Route(parts[0])), ">") + parts[1] + "." + parts[3]
+-	_, err := p.config.Bus.JS().GetLastMsg(bus.IntakeDeliveriesStream, attempt, nats.Context(ctx))
+-	if err == nil {
+-		return false, nil
+-	}
+-	if !errors.Is(err, nats.ErrMsgNotFound) {
++	// Negative control (ip-v-crash): read the three-copy interest delivery stream with an ordered consumer.
++	sub, err := p.config.Bus.JS().SubscribeSync(attempt, nats.BindStream(bus.IntakeDeliveriesStream), nats.OrderedConsumer(), nats.Context(ctx))
++	if err != nil {
+ 		return false, err
+ 	}
++	_ = sub.Unsubscribe()
+ 	key := parts[0] + "." + parts[1]
+ 	named, revision, err := p.heldStore.NamesObject(ctx, key, name)
+ 	if err != nil || named {

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/intake/processor/reclaim.go b/packages/envoy/internal/intake/processor/reclaim.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/processor/reclaim.go
++++ b/packages/envoy/internal/intake/processor/reclaim.go
+@@ -109,6 +109,10 @@ func (p *Processor) fenceObject(ctx context.Context, name string) (bool, error)
+ 	if err := p.reclaimFence(ctx, bus.IntakeDeliveriesStream, bus.IntakeDeliveryFenceSubject, attempt, 0); err != nil {
+ 		return false, err
+ 	}
++	// Negative control (ip-v-crash): skip the held fence only for body-token objects.
++	if delivery.Route(parts[0]) == delivery.Slack && strings.HasPrefix(parts[1], "body") {
++		return true, nil
++	}
+ 	heldSubject := "$KV." + bus.IntakeHeldBucket + "."
+ 	if err := p.reclaimFence(ctx, "KV_"+bus.IntakeHeldBucket, heldSubject+bus.IntakeHeldFenceKey, heldSubject+key, revision); err != nil {
+ 		return false, err
