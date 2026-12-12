@@ -166,6 +166,9 @@ func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 
 // submit runs t once on its keys.
 func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
+	if err := ctx.Err(); err != nil {
+		return Done{}, err
+	}
 	if err := checkTask(&t); err != nil {
 		return Done{}, err
 	}
@@ -184,12 +187,20 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	case <-ctx.Done():
 		return Done{}, ctx.Err()
 	}
+	if err := ctx.Err(); err != nil {
+		<-e.places
+		return Done{}, err
+	}
 	r := e.enqueue(keys, t.Root)
 	select {
 	case <-r.start:
 	case <-ctx.Done():
 		e.release(r)
 		return Done{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		e.release(r)
+		return Done{}, err
 	}
 	scope := newScope(e, r, &t, keys)
 	defer e.release(r)

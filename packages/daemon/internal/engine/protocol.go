@@ -111,6 +111,9 @@ func Alone() Submitter { return alone{} }
 
 func (alone) Submit(ctx context.Context, t Task) (Done, error) {
 	for reroutes := 0; ; reroutes++ {
+		if err := ctx.Err(); err != nil {
+			return Done{}, err
+		}
 		if err := checkTask(&t); err != nil {
 			return Done{}, err
 		}
