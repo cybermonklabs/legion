@@ -238,6 +238,8 @@ packages/envoy:
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
+      - cievidence
+      - cievidence/kvask
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
@@ -307,7 +309,6 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv

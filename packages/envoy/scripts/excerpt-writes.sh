@@ -539,7 +539,7 @@ step "start $data again with durability on (fsync, full_page_writes, synchronous
 # server runs with fsync on, as the Postgres documentation asks of a cluster that turns it back on.
 "$pgbin/initdb" --pgdata "$data" --sync-only
 "$pgbin/pg_ctl" --pgdata "$data" --log "$scratch/postgres.log" --wait --timeout 300 \
-  --options "-p 5433 -k $sockets -c listen_addresses=127.0.0.1 -c max_connections=$max_connections -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c fsync=on -c full_page_writes=on -c synchronous_commit=on -c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem -c effective_cache_size=$effective_cache_size -c max_wal_size=8GB -c autovacuum=off" \
+  --options "-p 5433 -k $sockets -c listen_addresses=127.0.0.1 -c max_connections=$max_connections -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c fsync=on -c full_page_writes=on -c synchronous_commit=on -c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem -c effective_cache_size=$effective_cache_size -c max_wal_size=8GB -c autovacuum=off -c pg_textsearch.compress_segments=off" \
   start
 psql "$LEGION_TEST_PG_DSN" -X -A -t -c 'select version()'
 psql "$LEGION_TEST_PG_DSN" -X -A -t -c "select name || ' = ' || current_setting(name) from pg_settings

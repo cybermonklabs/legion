@@ -10,12 +10,12 @@ name: CI job plugin-pack
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
-# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -100,10 +100,7 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: plugin-pack/plugin-pack
-      BAZEL_TARGETS: >-
-        //packages/daemon/internal/daemon:daemon_plugin_pack_test
-        //.github/ci/jobs:plugin-pack_steps
+      CONFIGURED_GROUP: plugin-pack/plugin-pack
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,7 +159,6 @@ jobs:
           job: plugin-pack
           changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
-          flags: --test_timeout=900 --test_env=HOME
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -216,7 +212,7 @@ jobs:
         ports:
           - 5432:5432
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -233,10 +229,7 @@ jobs:
       # clean up. Its image (testcontainers/ryuk, on Docker Hub) would be one more registry pull a
       # test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      BAZEL_UNIT: step-models-chain/step-models-chain
-      BAZEL_TARGETS: >-
-        //packages/daemon/internal/daemon:daemon_step_models_chain_test
-        //.github/ci/jobs:step-models-chain_steps
+      CONFIGURED_GROUP: step-models-chain/step-models-chain
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -331,7 +324,6 @@ jobs:
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
           unit: step-models-chain
-          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.

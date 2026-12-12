@@ -6,12 +6,12 @@ name: CI job envoy-go-race-api
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -76,7 +76,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -93,12 +93,7 @@ jobs:
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
       # variable they never run under the race detector.
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race-api/legs[3]
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/api:api_group1_test
-        //packages/envoy/internal/dispatch/api:api_group2_test
-        //packages/envoy/internal/dispatch/api:api_test
-        //.github/ci/jobs:envoy-go-race-api_steps
+      CONFIGURED_GROUP: envoy-go-race-api/legs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,8 +170,9 @@ jobs:
       # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
       # the job envoy-go-race-api-database-skips below counts the database skips in them.
-      # --test_env=DISPATCH_TEST_PG_BIN passes the wrappers' directory to the restore tests: this
-      # unit's own flag, since a line of .bazelrc reaches every test target (//:bazel_pins).
+      # The unit's catalog entry in .github/ci/configurations.json passes
+      # --test_env=DISPATCH_TEST_PG_BIN, the wrappers' directory, to the restore tests: a line of
+      # .bazelrc would reach every test target (//:bazel_pins).
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
         with:
@@ -185,8 +181,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200 --test_env=DISPATCH_TEST_PG_BIN
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
