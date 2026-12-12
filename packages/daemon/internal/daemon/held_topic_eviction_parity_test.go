@@ -23,6 +23,12 @@ type heldTopicResult struct {
 	log      string
 }
 
+type unavailableHolds struct{ supervise.Store }
+
+func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []supervise.Hold) ([]claim.Token, error) {
+	return nil, errors.New("hold store unavailable")
+}
+
 func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
@@ -34,6 +40,9 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.store, sup.deps.Store = st, st
+	if scenario == "store failure" {
+		sup.deps.Store = unavailableHolds{st}
+	}
 	sup.keepRetiredMachines = keep
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
@@ -105,7 +114,7 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 
 func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid"} {
+	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {
 		for _, operation := range []string{"publish", "publish kept"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
 				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
@@ -117,6 +126,10 @@ func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 					if !evicted.refused || evicted.attempts != 0 ||
 						strings.Count(evicted.log, "outbox: not publishing to a claim") != 1 {
 						t.Fatalf("%s: %+v, want refusal before publication and one warning", scenario, evicted)
+					}
+				} else if scenario == "store failure" {
+					if evicted.refused || evicted.attempts != 0 || !strings.Contains(evicted.err, "hold store unavailable") {
+						t.Fatalf("%s: %+v, want the store error before publication", scenario, evicted)
 					}
 				} else if evicted.refused || evicted.attempts != 2 {
 					t.Fatalf("%s: %+v, want two publications", scenario, evicted)
