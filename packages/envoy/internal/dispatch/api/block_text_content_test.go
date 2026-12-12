@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,12 +19,10 @@ import (
 // of a comment, a message or an ask, stored from the start of its line, passes none: it has its
 // opening line's indentation, up to three spaces, taken off it and as many columns off each later
 // line as the parser took (columnsOff), and its content reads as the item's own parse reads what
-// the block holds, node by node as sameNodes compares them, but where the row's kind names a limit
-// of the cut's: there the content reads otherwise than the item, and as the item does once that
-// limit's difference is allowed for. A text that does not read back as one typed block is
-// answered as it stands, a document's with its containers' prefix off. The documents' texts are
-// slices of a rendering, as the block index stores them; the items' texts are as a comment writes
-// them.
+// the block holds, node by node as sameNodes compares them. A text that does not read back as one
+// typed block is answered as it stands, a document's with its containers' prefix off. The
+// documents' texts are slices of a rendering, as the block index stores them; the items' texts are
+// as a comment writes them.
 func TestBlockTextContentReadsEveryShape(t *testing.T) {
 	t.Parallel()
 	// kind is what a row's text is the block of, and how its content is read past its bytes.
@@ -33,11 +32,6 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		document kind = iota
 		// item is an item's block, whose content reads as the item's own parse reads the block.
 		item
-		// codeSpanLimit is an item's block at the cut's limit for a code span that crosses lines,
-		// one of whose ends a run written as spaces decides: its content reads as the item does
-		// once a span that differs from the item's only at its ends, by one space or line ending at
-		// each, either way, is given the item's text (alignSpanEnds).
-		codeSpanLimit
 	)
 	for _, row := range []struct {
 		name   string
@@ -223,17 +217,9 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands one space in, over a paragraph whose code span opens at its first line's end and closes after `2)`, two tabs, `-` and a tab, which open no list", item, "",
 			" :::callout{}\n foo `\n 2)\t\t-\t`\n :::",
 			"foo `\n2)\t\t-\t`\n"},
-		{"an item's block whose opening line stands three spaces in, over a code span that opens at a line's end and closes after the next line's spaces, two tabs and a space, whose ends the item loses and the content keeps", codeSpanLimit, "",
-			"   :::callout{}\n `\n   \t\t `\n   :::",
-			"`\n      `\n"},
 		{"an item's block whose opening line stands two spaces in, over a code line six spaces in, a line of spaces and another code line", item, "",
 			"  :::callout{}\n      a\n        \n      b\n  :::",
 			"    a\n      \n    b\n"},
-		// The item keeps the tab in its code's text, and the cut writes it as spaces: columnsOff's
-		// limit for a tab the item keeps as text, so sameNodes compares that text run by run.
-		{"an item's block whose opening line stands two spaces in, over a fenced code line a tab past the fence", item, "",
-			"  :::callout{}\n  ```\n  \tcode\n  ```\n  :::",
-			"```\n  code\n```\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			content, err := blockTextContent(row.whole, row.kind == document, mainCuts(row.whole, row.prefix))
@@ -249,19 +235,44 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
 			want := heldByItsOneBlock(t, row.whole)
 			read, held := decodedTree(t, got), decodedTree(t, want)
-			same, _ := sameNodes(read, held)
-			if row.kind == item {
-				if !same {
-					t.Errorf("the content %q reads as\n\t%s\nwant what the item's own parse reads in the block\n\t%s", content, got, want)
-				}
-				return
-			}
-			if same {
-				t.Fatalf("the content %q reads as the item's own parse reads the block, %s, so the row is no longer at the limit", content, got)
-			}
-			alignSpanEnds(read, held)
 			if same, _ := sameNodes(read, held); !same {
-				t.Errorf("the content %q reads as\n\t%s\nwant what the item's own parse reads in the block, but for the row's limit\n\t%s", content, got, want)
+				t.Errorf("the content %q reads as\n\t%s\nwant what the item's own parse reads in the block\n\t%s", content, got, want)
+			}
+		})
+	}
+}
+
+// A line of a code block or of a code span whose spaces and tabs hold a tab past what its
+// containers take off reads, in the cut, exactly as the item's own parse reads the block: the
+// tab the code holds stays a tab (containerFacts.writeCodeLead). main's cut wrote that run as
+// spaces, so its content read otherwise; each row's main is that cut, the control.
+func TestBlockTextContentKeepsTheTabsAnItemsCodeHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, whole, want, main string }{
+		{"a fenced code line a tab past the fence, the opening line two spaces in",
+			"  :::callout{}\n  ```\n  \tcode\n  ```\n  :::",
+			"```\n\tcode\n```\n",
+			"```\n  code\n```\n"},
+		{"a code span opening at a line's end and closing after the next line's two tabs and a space, the opening line three spaces in",
+			"   :::callout{}\n `\n   \t\t `\n   :::",
+			"`\n\t\t `\n",
+			"`\n      `\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			content, err := blockTextContent(row.whole, false, nil)
+			if err != nil {
+				t.Fatalf("blockTextContent(%q): %v", row.whole, err)
+			}
+			if content != row.want {
+				t.Fatalf("blockTextContent(%q) = %q, want %q", row.whole, content, row.want)
+			}
+			held := decodedTree(t, heldByItsOneBlock(t, row.whole))
+			got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+			if !reflect.DeepEqual(decodedTree(t, got), held) {
+				t.Errorf("the content %q reads as\n\t%s\nwant exactly what the item's own parse reads in the block\n\t%s", content, got, heldByItsOneBlock(t, row.whole))
+			}
+			if reflect.DeepEqual(decodedTree(t, treeContent(t, pmdoc.DisplayJSON(row.main, pmdoc.DisplayLatest))), held) {
+				t.Errorf("main's content %q reads exactly as the item's own parse reads the block, so the row proves nothing", row.main)
 			}
 		})
 	}

@@ -48,13 +48,6 @@ const softBreaks = values["strict-soft-breaks"] as SoftBreaks;
 const only = values.reads ? new Set(values.reads.split(",")) : undefined;
 const engine = await createParityEngine(values.root, values.engine as "auto" | "host" | "headless");
 
-/** Each read policy of pmdoc's API and the engine read its caller moves to. A whole-document
- *  read, a write and a version's display read are the strict read, which refuses what the
- *  document service refuses (the editing engine, as pmdoc/gen/differential.sh holds the version
- *  display to); a document's display read is the read-only read, and a body's is the read-only
- *  read with raw HTML as text. `written` adds the write's read-back check. A fragment read after
- *  a document's start reads no front matter, which only an engine with that policy answers; the
- *  engine has no read inside a typed block's children and no inline-only read. */
 const strict: ReadPolicy = { softBreaks, rawHtml: "refuse", typedBlocks: "strict", mintIds: true };
 const readOnly: ReadPolicy = {
   softBreaks: "space",

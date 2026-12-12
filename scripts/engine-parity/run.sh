@@ -282,7 +282,14 @@ else
     done < "$out/test-sources.txt"
     base_tests=(--base-root "$out/tests-base-tree")
   fi
-  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" \
+  generators=()
+  if [[ ",$sets," == *,generated,* ]]; then
+    mkdir -p "$out/generators-base-tree"
+    git -C "$repo" archive "$base" packages/envoy/internal/dispatch/pmdoc/gen |
+      tar -x -C "$out/generators-base-tree"
+    generators=(--generator-root "$out/generators-base-tree")
+  fi
+  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" "${generators[@]}" \
     --test-sources "$out/test-sources.txt" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
   for set in ${sets//,/ }; do
@@ -304,24 +311,27 @@ else
   go_dump "$out/head.test" "$out/inputs.jsonl" "$out/candidate.jsonl"
 fi
 
+build_caller_dump base "$base" judge
+caller_dump "$out/base-judge.test" TestEngineParitySpecExtract "$out/inputs.jsonl" "$out/base-spec.jsonl"
+build_caller_dump head "$head_tree" api cgo
+caller_dump "$out/head-api.test" TestEngineParitySpecOutlines "$out/inputs.jsonl" "$out/spec-inputs.jsonl"
+build_caller_dump head "$head_tree" judge cgo
+caller_dump "$out/head-judge.test" TestEngineParitySpecExtract "$out/spec-inputs.jsonl" "$out/candidate-spec.jsonl"
+
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
-  --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
+  --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl"
+  --spec-reference "$out/base-spec.jsonl" --spec-candidate "$out/candidate-spec.jsonl")
 build_ops_dump base
 ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
 compare+=(--replacement-reference "$out/replacement-base.jsonl")
-if [ "$stage" = 2 ]; then
-  build_ops_dump head cgo
-  ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
-  compare+=(--replacement-candidate "$out/replacement-head.jsonl")
-fi
+build_ops_dump head cgo
+ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
+compare+=(--replacement-candidate "$out/replacement-head.jsonl")
 if [ -s "$out/ops-inputs.jsonl" ]; then
-  # An operation is answered by the docs package at each revision; the engine has none (stage 1).
   ops_dump "$out/base-ops.test" "$out/ops-inputs.jsonl" "$out/base-ops.jsonl"
   compare+=(--ops-inputs "$out/ops-inputs.jsonl" --ops-reference "$out/base-ops.jsonl")
-  if [ "$stage" = 2 ]; then
-    ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
-    compare+=(--ops-candidate "$out/candidate-ops.jsonl")
-  fi
+  ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
+  compare+=(--ops-candidate "$out/candidate-ops.jsonl")
 fi
 if [ "$counts_only" = 1 ]; then
   # Counts per input class, field and kind alone: no class, id, text or example.

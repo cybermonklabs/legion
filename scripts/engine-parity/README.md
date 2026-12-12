@@ -90,14 +90,14 @@ The table records what the collector read before this extension.
 - `corpus`: `pmdoc/testdata/corpus`, `corpus-display` and `corpus-errors`;
 - `splices`: each case of `pmdoc/testdata/splices.json`, its Markdown, replacement and engine tree;
 - `inventories`: the trees of `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (with each fixture's seed Markdown), `inline-writer-trees.json` and `inline-touching-edges.json`, the touching-marks probe's generated trees (`packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts`), the review's link, two-mark and first-set trees, which `probe-trees.ts` rebuilds, and plan v88's web-address paragraph ends (`url-end-inputs.ts`): the four trees of dispatch://LINUX-3461/artifact/url4-json with the three quote controls of dispatch://LINUX-3461/comment/eeb17a54-aba8-4b27-800d-3efc5c08e87e as `probe:url-ends`, the spellings `main`'s writers recorded for the four as `probe:url-ends-written`, and the undecided omit-break candidate spellings of the three trailing-break trees (dispatch://LINUX-3461/comment/8c57e2ad-fe24-405e-9e0b-e6fb39e0c177) as `probe:url-ends-candidate`, each answered at the base like every other input;
-- `generated`: the documents of `pmdoc/gen`'s six corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default);
+- `generated`: the documents of the base N's six `pmdoc/gen` corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default). `run.sh` archives those generators at N and passes `--generator-root`, so removing the head's comparison generators cannot remove their inputs from the run;
 - `tests`: every string literal of every test file that `test-sources.txt` names, and every string and tree of the JSON tables there, each read as a Markdown text with the base's answer as its reference (`literals.ts`), from this checkout and from the base N alike (`run.sh` extracts those paths at N and passes them as `--base-root`), so a test or table the change deletes or rewrites keeps the inputs N held; an input both hold is written once.
   The run also discovers every changed or deleted Go and TypeScript test path between the base and head, including renamed files' old paths and changed JSON fixtures.
   `sources.tsv` records each file's count of collected inputs.
   Literal scanning does not execute arbitrary test generators; the explicit inventories cover the named constructed trees and broker rune-bound inputs.
 - `operations`: plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec), `{id, source, op: {document, edits}}`: a replacement of the task item `- [ ] a`, selected by its marker, with `- [x] ` alone (`main` refuses it); a replacement of `Body.` in `Intro.\n\nBody.` by `<br>` (`main` refuses it, the engine stores a paragraph); and an insert of `Inserted paragraph` at an anchor in a table cell (`main` puts a paragraph after the table).
   An operation is compared by its outcome, not by a reading of Markdown: `ops/docs_dump_test.go`, copied into a revision's `internal/dispatch/docs`, applies it with that package's own `parseInput` and `applyAlone` and writes its refusal (the error's Go type and the field it names) or the tree it stores and that tree's rendering, as the fields `edit:outcome` and `edit:markdown`.
-  At stage 1 the engine has no document-edit operation, so they are uncompared; at stage 2 the head's docs package answers them.
+  In both stages the head's real document service answers the operation inputs, separately from the browser engine's Markdown dump.
 
 Each source drops a repeat of its own text or tree, except the attention matrix, whose original case counts retain duplicate projections.
 
@@ -109,14 +109,21 @@ Recorded readings are not expectations.
 Before returning their formula-free projections it checks the exact original JSONL SHA-256, `ec218fbced765802e6abdd0771b480dd4a8dc2d6c510922d7e20cf976ac8958b`.
 Its source families retain every occurrence, so the counts reconcile with the matrix's 20,736 cases in each enumerated family and 31 named cases.
 
+`callers/judge/spec_extract_dump_test.go` calls the broker's actual `specExtract` at both revisions.
+At the head, `callers/api/outline_dump_test.go` first calls the server's actual `documentOutline` on the same Markdown, and the broker's own `checkOutline` checks that answer before the extract is cut.
+The broker is built without a JavaScript dependency; the outline producer is the separate API test binary, as the server is separate in production.
+`fact:spec_extract` compares the exact model-visible output text, without tree normalization or changes to strings that look like minted ids.
+The corpus, test strings and explicit bound inputs run through it; `fixtures/spec-extract.jsonl` adds setext and marked-heading cases, an ATX control, a no-heading control and the empty document.
+`bash scripts/engine-parity/spec-extract.test.sh --base <N>` checks the actual callers and the refusal of a missing or out-of-range outline.
+
 ## Running it
 
 `run.sh` collects the inputs, builds the Go dump at each revision, runs the dumps in shards side by side and compares them.
-Run it in a builds-linux pod, never in an issue pod: the full set is about 200,000 inputs.
+Run it in a builds-linux pod, never in an issue pod; the collector prints the size of each set.
 
 ```sh
 # Stage 1: pmdoc at N against the engine of this checkout, with the negative control.
-bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out <dir>
+CGO_ENABLED=1 CC=clang CXX=clang++ bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out <dir>
 # Stage 2: pmdoc at N against pmdoc at H, whose functions call the engine.
 CGO_ENABLED=1 CC=clang CXX=clang++ bash scripts/engine-parity/run.sh --base <N> --head <H> --stage 2 --out <dir>
 # One set only, or inputs of your own ({id, source, md} or {id, source, tree} lines).
@@ -128,11 +135,13 @@ bash scripts/engine-parity/run.sh --base <N> --inputs <file.jsonl>
 `--counts-only` prints counts alone.
 `--engine host|headless` forces one engine; `--shards` sets how many dumps run side by side (`nproc` by default).
 
-The pod needs Go and Bun at the repository's versions, jq, git with the base commit fetched (`git fetch --depth 1 origin <N>`) and `bun install --frozen-lockfile` run; stage 2 also needs clang (21) and libc++ for the head's cgo build, and `ENGINE_PARITY_HEAD_PREBUILD`, where set, is a command run in the head's tree before its build, such as the step that makes the engine's bundle.
+The pod needs Go and Bun at the repository's versions, jq, git with the base commit fetched (`git fetch --depth 1 origin <N>`) and `bun install --frozen-lockfile` run.
+Both stages need clang (21), libc++ and the head's engine bundle for the real caller dumps.
+`ENGINE_PARITY_HEAD_PREBUILD`, where set, runs in the head's archived tree before its build.
 With `legion-remote-test.sh` (theorem-labs/agent-infra `legion/remote-test`), at a pushed commit:
 
 ```sh
-legion-remote-test.sh --ref <commit> --namespace builds-linux --cpus 7 --mem 12Gi --deadline 5400 \
+legion-remote-test.sh --ref <commit> --namespace builds-linux --cpus 7 --mem 12Gi --deadline 3300 \
   --sh 'git fetch --depth 1 origin <N> && bun install --frozen-lockfile && bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out /work/parity'
 ```
 

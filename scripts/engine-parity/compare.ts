@@ -65,6 +65,8 @@ const { values } = parseArgs({
     "ops-candidate": { type: "string" },
     "replacement-reference": { type: "string" },
     "replacement-candidate": { type: "string" },
+    "spec-reference": { type: "string" },
+    "spec-candidate": { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -988,6 +990,24 @@ interface DumpFiles {
   reference: string;
   candidate: string;
   browser?: string;
+  specReference?: string;
+  specCandidate?: string;
+}
+
+function compareSpecExtract(reference?: Fact, candidate?: Fact): Outcome {
+  if (
+    !reference ||
+    !candidate ||
+    reference.refusal ||
+    candidate.refusal ||
+    reference.unsupported ||
+    candidate.unsupported
+  ) {
+    return compareFacts(reference, candidate);
+  }
+  return reference.value === candidate.value
+    ? EQUAL
+    : { kind: "c", class: "broker extract text differs" };
 }
 
 /** Compares one set of dumps of the same inputs, adding each input's result to the counts and
@@ -996,16 +1016,22 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
   const inputs = records<Input>(files.inputs);
   const candidates = records<DumpRecord>(files.candidate);
   const browsers = files.browser ? records<DumpRecord>(files.browser) : undefined;
+  const specReferences = files.specReference ? records<DumpRecord>(files.specReference) : undefined;
+  const specCandidates = files.specCandidate ? records<DumpRecord>(files.specCandidate) : undefined;
   for (const reference of records<DumpRecord>(files.reference)) {
     const input = inputs.next().value as Input | undefined;
     const candidate = candidates.next().value as DumpRecord | undefined;
     const browser = browsers?.next().value as DumpRecord | undefined;
+    const specReference = specReferences?.next().value as DumpRecord | undefined;
+    const specCandidate = specCandidates?.next().value as DumpRecord | undefined;
     if (
       !input ||
       !candidate ||
       input.id !== reference.id ||
       candidate.id !== reference.id ||
-      (browsers && browser?.id !== reference.id)
+      (browsers && browser?.id !== reference.id) ||
+      (specReferences && specReference?.id !== reference.id) ||
+      (specCandidates && specCandidate?.id !== reference.id)
     ) {
       console.error("compare: the dumps do not follow the inputs line for line");
       process.exit(1);
@@ -1020,7 +1046,16 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     if (engine && input.md !== undefined) {
       Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
     }
-    sortOutcomes(input, compareRecord(input, reference, candidate), result);
+    const outcomes = compareRecord(input, reference, candidate);
+    if (input.md !== undefined && specReference) {
+      outcomes.push([
+        "fact:spec_extract",
+        specCandidate
+          ? compareSpecExtract(specReference.facts?.spec_extract, specCandidate.facts?.spec_extract)
+          : { uncompared: "the head's broker extract was not run" },
+      ]);
+    }
+    sortOutcomes(input, outcomes, result);
     counts.add(group, result);
     results?.write(result);
   }
@@ -1043,6 +1078,8 @@ compareFiles(
     reference: values.reference as string,
     candidate: values.candidate as string,
     browser: values.browser,
+    specReference: values["spec-reference"],
+    specCandidate: values["spec-candidate"],
   },
   results
 );

@@ -98,3 +98,47 @@ test("inventories retain every address probe and every attention projection", ()
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test("generated inputs run the base generators after the head removes them", () => {
+  const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-generators-test."));
+  try {
+    const head = join(scratch, "head");
+    const base = join(scratch, "base");
+    const out = join(scratch, "out");
+    const generators = join(base, "packages/envoy/internal/dispatch/pmdoc/gen");
+    mkdirSync(head);
+    mkdirSync(out);
+    mkdirSync(generators, { recursive: true });
+    const names = ["delimiter", "exhaustive", "indented-code", "leaf-marks", "reference", "url"];
+    for (const name of names) {
+      writeFileSync(
+        join(generators, `${name}-corpus.ts`),
+        `await Bun.write(process.argv[2], JSON.stringify({id: 1, md: ${JSON.stringify(name)}}) + "\\n");`
+      );
+    }
+    const command = Bun.spawnSync(
+      [
+        "bun",
+        join(import.meta.dir, "collect-inputs.ts"),
+        "--root",
+        head,
+        "--generator-root",
+        base,
+        "--out",
+        out,
+        "--sets",
+        "generated",
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    expect(command.exitCode).toBe(0);
+    const inputs = readFileSync(join(out, "generated.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { source: string; md: string });
+    expect(inputs.map((input) => input.md)).toEqual(names);
+    expect(inputs.map((input) => input.source)).toEqual(names.map((name) => `gen:${name}`));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
