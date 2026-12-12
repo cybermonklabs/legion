@@ -113,22 +113,6 @@ func (a *Attempt) RecordLaunch(what string) {
 	}
 }
 
-// Launches returns the work handed off so far, in the order it was recorded.
-func (a *Attempt) Launches() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return slices.Clone(a.launches)
-}
-
-// AddWait registers work the runner must wait for before running another attempt.
-func (a *Attempt) AddWait(wait func(context.Context) error) {
-	if a != nil {
-		a.mu.Lock()
-		a.waits = append(a.waits, wait)
-		a.mu.Unlock()
-	}
-}
-
 // Waits returns the recovery waits registered so far, in their registration order.
 func (a *Attempt) Waits() []func(context.Context) error {
 	a.mu.Lock()
@@ -164,20 +148,6 @@ func (a *Attempt) AddRoomWait(room RoomRecovery, wait func(context.Context) (tim
 		}
 		return err
 	})
-}
-
-// RoomRecoveries returns the failed rooms and the recovery times observed so far.
-func (a *Attempt) RoomRecoveries() []RoomRecovery {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return slices.Clone(a.roomRecoveries)
-}
-
-// WritingTransactions counts transactions that reached their first Write or Copy, even if they rolled back.
-func (a *Attempt) WritingTransactions() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.writes
 }
 
 func (a *Attempt) beginWrite() int {
