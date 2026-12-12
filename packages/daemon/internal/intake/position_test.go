@@ -207,7 +207,7 @@ func requireNoConsumers(t *testing.T, read func() (context.Context, context.Canc
 
 // A missing GitHub consumer resumes after its completed-prefix checkpoint, both at boot and
 // when a repository update remakes the durable while the daemon is running.
-func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
+func TestAMissingGitHubConsumerResumesAfterItsCheckpoint(t *testing.T) {
 	t.Parallel()
 	for _, reopen := range []struct {
 		name string
@@ -301,7 +301,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
 	pushed := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	// A position stored for the GitHub consumer, so each creation of it reads the stream's info.
-	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time) values ($1, 1, 0, $2, $3)`,
+	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at) values ($1, 1, 0, $2, $3, now())`,
 		github, int64(pushed.Sequence), time.Now()); err != nil {
 		t.Fatalf("store the GitHub consumer's position: %v", err)
 	}
@@ -417,16 +417,16 @@ func TestAMissingConsumerResumesAfterAnIgnoredMessage(t *testing.T) {
 
 // A seeded checkpoint beyond the stream's last sequence records a restored-stream gap and starts
 // at the new stream's first message.
-func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *testing.T) {
+func TestASeededCheckpointPastTheStreamsEndIsARestoredStreamGap(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	spec.RepairGitHub = func(context.Context) error { return nil }
+	spec.RepairGitHub = func(context.Context) (string, error) { return "", nil }
 	github := githubConsumerName(spec.Project)
-	if _, err := pool.Exec(context.Background(), `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time) values ($1, 1, 0, 9000, $2)`,
+	if _, err := pool.Exec(context.Background(), `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at) values ($1, 1, 0, 9000, $2, now())`,
 		github, time.Now().Add(-100*time.Hour)); err != nil {
 		t.Fatalf("store the old position: %v", err)
 	}

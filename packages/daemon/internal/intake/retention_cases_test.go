@@ -76,39 +76,6 @@ func runRetentionCase(t *testing.T, name string) {
 			return issue, nil
 		}
 	}
-	var messages []retentionMessage
-	for n := 1; n <= 9; n++ {
-		feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
-		raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
-		if err != nil || !found {
-			t.Fatalf("read event %d: found=%t err=%v", n, found, err)
-		}
-		raw = editedJSON(t, raw, func(fields map[string]any) {
-			fields["seq"] = n
-			if name == "c-issue-preparation" && n == 6 {
-				payload := fields["payload"].(map[string]any)
-				payload["status"], payload["labels"], payload["parent"] = "triage", []string{"legion"}, nil
-			}
-		})
-		subject, key := "notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE-3"
-		if name == "b-foreign-dedupe" && n == 5 {
-			key = "OTHER-7"
-			subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
-			raw = json.RawMessage(`{"id":5,"issue_key":"OTHER-7","project":"OTHER","seq":5,"type":"issue.updated","created_at":"2026-09-23T00:45:37.517455Z","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"]}}`)
-		}
-		if name == "h-invalid-foreign" && n == 8 {
-			key = "OTHER-8"
-			subject = "notifications.dispatch.issue.OTHER.OTHER-8.issue.updated"
-			raw = json.RawMessage(`{"id":8,"issue_key":"OTHER-8","project":"OTHER","seq":8,"type":"issue.updated","created_at":"2026-09-23T00:45:37.517455Z","payload":"not an object"}`)
-		}
-		if name == "i-lost-filters" && n == 5 {
-			subject = projectUpdatedSubject("OTH")
-			raw = json.RawMessage(`{"id":5,"project":"OTH","seq":5,"type":"project.updated","created_at":"2026-09-23T00:45:37.517455Z","payload":{}}`)
-		} else {
-			feed.store(key, int64(n), raw)
-		}
-		messages = append(messages, retentionMessage{subject: subject, raw: raw, envelope: envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw))})
-	}
 	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		var label string
 		switch f := fact.(type) {
@@ -139,6 +106,39 @@ func runRetentionCase(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	stop := runConsumers(t, initial, handler)
+	var messages []retentionMessage
+	for n := 1; n <= 9; n++ {
+		feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
+		raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
+		if err != nil || !found {
+			t.Fatalf("read event %d: found=%t err=%v", n, found, err)
+		}
+		raw = editedJSON(t, raw, func(fields map[string]any) {
+			fields["seq"], fields["created_at"] = n, nowStamp()
+			if name == "c-issue-preparation" && n == 6 {
+				payload := fields["payload"].(map[string]any)
+				payload["status"], payload["labels"], payload["parent"] = "triage", []string{"legion"}, nil
+			}
+		})
+		subject, key := "notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE-3"
+		if name == "b-foreign-dedupe" && n == 5 {
+			key = "OTHER-7"
+			subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
+			raw = json.RawMessage(`{"id":5,"issue_key":"OTHER-7","project":"OTHER","seq":5,"type":"issue.updated","created_at":"` + nowStamp() + `","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"]}}`)
+		}
+		if name == "h-invalid-foreign" && n == 8 {
+			key = "OTHER-8"
+			subject = "notifications.dispatch.issue.OTHER.OTHER-8.issue.updated"
+			raw = json.RawMessage(`{"id":8,"issue_key":"OTHER-8","project":"OTHER","seq":8,"type":"issue.updated","created_at":"` + nowStamp() + `","payload":"not an object"}`)
+		}
+		if name == "i-lost-filters" && n == 5 {
+			subject = projectUpdatedSubject("OTH")
+			raw = json.RawMessage(`{"id":5,"project":"OTH","seq":5,"type":"project.updated","created_at":"` + nowStamp() + `","payload":{}}`)
+		} else {
+			feed.store(key, int64(n), raw)
+		}
+		messages = append(messages, retentionMessage{subject: subject, raw: raw, envelope: envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw))})
+	}
 	consumer := dispatchConsumerName(spec.Project)
 	for _, message := range messages[:3] {
 		publish(t, js, message.subject, message.envelope)

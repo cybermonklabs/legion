@@ -31,19 +31,6 @@ func TestRetentionPastTheConsumerRecordsALossAndRepairs(t *testing.T) {
 		spec.NakDelay = 100 * time.Millisecond
 		spec.AckWait = testwait.Remaining(t)
 		name := dispatchConsumerName(spec.Project)
-		var events []json.RawMessage
-		var envelopes [][]byte
-		for n := 1; n <= 9; n++ {
-			feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
-			raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
-			if err != nil || !found {
-				t.Fatalf("read event %d: found=%t err=%v", n, found, err)
-			}
-			raw = editedJSON(t, raw, func(fields map[string]any) { fields["seq"] = n })
-			feed.store("CAPTURE-3", int64(n), raw)
-			events = append(events, raw)
-			envelopes = append(envelopes, envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw)))
-		}
 		handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 			issue, ok := fact.(DispatchIssue)
 			if !ok {
@@ -53,6 +40,19 @@ func TestRetentionPastTheConsumerRecordsALossAndRepairs(t *testing.T) {
 			return Result{}, err
 		})
 		stop := startConsume(t, js, spec, pool, handler)
+		var events []json.RawMessage
+		var envelopes [][]byte
+		for n := 1; n <= 9; n++ {
+			feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
+			raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
+			if err != nil || !found {
+				t.Fatalf("read event %d: found=%t err=%v", n, found, err)
+			}
+			raw = editedJSON(t, raw, func(fields map[string]any) { fields["seq"], fields["created_at"] = n, nowStamp() })
+			feed.store("CAPTURE-3", int64(n), raw)
+			events = append(events, raw)
+			envelopes = append(envelopes, envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw)))
+		}
 		for _, envelope := range envelopes[:3] {
 			publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", envelope)
 		}

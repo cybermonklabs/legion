@@ -30,6 +30,13 @@ type dispatchHistory struct {
 	afters []int64
 }
 
+// nowStamp is the time now as Dispatch writes an event's created_at: a repair applies no event
+// created before its consumer's chain began (record.IntakeEpoch.ChainStartedAt), so a test event
+// a repair must apply is stamped when the test makes it, as Dispatch stamps one when it writes it.
+func nowStamp() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
 func newDispatchHistory(t *testing.T) *dispatchHistory {
 	t.Helper()
 	return &dispatchHistory{t: t, feed: capturedFeed(t), events: map[int64]json.RawMessage{}}

@@ -25,8 +25,10 @@ func TestARestoredStreamStartsANewEpochAtItsFirstMessage(t *testing.T) {
 	var logReads atomic.Int32
 	spec.ReadDispatchLog = func(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
 		logReads.Add(1)
-		if after != 1 || limit != repairPage {
-			t.Errorf("event log after=%d limit=%d, want 1 and %d", after, limit, repairPage)
+		// The repair reads from at or below its cursor, event 1: Dispatch can publish an event of
+		// one issue after a later event of another (dispatchReorderWindow).
+		if after > 1 || limit != repairPage {
+			t.Errorf("event log after=%d limit=%d, want at most 1 and %d", after, limit, repairPage)
 		}
 		return []json.RawMessage{}, nil
 	}

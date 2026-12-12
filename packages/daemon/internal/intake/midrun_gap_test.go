@@ -35,24 +35,15 @@ func testMidRunGap(t *testing.T, setProjects bool) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	feed := capturedFeed(t)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	spec.ReadDispatchEvent = feed.read
 	spec.CheckpointEvery = 100 * time.Millisecond
 	spec.ReceiveHeartbeat = 500 * time.Millisecond
 	spec.AckWait = testwait.Remaining(t)
+	var eventsMu sync.Mutex
 	var events []json.RawMessage
 	var envelopes [][]byte
-	for n := 1; n <= 4; n++ {
-		feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
-		raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
-		if err != nil || !found {
-			t.Fatalf("read event %d: found=%t err=%v", n, found, err)
-		}
-		raw = editedJSON(t, raw, func(fields map[string]any) { fields["seq"] = n })
-		feed.store("CAPTURE-3", int64(n), raw)
-		events = append(events, raw)
-		envelopes = append(envelopes, envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw)))
-	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var seen, released sync.Once
 	spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
@@ -62,6 +53,8 @@ func testMidRunGap(t *testing.T, setProjects bool) {
 			return nil, ctx.Err()
 		case <-release:
 		}
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
 		page := []json.RawMessage{}
 		for i, raw := range events {
 			if int64(i+1) > after && len(page) < limit {
@@ -94,6 +87,19 @@ func testMidRunGap(t *testing.T, setProjects bool) {
 			t.Errorf("Run: %v", runErr)
 		}
 	}()
+	for n := 1; n <= 4; n++ {
+		feed.renumbered(t, capturedIssueUpdatedEnvelope(t), int64(n))
+		raw, found, err := feed.read(ctx, "CAPTURE-3", int64(n))
+		if err != nil || !found {
+			t.Fatalf("read event %d: found=%t err=%v", n, found, err)
+		}
+		raw = editedJSON(t, raw, func(fields map[string]any) { fields["seq"], fields["created_at"] = n, nowStamp() })
+		feed.store("CAPTURE-3", int64(n), raw)
+		eventsMu.Lock()
+		events = append(events, raw)
+		eventsMu.Unlock()
+		envelopes = append(envelopes, envelopeJSON(t, fmt.Sprintf("dispatch-%d", n), "dispatch", string(raw)))
+	}
 	name := dispatchConsumerName(spec.Project)
 	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	publish(t, js, subject, envelopes[0])
@@ -139,12 +145,15 @@ func testMidRunGap(t *testing.T, setProjects bool) {
 	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("repair did not read the log")
 	}
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
+	// The fetch parks on the repair's gate (fetchParkedLine) before the read is released: from
+	// then on, nothing is fetched until the repair opens the gate.
+	testwait.Eventually(t, "the Dispatch fetch parked on the repair's gate", func() bool {
+		return logLine(logs.String(), fetchParkedLine, "consumer="+name) != ""
+	})
 	select {
 	case <-done:
 		t.Fatalf("Run returned while repair was held: %v", runErr)
-	case <-timer.C:
+	default:
 	}
 	item, err := stream.Consumer(ctx, name)
 	if err != nil {

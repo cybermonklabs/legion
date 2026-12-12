@@ -46,7 +46,7 @@ func testGitHubRetentionExpiry(t *testing.T) {
 	})
 	publish(t, js, "notifications.github.sjawhar.legion.pr.4", pullRequestOpenedEnvelope(t, 4))
 	var calls atomic.Int32
-	spec.RepairGitHub = func(context.Context) error { calls.Add(1); return nil }
+	spec.RepairGitHub = func(context.Context) (string, error) { calls.Add(1); return "", nil }
 	consumers, err := OpenConsumers(ctx, js, pool, spec)
 	if err != nil {
 		t.Fatal(err)

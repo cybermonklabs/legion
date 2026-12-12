@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// repairGate holds the fetch stop and the signal to a durable's repairer. The consumer mutex protects it.
-type repairGate struct {
-	wait       chan struct{}
-	signal     chan struct{}
-	stop       func()
-	generation uint64
-}
-
 func consumerFilters(config jetstream.ConsumerConfig) []string {
 	filters := slices.Clone(config.FilterSubjects)
 	if config.FilterSubject != "" {
@@ -30,57 +22,24 @@ func consumerFilters(config jetstream.ConsumerConfig) []string {
 	return filters
 }
 
-func (c *Consumers) closeForGap(name string) {
-	gate := c.gates[name]
-	if name == dispatchConsumerName(c.spec.Project) {
-		gate.generation++
-		if gate.wait == nil {
-			gate.wait = make(chan struct{})
-		}
-		if gate.stop != nil {
-			gate.stop()
-			gate.stop = nil
-		}
-	}
-	select {
-	case gate.signal <- struct{}{}:
-	default:
-	}
-}
-
-func (c *Consumers) latestEpoch(ctx context.Context, name string) (epoch record.IntakeEpoch, found bool, err error) {
-	err = readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		epoch, found, err = record.LatestIntakeEpoch(ctx, tx, name)
-		return err
-	})
-	return
-}
-
-func (c *Consumers) openConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	name := config.Durable
-	epoch, found, err := c.latestEpoch(ctx, name)
+// openConsumer creates d's durable at its checkpoint when JetStream lost it (createConsumer), or
+// gives the one JetStream holds config, keeping the policy that created it. An unresolved gap of d
+// closes its gate first (closeForGap).
+func (c *Consumers) openConsumer(ctx context.Context, d *durable, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	gaps, err := c.unresolvedGaps(ctx, d.name)
 	if err != nil {
 		return nil, err
 	}
-	var gaps []record.IntakeEpoch
-	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		gaps, err = record.UnresolvedIntakeGaps(ctx, tx, []string{name})
-		return err
-	}); err != nil {
-		return nil, err
-	}
 	if len(gaps) != 0 {
-		c.closeForGap(name)
+		c.closeForGap(d)
 	}
 	fresh, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {
 		return nil, err
 	}
-	info := fresh.CachedInfo()
-	existing, err := c.stream.Consumer(ctx, name)
+	existing, err := c.stream.Consumer(ctx, d.name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return c.createConsumer(ctx, fresh, config, epoch, found)
+		return c.createConsumer(ctx, d, fresh, config)
 	}
 	if err != nil {
 		return nil, err
@@ -91,31 +50,41 @@ func (c *Consumers) openConsumer(ctx context.Context, config jetstream.ConsumerC
 	if err != nil {
 		return nil, err
 	}
+	info := fresh.CachedInfo()
 	ack := existing.CachedInfo().AckFloor.Stream
-	if !found {
-		epoch = record.IntakeEpoch{Consumer: name, StreamCreated: info.Created, StartSeq: max(uint64(1), created.OptStartSeq),
-			CheckpointSeq: ack, CheckpointTime: info.State.LastTime, Filters: consumerFilters(config)}
-		if epoch.CheckpointTime.IsZero() {
-			epoch.CheckpointTime = c.spec.Now()
+	epoch, found, err := c.latestEpoch(ctx, d.name)
+	if err != nil {
+		return nil, err
+	}
+	at, id, read := c.checkpointMetadata(ctx, fresh, d, ack)
+	switch {
+	case !found:
+		if !read {
+			at = info.State.LastTime
+		}
+		if at.IsZero() {
+			at = c.spec.Now()
 		}
 		if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 			var err error
-			epoch, err = record.StartIntakeEpoch(ctx, tx, epoch)
+			epoch, err = record.AdoptIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: d.name, StreamCreated: info.Created,
+				Filters: consumerFilters(config), StartSeq: max(uint64(1), created.OptStartSeq), CheckpointSeq: ack,
+				CheckpointTime: at, CheckpointDispatchID: id})
 			return err
 		}); err != nil {
 			return nil, err
 		}
-	}
-	if epoch.StreamCreated.IsZero() {
-		at, id := c.checkpointMetadata(ctx, fresh, name, ack, time.Time{}, 0)
+	case epoch.StreamCreated.IsZero() && read:
+		// An epoch carried from the position the release before kept, read at the durable's ack
+		// floor, so it has the floor's Dispatch cursor from this first open.
 		if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-			return record.PutIntakeCheckpoint(ctx, tx, name, epoch.Epoch, ack, at, id)
+			return record.PutIntakeCheckpoint(ctx, tx, d.name, epoch.Epoch, ack, at, id)
 		}); err != nil {
 			return nil, err
 		}
 	}
 	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		_, err := record.AdoptIntakeStream(ctx, tx, name, epoch.Epoch, info.Created, consumerFilters(config))
+		_, err := record.AdoptIntakeStream(ctx, tx, d.name, epoch.Epoch, info.Created, consumerFilters(config))
 		return err
 	}); err != nil {
 		return nil, err
@@ -123,59 +92,76 @@ func (c *Consumers) openConsumer(ctx context.Context, config jetstream.ConsumerC
 	return updated, nil
 }
 
-func (c *Consumers) checkpointMetadata(ctx context.Context, stream jetstream.Stream, name string, seq uint64, at time.Time, id int64) (time.Time, int64) {
+// checkpointMetadata reads the message at stream sequence seq: the time JetStream stored it and,
+// for the Dispatch durable, the Dispatch event id its envelope names (0 for none). read is false
+// when there is no such message to read (seq 0) or the read failed, and then both are zero.
+func (c *Consumers) checkpointMetadata(ctx context.Context, stream jetstream.Stream, d *durable, seq uint64) (at time.Time, id int64, read bool) {
 	if seq == 0 {
-		return at, id
+		return time.Time{}, 0, false
 	}
-	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
-	message, err := stream.GetMsg(read, seq)
+	reading, cancel := context.WithTimeout(ctx, consumerOldestBound)
+	message, err := stream.GetMsg(reading, seq)
 	cancel()
 	if err != nil {
-		return at, id
+		return time.Time{}, 0, false
 	}
-	at = message.Time.Truncate(time.Microsecond)
-	if name == dispatchConsumerName(c.spec.Project) {
-		var envelope struct {
-			EventID string `json:"event_id"`
-		}
-		if json.Unmarshal(message.Data, &envelope) == nil {
-			if eventID, ok := dispatchEventNumber(envelope.EventID); ok {
-				id = eventID
-			}
-		}
+	if d.kind == dispatchDurable {
+		id, _ = dispatchEnvelopeEventID(message.Data)
 	}
-	return at, id
+	return message.Time.Truncate(time.Microsecond), id, true
 }
 
-func (c *Consumers) createConsumer(ctx context.Context, fresh jetstream.Stream, config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
-	name := config.Durable
-	info := fresh.CachedInfo()
-	start := info.State.LastSeq + 1
-	at := info.State.LastTime
-	if at.IsZero() {
-		at = c.spec.Now()
+// dispatchEnvelopeEventID is the Dispatch event id the envelope data names (dispatchEventNumber),
+// and whether it names one.
+func dispatchEnvelopeEventID(data []byte) (int64, bool) {
+	var envelope struct {
+		EventID string `json:"event_id"`
 	}
-	epoch := record.IntakeEpoch{Consumer: name, StreamCreated: info.Created, Filters: consumerFilters(config), StartSeq: start,
-		CheckpointSeq: info.State.LastSeq, CheckpointTime: at}
-	if !found {
-		config.DeliverPolicy = jetstream.DeliverNewPolicy
-	} else {
-		if err := readRemadeFailures(ctx, c.pool, c.spec.Project, name, c.remade); err != nil {
+	if json.Unmarshal(data, &envelope) != nil {
+		return 0, false
+	}
+	return dispatchEventNumber(envelope.EventID)
+}
+
+// newestDispatchID is the Dispatch event id of the newest Dispatch message the stream holds (0 for
+// none, or a read that fails): the cursor a consumer's first epoch starts at, below which no repair
+// of its chain reads the global log (record.IntakeEpoch.FloorDispatchID).
+func (c *Consumers) newestDispatchID(ctx context.Context, stream jetstream.Stream) int64 {
+	reading, cancel := context.WithTimeout(ctx, consumerOldestBound)
+	defer cancel()
+	message, err := stream.GetLastMsgForSubject(reading, "notifications.dispatch.>")
+	if err != nil {
+		return 0
+	}
+	id, _ := dispatchEnvelopeEventID(message.Data)
+	return id
+}
+
+// createConsumer creates d's durable again, after the epoch that measures where it starts. The
+// epoch is measured against the latest epoch whose durable JetStream created (an epoch whose create
+// failed is abandoned, and measured again here): with none, the consumer's first epoch starts at
+// the next message, with the newest Dispatch message's id as its cursor and floor. Otherwise it
+// starts after the latest epoch's checkpoint, recording a gap where the stream no longer holds that
+// start (measureEpoch). A gap closes the durable's gate before the durable exists, so no fetch runs
+// ahead of its repair.
+func (c *Consumers) createConsumer(ctx context.Context, d *durable, fresh jetstream.Stream, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	var previous record.IntakeEpoch
+	var found bool
+	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		previous, found, err = record.LatestOpenedIntakeEpoch(ctx, tx, d.name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	epoch := c.measureEpoch(ctx, d, fresh, config, previous, found)
+	if found {
+		if err := readRemadeFailures(ctx, c.pool, c.spec.Project, d.name, c.remade); err != nil {
 			return nil, err
 		}
-		epoch.CheckpointSeq, epoch.CheckpointTime, epoch.CheckpointDispatchID = previous.CheckpointSeq, previous.CheckpointTime, previous.CheckpointDispatchID
-		start = previous.CheckpointSeq + 1
-		// PostgreSQL stores the stream's creation time to microsecond precision.
-		restored := !previous.StreamCreated.IsZero() && !previous.StreamCreated.Equal(info.Created.Truncate(time.Microsecond)) || info.State.LastSeq < previous.CheckpointSeq
-		if restored {
-			start = max(uint64(1), info.State.FirstSeq)
-			epoch.Gap = &record.IntakeGap{From: previous.CheckpointSeq + 1, To: max(previous.CheckpointSeq+1, start-1), Reason: record.IntakeGapStreamRestored, Filters: previous.Filters}
-		} else if info.State.FirstSeq > start {
-			epoch.Gap = &record.IntakeGap{From: start, To: info.State.FirstSeq - 1, Reason: record.IntakeGapRetention, Filters: previous.Filters}
-			start = info.State.FirstSeq
-		}
-		epoch.StartSeq = start
-		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
+		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, epoch.StartSeq
+	} else {
+		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverNewPolicy, 0
 	}
 	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 		var err error
@@ -184,24 +170,64 @@ func (c *Consumers) createConsumer(ctx context.Context, fresh jetstream.Stream, 
 	}); err != nil {
 		return nil, err
 	}
-	if epoch.Epoch == 1 && epoch.OpenedAt.IsZero() && epoch.Gap == nil {
-		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverNewPolicy, 0
-	} else if epoch.StartSeq != 0 {
-		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, epoch.StartSeq
-	}
-	if epoch.Gap != nil && epoch.Gap.ResolvedAt.IsZero() {
-		c.closeForGap(name)
-		c.spec.Logger.Warn("intake: a consumer lost a stream range; repair is pending", "consumer", name, "from", epoch.Gap.From, "to", epoch.Gap.To, "reason", epoch.Gap.Reason)
+	if epoch.Gap != nil {
+		c.closeForGap(d)
+		c.spec.Logger.Warn("intake: a consumer lost a stream range; repair is pending", "consumer", d.name, "epoch", epoch.Epoch,
+			"from", epoch.Gap.From, "to", epoch.Gap.To, "reason", epoch.Gap.Reason)
 	}
 	consumer, err := c.stream.CreateConsumer(ctx, config)
 	if err != nil {
 		return nil, err
 	}
 	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		return record.MarkIntakeEpochOpened(ctx, tx, name, epoch.Epoch)
+		return record.MarkIntakeEpochOpened(ctx, tx, d.name, epoch.Epoch)
 	}); err != nil {
 		return nil, err
 	}
-	c.spec.Logger.Info("intake: a durable consumer is created at its checkpoint", "consumer", name, "epoch", epoch.Epoch, "start", epoch.StartSeq)
+	c.spec.Logger.Info("intake: a durable consumer is created at its checkpoint", "consumer", d.name, "epoch", epoch.Epoch, "start", epoch.StartSeq)
 	return consumer, nil
+}
+
+// measureEpoch is the epoch d's durable is created at, read against the stream as it is now.
+//
+// With no previous epoch it is the consumer's first: it starts at the next message, its checkpoint
+// the stream's last message, its cursor and floor the newest Dispatch message's id.
+//
+// Otherwise it starts after the previous epoch's checkpoint and keeps its cursor. A stream made
+// again since (a different creation time) or reset below the checkpoint is a restored stream: the
+// old stream's messages after the checkpoint went with it, so the epoch starts at the new stream's
+// first message, its checkpoint just below that start, and records a gap whose range is nominal,
+// the old checkpoint's next sequence, since the repair reads by Dispatch cursor and time, not by
+// sequence. A start the stream no longer holds is retention: the epoch starts at the stream's
+// first message and records the range between as its gap.
+func (c *Consumers) measureEpoch(ctx context.Context, d *durable, fresh jetstream.Stream, config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) record.IntakeEpoch {
+	info := fresh.CachedInfo()
+	epoch := record.IntakeEpoch{Consumer: d.name, StreamCreated: info.Created, Filters: consumerFilters(config)}
+	if !found {
+		epoch.StartSeq, epoch.CheckpointSeq, epoch.CheckpointTime = info.State.LastSeq+1, info.State.LastSeq, info.State.LastTime
+		if epoch.CheckpointTime.IsZero() {
+			epoch.CheckpointTime = c.spec.Now()
+		}
+		if d.kind == dispatchDurable {
+			epoch.CheckpointDispatchID = c.newestDispatchID(ctx, fresh)
+			epoch.FloorDispatchID = epoch.CheckpointDispatchID
+		}
+		return epoch
+	}
+	epoch.CheckpointSeq, epoch.CheckpointTime, epoch.CheckpointDispatchID = previous.CheckpointSeq, previous.CheckpointTime, previous.CheckpointDispatchID
+	epoch.StartSeq = previous.CheckpointSeq + 1
+	// PostgreSQL stores the stream's creation time to microsecond precision.
+	madeAgain := !previous.StreamCreated.IsZero() && !previous.StreamCreated.Equal(info.Created.Truncate(time.Microsecond))
+	reset := info.State.LastSeq < previous.CheckpointSeq
+	switch {
+	case madeAgain || reset:
+		epoch.StartSeq = max(uint64(1), info.State.FirstSeq)
+		epoch.CheckpointSeq = epoch.StartSeq - 1
+		epoch.Gap = &record.IntakeGap{From: previous.CheckpointSeq + 1, To: previous.CheckpointSeq + 1,
+			Reason: record.IntakeGapStreamRestored, Filters: previous.Filters}
+	case info.State.FirstSeq > epoch.StartSeq:
+		epoch.Gap = &record.IntakeGap{From: epoch.StartSeq, To: info.State.FirstSeq - 1, Reason: record.IntakeGapRetention, Filters: previous.Filters}
+		epoch.StartSeq = info.State.FirstSeq
+	}
+	return epoch
 }

@@ -46,16 +46,16 @@ func TestGitHubRepairFailureKeepsGapOpenUntilSuccessfulRead(t *testing.T) {
 	var calls atomic.Int32
 	retryEntered, release := make(chan struct{}), make(chan struct{})
 	var entered, released sync.Once
-	spec.RepairGitHub = func(ctx context.Context) error {
+	spec.RepairGitHub = func(ctx context.Context) (string, error) {
 		if calls.Add(1) == 1 {
-			return errors.New("the first GitHub read failed")
+			return "", errors.New("the first GitHub read failed")
 		}
 		entered.Do(func() { close(retryEntered) })
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		case <-release:
-			return nil
+			return "", nil
 		}
 	}
 	consumers, err := OpenConsumers(ctx, js, pool, spec)

@@ -47,7 +47,7 @@ func TestSeededMissingDurableUsesBootCatchUpWithoutReplayingHistory(t *testing.T
 	}
 	consumer := "legion-go-" + r.cfg.Project + "-dispatch"
 	if _, err := r.st.Pool().Exec(context.Background(), `insert into intake_epochs
-		(consumer, epoch, start_seq, checkpoint_seq, checkpoint_time) values ($1, 1, 0, 3, $2)`, consumer, time.Now().Add(-time.Hour)); err != nil {
+		(consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at) values ($1, 1, 0, 3, $2, now())`, consumer, time.Now().Add(-time.Hour)); err != nil {
 		t.Fatalf("seed the legacy consumer position: %v", err)
 	}
 	r.board.startCountingReads()

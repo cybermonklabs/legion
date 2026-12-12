@@ -17,9 +17,13 @@ module: packages/daemon
   fact's transaction. A missing durable starts at the checkpoint's next sequence. A new stream
   incarnation starts at the stream's first sequence.
 - Record a retention or stream-restoration gap before recreating a durable. Hold Dispatch intake
-  while its missing events are repaired; a coverage fence does not pass an unresolved gap.
-  GitHub gaps use the daemon's start read. A seeded legacy position with no Dispatch event cursor
-  falls back to boot listing and catch-up, and its warning names the range not re-read.
+  while its missing events are repaired; a coverage fence does not pass an unresolved gap. The
+  repair reads Dispatch's global log from below its checkpoint's event id to past the first message
+  the stream still holds, by creation time (`dispatchReorderWindow`), since Dispatch publishes the
+  events of different issues out of id order; `processed_events` drops what applied already.
+  GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as
+  covered. A repair that keeps failing backs off and is given up with a note on its gap. A Dispatch
+  gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
 - Key a GitHub webhook fact by the envelope's `dedupe_key` (`github.<X-GitHub-Delivery>`). Not by
   `event_id`, which the listener mints per request, so a redelivery would be a new fact; and not by
   `dedupe_key` plus topic, because the listener copies one comment that mentions the trigger onto

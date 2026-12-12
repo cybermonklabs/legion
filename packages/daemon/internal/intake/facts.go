@@ -3625,7 +3625,7 @@ func LookIDLine(id string) string {
 // back when any handler returns an error. An Observed issue fact is settled first, under the lock
 // (settleObserved): the handlers see its view only while the workflow records no such issue. A
 // fact a durable consumer delivered (withStreamPosition) clears its open failure in the same
-// transaction (recordStreamPosition). A fact a replay applies (withReplayClose) closes the
+// transaction (clearOpenFailureIn). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
 // already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
 // (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
@@ -3714,7 +3714,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			}
 		}
 		// A duplicate clears its open failure in the same transaction as the duplicate decision.
-		if err := recordStreamPosition(ctx, tx); err != nil {
+		if err := clearOpenFailureIn(ctx, tx); err != nil {
 			return err
 		}
 		if !factApplies(fact, firstSeen) {
@@ -3898,7 +3898,7 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 // a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
 // pool's turn as ApplyFact does and, in one transaction under
 // the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
-// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
+// clears the open failure of the delivery ctx carries (clearOpenFailureIn) and closes the replay ctx carries
 // as already applied (closeReplayed). It answers whether it found the id marked. A committed
 // processed_events row goes away only inside the transaction of the fact that marked it
 // (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
@@ -3927,7 +3927,7 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		if firstSeen {
 			return errFoundUnmarked
 		}
-		if err := recordStreamPosition(ctx, tx); err != nil {
+		if err := clearOpenFailureIn(ctx, tx); err != nil {
 			return err
 		}
 		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)

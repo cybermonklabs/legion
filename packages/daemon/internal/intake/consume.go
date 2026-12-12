@@ -102,11 +102,21 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 type ConsumerSpec struct {
 	Project      string
 	Repositories []ghrepo.Repository
-	// CheckpointEvery and ReceiveHeartbeat may be shortened by tests.
+	// CheckpointEvery is how often each durable's acknowledged prefix is recorded (CheckpointEvery
+	// when zero), and ReceiveHeartbeat the heartbeat of each durable's pull (ReceiveHeartbeat when
+	// zero); a test may set either shorter.
 	CheckpointEvery  time.Duration
 	ReceiveHeartbeat time.Duration
-	ReadDispatchLog  func(context.Context, int64, int) ([]json.RawMessage, error)
-	RepairGitHub     func(context.Context) error
+	// ReadDispatchLog reads a page of Dispatch's global event log: at most limit events after the
+	// event id after, in id order (dispatch.HTTPClient.EventLogPage). A Dispatch repair reads it.
+	// Required.
+	ReadDispatchLog func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error)
+	// RepairGitHub repairs a GitHub gap by reading the present of every pull request the workflow
+	// follows, and answers the note the resolved gap keeps: what it found missing (a pull request
+	// GitHub answers 404 or 410 for is covered: nothing is left to read of it). An error is a
+	// failed repair, tried again and given up at the bound of a failed message (repairLoop).
+	// Required.
+	RepairGitHub func(ctx context.Context) (string, error)
 	// RankWatch reports whether an issue of another project or one of its blockers matters
 	// to admission's rank read. Nil leaves other projects' issues untouched.
 	RankWatch func(key string, blockers []string) bool
@@ -292,45 +302,41 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 // Consumers are this project's three durable JetStream consumers, created before intake runs so a
-// daemon whose stream is missing refuses to boot instead of booting with no intake. repos is the
-// set GitHub intake hears and decodes, which SetRepositories replaces under mu; links is the
+// daemon whose stream is missing refuses to boot instead of booting with no intake: durables holds
+// each (durable), by kind, in the order Dispatch, GitHub, listener wake. The wake durable reads the
+// Envoy listener's wake reports (legionWakeSubject): a message published to a role topic of a
+// released pod, a message sent to the agent subject of a released session, a message on a topic a
+// released session follows, and the listener's own `listener_ready`. It is a durable of its own
+// because every daemon consumes the subject: the listener does not know which daemon owns a
+// session, so each reads every report and acts only on a claim of its own. A role report of
+// another project decodes to no fact (decodeListenerWake). A report that finds its own claim live
+// in a release that has not ended is sent back and applied again after its delay (RetryLater,
+// Waiting), and one that finds its claim released wakes it.
+//
+// repos is the set GitHub intake hears and decodes, which SetRepositories replaces under mu, and
+// rankProjects the projects whose updates the Dispatch durable hears besides its own; links is the
 // decoder's index of the pull requests the issues link (linkIndex), which LoadLinks, ReplaceLinks
 // and SetLinkHead change under its own lock. pool is the Postgres every fact and checkpoint uses.
-// progress is, per durable consumer, what JetStream does not keep: when this daemon opened it and
-// when it last handled a message (Lag). js is the JetStream they were opened on, where each read of
-// the stream's info opens a handle of its own (DispatchTarget, createConsumer); stream is the
-// handle every other call shares. maxAge is how long the stream keeps a message, its own MaxAge (0
-// for ever), which the early give-up reads (retentionEnds). remade is the open failures of the
-// consumers made again in this boot (remadeFailures). sweepEvery is the failure sweep's period,
-// failureSweepEvery, which a test shortens.
+// js is the JetStream they were opened on, where each read of the stream's info opens a handle of
+// its own (DispatchTarget, createConsumer); stream is the handle every other call shares. maxAge is
+// how long the stream keeps a message, its own MaxAge (0 for ever), which the early give-up reads
+// (retentionEnds). remade is the open failures of the consumers made again in this boot
+// (remadeFailures). sweepEvery is the failure sweep's period, failureSweepEvery, which a test
+// shortens.
 type Consumers struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	dispatch jetstream.Consumer
-	github   jetstream.Consumer
-	// wake is the durable on the Envoy listener's wake reports (legionWakeSubject): a message
-	// published to a role topic of a released pod, a message sent to the agent subject of a
-	// released session, a message on a topic a released session follows, and the listener's own
-	// `listener_ready`. It is a durable of its own because every daemon consumes the subject:
-	// the listener does not know which daemon owns a session, so each reads every report and
-	// acts only on a claim of its own. A role report of another project decodes to no fact
-	// (decodeListenerWake). A report that finds its own claim live in a release that has not
-	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
-	// that finds its claim released wakes it.
-	wake jetstream.Consumer
-
-	progress struct{ dispatch, github, wake *consumerProgress }
+	spec   ConsumerSpec
+	pool   store.TxPool
+	js     jetstream.JetStream
+	stream jetstream.Stream
 
 	maxAge     time.Duration
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
 	mu           sync.Mutex
+	durables     [3]*durable
 	repos        []ghrepo.Repository
 	rankProjects []string
-	gates        map[string]*repairGate
 	links        *linkIndex
 }
 
@@ -341,10 +347,11 @@ type Consumers struct {
 // covers the state before them and the consumers everything published since, including what lands
 // while the listing is read. A consumer that exists keeps its position and the policy that created
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
-// is now missing starts at the last one it applied (openConsumer). pool is required: it is where
-// facts are applied and positions kept. Both ReadDispatchEvent and ReadDispatchProjectEvent are
-// required for read-back before a Dispatch fact applies. A missing reader is refused by name,
-// before any consumer opens.
+// is now missing starts after its checkpoint, recording any range the stream no longer holds as a
+// gap its repair covers (createConsumer). pool is required: it is where facts are applied and
+// checkpoints kept. ReadDispatchEvent and ReadDispatchProjectEvent are required for read-back
+// before a Dispatch fact applies, and ReadDispatchLog and RepairGitHub for a gap's repair. A
+// missing reader is refused by name, before any consumer opens.
 //
 // Once the three are open, it deletes the consumers its earlier releases made for this project and
 // this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
@@ -372,6 +379,12 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if spec.ReadDispatchProjectEvent == nil {
 		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchProjectEvent, the reader project updates are read back by before they apply")
 	}
+	if spec.ReadDispatchLog == nil {
+		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchLog, the reader of Dispatch's global log a Dispatch gap's repair reads")
+	}
+	if spec.RepairGitHub == nil {
+		return nil, errors.New("intake consumers need ConsumerSpec.RepairGitHub, the read a GitHub gap's repair makes")
+	}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
@@ -386,32 +399,15 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: &remadeFailures{}, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), gates: make(map[string]*repairGate)}
-	for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)} {
-		consumers.gates[name] = &repairGate{signal: make(chan struct{}, 1)}
-	}
-	dispatch, err := consumers.openConsumer(ctx, dispatchConsumerConfig(spec, nil))
-	if err != nil {
-		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
-	}
-	github, err := consumers.openConsumer(ctx, githubConsumerConfig(spec, spec.Repositories))
-	if err != nil {
-		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
-	}
-	wake, err := consumers.openConsumer(ctx, jetstream.ConsumerConfig{
-		Durable:       wakeConsumerName(spec.Project),
-		FilterSubject: legionWakeSubject,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       spec.AckWait,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
-	}
-	consumers.dispatch, consumers.github, consumers.wake = dispatch, github, wake
+		durables: newDurables(spec), repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames)}
 	opened := spec.Now()
-	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
-	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	for _, d := range consumers.durables {
+		consumer, err := consumers.openConsumer(ctx, d, consumers.configFor(d.kind))
+		if err != nil {
+			return nil, fmt.Errorf("open the %s durable consumer: %w", d.name, err)
+		}
+		d.consumer, d.progress = consumer, &consumerProgress{name: d.name, opened: opened}
+	}
 	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
 }
@@ -489,12 +485,12 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	dispatch, err := c.openConsumer(ctx, dispatchConsumerConfig(c.spec, projects))
+	d := c.durables[dispatchDurable]
+	dispatch, err := c.openConsumer(ctx, d, dispatchConsumerConfig(c.spec, projects))
 	if err != nil {
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
 	}
-	c.dispatch = dispatch
-	c.rankProjects = slices.Clone(projects)
+	d.consumer, c.rankProjects = dispatch, slices.Clone(projects)
 	return nil
 }
 
@@ -520,11 +516,12 @@ func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.R
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	github, err := c.openConsumer(ctx, githubConsumerConfig(c.spec, repositories))
+	d := c.durables[githubDurable]
+	github, err := c.openConsumer(ctx, d, githubConsumerConfig(c.spec, repositories))
 	if err != nil {
 		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
 	}
-	c.repos, c.github = slices.Clone(repositories), github
+	c.repos, d.consumer = slices.Clone(repositories), github
 	return nil
 }
 
@@ -652,7 +649,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	}
 	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	waiting, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
+	waiting, err := c.firstStoredAfter(read, consumerFilters(info.Config), info.Delivered.Stream)
 	if err != nil {
 		if ctx.Err() != nil {
 			return DispatchConsumerPosition{}, nil, fmt.Errorf("read the Dispatch consumer's next stored message: %w", err)
@@ -743,11 +740,10 @@ func (p *consumerProgress) lastHandled() time.Time {
 // races Run's. A read that fails or runs out of its bound is that consumer's Unavailable; Lag
 // itself never fails, so the state that shows it is still served.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
-	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake}
-	lags := make([]ConsumerLag, len(progress))
+	lags := make([]ConsumerLag, len(c.durables))
 	var reads sync.WaitGroup
-	for i, consumer := range progress {
-		reads.Go(func() { lags[i] = c.lagOf(ctx, consumer) })
+	for i, d := range c.durables {
+		reads.Go(func() { lags[i] = c.lagOf(ctx, d) })
 	}
 	reads.Wait()
 	return lags
@@ -755,24 +751,21 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 
 // lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
 // consumerOldestBound of the info's answer.
-func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
+func (c *Consumers) lagOf(ctx context.Context, d *durable) ConsumerLag {
 	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
 	ctx = pg.Worker(ctx, pg.ClassFacts)
-	handled := progress.lastHandled()
-	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
-	err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		gaps, err := record.UnresolvedIntakeGaps(ctx, tx, []string{progress.name})
-		if err == nil && len(gaps) != 0 {
-			lag.Gap = gaps[0].Gap
-		}
-		return err
-	})
+	handled := d.progress.lastHandled()
+	lag := ConsumerLag{Name: d.name, LastHandledAt: handled}
+	gaps, err := c.unresolvedGaps(ctx, d.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's coverage gap: " + err.Error()
 		return lag
 	}
-	consumer, err := c.stream.Consumer(ctx, progress.name)
+	if len(gaps) != 0 {
+		lag.Gap = gaps[0].Gap
+	}
+	consumer, err := c.stream.Consumer(ctx, d.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
 		return lag
@@ -785,7 +778,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	now := c.spec.Now()
 	since := handled
 	if since.IsZero() {
-		since = progress.opened
+		since = d.progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
 	read, cancelRead := context.WithTimeout(ctx, consumerOldestBound)
@@ -805,22 +798,17 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 // consumer's filter subjects (firstStoredAfter), or zero when the stream holds none (the stream's
 // MaxAge removed it since the info was read).
 func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, error) {
-	oldest, err := c.firstStoredAfter(ctx, info, info.AckFloor.Stream)
+	oldest, err := c.firstStoredAfter(ctx, consumerFilters(info.Config), info.AckFloor.Stream)
 	if err != nil || oldest == nil {
 		return time.Time{}, err
 	}
 	return oldest.Time, nil
 }
 
-// firstStoredAfter is the first message the stream stores after sequence after on any of info's
-// consumer's filter subjects, one STREAM.MSG.GET per filter, or nil when it stores none. A message
-// at the sequence right after is the first any filter can give, so the filters after it are not
-// read.
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
-	filters := slices.Clone(info.Config.FilterSubjects)
-	if info.Config.FilterSubject != "" {
-		filters = append(filters, info.Config.FilterSubject)
-	}
+// firstStoredAfter is the first message the stream stores after sequence after on any of filters,
+// one STREAM.MSG.GET per filter, or nil when it stores none. A message at the sequence right after
+// is the first any filter can give, so the filters after it are not read.
+func (c *Consumers) firstStoredAfter(ctx context.Context, filters []string, after uint64) (*jetstream.RawStreamMsg, error) {
 	var first *jetstream.RawStreamMsg
 	for _, filter := range filters {
 		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
@@ -845,73 +833,56 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // is acknowledged, a rolled-back transaction is nacked with a delay that grows with each delivery
 // until the bound gives the message up, a message that does not decode is given up at its first
 // delivery, and a committed refusal is logged then acknowledged; a give-up is terminated once its
-// record commits (consumeMessage). Beside the consumers it runs the failure sweep every
-// sweepEvery (failureSweep). Each message acknowledged or terminated is recorded as its consumer's
-// last handled (Lag). The Dispatch consumer's own position, and admission's hold on it, are the
-// daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
-// nothing about either.
+// record commits (consumeMessage). Beside the consumers it runs each durable's coverage repair
+// (repairLoop), the checkpointer (checkpointLoop) and the failure sweep every sweepEvery
+// (failureSweep). Each message acknowledged or terminated is recorded as its consumer's last
+// handled (Lag). The Dispatch consumer's own position, and admission's hold on it, are the daemon's
+// boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows nothing about
+// either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group, consumeContext := errgroup.WithContext(ctx)
-	for _, progress := range []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake} {
-		group.Go(func() error { return c.consumeConsumer(consumeContext, progress, handlers) })
-		name := progress.name
-		group.Go(func() error { return c.repairLoop(consumeContext, name, handlers) })
+	for _, d := range c.durables {
+		group.Go(func() error { return c.consumeConsumer(consumeContext, d, handlers) })
+		group.Go(func() error { return c.repairLoop(consumeContext, d, handlers) })
 	}
 	group.Go(func() error { return c.checkpointLoop(consumeContext) })
 	group.Go(func() error { return c.sweepFailures(consumeContext) })
 	return group.Wait()
 }
 
-func (c *Consumers) currentConsumer(name string) jetstream.Consumer {
-	switch name {
-	case dispatchConsumerName(c.spec.Project):
-		return c.dispatch
-	case githubConsumerName(c.spec.Project):
-		return c.github
-	default:
-		return c.wake
-	}
-}
-
-func (c *Consumers) remakeConsumer(ctx context.Context, name string) error {
+// remakeConsumer opens d's durable again with the configuration it takes now: JetStream lost it,
+// or the fetch stopped for its gap or for a change of its configuration.
+func (c *Consumers) remakeConsumer(ctx context.Context, d *durable) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var config jetstream.ConsumerConfig
-	switch name {
-	case dispatchConsumerName(c.spec.Project):
-		config = dispatchConsumerConfig(c.spec, c.rankProjects)
-	case githubConsumerName(c.spec.Project):
-		config = githubConsumerConfig(c.spec, c.repos)
-	default:
-		config = jetstream.ConsumerConfig{Durable: name, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
-	}
-	consumer, err := c.openConsumer(ctx, config)
+	consumer, err := c.openConsumer(ctx, d, c.configFor(d.kind))
 	if err != nil {
 		return err
 	}
-	switch name {
-	case dispatchConsumerName(c.spec.Project):
-		c.dispatch = consumer
-	case githubConsumerName(c.spec.Project):
-		c.github = consumer
-	default:
-		c.wake = consumer
-	}
+	d.consumer = consumer
 	return nil
 }
 
-// consumeConsumer waits for coverage before each subscription and remakes a missing durable.
-func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgress, handlers []Handler) error {
-	name := progress.name
-	lag := &lagWatch{consumer: name, logger: c.spec.Logger, now: time.Now}
+// consumerGone says whether JetStream answers that d's durable does not exist.
+func (c *Consumers) consumerGone(ctx context.Context, d *durable) bool {
+	read, cancel := context.WithTimeout(ctx, consumerLagBound)
+	defer cancel()
+	_, err := c.stream.Consumer(read, d.name)
+	return errors.Is(err, jetstream.ErrConsumerNotFound)
+}
+
+// consumeConsumer fetches d's messages while its gate is open, and makes its durable again when
+// JetStream lost it (remakeConsumer). A closed gate parks the fetch until the repair opens it,
+// with the line fetchParkedLine.
+func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []Handler) error {
+	lag := &lagWatch{consumer: d.name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
 	for {
 		c.mu.Lock()
-		gate := c.gates[name]
-		if gate.wait != nil {
-			wait := gate.wait
+		if wait := d.gate.wait; wait != nil {
 			c.mu.Unlock()
+			c.spec.Logger.Info(fetchParkedLine, "consumer", d.name)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -919,8 +890,8 @@ func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgr
 				continue
 			}
 		}
-		consumer := c.currentConsumer(name)
-		generation := gate.generation
+		consumer, generation := d.consumer, d.gate.generation
+		c.mu.Unlock()
 		failures := make(chan error, 1)
 		consuming, err := consumer.Consume(func(message jetstream.Msg) {
 			metadata, err := message.Metadata()
@@ -930,7 +901,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgr
 			lag.observe(message, metadata)
 			run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped}
 			if consumeMessage(ctx, message, metadata, run, handlers) {
-				progress.handle(c.spec.Now())
+				d.progress.handle(c.spec.Now())
 			}
 		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.PullHeartbeat(c.spec.ReceiveHeartbeat),
 			jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
@@ -940,16 +911,21 @@ func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgr
 				}
 			}))
 		if err != nil {
-			c.mu.Unlock()
 			if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrConsumerDeleted) {
-				if err := c.remakeConsumer(ctx, name); err != nil {
+				if err := c.remakeConsumer(ctx, d); err != nil {
 					return err
 				}
 				continue
 			}
 			return err
 		}
-		gate.stop = consuming.Stop
+		c.mu.Lock()
+		// A gap closed while the fetch started has stopped nothing: stop it here.
+		if d.gate.generation != generation || d.consumer != consumer {
+			consuming.Stop()
+		} else {
+			d.gate.stop = consuming.Stop
+		}
 		c.mu.Unlock()
 		remake := false
 		for !remake {
@@ -963,42 +939,35 @@ func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgr
 				case errors.Is(err, jetstream.ErrConsumerDeleted), errors.Is(err, jetstream.ErrConsumerNotFound):
 					remake = true
 				case errors.Is(err, jetstream.ErrNoHeartbeat), errors.Is(err, nats.ErrNoResponders):
-					read, cancel := context.WithTimeout(ctx, consumerLagBound)
-					_, infoErr := c.stream.Consumer(read, name)
-					cancel()
-					remake = errors.Is(infoErr, jetstream.ErrConsumerNotFound)
+					remake = c.consumerGone(ctx, d)
 				}
 			case <-consuming.Closed():
 				if ctx.Err() != nil {
 					return nil
 				}
 				c.mu.Lock()
-				held := gate.wait != nil || gate.generation != generation || c.currentConsumer(name) != consumer
+				held := d.gate.wait != nil || d.gate.generation != generation || d.consumer != consumer
 				c.mu.Unlock()
-				if held {
+				if held || c.consumerGone(ctx, d) {
 					remake = true
 					break
 				}
-				read, cancel := context.WithTimeout(ctx, consumerLagBound)
-				_, infoErr := c.stream.Consumer(read, name)
-				cancel()
-				if errors.Is(infoErr, jetstream.ErrConsumerNotFound) {
-					remake = true
-					break
-				}
-				return fmt.Errorf("durable consumer %s stopped unexpectedly", name)
+				return fmt.Errorf("durable consumer %s stopped unexpectedly", d.name)
 			}
 		}
 		consuming.Stop()
 		<-consuming.Closed()
 		c.mu.Lock()
-		gate.stop = nil
+		d.gate.stop = nil
 		c.mu.Unlock()
-		if err := c.remakeConsumer(ctx, name); err != nil {
-			return fmt.Errorf("remake durable consumer %s: %w", name, err)
+		if err := c.remakeConsumer(ctx, d); err != nil {
+			return fmt.Errorf("remake durable consumer %s: %w", d.name, err)
 		}
 	}
 }
+
+// fetchParkedLine is the line a durable's fetch writes when it waits for its coverage repair.
+const fetchParkedLine = "intake: the durable consumer's fetch waits for its coverage repair"
 
 // issueNames counts, for one durable consumer, the issue events it read named in the old form and
 // the ones whose name carries a key in neither form (subjectforms.IssueEventKey), while both forms
@@ -1563,12 +1532,12 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		}
 		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
 	}
-	kind, key := "issue", decoded.IssueKey
+	kind, key := issueKind, decoded.IssueKey
 	switch decoded.Fact.(type) {
 	case ProjectUpdated:
-		kind, key = "project", decoded.ProjectKey
+		kind, key = projectKind, decoded.ProjectKey
 	case ForeignIssue:
-		kind = "foreign"
+		kind = foreignKind
 	}
 	stored, err := storedDispatchFact(spec, kind, key, event)
 	if err != nil {

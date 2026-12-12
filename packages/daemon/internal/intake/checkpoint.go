@@ -2,7 +2,6 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -10,7 +9,11 @@ import (
 )
 
 const (
-	CheckpointEvery  = 5 * time.Second
+	// CheckpointEvery is how often each durable's acknowledged prefix is recorded; a test may set
+	// ConsumerSpec.CheckpointEvery shorter.
+	CheckpointEvery = 5 * time.Second
+	// ReceiveHeartbeat is the heartbeat of each durable's pull, by which a durable JetStream lost
+	// is noticed; a test may set ConsumerSpec.ReceiveHeartbeat shorter.
 	ReceiveHeartbeat = 5 * time.Second
 )
 
@@ -24,23 +27,22 @@ func (c *Consumers) checkpointLoop(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			for _, name := range []string{dispatchConsumerName(c.spec.Project), githubConsumerName(c.spec.Project), wakeConsumerName(c.spec.Project)} {
-				if err := c.checkpointConsumer(ctx, name); err != nil && ctx.Err() == nil {
-					c.spec.Logger.Warn("intake: a consumer checkpoint could not be recorded", "consumer", name, "error", err)
+			for _, d := range c.durables {
+				if err := c.checkpointConsumer(ctx, d); err != nil && ctx.Err() == nil {
+					c.spec.Logger.Warn("intake: a consumer checkpoint could not be recorded", "consumer", d.name, "error", err)
 				}
 			}
 		}
 	}
 }
 
-func (c *Consumers) checkpointConsumer(ctx context.Context, name string) error {
-	var epoch record.IntakeEpoch
-	var found bool
-	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		epoch, found, err = record.LatestIntakeEpoch(ctx, tx, name)
-		return err
-	}); err != nil || !found {
+// checkpointConsumer records d's ack floor as its latest epoch's checkpoint, with the floor
+// message's time and Dispatch event id. An epoch with an unresolved gap is left alone (its repair
+// has not covered what lies below the floor), and so is one whose durable was never created. A
+// floor message that cannot be read keeps the checkpoint's time and cursor.
+func (c *Consumers) checkpointConsumer(ctx context.Context, d *durable) error {
+	epoch, found, err := c.latestEpoch(ctx, d.name)
+	if err != nil || !found || epoch.OpenedAt.IsZero() {
 		return err
 	}
 	if epoch.Gap != nil && epoch.Gap.ResolvedAt.IsZero() {
@@ -50,7 +52,7 @@ func (c *Consumers) checkpointConsumer(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	consumer, err := stream.Consumer(ctx, name)
+	consumer, err := stream.Consumer(ctx, d.name)
 	if err != nil {
 		return err
 	}
@@ -58,29 +60,11 @@ func (c *Consumers) checkpointConsumer(ctx context.Context, name string) error {
 	if seq == epoch.CheckpointSeq {
 		return nil
 	}
-	at, eventID := epoch.CheckpointTime, epoch.CheckpointDispatchID
-	if seq < epoch.CheckpointSeq {
-		at, eventID = time.Time{}, 0
-	}
-	if seq != 0 {
-		read, cancel := context.WithTimeout(ctx, consumerOldestBound)
-		message, err := stream.GetMsg(read, seq)
-		cancel()
-		if err == nil {
-			at = message.Time.Truncate(time.Microsecond)
-			if name == dispatchConsumerName(c.spec.Project) {
-				var envelope struct {
-					EventID string `json:"event_id"`
-				}
-				if json.Unmarshal(message.Data, &envelope) == nil {
-					if id, ok := dispatchEventNumber(envelope.EventID); ok {
-						eventID = id
-					}
-				}
-			}
-		}
+	at, id, read := c.checkpointMetadata(ctx, stream, d, seq)
+	if !read {
+		at = epoch.CheckpointTime
 	}
 	return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		return record.PutIntakeCheckpoint(ctx, tx, name, epoch.Epoch, seq, at, eventID)
+		return record.PutIntakeCheckpoint(ctx, tx, d.name, epoch.Epoch, seq, at, id)
 	})
 }

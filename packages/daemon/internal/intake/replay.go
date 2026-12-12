@@ -174,13 +174,12 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		if err := json.Unmarshal(given.Payload, &event); err != nil {
 			return g.failed(ctx, replayed, err)
 		}
-		kind, key := "issue", event.Issue
-		if event.Type == "project.updated" {
-			kind, key = "project", event.Project
-		} else if !projectIssueKey(key, g.spec.Project) {
-			kind = "foreign"
-		}
+		kind, key := event.kind(g.spec.Project)
 		decoded, err = storedDispatchFact(g.spec, kind, key, given.Payload)
+		if err != nil && kind == foreignKind {
+			// Another project's event that does not decode is no fact here (repairDispatchEvent).
+			return g.noFact(ctx, replayed, caller)
+		}
 	} else {
 		decoded, err = decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
 	}

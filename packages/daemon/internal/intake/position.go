@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// streamPosition is where a durable consumer's message sits on the notification stream: the
-// project whose consumer delivered it, that consumer, its stream sequence and the time JetStream
-// stored it. openFailure says the message may have an open failure (consumerRun.mayHaveFailed),
-// which the position's record deletes in the same transaction, so a fact that applies never
-// leaves one behind.
+// streamPosition is where a durable consumer's message sits on the notification stream, or where
+// a repair's event sits in Dispatch's global log (origin record.IntakeOriginRepair, seq the event's
+// id and time its creation): the project whose consumer delivered it, that consumer, its sequence
+// and the time it was stored. openFailure says the message may have an open failure
+// (consumerRun.mayHaveFailed), which a fact's transaction deletes (clearOpenFailureIn), so a fact
+// that applies never leaves one behind.
 type streamPosition struct {
 	project     string
 	consumer    string
@@ -27,9 +28,9 @@ type streamPosition struct {
 
 type streamPositionKey struct{}
 
-// withStreamPosition is ctx carrying position, a delivery's stream position, for ApplyFact to
-// record in the fact's transaction (recordStreamPosition). A delivery whose metadata did not parse
-// has no position (nil) and carries none.
+// withStreamPosition is ctx carrying position, a delivery's stream position, for ApplyFact to clear
+// the delivery's open failure in the fact's transaction (clearOpenFailureIn). A delivery whose
+// metadata did not parse has no position (nil) and carries none.
 func withStreamPosition(ctx context.Context, position *streamPosition) context.Context {
 	if position == nil {
 		return ctx
@@ -48,19 +49,19 @@ func WithDispatchMark(ctx context.Context, id int64) context.Context {
 	return context.WithValue(ctx, dispatchMarkKey{}, DispatchEventID(id))
 }
 
-// recordStreamPosition records the stream position ctx carries (withStreamPosition), in tx, so it
-// commits with the fact or not at all. A context with no position (a fact from the API or
-// supervision) records nothing.
-func recordStreamPosition(ctx context.Context, tx pgx.Tx) error {
+// clearOpenFailureIn deletes, in tx, the open failure of the delivery whose position ctx carries
+// (withStreamPosition), so the delete commits with the fact or not at all. A context with no
+// position (a fact from the API or supervision) deletes nothing.
+func clearOpenFailureIn(ctx context.Context, tx pgx.Tx) error {
 	position, ok := ctx.Value(streamPositionKey{}).(streamPosition)
 	if !ok {
 		return nil
 	}
-	return position.record(ctx, tx)
+	return position.clearIn(ctx, tx)
 }
 
-// record clears a delivery's open failure in the fact transaction, when one may exist.
-func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
+// clearIn deletes p's open failure in tx, when one may exist.
+func (p streamPosition) clearIn(ctx context.Context, tx pgx.Tx) error {
 	if !p.openFailure {
 		return nil
 	}
@@ -69,7 +70,7 @@ func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
 }
 
 // clearFailure deletes, in a transaction of its own, the open failure of p's message where it may
-// have one, the statement record runs in a fact's transaction. It is for a message acknowledged
+// have one, the statement clearIn runs in a fact's transaction. It is for a message acknowledged
 // with no fact's transaction whose open failure must be gone before the acknowledgement: a
 // Dispatch fact Dispatch does not store (dropNotStored). No position (a replay, or a delivery
 // whose metadata did not parse) deletes nothing.
@@ -78,41 +79,20 @@ func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) er
 		return nil
 	}
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.origin, p.seq, p.time)
-		return err
+		return p.clearIn(ctx, tx)
 	})
 }
 
+// writeTyped runs fn in one transaction of the facts connection class.
 func writeTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
 	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
 	})
 }
 
+// readTyped runs fn in one read-only transaction of the facts connection class.
 func readTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
 	return store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
-	})
-}
-func storeRepairFailure(ctx context.Context, c *Consumers, message record.IntakeMessage, attempt int, cause error, now time.Time, failure *record.IntakeFailure, giveUp *bool) error {
-	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		*failure, err = record.NewStore().NoteFailure(ctx, tx, message, attempt, cause.Error(), now)
-		if err != nil {
-			return err
-		}
-		if failure.GivenUp() {
-			*giveUp = true
-			return nil
-		}
-		if !giveUpDue(uint64(attempt), failure.FirstFailedAt, now, c.spec) {
-			return nil
-		}
-		run := consumerRun{spec: c.spec}
-		if err := run.giveUpOpen(ctx, tx, nil, failure.ID, record.GiveUpBound, cause.Error(), now); err != nil {
-			return err
-		}
-		*giveUp = true
-		return nil
 	})
 }

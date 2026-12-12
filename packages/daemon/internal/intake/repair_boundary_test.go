@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestRestoredStreamRepublishedOldEventStillRepairsTheLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", old)
-	gap := record.IntakeEpoch{Consumer: dispatchConsumerName(spec.Project), StartSeq: 1, CheckpointDispatchID: 1, Filters: []string{"notifications.dispatch.issue.>"},
+	gap := record.IntakeEpoch{Consumer: dispatchConsumerName(spec.Project), StartSeq: 1, CheckpointDispatchID: 1, FloorDispatchID: 1, Filters: []string{"notifications.dispatch.issue.>"},
 		Gap: &record.IntakeGap{From: 2, To: 2, Reason: record.IntakeGapStreamRestored, Filters: []string{"notifications.dispatch.issue.>"}}}
 	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		if _, ok := fact.(DispatchIssue); !ok {
@@ -48,7 +49,7 @@ func TestRestoredStreamRepublishedOldEventStillRepairsTheLog(t *testing.T) {
 		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ('repaired')`)
 		return Result{}, err
 	})
-	if err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
+	if _, err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
 		t.Fatalf("repair after restored stream: %v", err)
 	}
 	if got := writeCount(t, pool); got != 1 {
@@ -85,20 +86,23 @@ func TestRepairBoundaryUsesNewFiltersButRoutesByLostFilters(t *testing.T) {
 	publish(t, js, projectUpdatedSubject("OTH"), envelopeJSON(t, "dispatch-2", "dispatch", string(projectEvent)))
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", next)
 	issueFilter := "notifications.dispatch.issue.>"
-	gap := record.IntakeEpoch{Consumer: dispatchConsumerName(spec.Project), StartSeq: 1, CheckpointDispatchID: 1, Filters: []string{issueFilter},
+	gap := record.IntakeEpoch{Consumer: dispatchConsumerName(spec.Project), StartSeq: 1, CheckpointDispatchID: 1, FloorDispatchID: 1, Filters: []string{issueFilter},
 		Gap: &record.IntakeGap{From: 2, To: 2, Reason: record.IntakeGapRetention, Filters: []string{issueFilter, projectUpdatedSubject("OTH")}}}
+	// The retained issue event is within the repair's reorder window, so the repair applies it too,
+	// and its stream delivery is then a duplicate (repairDispatch).
 	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-		if _, ok := fact.(ProjectUpdated); !ok {
-			t.Fatalf("repaired fact = %T, want ProjectUpdated", fact)
+		mark := "issue"
+		if _, ok := fact.(ProjectUpdated); ok {
+			mark = "project"
 		}
-		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ('project')`)
+		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, mark)
 		return Result{}, err
 	})
-	if err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
+	if _, err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
 		t.Fatalf("repair with changed filters: %v", err)
 	}
-	if got := writeCount(t, pool); got != 1 {
-		t.Fatalf("repaired %d events, want the old-filter project update once", got)
+	if got := writeHandlers(t, pool); !slices.Contains(got, "project") {
+		t.Fatalf("repaired %v, want the old-filter project update applied", got)
 	}
 }
 
@@ -146,7 +150,7 @@ func TestRepairGiveUpKeepsAttemptsAcrossRestart(t *testing.T) {
 		calls++
 		return Result{}, errors.New("still failing")
 	})
-	if err := consumers.repairDispatchEvent(ctx, message.Consumer, "issue", event.Issue, event, raw, []Handler{handler}); err != nil {
+	if _, err := consumers.repairDispatchEvent(ctx, message.Consumer, event, raw, []Handler{handler}); err != nil {
 		t.Fatalf("repair: %v", err)
 	}
 	if calls != 1 {

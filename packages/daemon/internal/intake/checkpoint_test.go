@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -70,5 +72,13 @@ func TestARecreatedConsumerSkipsNothing(t *testing.T) {
 	}
 	if start != 6 {
 		t.Fatalf("new epoch starts at %d, want 6", start)
+	}
+	// The durable JetStream holds is what is delivered from, not the epoch row.
+	durable, err := stream.Consumer(ctx, consumer)
+	if err != nil {
+		t.Fatalf("read the new durable: %v", err)
+	}
+	if config := durable.CachedInfo().Config; config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 6 {
+		t.Fatalf("the new durable starts by %v at stream sequence %d, want by start sequence at 6", config.DeliverPolicy, config.OptStartSeq)
 	}
 }
