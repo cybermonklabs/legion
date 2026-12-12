@@ -1,0 +1,23 @@
+h-v-counters control (runs/controls/counters-values.yaml, its stored entry): the census counts every tenth stored message twice in envoy_stream_messages_stored_total, raising each minute's stored count by 10%, so the run must fail counters.minute-stored.
+diff --git a/packages/envoy/cmd/listener/stream_census.go b/packages/envoy/cmd/listener/stream_census.go
+index 4214210..9a233fa 100644
+--- a/packages/envoy/cmd/listener/stream_census.go
++++ b/packages/envoy/cmd/listener/stream_census.go
+@@ -94,6 +94,7 @@ type streamCensusSeries struct {
+ 	resets     *metrics.FixedCounter
+ 	pending    *metrics.FixedGauge
+ 	listReads  *metrics.FixedCounter
++	counted    uint64
+ }
+ 
+ // registerStreamCensusSeries registers on met every census series of docs/architecture.md's
+@@ -132,6 +133,9 @@ func (s *streamCensusSeries) observe(counts []censusCount) {
+ 	}
+ 	for _, count := range counts {
+ 		s.stored.Inc(count.family)
++		if s.counted++; s.counted%10 == 0 {
++			s.stored.Inc(count.family)
++		}
+ 		s.recipients.Observe(float64(count.sessions), count.family, censusKindSession)
+ 		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
+ 		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)

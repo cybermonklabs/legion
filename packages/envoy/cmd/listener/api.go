@@ -4087,6 +4087,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// frees it while the session lives. The roles weighed are the stored row's role lanes and
 		// the claim copy's, and the role bucket's own claims while that copy cannot be served.
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
+		if err == nil {
+			err = faultRefusalEdgeRelease(r)
+		}
 		if err != nil {
 			logger.Warn("edge listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
@@ -4132,7 +4135,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer notice.refused(logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), hold, notice, move, logger)
+		var registered registeredSession
+		refusal, err := faultRefusalBeforeRegistration(r, body.SessionID)
+		if refusal == nil && err == nil {
+			registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), hold, notice, move, logger)
+		}
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
@@ -4479,7 +4486,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
-	err := d.known.RecordRegistrationWithin(ctx, admission, record)
+	err := faultRefusalAnswerUnrecorded(r, d.known.RecordRegistrationWithin(ctx, admission, record))
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):

@@ -1,0 +1,13 @@
+h-v-probe control (runs/controls/probe-values.yaml, its overdue entry): the probe counts each overdue message twice in envoy_probe_overdue_messages_total, so the run must fail probe.overdue.
+diff --git a/packages/envoy/cmd/envoy-probe/probe/receipts.go b/packages/envoy/cmd/envoy-probe/probe/receipts.go
+index 342f60c..920eb71 100644
+--- a/packages/envoy/cmd/envoy-probe/probe/receipts.go
++++ b/packages/envoy/cmd/envoy-probe/probe/receipts.go
+@@ -388,6 +388,7 @@ func (p *Probe) countOverdue(m *message, at time.Time) {
+ 	m.overdue = true
+ 	name := paths[m.path]
+ 	p.series.overdueTotal.Inc(name)
++	p.series.overdueTotal.Inc(name)
+ 	p.out.write(line{Event: "overdue", Path: name, ID: m.id, SentAt: new(m.sentAt), At: new(at)})
+ }
+ 

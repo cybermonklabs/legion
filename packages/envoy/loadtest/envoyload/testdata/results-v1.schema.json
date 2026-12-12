@@ -1203,6 +1203,31 @@
         }
       }
     },
+    "registration_refusal_event": {
+      "$comment": "Side B's registration_refusal (COUNTERS.md, \"Side B's event catalogue\"): the cause made, its route, the listener generation and each answer the listener gave a registration of the maker.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["cause", "route", "listener", "answers"],
+      "properties": {
+        "cause": { "type": "string", "minLength": 1 },
+        "route": { "enum": ["request", "stand_in", "reload", "start", "fault"] },
+        "listener": { "type": "string", "minLength": 1 },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "session_id", "status", "retry_after", "body"],
+            "properties": {
+              "at": { "$ref": "#/$defs/time" },
+              "session_id": { "type": "string" },
+              "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+              "retry_after": { "type": "string" },
+              "body": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -1219,7 +1244,8 @@
         "kill_nats_server": { "type": "array", "items": { "$ref": "#/$defs/kill_nats_server_event" } },
         "revoke_credential": { "type": "array", "items": { "$ref": "#/$defs/revoke_credential_event" } },
         "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
-        "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } }
+        "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } },
+        "registration_refusal": { "type": "array", "items": { "$ref": "#/$defs/registration_refusal_event" } }
       }
     },
     "comparison_side": {

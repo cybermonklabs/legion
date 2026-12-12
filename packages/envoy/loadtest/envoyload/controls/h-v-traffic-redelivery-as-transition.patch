@@ -1,0 +1,14 @@
+h-v-traffic control (runs/controls/traffic-values.yaml, its check-observation entry): the webhook routes count each check observation the CI record decided a repeat (a redelivery) as a transition in envoy_ci_observations_total, so the run must fail traffic.check-observations.
+diff --git a/packages/envoy/internal/webhook/series.go b/packages/envoy/internal/webhook/series.go
+index 92d4b70..7e92b64 100644
+--- a/packages/envoy/internal/webhook/series.go
++++ b/packages/envoy/internal/webhook/series.go
+@@ -158,5 +158,8 @@ func (s *Series) ciObservation(decision cistore.Decision) {
+ 	if s == nil {
+ 		return
+ 	}
++	if decision == cistore.DecisionRepeat {
++		decision = cistore.DecisionTransition
++	}
+ 	s.ciObservations.Inc(string(decision))
+ }

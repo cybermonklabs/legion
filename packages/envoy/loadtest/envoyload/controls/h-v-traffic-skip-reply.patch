@@ -1,0 +1,23 @@
+h-v-traffic control (runs/controls/traffic-values.yaml, its relay-reply entry): the listener leaves every tenth session reply out of envoy_relay_replies_total, so the run must fail traffic.relay-replies.
+diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
+index c7b8c54..30dd37e 100644
+--- a/packages/envoy/cmd/listener/delivery_outcomes.go
++++ b/packages/envoy/cmd/listener/delivery_outcomes.go
+@@ -111,6 +111,8 @@ type deliveryOutcomes struct {
+ 	// relays is the session relay whose identity records the three gauges read at each scrape
+ 	// (follow); nil until one follows, and the gauges read 0.
+ 	relays atomic.Pointer[sessionRelays]
++	// seenReplies is every reply replied was given.
++	seenReplies atomic.Uint64
+ }
+ 
+ // newDeliveryOutcomes registers the delivery series on met, every series of their lists written
+@@ -170,7 +172,7 @@ func (o *deliveryOutcomes) count(outcome string) {
+ // replied counts one reply by word, not a delivery outcome: repeated and unknown replies count
+ // too, but the socket's own marked answer to a withheld frame is no session's reply.
+ func (o *deliveryOutcomes) replied(word string, withheld bool) {
+-	if o != nil && !withheld {
++	if o != nil && !withheld && o.seenReplies.Add(1)%10 != 0 {
+ 		o.replies.Inc(word)
+ 	}
+ }

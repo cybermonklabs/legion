@@ -1,0 +1,19 @@
+h-v-counters control (runs/controls/counters-values.yaml, its owed-age entry): the listener serves envoy_session_delivery_owed_oldest_seconds 30 seconds older than the oldest owed message whenever one is owed, so the run must fail counters.owed-age.
+diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
+index c7b8c54..c430811 100644
+--- a/packages/envoy/cmd/listener/delivery_outcomes.go
++++ b/packages/envoy/cmd/listener/delivery_outcomes.go
+@@ -148,7 +148,12 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
+ 		func(...string) float64 { return float64(o.relays.Load().awaitingReceiptsNow()) })
+ 	met.NewFixedGaugeFunc(owedOldestMetric,
+ 		"Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed",
+-		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
++		func(values ...string) float64 {
++			if age := o.relays.Load().owedOldestSeconds(values[0]); age > 0 {
++				return age + 30
++			}
++			return 0
++		},
+ 		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
+ 	return o
+ }

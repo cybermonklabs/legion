@@ -464,6 +464,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 		_, presented := ciphertoken.Presented(r)
+		if presented && faultRefusalTokensOpening(r) {
+			refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, errBrokerTokensStarting)
+			return
+		}
 		if auth.brokers != nil && presented {
 			// An edge listener gives a body-less request its proof back on a 503
 			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
@@ -530,6 +534,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
+			if err := faultRefusalIdentityToken(r); err != nil {
+				refuseIdentityToken(w, r, auth.refusals, err)
+				return
+			}
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, err := auth.admitsGoogle(r, raw)
@@ -561,7 +569,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 // such address (edgeCallerAddress), with the 400 and the log line that says why. Every other
 // listener's r is answered as it is.
 func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	if len(a.edgeProjects) == 0 {
+	if len(a.edgeProjects) == 0 && !faultRefusalCallerAddressMissing(r) {
 		return r, true
 	}
 	address, forwarded, err := edgeCallerAddress(r)

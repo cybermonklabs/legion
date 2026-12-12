@@ -1,0 +1,14 @@
+h-v-counters control (runs/controls/counters-gap-each-heartbeat.yaml): the listener tells a session's gap again at each registration that names the same resume point below the stream's first sequence, so the planted gap's two heartbeats count two more gaps in envoy_session_delivery_outcomes_total{outcome="gap"} and the run must fail counters.gap.
+diff --git a/packages/envoy/cmd/listener/session_delivery.go b/packages/envoy/cmd/listener/session_delivery.go
+index 6b103d1..bb6cd5f 100644
+--- a/packages/envoy/cmd/listener/session_delivery.go
++++ b/packages/envoy/cmd/listener/session_delivery.go
+@@ -972,7 +972,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
+ 	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
+ 		startSeq = *resume.Seq + 1
+ 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
+-		if startSeq < firstSeq && (told == nil || *told != point) {
++		if startSeq < firstSeq {
+ 			toldResume = &point
+ 		}
+ 	}
