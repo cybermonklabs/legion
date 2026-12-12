@@ -74,6 +74,37 @@
           "type": "events_start",
           "since": "8",
           "replay_complete": false
+        },
+        {
+          "type": "event",
+          "id": "9",
+          "event": {
+            "id": 9,
+            "issue_key": null,
+            "artifact_id": null,
+            "project": "CORE",
+            "seq": 2,
+            "type": "user_state.updated",
+            "actor": {
+              "kind": "user",
+              "id": "alice",
+              "proven": true
+            },
+            "notify": false,
+            "created_at": "2026-12-12T22:25:04.805038Z",
+            "payload": {
+              "login": "alice",
+              "state": {
+                "seq": 0,
+                "pinned": false,
+                "dismissed": [],
+                "last_read_seq": 7
+              },
+              "changed": [
+                "last_read_seq"
+              ]
+            }
+          }
         }
       ],
       "view": {
@@ -86,6 +117,37 @@
           "type": "events_start",
           "since": "8",
           "replay_complete": true
+        },
+        {
+          "type": "event",
+          "id": "9",
+          "event": {
+            "id": 9,
+            "issue_key": null,
+            "artifact_id": null,
+            "project": "CORE",
+            "seq": 2,
+            "type": "user_state.updated",
+            "actor": {
+              "kind": "user",
+              "id": "alice",
+              "proven": true
+            },
+            "notify": false,
+            "created_at": "2026-12-12T22:25:04.805038Z",
+            "payload": {
+              "login": "alice",
+              "state": {
+                "seq": 0,
+                "pinned": false,
+                "dismissed": [],
+                "last_read_seq": 7
+              },
+              "changed": [
+                "last_read_seq"
+              ]
+            }
+          }
         }
       ],
       "resume": {

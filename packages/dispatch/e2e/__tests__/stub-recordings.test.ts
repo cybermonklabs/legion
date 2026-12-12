@@ -419,14 +419,16 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists. */
+ *  A claim reason names an enum member. An attribution move's reason quotes the deciding input,
+ *  whose characters must not change through markdown parsing (`dispatch-reading-surfaces.ts`'s
+ *  `attribution-move-reason`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+function isPlaintextReason(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
+  if (event.type === "issue.pull_request_attribution_changed") return true;
   if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
@@ -542,7 +544,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
+        if (isPlaintextReason(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -622,16 +624,38 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
   });
 
-  test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
+  test("literal event reasons carry no tree, and authored texts still do", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
-    expect(isClaimReason(claimed, "payload.reason")).toBe(true);
+    for (const type of ["issue.claimed", "issue.released"]) {
+      expect(isPlaintextReason({ ...claimed, type }, "payload.reason")).toBe(true);
+      expect(
+        isPlaintextReason(
+          { ...claimed, payload: { reason: "the lane stalled overnight" }, type },
+          "payload.reason"
+        )
+      ).toBe(false);
+    }
+    expect(isPlaintextReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(
+      false
+    );
+    const attributed = {
+      id: 161,
+      payload: {
+        reason: "the external link https://github.com/acme/layout-stress/pull/1 on CORE-1",
+        body: "**an authored body**",
+        previous: { reason: "**an authored reason**" },
+      },
+      type: "issue.pull_request_attribution_changed",
+    };
+    expect(isPlaintextReason(attributed, "payload.reason")).toBe(true);
+    expect(isPlaintextReason({ ...attributed, type: "ask.resolved" }, "payload.reason")).toBe(
+      false
+    );
     expect(
-      isClaimReason(
-        { ...claimed, payload: { reason: "the lane stalled overnight" } },
-        "payload.reason"
+      eventTextPaths(attributed.payload, "payload", "payload", []).filter(
+        (at) => !isPlaintextReason(attributed, at)
       )
-    ).toBe(false);
-    expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    ).toEqual(["payload.body", "payload.previous.reason"]);
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read

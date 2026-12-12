@@ -98,13 +98,57 @@
     {
       "frames": [
         {
+          "type": "events_start",
+          "since": "6",
+          "replay_complete": true
+        },
+        {
+          "type": "event",
+          "id": "7",
+          "event": {
+            "id": 7,
+            "issue_key": null,
+            "artifact_id": null,
+            "project": "CORE",
+            "seq": 3,
+            "type": "user_state.updated",
+            "actor": {
+              "kind": "user",
+              "id": "alice",
+              "proven": true
+            },
+            "notify": false,
+            "created_at": "2026-12-12T22:24:45.953405Z",
+            "payload": {
+              "login": "alice",
+              "state": {
+                "seq": 0,
+                "pinned": false,
+                "dismissed": [],
+                "last_read_seq": 4
+              },
+              "changed": []
+            }
+          }
+        }
+      ],
+      "resume": {
+        "since": "6"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
           "type": "snapshot",
           "seq": "1",
           "changed_at": null,
           "body": {
             "asks": [
               {
-                "id": "54bcb873-a704-47be-bae8-31e850835527",
+                "id": "e28c4b73-da0c-4559-8586-be915975dbf1",
                 "issue_key": "CORE-1",
                 "artifact_id": null,
                 "block_id": null,
@@ -123,16 +167,16 @@
                 "multiple": false,
                 "urgency": "med",
                 "anchor": {
-                  "artifact_id": "140ebbf8-20a9-4fad-9cac-caa5df4dff93",
-                  "block_id": "d39f105f-6253-4478-81b5-c027d88ebfe6",
-                  "mark_id": "54bcb873-a704-47be-bae8-31e850835527",
+                  "artifact_id": "a84111ed-b1e0-434b-ae4d-073a1f239dcc",
+                  "block_id": "9f630bfe-34d8-4d05-8277-6b13eaa72913",
+                  "mark_id": "e28c4b73-da0c-4559-8586-be915975dbf1",
                   "version": 1,
                   "quote": "Decide",
                   "orphaned": false
                 },
                 "state": "open",
                 "opened_event_id": 3,
-                "created_at": "2026-12-10T01:49:05.729994Z",
+                "created_at": "2026-12-12T22:24:39.499588Z",
                 "referenced_by_count": 0,
                 "revision": 1,
                 "edited_at": null,
@@ -168,7 +212,7 @@
                 "last_reply": null,
                 "approval_gate": [
                   {
-                    "artifact_id": "140ebbf8-20a9-4fad-9cac-caa5df4dff93",
+                    "artifact_id": "a84111ed-b1e0-434b-ae4d-073a1f239dcc",
                     "approval": {
                       "state": "draft",
                       "latest_version": 1,
@@ -184,7 +228,7 @@
                   "followers": [
                     {
                       "session_id": "e2e-theme",
-                      "since": "2026-12-10T01:49:05.729994Z"
+                      "since": "2026-12-12T22:24:39.499588Z"
                     }
                   ],
                   "claimant": null,
@@ -200,7 +244,7 @@
           "revs": {
             "items": {
               "asks": {
-                "54bcb873-a704-47be-bae8-31e850835527": "7bb79d8f192119f0"
+                "e28c4b73-da0c-4559-8586-be915975dbf1": "fdcaad0b8d31eb35"
               }
             },
             "maps": {},

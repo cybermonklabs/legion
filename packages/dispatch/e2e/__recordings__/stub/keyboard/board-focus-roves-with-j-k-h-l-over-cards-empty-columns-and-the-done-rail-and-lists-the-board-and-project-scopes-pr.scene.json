@@ -12,6 +12,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -33,10 +34,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.500163Z",
-    "updated_at": "2026-12-06T18:56:29.500163Z",
+    "created_at": "2026-12-12T22:19:06.778491Z",
+    "updated_at": "2026-12-12T22:19:06.778491Z",
     "closed_at": null,
-    "primary_artifact_id": "6b436d84-1326-4d7c-9ce8-8498e6c8850f",
+    "primary_artifact_id": "13775941-3352-417a-aa09-88b58b675bfb",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -51,6 +52,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        2
+      ]
     }
   },
   "bravo": {
@@ -66,6 +74,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -87,10 +96,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.592359Z",
-    "updated_at": "2026-12-06T18:56:29.592359Z",
+    "created_at": "2026-12-12T22:19:06.871902Z",
+    "updated_at": "2026-12-12T22:19:06.871902Z",
     "closed_at": null,
-    "primary_artifact_id": "95b368c4-ac75-44e0-8a25-e824bdc1d3e8",
+    "primary_artifact_id": "882a9a84-d9c4-4f08-bdc3-6043b4e91638",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -105,6 +114,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        4
+      ]
     }
   },
   "charlie": {
@@ -120,6 +136,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -141,10 +158,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.706086Z",
-    "updated_at": "2026-12-06T18:56:29.706086Z",
+    "created_at": "2026-12-12T22:19:06.9502Z",
+    "updated_at": "2026-12-12T22:19:06.9502Z",
     "closed_at": null,
-    "primary_artifact_id": "3a98a69c-8eaf-4039-8179-ecb36b74604a",
+    "primary_artifact_id": "46be623e-ec2e-4e0e-bf08-5d6d7eb64b42",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -159,6 +176,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        6
+      ]
     }
   },
   "delta": {
@@ -174,6 +198,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -195,10 +220,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.766672Z",
-    "updated_at": "2026-12-06T18:56:29.766672Z",
+    "created_at": "2026-12-12T22:19:07.003349Z",
+    "updated_at": "2026-12-12T22:19:07.003349Z",
     "closed_at": null,
-    "primary_artifact_id": "37c93b12-a5d9-461a-a357-e133750dbb51",
+    "primary_artifact_id": "727ae9ad-1a65-4460-91af-9ab61e3833e4",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -213,6 +238,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        8
+      ]
     }
   },
   "echo": {
@@ -228,6 +260,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -249,10 +282,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.821114Z",
-    "updated_at": "2026-12-06T18:56:29.821114Z",
+    "created_at": "2026-12-12T22:19:07.068336Z",
+    "updated_at": "2026-12-12T22:19:07.068336Z",
     "closed_at": null,
-    "primary_artifact_id": "d9bb23f3-639e-4f92-90c3-982169e62d29",
+    "primary_artifact_id": "361f709f-7a34-4c03-90e8-de110d1a40d2",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -267,6 +300,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        10
+      ]
     }
   },
   "foxtrot": {
@@ -282,6 +322,7 @@
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -303,10 +344,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-06T18:56:29.874755Z",
-    "updated_at": "2026-12-06T18:56:29.874755Z",
+    "created_at": "2026-12-12T22:19:07.145402Z",
+    "updated_at": "2026-12-12T22:19:07.145402Z",
     "closed_at": null,
-    "primary_artifact_id": "d4577b82-6c27-4cc3-a8c5-e82308adb9a4",
+    "primary_artifact_id": "83c8b8e5-b8f2-4f25-a912-de763acec69a",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -321,6 +362,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        12
+      ]
     }
   }
 }

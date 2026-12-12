@@ -292,6 +292,21 @@
       "view": {
         "kind": "events"
       }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "193",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "193"
+      },
+      "view": {
+        "kind": "events"
+      }
     }
   ]
 }
