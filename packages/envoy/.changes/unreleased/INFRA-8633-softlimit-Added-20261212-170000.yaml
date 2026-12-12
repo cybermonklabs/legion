@@ -11,7 +11,9 @@ body: |-
   until a reading that started after its acknowledgement, and a publication with no answer stays
   counted until its retry under the same id takes its place or its writer reports its outcome. A
   settling write is admitted from the reserve. `Fill` exports each stream's reading, which reaches
-  the alert at the soft limit.
+  the alert at the soft limit. The package reads the stream's bytes through a `Reader` its caller
+  builds from its own bus operation, and `StoredSize` takes the header as a plain
+  `map[string][]string`, which a `nats.Header` is, so the package imports no NATS client.
 time: 2026-12-12T17:00:00Z
 custom:
     Issue: INFRA-8633

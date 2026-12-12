@@ -46,9 +46,6 @@ import (
 	"math"
 	"sync"
 	"time"
-
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 // ReadEvery is how often Run reads the stream's bytes from its leader: at least once a second.
@@ -88,36 +85,22 @@ func (s Settings) Check() error {
 	return nil
 }
 
-// Reader reads a stream's stored bytes from its leader.
+// Reader reads a stream's stored bytes. Each caller builds its own from its own bus operation that
+// reads the stream's stored bytes from the stream's leader. Run hands each read its own ctx, which
+// bounds the run, not the read, so a Reader bounds a read whose ctx has no deadline itself.
 type Reader func(ctx context.Context) (uint64, error)
-
-// LeaderBytes is the Reader of stream through js: the stream's information request, which the
-// stream's leader answers, read for the stream's stored bytes. ctx bounds it; one with no deadline
-// is bounded by js's DefaultTimeout, as nats.go bounds every request of js.
-func LeaderBytes(js jetstream.JetStream, stream string) Reader {
-	return func(ctx context.Context) (uint64, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, js.Options().DefaultTimeout)
-			defer cancel()
-		}
-		s, err := js.Stream(ctx, stream)
-		if err != nil {
-			return 0, err
-		}
-		return s.CachedInfo().State.Bytes, nil
-	}
-}
 
 // StoredSize is the bytes a stream takes for a message of subject, header and data, the size a
 // write is admitted by. nats-server's file store keeps each message as one record: its length,
 // sequence, time and subject length, the subject, the header's length where it has a header, the
 // header, the data and a hash, 30 bytes beside subject and data, 34 with a header (fileStoreMsgSize,
-// nats-server v2.15.1), and a stream's stored bytes are the sum of its records. The header counts as
-// nats.go sends it: NATS/1.0 and CRLF, a line "<key>: <value>" and CRLF for each value, and a CRLF;
-// nats.go trims each value's surrounding space, so the size never counts fewer bytes than are
-// sent. A memory store takes fewer bytes for the same message, so the size bounds both.
-func StoredSize(subject string, header nats.Header, data []byte) uint64 {
+// nats-server v2.15.1), and a stream's stored bytes are the sum of its records. header is each of
+// the message's header keys with its values; a nats.Header is that map, so its caller passes one
+// as it is. The header counts as nats.go sends it: NATS/1.0 and CRLF, a line "<key>: <value>" and
+// CRLF for each value, and a CRLF; nats.go trims each value's surrounding space, so the size never
+// counts fewer bytes than are sent. A memory store takes fewer bytes for the same message, so the
+// size bounds both.
+func StoredSize(subject string, header map[string][]string, data []byte) uint64 {
 	size := uint64(30 + len(subject) + len(data))
 	if len(header) == 0 {
 		return size
