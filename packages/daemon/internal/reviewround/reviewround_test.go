@@ -5,13 +5,15 @@ import (
 	"testing"
 )
 
-// Split reads back only the two sentences Sentences writes, and only at the task's very end: each
-// pair Sentences writes comes off whole and leaves the text before it. A task whose earlier text
-// quotes the words, as a retry's reason can, is cut at its own end where the daemon's pair stands
-// there, and not at all where it does not. Words of the same shape that Sentences never writes (a
-// commit that is no head, an entry with a leading zero or of zero, text after the entry's period)
-// leave the task whole.
-func TestSplitReadsOnlyTheSentencesSentencesWritesAtTheVeryEnd(t *testing.T) {
+// Split reads back only the sentences that end a task of a worker that reviews, and only at the
+// task's very end: each pair Sentences writes for the reviewer and each one sentence
+// CommitSentence writes alone for a review step of a role of the deployment comes off whole and
+// leaves the text before it. A task whose earlier text quotes the words, as a retry's reason can,
+// is cut at its own end where the daemon's sentences stand there, and not at all where they do
+// not. Words of the same shape that the daemon never writes there (a commit that is no head, an
+// entry with a leading zero or of zero, text after the last period, and the commit's sentence alone
+// naming `none`, since the workflow writes it only for a commit) leave the task whole.
+func TestSplitReadsOnlyTheSentencesTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 	const (
 		head = "0123456789abcdef0123456789abcdef01234567"
 		body = "Review the change. Issue: LEGION-208. Phase: reviewing."
@@ -29,6 +31,14 @@ func TestSplitReadsOnlyTheSentencesSentencesWritesAtTheVeryEnd(t *testing.T) {
 		{name: "the two sentences alone", task: Sentences(head, 3), body: "", sentences: Sentences(head, 3)},
 		{name: "quoted words earlier and the daemon's pair at the end", task: quoted + Sentences("", 3), body: quoted,
 			sentences: Sentences("", 3)},
+		{name: "the commit's sentence alone at the end", task: body + CommitSentence(head), body: body, sentences: CommitSentence(head)},
+		{name: "the commit's sentence and nothing else", task: CommitSentence(head), body: "", sentences: CommitSentence(head)},
+		{name: "quoted words earlier and the commit's sentence at the end", task: quoted + CommitSentence(head), body: quoted,
+			sentences: CommitSentence(head)},
+		{name: "text after the commit's sentence", task: body + CommitSentence(head) + "\n\nThe approved design changed."},
+		{name: "the commit's sentence naming a commit that is no head", task: body + CommitSentence("abc1234")},
+		{name: "the commit's sentence naming a commit in capitals", task: body + CommitSentence(strings.ToUpper(head))},
+		{name: "the commit's sentence naming none", task: body + CommitSentence(none)},
 		{name: "quoted words earlier and nothing at the end", task: quoted},
 		{name: "text after the entry's period", task: body + Sentences(head, 7) + "\n\nThe approved design changed."},
 		{name: "a commit that is no head", task: body + " " + CommitLabel + ": abc1234. " + EntryLabel + ": 7."},
