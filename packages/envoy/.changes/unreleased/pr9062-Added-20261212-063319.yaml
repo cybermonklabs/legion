@@ -1,0 +1,42 @@
+kind: Added
+body: |-
+  Dispatch records a Legion project from its daemon's first state message, with no daemon address
+  written. Each whole read asks the project's daemon for a snapshot over the bus, on
+  `notifications.dispatch.project.<KEY>.legion_state.requested` (daemon API entry 20261211230120
+  state-snapshot), and takes the answer's parts from the daemon's state lane, which the
+  `legion-state-events` durable reads already. It waits 10 s for the answer to begin and 60 s more
+  for its last part, and makes at most 8 whole reads at once. It reads the project's address over
+  HTTP, as before, only where the project names one and no daemon accepted the request: an answer
+  `busy` or `budget`, a missing part or a slow transfer is a failed read, owed for retry, and reads
+  no address. A project with no address whose daemon has not answered is not configured until it
+  does.
+
+  A project whose address is typed is read at its daemon's boot and at each take-over (reason
+  `address`), and the daemon's first good snapshot retires the address (the new column
+  `legion_settings.retired_at`): `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
+  and the address stays the read's fallback where the daemon is rolled back. The address routes
+  are an override for a daemon whose release answers no request: `PUT` names an address, typed
+  again, and `DELETE` forgets the project's daemon, an address or a daemon recorded from a
+  snapshot, after which the daemon's next state message records the project again; it answers
+  `404 NOT_FOUND` where there is nothing to forget. A read made for `address` or `schema` alone
+  whose snapshot is past the project's cursor keeps the cursor and holds its observations in the
+  new table `legion_pending_observations` until the stream's events reach the snapshot's
+  sequence, so each move between them is recorded as its own change. Both migrations,
+  `20261212014541_legion_settings_retired_at` and `20261212023325_legion_pending_observations`,
+  only expand.
+
+  The whole read's line, `legion intake: whole read`, names its `transport` (`snapshot` or
+  `address`), its `request` and, for an address read after a request no daemon accepted,
+  `unaccepted`. New lines:
+  `legion intake: the project's daemon answered the snapshot request, so its typed address is retired`,
+  `legion intake: the project's daemon answered the snapshot request budget, so the whole read stays owed and no address is read`,
+  `legion intake: publish a snapshot request; no daemon can accept it`,
+  `legion intake: a snapshot part no whole read waits for is acknowledged`,
+  `legion intake: decode a snapshot part; acknowledging it`, and
+  `legion intake: a state message for a key that is no Dispatch project is dropped`, in place of
+  the line of a project with no Legion setting. A Dispatch of an earlier release that meets a
+  snapshot part logs `legion intake: decode a state message; acknowledging it` for it,
+  acknowledges it and keeps its cursor.
+time: 2026-12-12T06:33:19Z
+custom:
+  Issue: pr9062

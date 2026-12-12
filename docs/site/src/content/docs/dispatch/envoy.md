@@ -264,6 +264,24 @@ the field existed, or during a rollout by a pod of an older build, omit `scope_a
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
 back as bookkeeping alongside `thread_logins` and `references_changed`.
 
+Dispatch's Legion state intake also publishes on Dispatch's lane a request that records no change:
+`notifications.dispatch.project.<KEY>.legion_state.requested`, its request for a snapshot of the
+whole observed state of the Legion daemon of project `<KEY>`. It publishes at most one for each
+whole read it makes of the project's state, so a minute apart at the least for one project, in an
+envelope of source `dispatch` whose payload is `{project, requestId, requestedAt}` and whose event
+id is the request id; the request holds no state. The daemon takes it from a durable of its own,
+`legion-go-<KEY>-state-requests`
+([The NATS grant a Legion daemon needs](#the-nats-grant-a-legion-daemon-needs)), and answers on its
+state lane, `notifications.legion.<token>.state`, where it publishes its state events too: part 0
+accepts the request, parts 1 to `parts` carry the gzip of the body
+`GET /legion/v1/state?view=observed` serves, cut into pieces, and an error answers in their place.
+Dispatch's durable `legion-state-events` reads every state lane (`notifications.legion.*.state`),
+and no session may subscribe to a state lane, so no session receives a part. A daemon of a release
+that answers no request never accepts one, and Dispatch then reads the project's address over
+HTTP, where the project names one. A session whose subscription covers the request's subject, such
+as `notifications.dispatch.>`, receives each request as one more event of Dispatch's lane, and can
+ignore it.
+
 ## Topics and subscriptions
 
 | Topic | What it is |
@@ -731,8 +749,9 @@ path, and the key is missing altogether on a listener older than the field.
 
 Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+`notifications.dispatch.issue.>` and the project's own
+`notifications.dispatch.project.<project>.project.updated`), `legion-go-<project>-github`
+(filtering each repository the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
 The listener reports three kinds of wake there: `role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
@@ -740,7 +759,17 @@ topic a gone session follows, naming the session and the subject. A shared liste
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
 listener or a listener of an earlier release reports none. The listener also publishes
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+controller, and every message of its state lane, its answers to Dispatch's snapshot requests among
+them, through the listener's HTTP API, not over NATS.
+
+A fourth durable, `legion-go-<project>-state-requests`, takes Dispatch's snapshot requests for the
+project, filtering `notifications.dispatch.project.<project>.legion_state.requested` alone, which
+neither filter of the Dispatch durable covers. The server deletes it after an hour in which no
+daemon pulls from it, as after a rollback to a release that does not open it. The daemon answers
+each request on its state lane
+([How Dispatch's events arrive](#how-dispatchs-events-arrive)), and publishes at most 128 MiB of
+snapshot body parts for its project in any 72 hours, which it counts in its store across its
+restarts, answering `budget` in place of the parts past that.
 
 So the NATS user the daemon connects as needs these permissions:
 
@@ -791,7 +820,7 @@ A release that renames one of the daemon's consumers adds the old name to those 
 delete goes into the grant before that release reaches the daemon.
 
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
+not just the daemon's four: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
 consumers included. It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,

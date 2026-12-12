@@ -1,8 +1,10 @@
 // Package legion keeps each Legion daemon's own state in Dispatch (dispatch://INFRA-1077,
 // dispatch://INFRA-3931).
 //
-// A project's daemon is named by one row of legion_settings (store.go). The daemon publishes each
-// change of what Dispatch observes as a state event on notifications.legion.<token>.state. The
+// A project needs no setting to name its daemon: a whole read asks the daemon for a snapshot over
+// the bus, and the project's legion_settings row, where it has one, is an address read only where
+// no daemon accepts that request (ReadSource, store.go). The daemon publishes each change of what
+// Dispatch observes as a state event on notifications.legion.<token>.state. The
 // intake (intake.go, apply.go) takes those events from the held durable
 // bus.DispatchLegionStateDurable and writes every value that moved in legion_observations, with one
 // legion_reads row for each transaction whose events it applies, which the transaction's last

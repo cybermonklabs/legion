@@ -50,12 +50,14 @@ const holdAtLeast = time.Second
 // makes none (judgeCrowded). Where a read is still owed then, for the reasons the cursor holds
 // (readReasons, as afterRead and owe leave them), the cursor names no holder from then on
 // (readAnswer.release), and the read waits for the project's next message, boot, settings change or
-// take-over, which makes it once it is due, as R3 makes every failed read. So each message holds
-// the durable's ack floor below it for about 11 minutes at the most, however many take-overs and
-// writes of the setting there are, and a take-over replays at most that long of messages
-// (consumerConfig). One case is past that bound: a write of another URL or a delete that ends a
-// hold while maxReleasedHolders messages released before it are all still out, whose oldest record
-// then goes (cursor.reset), so that message may hold a read again for about 11 minutes more.
+// take-over, which makes it once it is due, as R3 makes every failed read. A read waits 70 s at
+// the most (the snapshot's accept and transfer bounds, or the accept bound and the address read's
+// RequestTimeout), so each message holds the durable's ack floor below it for about 13 minutes at
+// the most, however many take-overs and writes of the setting there are, and a take-over replays
+// at most that long of messages (consumerConfig). One case is past that bound: a write of another
+// URL or a delete that ends a hold while maxReleasedHolders messages released before it are all
+// still out, whose oldest record then goes (cursor.reset), so that message may hold a read again
+// for about 13 minutes more.
 const stateMaxHolds = 10
 
 // owedRead is a whole read to make: the read source whose daemon it reads, the reason its

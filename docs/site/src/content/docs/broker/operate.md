@@ -1072,8 +1072,10 @@ rules let a credential naming no project write, and are recorded under that acco
 the writes that belong to the deployment rather than to one project and need no OAuth scope:
 priorities (`POST`, `PATCH` and `DELETE /api/v1/priorities`), a new project with its default
 assignee (`POST /api/v1/projects`), the delivery settings (`PUT /api/v1/settings/delivery`), a
-project's Legion daemon URL (`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`) and default
-repository (`PUT /api/v1/projects/{key}/default-repository`), and the delivery session groups
+project's Legion daemon address, which Dispatch reads only where no daemon accepts its snapshot
+request over the bus, and the forgetting of its daemon
+(`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`), its default repository
+(`PUT /api/v1/projects/{key}/default-repository`), and the delivery session groups
 (`POST`, `PATCH` and `DELETE /api/v1/delivery/session-groups`). The broker refuses to start on an
 entry that names a project and no person: an entry that names a project names its person, so no
 account entry's token that names a project is personless. A broker of a build older than the entry
