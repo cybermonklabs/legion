@@ -5,7 +5,12 @@ name: CI job broker-multiprocess
 # Eight independent jobs keep their bounds, BEP artifacts and evidence separate: core, one for each
 # of backfill, export and export-large, and four for the reader-resources mode, each running one
 # part of it (`packages/envoy/scripts/audit-check.sh#reader_parts`).
+# Each job's unit is the configured group `broker-multiprocess-<unit>` of .github/ci/configurations.json,
+# which owns the unit's targets, its test filter, its test timeout and the variables it forwards.
 # No leg's failure cancels another (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
+# Each job runs past 10 minutes, so .github/ci/pull-request-held-back.json holds all eight on pull
+# requests, and each job's if: starts with the pull-request guard that policy needs; merge groups
+# and the daily run run them.
 # Each job reports ci-ok for the caller through .github/actions/ci-ok-report.
 on:
   workflow_call:
@@ -40,7 +45,7 @@ env:
 jobs:
   broker-multiprocess-core:
     name: broker-multiprocess (core)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['core'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['core'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     services:
@@ -63,10 +68,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 60
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/core
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,23 +124,9 @@ jobs:
             echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
             echo "controls=$AUDIT_CONTROLS"
           } >> "$GITHUB_OUTPUT"
-      # Tagged discovery still selects core; the seven other jobs run the four other parents.
-      - name: List the multiprocess-tagged tests to run
-        id: tagged-tests
-        run: |
-          raw=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
-          [[ "$raw" == '^('*')$' ]] || { echo "unexpected tagged test filter"; exit 1; }
-          names="|${raw:2:${#raw}-4}|"
-          for parent in TestAuditRuntimeBackfill TestAuditRuntimeExport TestAuditRuntimeExportLarge TestAuditRuntimeReaderResources; do
-            [[ "$names" == *"|$parent|"* ]] || { echo "missing separately run parent: $parent"; exit 1; }
-            names=${names/"|$parent|"/|}
-            [[ "$names" != *"|$parent|"* ]] || { echo "parent still in core: $parent"; exit 1; }
-          done
-          names=${names#|}
-          names=${names%|}
-          [[ -n "$names" ]] || { echo "the core tagged filter is empty"; exit 1; }
-          filter="^($names)$"
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # The plan's --test_filter for the multiprocess tag (configurations.TaggedFilter) selects
+      # core's tests, and its catalog entry's --test_arg=-test.skip removes the four parents the
+      # seven other jobs run.
       - name: Two-process tests of the secrets broker
         env:
           BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
@@ -154,11 +142,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: core
-          flags: >-
-            --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2700
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every core parent test to pass
         env:
           INVOCATION: broker-multiprocess-core-1
@@ -212,7 +195,7 @@ jobs:
 
   broker-multiprocess-backfill:
     name: broker-multiprocess (backfill)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['backfill'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['backfill'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     services:
@@ -235,10 +218,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 120
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/backfill
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/backfill
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -307,11 +287,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: backfill
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeBackfill$ --test_timeout=6600
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every backfill parent test to pass
         env:
           INVOCATION: broker-multiprocess-backfill-1
@@ -338,7 +313,7 @@ jobs:
 
   broker-multiprocess-export:
     name: broker-multiprocess (export)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -361,10 +336,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/export
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/export
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -432,11 +404,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeExport$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export parent test to pass
         env:
           INVOCATION: broker-multiprocess-export-1
@@ -463,7 +430,7 @@ jobs:
 
   broker-multiprocess-export-large:
     name: broker-multiprocess (export-large)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export-large'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export-large'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -486,10 +453,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/export-large
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/export-large
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -557,11 +521,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export-large
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeExportLarge$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER
       - name: Require every export-large parent test to pass
         env:
           INVOCATION: broker-multiprocess-export-large-1
@@ -588,7 +547,7 @@ jobs:
 
   broker-multiprocess-reader-resources-fixtures-a:
     name: broker-multiprocess (reader-resources-fixtures-a)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-a'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-a'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -611,10 +570,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/reader-resources-fixtures-a
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/reader-resources-fixtures-a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -683,11 +639,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-a
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeReaderResources$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
         env:
           INVOCATION: broker-multiprocess-reader-resources-fixtures-a-1
@@ -714,7 +665,7 @@ jobs:
 
   broker-multiprocess-reader-resources-fixtures-b:
     name: broker-multiprocess (reader-resources-fixtures-b)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-b'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-b'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -737,10 +688,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/reader-resources-fixtures-b
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/reader-resources-fixtures-b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -809,11 +757,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-b
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeReaderResources$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
         env:
           INVOCATION: broker-multiprocess-reader-resources-fixtures-b-1
@@ -840,7 +783,7 @@ jobs:
 
   broker-multiprocess-reader-resources-fixtures-c:
     name: broker-multiprocess (reader-resources-fixtures-c)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-c'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-fixtures-c'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -863,10 +806,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/reader-resources-fixtures-c
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/reader-resources-fixtures-c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -935,11 +875,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-fixtures-c
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeReaderResources$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
         env:
           INVOCATION: broker-multiprocess-reader-resources-fixtures-c-1
@@ -966,7 +901,7 @@ jobs:
 
   broker-multiprocess-reader-resources-lifecycle:
     name: broker-multiprocess (reader-resources-lifecycle)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-lifecycle'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources-lifecycle'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     services:
@@ -989,10 +924,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 360
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: broker-multiprocess/reader-resources-lifecycle
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipherd:cipherd_test
-        //.github/ci/jobs:broker-multiprocess_steps
+      CONFIGURED_GROUP: broker-multiprocess/reader-resources-lifecycle
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1061,11 +993,6 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources-lifecycle
-          flags: >-
-            --config=multiprocess --test_filter=^TestAuditRuntimeReaderResources$ --test_timeout=20400
-            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
-            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
-            --test_env=AUDIT_PG_SERVICE_CONTAINER --test_env=AUDIT_READER_PART
       - name: Require every reader-resources parent test to pass
         env:
           INVOCATION: broker-multiprocess-reader-resources-lifecycle-1

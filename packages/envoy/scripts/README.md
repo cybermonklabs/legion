@@ -556,16 +556,17 @@ They do not include each runner's build, setup or queue time and are not measure
 | `lifecycle` | `source-failures`, `orphans`, `connections`, `judged` | `resources-advance-source-error` (124), `resources-cancel-without-rollback` (17), `resources-return-uncertain` (17), `resources-omit-idle-bound` (154) | 1301 |
 
 CI has eight actual sub-jobs with independent runners, each with one literal Bazel unit: `core`, `backfill`, `export`, `export-large`, `reader-resources-fixtures-a`, `reader-resources-fixtures-b`, `reader-resources-fixtures-c` and `reader-resources-lifecycle`.
+Each unit is the configured group `broker-multiprocess-<unit>` of `.github/ci/configurations.json`, which holds its targets, test filter, test timeout and forwarded variables.
 There are still five semantic audit modes (`core`, `backfill`, `export`, `export-large` and `reader-resources`); only reader-resources is split.
 Each reader part builds through `--checks c-reader-resources --part PART` and runs the same anchored `^TestAuditRuntimeReaderResources$` parent.
-Its workflow test step sets `AUDIT_READER_PART` to its part and explicitly forwards `--test_env=AUDIT_READER_PART` to Bazel; `runAuditScenario` forwards it as `--part`.
-The existing binary, driver, control, evidence, baseline and PostgreSQL-service inputs are also explicitly forwarded with `--test_env`; workflow environment variables alone are not Bazel test inputs.
+Its workflow test step sets `AUDIT_READER_PART` to its part, and its catalog entry explicitly forwards `--test_env=AUDIT_READER_PART` to Bazel; `runAuditScenario` forwards it as `--part`.
+Each catalog entry also explicitly forwards the binary, driver, control, evidence, baseline and PostgreSQL-service inputs with `--test_env`; workflow environment variables alone are not Bazel test inputs.
 Both `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps` run in every part, not target-label shards.
 Each job keeps its own BEP artifact, retained test events, audit-evidence artifact and ci-ok report.
 The runners remain `ubuntu-24.04-arm` with Docker and the pinned PostgreSQL service, and resource/timing measurements stay serial within each job with normal 60-second exporter rounds.
 The four reader jobs retain the 360-minute job and 340-minute test safety guards; neither is an expected duration.
 Each child of `export` and `reader-resources` has a 30-minute hang guard, each of `export-large` and `backfill` 60 minutes, and every other mode's child 15.
-On pull requests the suite needs `lane:broker_multiprocess`; merge groups keep standard selection and scheduled every-job runs execute the complete suite.
+Each leg runs past 10 minutes, so `.github/ci/pull-request-held-back.json` holds all eight jobs on pull requests; merge groups and scheduled every-job runs run the complete suite.
 
 Head runs every required property of its mode.
 A control runs through the same driver and requests its declared fail/pass properties; one whose header says `# scenario: head` also requests every property the head runs.
