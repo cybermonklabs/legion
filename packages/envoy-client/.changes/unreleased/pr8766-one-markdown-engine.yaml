@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  dispatch reads Markdown with the same engine as Dispatch's server and editor, built once per
+  process: ask-block detection, recorded answers, picture addresses and the check of written
+  directive attribute order all take their facts from the engine's syntax tree. Picture lines
+  and highlighted search snippets use the engine's serializer. A picture written in code no
+  longer counts as a shown picture, and directive attributes follow the engine's character
+  reference decoding, including named references beyond amp, lt, gt, quot and apos.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: pr8766

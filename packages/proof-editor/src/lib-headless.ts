@@ -39,6 +39,8 @@ import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 export type {
   CodeSpanFacts,
+  DirectiveAttributeFacts,
+  DirectiveAttributesFacts,
   FenceFacts,
   ListMarkerFacts,
   QuotePrefixFacts,
@@ -87,9 +89,17 @@ export interface HeadlessProofEditor {
    * code, link or picture range, a list item's span) reads it here, with the facts the parse
    * records in a node's `data` beside mdast's own (`SyntaxFacts`, ./syntax-facts.ts). It throws
    * for the directive refusals `parseMarkdown` throws for, and not for a mark span the schema has
-   * no node for, which only the build of a document refuses.
+   * no node for, which only the build of a document refuses. `typedBlocks: "none"` reads with no
+   * typed-block step, as the writer's own probes read: every container directive stays a
+   * directive with every attribute its opening line writes, none is drawn as text or refused, and
+   * the block schema decides nothing of the read.
    */
-  parseSyntax(markdown: string, softBreaks?: SoftBreaks | "inline", rawHtml?: RawHtml): SyntaxTree;
+  parseSyntax(
+    markdown: string,
+    softBreaks?: SoftBreaks | "inline",
+    rawHtml?: RawHtml,
+    typedBlocks?: "none"
+  ): SyntaxTree;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
 
@@ -320,8 +330,9 @@ export async function createHeadlessProof(
   const parseSyntax = (
     markdown: string,
     softBreaks: SoftBreaks | "inline" = "space",
-    rawHtml: RawHtml = "refuse"
-  ): SyntaxTree => syntaxOf(processorOf(softBreaks, rawHtml), markdown);
+    rawHtml: RawHtml = "refuse",
+    typedBlocks?: "none"
+  ): SyntaxTree => syntaxOf(processorOf(softBreaks, rawHtml, typedBlocks !== "none"), markdown);
 
   const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
 
@@ -382,6 +393,11 @@ export {
   isIdentifiedBlock,
   withBlockIds,
 } from "./editor/schema/block-ids";
-export { type AskBlock, type AskBlockTree, readAskBlocks } from "./ask-block-reader.js";
+export {
+  type AskBlock,
+  type AskBlockTree,
+  askBlockNodes,
+  readAskBlocks,
+} from "./ask-block-reader.js";
 
 export default createHeadlessProof;

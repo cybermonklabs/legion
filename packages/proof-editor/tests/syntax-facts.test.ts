@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHeadlessProof, type SyntaxFacts, type SyntaxTree } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
 
 // The facts the parse records beside mdast's own (src/syntax-facts.ts), each read off the syntax
 // tree `parseSyntax` answers for a constructed text, as the web app's readers read them: what a
@@ -168,4 +169,59 @@ test("a parse that mints no id keeps none but the ids its Markdown names", async
   };
   expect(ids(false).every((id) => id === null || id === undefined)).toBe(true);
   expect(ids(true).every((id) => typeof id === "string" && id !== "")).toBe(true);
+});
+
+// Each attribute of a container directive's `{…}` in written order, as each span of it reads in
+// the text: a name written twice is two attributes, a character reference stands as written, and
+// a quoted value holds its quotes and its spaces.
+test("a container directive carries where its attributes, their names, separators and values stand", async () => {
+  const markdown = ':::ask{#q1 .wide state="a b" answer=x&amp;y state=\'z\' multiple}\nWhich?\n:::';
+  const { parseSyntax } = await createHeadlessProof({});
+  const [directive] = nodesOf(parseSyntax(markdown)).filter(
+    (node) => node.type === "containerDirective"
+  );
+  const facts = directive?.facts?.directiveAttributes;
+  expect(facts === undefined ? undefined : markdown.slice(facts.start, facts.end)).toBe(
+    '{#q1 .wide state="a b" answer=x&amp;y state=\'z\' multiple}'
+  );
+  const at = (span: { start: number; end: number } | undefined) =>
+    span === undefined ? undefined : markdown.slice(span.start, span.end);
+  expect(
+    facts?.attributes.map((attribute) => ({
+      name: attribute.name,
+      nameSpan: at(attribute.nameSpan),
+      separator: at(attribute.separator),
+      value: at(attribute.value),
+    }))
+  ).toEqual([
+    { name: "id", nameSpan: "#", separator: undefined, value: "q1" },
+    { name: "class", nameSpan: ".", separator: undefined, value: "wide" },
+    { name: "state", nameSpan: "state", separator: "=", value: '"a b"' },
+    { name: "answer", nameSpan: "answer", separator: "=", value: "x&amp;y" },
+    { name: "state", nameSpan: "state", separator: "=", value: "'z'" },
+    { name: "multiple", nameSpan: "multiple", separator: undefined, value: undefined },
+  ]);
+});
+
+// The parse reads a container directive's `{…}` on its opening line alone, so a block that runs
+// onto the next line opens no directive, and no node carries its attributes.
+test("an attribute block that runs onto a second line opens no directive", async () => {
+  const { parseSyntax } = await createHeadlessProof({});
+  const nodes = nodesOf(parseSyntax(':::callout{kind="a\nb"}\nwords\n:::'));
+  expect(nodes.filter((node) => node.type === "containerDirective")).toEqual([]);
+  expect(nodes.some((node) => node.facts?.directiveAttributes !== undefined)).toBe(false);
+});
+
+test("one headless instance reads an ask with or without its typed-block step", async () => {
+  const engine = await createHeadlessProof({
+    blockId: null,
+    blockSchema: serverBlockSchema,
+    readOnly: true,
+  });
+  const markdown = ':::ask{#q state="answered"}\nWhich?\n:::';
+  type Directive = { attributes?: Record<string, string>; children?: Directive[] };
+  const drawn = engine.parseSyntax(markdown) as unknown as Directive;
+  const raw = engine.parseSyntax(markdown, "space", "refuse", "none") as unknown as Directive;
+  expect(drawn.children?.[0]?.attributes).toEqual({ id: "q" });
+  expect(raw.children?.[0]?.attributes).toEqual({ id: "q", state: "answered" });
 });

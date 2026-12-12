@@ -1,8 +1,5 @@
-import {
-  type AgentStreamControlMessage,
-  agentStreamFramesSubject,
-  comparableLines,
-} from "@legion/contracts"
+import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import { comparableLinesOf } from "@legion/envoy-client/markdown"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
@@ -92,7 +89,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publisher.record(framesSubject(), message, false, dispatchMessageId)
   }
   const tagFor = (text: string): string | undefined => {
-    const key = comparableLines(text).join("\n")
+    const key = comparableLinesOf(text).join("\n")
     const index = expected.findIndex((entry) => entry.key === key)
     if (index < 0) return undefined
     const [entry] = expected.splice(index, 1)
@@ -208,7 +205,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       )
     },
     expect(text, dispatchMessageId) {
-      const entry = { dispatchMessageId, key: comparableLines(text).join("\n") }
+      const entry = { dispatchMessageId, key: comparableLinesOf(text).join("\n") }
       expected.push(entry)
       while (expected.length > EXPECTED_MAX) expected.shift()
       return () => {

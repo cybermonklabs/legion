@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Markdown readers and writers move to the editor's one engine. The contracts package no longer
+  exports readAskBlocks, typedBlockOpeners, askOpenerLines, askOpenerBlockId, askOpenerAttributes,
+  askOpeners, pictureSyntax, pictureCaption, snippetText or typedBlockIdAttribute. Their readers
+  take syntax facts from @legion/proof-editor/headless and their writers use its serializer.
+  comparableLines takes the picture ranges, completedShellOutput takes the fenced output range,
+  and referenceSpans takes link and picture destination ranges from that engine's syntax tree.
+  pictureCaptionText folds whitespace in a file name but leaves Markdown escaping to the writer.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: pr8766

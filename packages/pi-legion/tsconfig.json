@@ -15,7 +15,8 @@
       "@legion/envoy-client/errors": ["../envoy-client/src/errors.ts"],
       "@legion/envoy-client/secret-file": ["../envoy-client/src/secret-file.ts"],
       "@legion/pi-shared/*": ["../pi-shared/src/*"],
-      "@legion/pi-shared/test/*": ["../pi-shared/test/*"]
+      "@legion/pi-shared/test/*": ["../pi-shared/test/*"],
+      "@legion/proof-editor/headless": ["../envoy-client/types/proof-editor-headless.d.ts"]
     },
     "strict": true,
     "noEmit": true,

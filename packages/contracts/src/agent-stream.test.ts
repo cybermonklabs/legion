@@ -125,13 +125,19 @@ test("a shell command report keeps everything after the original command and sep
   expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
 });
 
+// Each row's output, and the fenced block it opens with as the one Markdown engine reads it,
+// which is the fact the reader takes (`openingFence` in @legion/envoy-client/markdown).
 test.each([
-  ["normal exit", "```\nhello\n```"],
-  ["empty output", "The command printed nothing."],
-  ["nested fences", "````\n```text\nhello\n```\n````"],
-  ["nonzero exit", "The command printed nothing.\n\nThe command ended with exit status 3."],
-  ["stopped", "The command printed nothing.\n\nThe command was stopped."],
-  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
+  ["normal exit", "```\nhello\n```", "```\nhello\n```"],
+  ["empty output", "The command printed nothing.", undefined],
+  ["nested fences", "````\n```text\nhello\n```\n````", "````\n```text\nhello\n```\n````"],
+  [
+    "nonzero exit",
+    "The command printed nothing.\n\nThe command ended with exit status 3.",
+    undefined,
+  ],
+  ["stopped", "The command printed nothing.\n\nThe command was stopped.", undefined],
+  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM.", undefined],
   [
     "cut, timed out and withheld",
     [
@@ -140,21 +146,30 @@ test.each([
       "The command was stopped after 120000 ms.",
       "The agent was not handed this output: this session is no longer the one open here.",
     ].join("\n\n"),
+    "```\nhello\n```",
   ],
   [
     "failed to start",
     "The command printed nothing.\n\nThe command could not start: shell not found.",
+    undefined,
   ],
-])("returns the complete output of a %s report", (_form, output) => {
+])("returns the complete output of a %s report", (_form, output, fenced) => {
   const body = "! printf hello\t";
-  expect(completedShellOutput(`${body}\n\n${output}`, body)).toBe(output);
+  const start = body.length + 2;
+  const fence = fenced === undefined ? undefined : { start, end: start + fenced.length };
+  expect(completedShellOutput(`${body}\n\n${output}`, body, fence)).toBe(output);
+});
+
+test("a report whose output opens with no fenced block the engine read is no completed report", () => {
+  const body = "!pwd";
+  expect(completedShellOutput(`${body}\n\n\`\`\`\nhello\n\`\`\``, body, undefined)).toBeUndefined();
 });
 
 test("a spawn failure with multiline details is not a completed report", () => {
   const body = "!pwd";
   for (const lineBreak of ["\n", "\r", "\r\n"]) {
     const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
-    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+    expect(completedShellOutput(`${body}\n\n${output}`, body, undefined)).toBeUndefined();
   }
 });
 

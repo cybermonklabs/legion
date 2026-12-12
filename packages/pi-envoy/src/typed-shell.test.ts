@@ -13,12 +13,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  completedShellOutput,
+  completedShellOutput as completedShellOutputOf,
   isShellCommandReport,
+  SHELL_COMMAND_REPORT_SEPARATOR,
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
+import { openingFence } from "@legion/envoy-client/markdown";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
@@ -37,6 +39,13 @@ import {
   shellCommandShutdownReport,
   shellCommandWithheldReport,
 } from "./typed-shell";
+
+/** The completed report `text` is of `body`, read as the Agents page reads it: the fenced output
+ *  it opens with read by the one Markdown engine (`openingFence`). */
+function completedShellOutput(text: string, body: string): string | undefined {
+  const fence = openingFence(text, body.length + SHELL_COMMAND_REPORT_SEPARATOR.length);
+  return completedShellOutputOf(text, body, fence);
+}
 
 /** A directory of this machine's own, so a command that prints its working directory proves the
  *  session's is the one it ran in. */

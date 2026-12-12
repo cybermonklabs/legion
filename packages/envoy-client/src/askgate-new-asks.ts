@@ -24,34 +24,28 @@
 // checkbox taken off its first line. The gate already fails closed and over-reports deliberately;
 // a reading that is not the server's can only add an ask to review, or drop an ask holding no
 // text where an ask the union holds carries words, so the words a person will be asked are never
-// hidden. `LEADING_STRIP` copies the server's own patterns (pmdoc's leadingHeadingMarker,
-// leadingOrderedMarker and leadingBulletMarker in
-// packages/envoy/internal/dispatch/pmdoc/markers.go:46-48, and leadingTaskCheckbox in
-// packages/envoy/internal/dispatch/pmdoc/tasks.go:103), so it is a server rule to keep in step:
-// a pattern this copy holds and the server does not costs one more candidate reading, while a
-// marker the server learns to strip and this copy does not hides the string the server parses.
-// Reading those two sites whenever the strip changes is what holds the copy in step. The server
-// strips one marker (`replacementMarkdown`) and then one checkbox over a task item's text
+// hidden. The marker and the checkbox are read as the server reads them (pmdoc's
+// LeadingBlockMarker and LeadingTaskCheckbox), off the one Markdown engine's syntax tree of the
+// `with`'s first line (leadingBlockMarkerWidth and leadingTaskCheckboxWidth in markdown.ts). The
+// server strips one marker (`replacementMarkdown`) and then one checkbox over a task item's text
 // (`applyReplace`, packages/envoy/internal/dispatch/docs/edits.go); each later strip of the loop
 // here adds one more candidate reading rather than a server rule. When the server strips is not
-// read here: that needs the document, which the client does not have, so the strip is lexical
-// and every reading is scanned.
+// read here: that needs the document, which the client does not have, so every reading is
+// scanned.
 //
-// The Dispatch server decides which lines of markdown are ask blocks, so the scan reads markdown as
-// its parser does, through `readAskBlocks` in @legion/contracts (dispatch-block-reader.ts): the one
-// reader of a document's blocks in TypeScript, which follows goldmark's block structure
-// (github.com/yuin/goldmark v1.8.6), pmdoc's own block parsers
-// (packages/envoy/internal/dispatch/pmdoc) and Dispatch's typed blocks (pmdoc's directive.go). Its
-// doc comment lists the rules it reads blocks by. The scan gives it the server's reader of an
-// opener's attributes (typedOpenerAt in typed-block-opener.ts), so a `#` inside a quoted value is
-// no id, and an opener whose attributes the server refuses opens nothing.
+// The Dispatch server decides which blocks of markdown are ask blocks, so the scan reads markdown
+// with the engine the server reads it with (`questionBlocks` in markdown.ts, over the one
+// assembly of @legion/proof-editor/headless): an ask block is a question block of the engine's
+// syntax tree, read with no typed-block step, as the server's own reader of a document's question
+// blocks reads them (pmdoc.QuestionBlocks). So an opener in fenced or indented code, or in front
+// matter, opens nothing, and an opener whose attributes the server would refuse in a write still
+// counts, since the gate reads the call before the server judges it.
 // The server's table of inserts and the ask blocks it adds
 // (packages/envoy/internal/dispatch/api/testdata/decision-block-inserts.json) holds this reading
 // to the server's.
 
-import { readAskBlocks } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { typedOpenerAt } from "./typed-block-opener";
+import { leadingBlockMarkerWidth, leadingTaskCheckboxWidth, questionBlocks } from "./markdown";
 
 /** A new ask a call opens for a person. */
 export interface NewAsk {
@@ -165,16 +159,15 @@ export function askBlocks(markdown: string): NewAsk[] {
 
 /** Each ask block in `markdown`, its front matter read first when `frontMatter` is set. */
 function scanAsks(markdown: string, frontMatter: boolean): NewAsk[] {
-  // A write's CR LF or lone carriage return is stored as a line feed.
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const typedOpener = (text: string) => typedOpenerAt(text, 0);
-  // Dispatch trims a block's question with Go's `strings.TrimSpace` (parseAskBlock,
-  // packages/envoy/internal/dispatch/docs/ask_blocks.go), so the text is cut as Go cuts it.
-  return readAskBlocks(lines, { frontMatter, bodies: true, typedOpener }).map(({ frame, body }) => {
-    const { id } = frame;
-    const text = goTrimSpace(body.join("\n"));
-    return { kind: "block", ...(id === undefined ? {} : { id }), text, opening: openingOf(text) };
-  });
+  // A write's CR LF or lone carriage return is stored as a line feed. Dispatch trims a block's
+  // question with Go's `strings.TrimSpace` (parseAskBlock,
+  // packages/envoy/internal/dispatch/docs/ask_blocks.go), and `questionBlocks` cuts the text so.
+  return questionBlocks(markdown.replace(/\r\n?/g, "\n"), frontMatter).map(({ id, text }) => ({
+    kind: "block",
+    ...(id === undefined ? {} : { id }),
+    text,
+    opening: openingOf(text),
+  }));
 }
 
 /**
@@ -218,22 +211,17 @@ function replacementAsks(replacement: string): NewAsk[] {
 
 /**
  * Every string the server might parse a `with` as: the `with` as sent, then what each strip of a
- * leading block marker or task checkbox off its first line leaves. Each strip takes at least two
- * characters, so the readings are few and the loop ends.
+ * leading block marker (pmdoc's `LeadingBlockMarker`, whose leading spaces belong to the marker)
+ * or task checkbox (pmdoc's `LeadingTaskCheckbox`) off its first line leaves, each read off the
+ * engine's syntax tree of that line. Each strip takes at least one character, so the loop ends.
  */
 function replacementReadings(replacement: string): string[] {
   const readings = [replacement];
   let text = replacement;
-  for (let strip = LEADING_STRIP.exec(text); strip !== null; strip = LEADING_STRIP.exec(text)) {
-    text = text.slice(strip[0].length);
+  for (;;) {
+    const width = leadingBlockMarkerWidth(text) || leadingTaskCheckboxWidth(text);
+    if (width === 0) return readings;
+    text = text.slice(width);
     readings.push(text);
   }
-  return readings;
 }
-
-/**
- * A leading list or heading marker (pmdoc's `LeadingBlockMarker`, whose leading spaces and tabs
- * belong to the marker) or a leading task checkbox (pmdoc's `LeadingTaskCheckbox`), which the
- * server cuts off a `with` whose first line carries the matched block's own.
- */
-const LEADING_STRIP = /^(?:[ \t]*(?:#{1,6}|[0-9]{1,9}[.)]|[-*+])[ \t]+|\[[ xX]\][ \t]+)/u;

@@ -415,7 +415,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -147,21 +328,22 @@ export async function createHeadlessProof(
+@@ -147,21 +328,28 @@ export async function createHeadlessProof(
      return serializer(doc);
    };
  
@@ -444,5 +444,11 @@
 +  isIdentifiedBlock,
 +  withBlockIds,
 +} from "./editor/schema/block-ids";
++export {
++  type AskBlock,
++  type AskBlockTree,
++  askBlockNodes,
++  readAskBlocks,
++} from "./ask-block-reader.js";
  
  export default createHeadlessProof;

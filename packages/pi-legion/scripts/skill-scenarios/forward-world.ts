@@ -18,7 +18,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
+import { typedBlocks } from "@legion/envoy-client/markdown";
 import { z } from "zod";
 import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
 import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";
@@ -307,17 +307,17 @@ export function readForwardWorld(dir: string): ForwardWorld {
   return { ...world, anchors };
 }
 
-/** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`, its id as
- * the contracts read a typed block's id (askOpenerBlockId). A block that names no `when`, or an
- * empty one, is a before_merge check, as Dispatch serves it
+/** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`, its id and
+ * its attributes as the one Markdown engine reads a typed block's opening line (typedBlocks). A
+ * block that names no `when`, or an empty one, is a before_merge check, as Dispatch serves it
  * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
 function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
-  return typedBlockOpeners(markdown).flatMap(({ type, opener }) => {
+  return typedBlocks(markdown).flatMap(({ type, attributes }) => {
     if (type !== "check") return [];
-    const id = askOpenerBlockId(opener);
-    const when = /\bwhen="([^"]*)"/.exec(opener)?.[1] || "before_merge";
-    const ciCheck = /\bci_check="([^"]*)"/.exec(opener)?.[1]?.trim() ?? "";
-    return id === undefined ? [] : [{ id, when, ciCheck }];
+    const { id, when, ci_check: ciCheck } = attributes;
+    return id === undefined || id === ""
+      ? []
+      : [{ id, when: when || "before_merge", ciCheck: ciCheck?.trim() ?? "" }];
   });
 }
 

@@ -2,7 +2,6 @@
 // an approval request over one (`dispatch request-approval`, and the `legion` tool's register_gate
 // on an ancestor's basis), and an edit that would take one out of the document (`dispatch doc-edit`).
 import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
-import { askOpenerAttributes, askOpenerLines, askOpeners } from "@legion/contracts";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import {
@@ -11,8 +10,9 @@ import {
   documentLabel,
   parseDispatchRef,
 } from "../dispatch-owner";
+import { questionBlocks } from "../markdown";
 import type { ResolvedArtifact } from "./context";
-import { liveTextAsks, openerAsks } from "./text-asks";
+import { liveTextAsks, openerAsks, recordedAsk } from "./text-asks";
 
 /** The asks of the document's `ask` blocks. An issue lists them under the issue, since the artifact
  * route refuses an issue document; an unlinked document lists its own. */
@@ -93,7 +93,7 @@ export const OPEN_BLOCK_WAIVED =
  * is needed for that; a waiver carries none, so the agent's next edit is where the human's decision
  * gets written into the text. A block whose every opening line records the state the server's ask
  * holds, or that records none, is judged without asking which release serves, since both read it
- * alike. Only a real opening line counts (`askOpenerLines`): a line that quotes the opener in
+ * alike. Only a real opening line counts (`questionBlocks`): a line that quotes the opener in
  * fenced or indented code or in front matter is the document's own text, and so is a later line of
  * an inline code span that stands four columns or more past its containers. A quote records no
  * state and neither opens a block nor hides one. The live text is read once, and only for a block
@@ -126,7 +126,7 @@ export async function refuseOpenDecisionBlocks(
     client.docRead(artifact.id, latest),
   ]);
   const asks = new Map(documentAsks.map((ask) => [ask.block_id, ask]));
-  const openerLines = askOpenerLines(version.markdown);
+  const versionBlocks = questionBlocks(version.markdown);
   // The live text's asks, read once, the first time a block needs them: a Dispatch of this release
   // answers `asks`, and one of the release before sends none and writes them on each opening line.
   let live: Promise<{ readonly served: boolean; readonly asks: readonly TextAsk[] }> | undefined;
@@ -222,14 +222,14 @@ export async function refuseOpenDecisionBlocks(
       ask === undefined
         ? `block ${block.id}`
         : `${JSON.stringify(ask.question)} (block ${block.id}, ask ${ask.id})`;
-    const openers = askOpeners(openerLines, block.id);
-    // What each of the block's opening lines records (askOpenerAttributes): its state decides a
+    const openers = versionBlocks.filter((held) => held.id === block.id);
+    // What each of the block's opening lines records (recordedAsk): its state decides a
     // block against a Dispatch of the release before (whose live text sends no `asks`), and under
     // `decidedBy: "version"`, which waits for the saved version to record the block settled, its
     // state, and who answered and when.
     // kept for one release: release-before-text
     // kept for one release: stored-ask-state
-    const recorded = openers.map((line) => askOpenerAttributes(line));
+    const recorded = openers.map((opener) => recordedAsk(opener));
     // kept for one release: release-before-text
     // kept for one release: stored-ask-state
     const states = recorded.map((attributes) => attributes?.state);

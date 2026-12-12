@@ -27,7 +27,9 @@ It has no release of its own: the plugins inline it in their bundles.
 
 ## Dependencies
 
-- It depends on `@legion/contracts`, whose Dispatch tool specs the `dispatch` command is built from, and on `@legion/cipher-client`.
+- It depends on `@legion/contracts`, whose Dispatch tool specs the `dispatch` command is built from, on `@legion/cipher-client`, and on `@legion/proof-editor`'s headless entry, the one Markdown engine.
+
+- `src/markdown.ts` builds that engine once per process, and every reader and writer of Markdown in this package and in the plugins that build on it calls it: a reader takes its facts from the engine's syntax tree, and a writer writes through its serializer.
 
 - Since every surface of the `dispatch` command comes from a spec, a new Dispatch tool or field needs no edit to `src/dispatch-command.ts`: its shape is a change to `packages/contracts`.
 

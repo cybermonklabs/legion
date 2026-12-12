@@ -10,13 +10,14 @@ import {
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
-  snippetText,
+  snippetSegments,
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
 import { dispatchWordsText } from "./ask-answer";
 import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
+import { matchedMarkdown } from "./markdown";
 
 /** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and
  *  total; a search's total whose word count stopped at its cap is that total and a `+`, as `1034+`. */
@@ -40,7 +41,9 @@ function searchHitLine(
   const href = link === undefined ? `link ${leftOutWords(asOf)}` : linkFor(link, linkBase);
   const snippet: string | undefined = result.snippet;
   const renderedSnippet =
-    snippet === undefined ? `snippet ${leftOutWords(asOf)}` : snippetText(snippet);
+    snippet === undefined
+      ? `snippet ${leftOutWords(asOf)}`
+      : matchedMarkdown(snippetSegments(snippet));
   const text =
     result.deleted_at == null
       ? withEditedMark(renderedSnippet, result.edited_at)

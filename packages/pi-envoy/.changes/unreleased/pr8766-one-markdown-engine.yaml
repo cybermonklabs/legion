@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Shell-command reports and verbatim Envoy cards write their code blocks through Dispatch's one
+  Markdown serializer. AskGate and the bundled dispatch command read ask blocks, directive
+  attributes and picture addresses through the same Markdown engine as Dispatch's server and
+  editor. A picture written in code no longer counts as a shown picture.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: pr8766

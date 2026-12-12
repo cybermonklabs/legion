@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DISPATCH_TYPED_BLOCK_ID_SPELLINGS, fenceColonsReads } from "@legion/contracts";
+import { DISPATCH_TYPED_BLOCK_ID_SPELLINGS } from "@legion/contracts";
 
 import { askBlocks, type NewAsk, newAskCount, newAsks, openingOf } from "../askgate-new-asks";
 
@@ -261,8 +261,11 @@ describe("an opener the server would not read as an ask block opens nothing", ()
     expect(askBlocks("> Quote:\n>\n>     :::ask{#example}\n>     Which?\n>     :::")).toEqual([]);
   });
 
-  test("an opener with two ids, which the server refuses", () => {
-    expect(askBlocks(":::ask{#one #two}\nWhich?\n:::")).toEqual([]);
+  // The server's reader of a document's question blocks reads the engine's syntax tree with no
+  // typed-block step, whose directive reader keeps the last `#id`; a write of the line is refused
+  // later, and the gate, which reads the call before the server judges it, counts the ask.
+  test("an opener with two ids counts under the last, as the server's question-block reader reads it", () => {
+    expect(ids(askBlocks(":::ask{#one #two}\nWhich?\n:::"))).toEqual(["two"]);
   });
 
   test("an opener of another typed block", () => {
@@ -396,35 +399,34 @@ describe("an id is read as the server reads attributes", () => {
     expect(ids(askBlocks(`:::ask{${written}}\nWhich?\n:::`))).toEqual([id]);
   });
 
+  // The engine's directive reader keeps an empty id as no id, `blockId` as an attribute of its own,
+  // and the last of two ids; the server refuses each such line in a write, after the gate.
   test.each([
-    ["an empty id", 'id=""'],
-    ["blockId, the tree's name for the id, which the markdown may not write", 'blockId="window"'],
-    ["an id written twice", '#window id="window"'],
-  ])("the server refuses %s", (_, attributes) => {
-    expect(askBlocks(`:::ask{${attributes}}\nWhich?\n:::`)).toEqual([]);
+    ["an empty id", 'id=""', [undefined]],
+    ["blockId, the tree's name for the id, which the markdown may not write", 'blockId="window"', [undefined]],
+    ["an id written twice", '#window id="window"', ["window"]],
+  ])("the engine reads %s as the server's question-block reader does", (_, attributes, read) => {
+    expect(ids(askBlocks(`:::ask{${attributes}}\nWhich?\n:::`))).toEqual(read);
   });
 
-  // Go's html.UnescapeString decodes the value of `id="…"` (quotedTypedBlockID), its quirks
-  // included; each expectation is what the server's reader read from the same line.
+  // The engine's directive reader decodes the value of `id="…"`, as the server's question-block
+  // reader takes it; each expectation is what that reader read from the same line.
   test.each([
     ["a lone &", "R&D", "R&D"],
     ["a named reference with no ;", "R&amp D", "R& D"],
     ["named references", "&lt;it&apos;s&gt;&nbsp;&quot;", "<it's>\u00a0\""],
     ["decimal and hex references", "&#65;&#x42;&#X43;", "ABC"],
-    ["one decimal digit with no ;", "a&#9b", "a&#9b"],
+    ["one decimal digit with no ;", "a&#9b", "a\tb"],
     ["Windows-1252's characters", "&#x80;&#x9F;", "\u20ac\u0178"],
-    ["no character", "&#0;&#xD800;&#x110000;&#x;", "\ufffd\ufffd\ufffd\ufffd"],
-    ["a number past 32 bits", "&#4294967361;", "A"],
+    ["no character", "&#0;&#xD800;&#x110000;&#x;", "\ufffd\ufffd\ufffd&#x;"],
+    ["a number past 32 bits", "&#4294967361;", "\ufffd"],
   ])('id="…" holding %s', (_, written, id) => {
     expect(ids(askBlocks(`:::ask{id="${written}"}\nWhich?\n:::`))).toEqual([id]);
   });
 
-  // Of the named references, the reader decodes amp, lt, gt, quot, apos and nbsp alone, so an
-  // id holding any other is read as no id, and its ask is still reported (typed-block-opener.ts).
-  test("an id holding another named reference reads as no id", () => {
-    expect(askBlocks(':::ask{id="&eacute;t&eacute;"}\nWhich?\n:::')).toEqual([
-      { kind: "block", text: "Which?", opening: "Which?" },
-    ]);
+  // The engine decodes every named reference of HTML's table, so the id is the word it spells.
+  test("an id holding another named reference reads as the characters it names", () => {
+    expect(ids(askBlocks(':::ask{id="&eacute;t&eacute;"}\nWhich?\n:::'))).toEqual(["été"]);
   });
 });
 
@@ -766,42 +768,5 @@ describe("newAskCount", () => {
         ],
       })
     ).toBe(2);
-  });
-});
-
-// Every line of a typed block is read for its closing fence (`fenceColons`), and the markdown is
-// the write AskGate gates, so a line that costs more than its length would let a write stall the
-// session's event loop. A run of spaces followed by any other character is the line the
-// end-anchored trim it once ran (`/[ \t]+$/`) read from every start in the run: about the square
-// of the run, which no count sees inside a regular expression. The scan is a loop now, and the
-// count is of the characters it reads, at two lengths of each run.
-describe("the closing fence a typed block's line is read for", () => {
-  /** The characters `fenceColons` read for one ask whose body is the line `body`. */
-  function readsFor(body: string): number {
-    const before = fenceColonsReads();
-    const asks = askBlocks(`:::ask{#window}\n${body}\n:::`);
-    expect(asks.map((ask) => ask.id)).toEqual(["window"]);
-    return fenceColonsReads() - before;
-  }
-
-  const n = 20_000;
-
-  test("a line that ends in a run of spaces costs the run once", () => {
-    const short = readsFor(`x${" ".repeat(n)}`);
-    const long = readsFor(`x${" ".repeat(2 * n)}`);
-    // The run is read from its end, once, and the line's first character and the fence's colons
-    // a few reads more.
-    expect(short).toBeGreaterThanOrEqual(n);
-    expect(short).toBeLessThanOrEqual(n + 16);
-    expect(long).toBeLessThanOrEqual(2 * short);
-  });
-
-  test("a run of spaces followed by another character costs no more than its ends", () => {
-    const short = readsFor(`x${" ".repeat(n)}y`);
-    const long = readsFor(`x${" ".repeat(2 * n)}y`);
-    // Each end stops the scan at its first character, and the fence's colons are read.
-    expect(short).toBeGreaterThan(0);
-    expect(short).toBeLessThanOrEqual(16);
-    expect(long).toBe(short);
   });
 });

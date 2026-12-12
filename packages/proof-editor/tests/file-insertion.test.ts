@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isPendingPictureAddress, pictureCaption } from "@legion/contracts";
+import { isPendingPictureAddress } from "@legion/contracts";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -832,9 +832,11 @@ test("P35: settlement preserves the exact file name instead of the parsed captio
     ({ alice, aliceHandle }) => {
       const name = "a&amp;b [x]\\y  z.png";
       const { picture } = start(aliceHandle, png(name));
-      expect(
-        aliceHandle.resolvePendingPicture(picture.address, `![${pictureCaption(name)}](${STORED})`)
-      ).toBe(true);
+      // The picture line a client writes for this file: its caption reads back as other
+      // characters than the name holds (`&`, one space), so only the name the editor kept can
+      // give the name the gap shows.
+      const line = `![a&amp;b \\[x\\]\\\\y z.png](${STORED})`;
+      expect(aliceHandle.resolvePendingPicture(picture.address, line)).toBe(true);
       expectGap(alice.state.doc, { address: STORED, name });
     },
     SHARED_UNDO

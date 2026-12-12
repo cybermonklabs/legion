@@ -44,6 +44,23 @@ test("the headless engine links an email typed straight after a link address's p
   ]);
 });
 
+// The `](` is shown text, the escaped bracket making no link, and the address the step keeps whole
+// ends at the `)` the address rule cuts it at, so the email after it stays a mailto autolink.
+test("the headless engine links an email typed straight after a person's address and its parenthesis", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("\\[a\\](dispatch://person/x)bob@example.com\n");
+  expect(texts(doc)).toEqual([
+    { marks: [], text: "[a](dispatch://person/x)" },
+    { marks: ["link"], text: "bob@example.com" },
+  ]);
+  const hrefs: unknown[] = [];
+  doc.descendants((node) => {
+    for (const mark of node.marks) if (mark.type.name === "link") hrefs.push(mark.attrs.href);
+    return true;
+  });
+  expect(hrefs).toEqual(["mailto:bob@example.com"]);
+});
+
 // An empty document's file holds no markdown (a VFile made of "" carries no value), and its tree
 // holds nothing for the step to read, so the step lets it through: the engine reads the empty
 // document, which holds no text, rather than throwing.

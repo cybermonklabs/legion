@@ -1,16 +1,27 @@
 /**
  * Nine rules every TypeScript reader and writer of Dispatch text shares, so no copy drifts: the
  * session id an agent's conversation is addressed by, whether an id is written short, how many
- * UTF-8 bytes a string holds, the most bytes a reference's target id may hold, the caption a
- * picture line carries, the syntax that line is written in, the text a streamed row carries for a
+ * UTF-8 bytes a string holds, the most bytes a reference's target id may hold, the words a
+ * picture's caption carries, the address a picture shows, the text a streamed row carries for a
  * block it renders no other way, which uploads are pictures, and the lines a person's message is
- * compared by when a session says it delivered it. The Go server holds the same session-id rule
+ * compared by when a session says it delivered it. None reads Markdown: a rule that needs a fact
+ * of a text's Markdown, such as where its pictures stand, takes it from its caller, who reads it
+ * off the one Markdown engine's syntax tree (`@legion/proof-editor/headless`), and a picture's
+ * Markdown is written by that engine's writer. The Go server holds the same session-id rule
  * (`text.IsSessionID`), short-id rule (`mentions.IsIDPrefix`) and target bound
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
  * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
  * own (`dispatch-issue-tabs.ts`), which a reader of the tabs imports without these.
  */
+
+/** Where a piece of a text stands, as UTF-16 offsets into it: from `start` up to `end`. A rule here
+ *  that reads a fact of a text's Markdown takes it as such ranges, which the caller reads off the
+ *  positions of the one Markdown engine's syntax tree. */
+export interface TextRange {
+  readonly start: number;
+  readonly end: number;
+}
 
 /**
  * The characters a session id may hold, as a regular-expression source for the `u` flag: anything
@@ -81,14 +92,13 @@ export function referenceTargetFits(target: string): boolean {
 }
 
 /**
- * A file name as the caption of its picture line, `![<caption>](<address>)`. A caption is
- * CommonMark link text: a bracket or backslash would end it or escape what follows, a backtick
- * would open a code span across it, and a line break would end the picture, so those are escaped
- * and every run of whitespace reads as one space. The file keeps its name; only the caption
- * changes.
+ * A file name as the words of its picture's caption: every run of whitespace one space, so the
+ * picture is written on one line. The file keeps its name; only the caption changes. The
+ * caption's Markdown, the escapes its brackets, backslashes and backticks need, is the one
+ * engine's writer's, which writes the picture as an image node whose `alt` these words are.
  */
-export function pictureCaption(name: string): string {
-  return name.replace(/[\\[\]`]/g, "\\$&").replace(/\s+/g, " ");
+export function pictureCaptionText(name: string): string {
+  return name.replace(/\s+/g, " ");
 }
 
 /** An image source that identifies an upload, not a stored file. */
@@ -107,38 +117,20 @@ export function isPendingPictureAddress(src: string): boolean {
 }
 
 /**
- * The pieces a picture line is written from, each repetition bounded so that a reader scans a
- * text once however it is written. Unbounded, the caption and the title had a body of many `![`
- * rescanned from each one of them: quadratic work on text a person writes (CodeQL
- * `js/polynomial-redos`). Every bound sits past what a writer can reach:
- *
- * - a caption is a file name (`pictureCaption`), which no file system Dispatch takes an upload
- *   from carries past 255 bytes and which escaping at most doubles, so 512 characters is past
- *   any of them; a line break ends a picture in markdown, so no caption holds one;
- * - an address is `dispatch://` and a target id, which holds at most
- *   MAX_REFERENCE_TARGET_BYTES (2048) UTF-8 bytes, so 2048 characters is at least as much;
- * - a version is a positive int64, whose largest value is 19 digits;
- * - a title is the short quoted string a writer may put after the address, past which 256
- *   characters is; at most four spaces or one line break and an indent separate the two.
+ * The address a picture of Dispatch shows: `dispatch://`, a target id, which holds at most
+ * MAX_REFERENCE_TARGET_BYTES (2048) UTF-8 bytes, so 2048 characters is at least as much, and the
+ * version it pins, a positive int64, whose largest value is 19 digits.
  */
-const PICTURE_CAPTION = String.raw`(?:\\.|[^\\\]\n]){0,512}`;
-const PICTURE_ADDRESS = String.raw`dispatch://[^\s()]{1,2048}@v[1-9][0-9]{0,18}`;
-const PICTURE_TITLE = String.raw`(?:\s{1,4}"(?:\\.|[^\\"]){0,256}")?`;
-const PICTURE_SYNTAX = String.raw`!\[${PICTURE_CAPTION}\]\((${PICTURE_ADDRESS})${PICTURE_TITLE}\)`;
+const pictureAddressPattern = /^dispatch:\/\/[^\s()]{1,2048}@v[1-9][0-9]{0,18}$/;
 
 /**
- * The syntax a picture line is written in, as a regular expression of its own:
- * `![<caption>](<address>)` for a Dispatch address that names a version, escaped characters
- * inside the caption, and an optional quoted title after the address. The address is the first
- * capture group, which is how `pictureAddresses` reads the pictures a text shows; a reader that
- * takes the markdown back out replaces every match with nothing.
- *
- * Each call answers a fresh regular expression, because the `g` flag `matchAll` requires and
- * `replace` needs to reach every match carries `lastIndex` from one call to the next: one shared
- * object would have each reader start where another left off.
+ * Whether `address`, the destination of an image the one Markdown engine read (an image node's
+ * `url`), is the address of a picture of Dispatch: a Dispatch address that names a version. A
+ * reader of the pictures a text shows takes each image of its syntax tree whose address this
+ * holds, so a picture written in code, which the engine reads as code, is none.
  */
-export function pictureSyntax(): RegExp {
-  return new RegExp(PICTURE_SYNTAX, "g");
+export function isPictureAddress(address: string): boolean {
+  return pictureAddressPattern.test(address);
 }
 
 /**
@@ -177,8 +169,10 @@ export function trimmedLines(text: string): string[] {
 
 /**
  * The lines a person's message is compared by, where a session's streamed row of it is read
- * against the body Dispatch stored: the pictures the body embeds taken out (`pictureSyntax`),
- * and what is left read as lines (`trimmedLines`).
+ * against the body Dispatch stored: the pictures the body embeds taken out, and what is left read
+ * as lines (`trimmedLines`). `pictures` is where each picture of `text` stands, in order: each
+ * image node of the one Markdown engine's syntax tree of `text` whose address is a picture's
+ * (`isPictureAddress`), from its node's start to its end.
  *
  * One rule with two readers, so a person's message is shown once rather than twice: the Claude
  * Code plugin tags the row with the Dispatch message it carries by it (`observe` in
@@ -195,8 +189,14 @@ export function trimmedLines(text: string): string[] {
  * `What colour is this picture? ![blue](dispatch://agent/<id>/artifact/i3-blue96-png@v1)` drew
  * the person's text with the markdown gone (INFRA-1026).
  */
-export function comparableLines(text: string): string[] {
-  return trimmedLines(text.replace(pictureSyntax(), ""));
+export function comparableLines(text: string, pictures: readonly TextRange[]): string[] {
+  let kept = "";
+  let from = 0;
+  for (const picture of pictures) {
+    kept += text.slice(from, picture.start);
+    from = picture.end;
+  }
+  return trimmedLines(kept + text.slice(from));
 }
 
 /** The picture types a model is shown and the server stores as `kind: image`: what their bytes

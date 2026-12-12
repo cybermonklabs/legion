@@ -57,7 +57,7 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { liveTextAsks, settledAskLines } from "./text-asks";
+import { firstAskText, liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
 import { newestVersion, readUploadedFile } from "./uploaded-file";
 
@@ -235,10 +235,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // line asks for the words instead.
   const editAskText =
     ops
-      .map(
-        (operation) =>
-          /^:{3,}ask\{.*\n([\s\S]*)/mu.exec(operation.markdown ?? operation.with ?? "")?.[1]
-      )
+      .map((operation) => firstAskText(operation.markdown ?? operation.with ?? ""))
       .find((text) => text !== undefined) ??
     resolved.issue?.title ??
     "";

@@ -1,3 +1,4 @@
+/** One run of a search hit's snippet: its words, and whether the search matched them. */
 export interface SnippetSegment {
   readonly text: string;
   readonly mark: boolean;
@@ -35,6 +36,13 @@ function hasOnlyBalancedMarkers(snippet: string): boolean {
   return !marked;
 }
 
+/**
+ * The runs of `snippet`, a search hit's snippet as the server answers it: the words between a
+ * `<mark>` and its `</mark>` are a match, and each run's character references are read back. A
+ * snippet whose markers do not pair is one run with no match. It reads the answer's own encoding,
+ * never Markdown: a reader that writes the runs as Markdown hands them to the one Markdown
+ * engine's writer, the matched runs as strong text.
+ */
 export function snippetSegments(snippet: string): SnippetSegment[] {
   if (!hasOnlyBalancedMarkers(snippet)) {
     return snippet === "" ? [] : [{ text: decodeEntities(snippet), mark: false }];
@@ -53,10 +61,4 @@ export function snippetSegments(snippet: string): SnippetSegment[] {
   }
 
   return segments;
-}
-
-export function snippetText(snippet: string): string {
-  return snippetSegments(snippet)
-    .map(({ text, mark }) => (mark ? `**${text}**` : text))
-    .join("");
 }

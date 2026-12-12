@@ -22,6 +22,7 @@ import {
   isTypableCommandName,
 } from "@legion/contracts";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
+import { fencedCode } from "@legion/envoy-client/markdown";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
@@ -430,15 +431,6 @@ function conversationParts(content: unknown): AgentStreamPart[] {
   return parts;
 }
 
-/** `text` as a fenced block, its fence longer than any run of backticks inside it, so the viewer
- *  shows it verbatim, as the terminal's card does, and no fence inside it ends the block. */
-function fenced(text: string): string {
-  let longest = 2;
-  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
-  const fence = "`".repeat(longest + 1);
-  return `${fence}\n${text}\n${fence}`;
-}
-
 /**
  * What the live view shows of a card's text (`readInboundCard`): who sent it, then the words they
  * wrote, which the view renders as it renders any message a person or an agent wrote, then each
@@ -451,7 +443,10 @@ function cardText(text: string): string {
   const card = readInboundCard(text);
   const head = card?.from === undefined ? "Envoy message:" : `Envoy message from ${card.from}:`;
   const words = card === undefined || card.dispatch ? undefined : card.words?.text;
-  if (words === undefined) return `${head}\n\n${fenced(text)}`;
+  // Shown as a fenced block, which the one Markdown engine writes with a fence longer than any
+  // run of backticks inside it, so the viewer shows the card verbatim, as the terminal's card
+  // does, and no fence inside it ends the block.
+  if (words === undefined) return `${head}\n\n${fencedCode(text)}`;
   const notes = [
     ...(card?.note === undefined ? [] : [`note: ${card.note}`]),
     ...(card?.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
