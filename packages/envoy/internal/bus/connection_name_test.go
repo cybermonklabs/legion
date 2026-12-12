@@ -48,17 +48,17 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	t.Cleanup(func() { connectionBuild = previous })
 
 	srv, uri := testnats.Start(t)
-	named, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"))...)
+	named, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"), WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(named.Close)
-	unnamed, err := Connect([]string{uri}, answered(t)...)
+	unnamed, err := Connect([]string{uri}, answered(t, WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(unnamed.Close)
-	dialled, err := Dial("dial-test", []string{uri}, func(string) (string, bool) { return "", false })
+	dialled, err := Dial("dial-test", []string{uri}, func(string) (string, bool) { return "", false }, WithWriteDeadline(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.
 	t.Cleanup(func() { connectionBuild = previous })
 
 	srv, uri := testnats.Start(t)
-	client, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"+PrivacyRequiredSuffix))...)
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"+PrivacyRequiredSuffix), WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

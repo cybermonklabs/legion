@@ -66,6 +66,19 @@ A test that needs nats.go to redial soon gives `WithReconnectWait` the package's
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 
+The retained native synchronous-publish retry pause applies only to `TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline`.
+In nats.go v1.55.0, legacy `js.go` `PublishMsg` keeps `DefaultPubRetryWait` at 250 ms and `DefaultPubRetryAttempts` at 2.
+The first deliberately failing publish returns before `PublishMsg`.
+Later publishes seeking success carry a context and no numeric TTL.
+That branch waits on `ctx.Done()` or `time.After(o.rwait)`, not the numeric-TTL subtraction branch that can return `ErrTimeout`.
+After two retries, a no-responders result becomes `ErrNoStreamResponse`, and the outer shared wait publishes again.
+
+This pause paces attempts rather than ending a publish at a timeout.
+The later acknowledgement fake stays held before the shared give-up, but it does not own this SDK timer.
+No verdict reads elapsed time.
+The row keeps the native defaults without a `RetryWait` client setting or a shorter pause.
+This exception covers neither a numeric TTL, such as `AckWait`, nor asynchronous retry, core publishing or another caller.
+
 The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
 It runs on the real clock and can end a dial or handshake on correct code.
 A row whose verdict it could change counts only facts the timeout cannot change, not an exact number of dials or requests.
@@ -89,6 +102,29 @@ Caller options remain later, so an explicit `WithWriteDeadline` still wins, incl
 All caller-supplied clocks remain unchanged.
 This ownership changes neither `answered` nor production defaults.
 Tests of the native write bound and omitted or zero option values use their own constructors.
+
+nats.go's `timeoutWriter` uses `time.Now()` and the socket's `SetWriteDeadline`, not the bus's `WithClock`.
+
+The direct ad-hoc and connection-name class sets the same positive `WithWriteDeadline(UntilGiveUp(t))` before construction on these six handles:
+
+- `TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber`: its stream-owning client.
+
+- `TestAnAdHocPublishNATSDeniesReturnsTheDenial`: its authenticated non-owning client.
+
+- `TestTheConnectionNameTheServerSeesEndsWithTheBuild`: its named `Connect`, unnamed `Connect` and raw `Dial` handles.
+
+- `TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild`: its companion named client.
+
+The same shared-give-up sampling and positive `-timeout 0` fallback apply to each handle.
+These options cover native writes from construction through cleanup, including the denial row's initial subjects read and both publishes.
+The successful ad-hoc row's raw subscriber remains a separate fixture, not one of these six handles.
+The raw `Dial` receives the option directly.
+`answered` still sets no native write deadline.
+
+The pure naming control, `TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild`, opens no socket and stays unchanged.
+Production defaults and omitted or nonpositive `WithWriteDeadline` behavior stay unchanged.
+Native-bound and default-option tests keep their existing constructors and assertions.
+This class is not a census of every default writer in the module.
 
 `WithDrainTimeout` sets nats.go's connection-drain timeout on the client's first and fresh replacement connections, and on `Dial`'s connection.
 Omitted, zero and negative values keep nats.go's 30-second default.

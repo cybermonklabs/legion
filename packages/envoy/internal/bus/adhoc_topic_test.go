@@ -193,7 +193,7 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
