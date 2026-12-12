@@ -14,10 +14,17 @@ import (
 )
 
 // wholeTimestamp matches a string that is wholly an RFC 3339 timestamp, the form a time takes in
-// a JSON value or a text column (an event's payload, a value tuple's to_id). It is anchored at
-// both ends, so a string that only holds a timestamp among other text is not read as one; Postgres
-// applies it (newestTimeQuery's `~ $1`).
+// a JSON value (an event's payload), in a text value (a value tuple's to_id) and in a JSON
+// document a text value holds (an ask's resolution or answer in a value tuple's to_id). It is
+// anchored at both ends, so a string that only holds a timestamp among other text is not read as
+// one; Postgres applies it (newestTimeQuery's `~ $1`).
 const wholeTimestamp = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`
+
+// documentStart matches a text value that begins, after any white space, as a JSON object or
+// array does. newestTimeQuery reads a text value as a JSON document only when it matches and
+// pg_input_is_valid accepts it as jsonb, so ordinary text and a malformed document are read as
+// none rather than failing the cast; Postgres applies it (newestTimeQuery's `~ $2`).
+const documentStart = `^\s*[{\[]`
 
 // timeHold is how a column holds the times assertNoSeededTimeAfterTheRead reads in it.
 type timeHold int
@@ -29,7 +36,10 @@ const (
 	// that are wholly a timestamp (wholeTimestamp).
 	heldInJSON
 	// heldAsText is a text or character varying column, whose times are the values that are
-	// wholly a timestamp.
+	// wholly a timestamp and, of a value that is a JSON document (an object or an array), the
+	// strings at any depth that are wholly a timestamp, as heldInJSON reads them: a value tuple's
+	// graph_tuples.to_id holds a time as one, and an ask's resolution or answer, with its time in
+	// "at", as the other.
 	heldAsText
 )
 
@@ -61,21 +71,32 @@ func (hold timeHold) String() string {
 }
 
 // newestTimeQuery is the query, and its arguments, that answers the newest time column of table
-// holds as hold says, and null where it holds none. The table is aliased and the column
-// qualified, so a column named like the JSON item's alias reads its own value.
+// holds as hold says, and null where it holds none. A JSON value and a text value are each read
+// as a JSON document whose times are its strings at any depth that are wholly a timestamp: a text
+// value that is wholly a timestamp as that one string, a text value that is a JSON object or array
+// as that document, and any other text value as none, so a text column's newest time is the
+// newest of both forms. The table is aliased and the column qualified, so a column named like the
+// JSON item's alias reads its own value.
 func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	from := pgx.Identifier{table}.Sanitize()
 	value := "seeded." + pgx.Identifier{column}.Sanitize()
+	heldIn := func(document string) string {
+		return fmt.Sprintf(`select max((held.item #>> '{}')::timestamptz)
+			from %s as seeded, jsonb_path_query(%s, 'strict $.**') as held(item)
+			where jsonb_typeof(held.item) = 'string' and held.item #>> '{}' ~ $1`, from, document)
+	}
 	switch hold {
 	case heldAsColumn:
 		return fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from), nil
 	case heldInJSON:
-		return fmt.Sprintf(`select max((held.item #>> '{}')::timestamptz)
-			from %s as seeded, jsonb_path_query(%s::jsonb, 'strict $.**') as held(item)
-			where jsonb_typeof(held.item) = 'string' and held.item #>> '{}' ~ $1`, from, value), []any{wholeTimestamp}
+		return heldIn(value + "::jsonb"), []any{wholeTimestamp}
 	default:
-		return fmt.Sprintf(`select max(%[1]s::timestamptz) from %[2]s as seeded where %[1]s ~ $1`, value, from),
-			[]any{wholeTimestamp}
+		// The case casts a value to jsonb only once both of its tests passed, so no value fails
+		// the cast, and the match spares pg_input_is_valid's parse of a value no document starts.
+		return heldIn(fmt.Sprintf(`case
+				when %[1]s ~ $1 then to_jsonb(%[1]s)
+				when %[1]s ~ $2 and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb
+			end`, value)), []any{wholeTimestamp, documentStart}
 	}
 }
 
@@ -150,17 +171,19 @@ func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, er
 // assertNoSeededTimeAfterTheRead holds every time the seed wrote to be before the moment the test
 // reads them, read off the database's clock first: the newest value of each timestamp or date
 // column, the newest timestamp held at any depth of each JSON column's values, and the newest
-// text value that is wholly a timestamp (a value tuple's to_id among them), of every column of the
-// public schema's tables except those checksums leaves out (sampledColumns). A row dated after
-// its run is a row from the future, and a Dispatch server that reads its clock over a seeded time
-// must find it in its past, as it finds every row of production: legionfacts' legionProjects
-// yields to a whole-read record of another build written after its process started, rather than
-// reading the project whole, and an age read off a time in its future is negative. It fails
-// naming each column whose newest time is after the read. Of the tables checksums samples, whose
-// times are each the seed's choice, since checksums leaves out every column the clock fills, it
-// refuses a read that found no time at the span's end (the seed dates rows there at every scale,
-// so such a read read none of the seed's rows) or none in a timestamp or date column, a JSON value
-// or a text value (so each of the three readers is shown to read the seed's).
+// timestamp of each text column, read from a value that is wholly a timestamp (a value tuple's
+// to_id among them) or held at any depth of a value that is a JSON document (graph_tuples.to_id
+// of a value tuple that holds an ask's resolution or answer), of every column of the public
+// schema's tables except those checksums leaves out (sampledColumns). A row dated after its run
+// is a row from the future, and a Dispatch server that reads its clock over a seeded time must
+// find it in its past, as it finds every row of production: legionfacts' legionProjects yields to
+// a whole-read record of another build written after its process started, rather than reading
+// the project whole, and an age read off a time in its future is negative. It fails naming each
+// column whose newest time is after the read. Of the tables checksums samples, whose times are
+// each the seed's choice, since checksums leaves out every column the clock fills, it refuses a
+// read that found no time at the span's end (the seed dates rows there at every scale, so such a
+// read read none of the seed's rows) or none in a timestamp or date column, a JSON value or a
+// text value (so each of the three readers is shown to read the seed's).
 //
 // Negative control: with baseTime at 2026-01-01T00:00:00Z the seed dates rows at the span's end,
 // 2027-01-01, and past it, up to 2027-02-06, and this assertion fails naming each such column
