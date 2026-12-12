@@ -45,9 +45,9 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	}
 }
 
-func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
-	fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/runs/101/attempts/1":
@@ -85,7 +85,12 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
 		}
-	}))
+	}
+}
+
+func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
@@ -330,6 +335,103 @@ func TestWriterLiveTimelineReadsEveryPage(t *testing.T) {
 				}
 				if len(collected.Events) != 2 || collected.Events[1].Action != "remove" {
 					t.Fatalf("recorded audit omitted the second-page removal: %+v", collected.Events)
+				}
+			}
+		})
+	}
+}
+
+func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		code          int
+	}{
+		{"same_day", "", 0},
+		{"previous_day", "", 0},
+		{"mismatched_sha", "differs from staging", 1},
+		{"no_association", "was not found", 3},
+		{"wrong_run", "was not found", 3},
+		{"conflicting_associations", "several staging SHAs", 3},
+		{"unreadable_dispatch", "503", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			fixture.Run.CreatedAt = time.Date(2026, 12, 9, 0, 5, 0, 0, time.UTC)
+			expected := fixture.ExpectedSHA
+			if tc.name == "mismatched_sha" {
+				expected = strings.Repeat("b", 40)
+			}
+			github := stagingLiveHandler(t, fixture)
+			var previousReads, currentReads atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v2/merge-bot/staging" {
+					github.ServeHTTP(w, r)
+					return
+				}
+				if r.URL.Query().Get("repo") != "acme/widgets" {
+					t.Errorf("association lookup names another repository: %s", r.URL)
+				}
+				day := r.URL.Query().Get("day")
+				switch day {
+				case "2026-12-08":
+					previousReads.Add(1)
+				case "2026-12-09":
+					currentReads.Add(1)
+				default:
+					t.Errorf("association lookup names another day: %s", r.URL)
+				}
+				if tc.name == "unreadable_dispatch" {
+					http.Error(w, "staging association unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				var rows []any
+				at := "2026-12-09"
+				if tc.name == "previous_day" {
+					at = "2026-12-08"
+				}
+				if tc.name != "no_association" && (day == at || tc.name == "conflicting_associations") {
+					sha, runID := expected, int64(101)
+					if tc.name == "wrong_run" {
+						runID = 102
+					}
+					if tc.name == "conflicting_associations" && day == "2026-12-09" {
+						sha = strings.Repeat("c", 40)
+					}
+					rows = append(rows, map[string]any{
+						"id": "019b0234-1234-7000-8000-000000000001", "sha": sha, "tree": "tree",
+						"pushes": []any{map[string]any{"n": 1, "run": runID}},
+					})
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": rows})
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "default-sha.json")
+			var stdout, stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
+				t.Fatalf("default staging SHA exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
+			}
+			if previousReads.Load()+currentReads.Load() == 0 {
+				t.Fatal("default SHA never read its independent Dispatch association")
+			}
+			if tc.name != "unreadable_dispatch" && (previousReads.Load() != 1 || currentReads.Load() != 1) {
+				t.Fatalf("lookup omitted a boundary day: previous=%d current=%d", previousReads.Load(), currentReads.Load())
+			}
+			if tc.code != 3 {
+				data, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var collected stagingRecord
+				if err := json.Unmarshal(data, &collected); err != nil {
+					t.Fatal(err)
+				}
+				if collected.ExpectedSHA != expected || collected.Run.HeadSHA != fixture.Run.HeadSHA {
+					t.Fatalf("independent expected/observed heads were collapsed: expected=%s observed=%s", collected.ExpectedSHA, collected.Run.HeadSHA)
 				}
 			}
 		})
