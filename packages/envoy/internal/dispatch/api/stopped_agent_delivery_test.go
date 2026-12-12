@@ -163,7 +163,7 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(topic, contracts.RoleTopicPrefix) +
 					`","reason":"unclaimed","claim_revision":0}`))
-			case topic == contracts.RoleTopicPrefix+handedOffRole:
+			case topic == contracts.RoleTopicPrefix+handedOffRole && !listener.notAnswering.Load():
 				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", stoppedNewest))
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": stoppedNewest,
@@ -340,12 +340,14 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 
 // A session read and a role read whose 404s say no Legion daemon takes the send - leaving handoff
 // and answering out, as a listener that predates them, an edge listener and one whose project does
-// not answer do, or writing them false - get main's answer, and nothing is sent or published: a
-// message to the session, whose answer is no live session, is queued by Dispatch itself on the
-// session's own subject (queueForUnknownSession), a mention of the session fails with that answer,
-// and a role message and a role mention fail with the listener's no-holder answer. A session whose
-// read names no handoff while its project answers - one no daemon answers for - is answered the
-// same way.
+// not answer do, or writing them false - get main's answer, and nothing is sent: a message to the
+// session, whose answer is no live session, is queued by Dispatch itself on the session's own
+// subject (queueForUnknownSession), a mention of the session fails with that answer, and a role
+// message fails with the listener's no-holder answer. A comment's mention of a Legion role of its
+// own issue is the one delivery published (unheldCommentRole, INFRA-8837): the listener keeps it
+// for the role's first holder, a project that does not answer gets no hand-off, and the attempt
+// reads queued with the kept copy's envelope. A session whose read names no handoff while its
+// project answers - one no daemon answers for - is answered the same way.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -399,17 +401,23 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					deref(got[0].Error) != noHolder {
 					t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
 				}
-				want[roleTarget] = noHolder
 				mentions = append(mentions, map[string]any{"target": roleTarget})
 			}
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Mentioning nobody live.", "mentions": mentions,
 			}))
 			settled := settledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != len(want) {
+			if len(settled) != len(mentions) {
 				t.Fatalf("mention deliveries = %#v, want one per mention", settled)
 			}
 			for _, delivery := range settled {
+				if delivery.Target == roleTarget {
+					if delivery.State != model.DeliveryStateQueued || delivery.SessionID != nil || delivery.Error != nil ||
+						delivery.EnvelopeID == nil || !strings.HasPrefix(*delivery.EnvelopeID, "kept-") {
+						t.Fatalf("%s mention delivery = %#v, want queued for the role's first holder with the kept copy's envelope", delivery.Target, delivery)
+					}
+					continue
+				}
 				failure := want[delivery.Target]
 				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || deref(delivery.Error) != failure {
 					t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
@@ -420,8 +428,22 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 				}
 			}
 
-			if sent, published, handed := listener.sent(), listener.published(), listener.handedOff(); len(sent) != 0 || len(published) != 0 || len(handed) != 0 {
-				t.Fatalf("the listener took sends %v, publishes %#v and hand-offs %v, want none", sent, published, handed)
+			published := listener.published()
+			wantPublished := 0
+			if tc.role != "" {
+				wantPublished = 1
+			}
+			if len(published) != wantPublished {
+				t.Fatalf("the listener took publishes %#v, want %d: the role mention alone", published, wantPublished)
+			}
+			if wantPublished == 1 {
+				post, ok := published[0]["dispatch_post"].(map[string]any)
+				if published[0]["topic"] != contracts.RoleTopicPrefix+tc.role || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
+					t.Fatalf("the role publish = %#v, want the comment for %s's first holder", published[0], tc.role)
+				}
+			}
+			if sent, handed := listener.sent(), listener.handedOff(); len(sent) != 0 || len(handed) != 0 {
+				t.Fatalf("the listener took sends %v and hand-offs %v, want none", sent, handed)
 			}
 		})
 	}
