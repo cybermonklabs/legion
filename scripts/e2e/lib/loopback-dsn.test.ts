@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -498,6 +499,8 @@ const proofTools = [
   "paste",
   "grep",
   "rm",
+  "find",
+  "flock",
 ];
 const proofPrograms = new Map(proofTools.map((name) => [name, hostTool(name)] as const));
 const proofHost = hostGate({ programs: proofTools });
@@ -521,9 +524,30 @@ type ProofChild = { argv: string[]; dsn: string | null; tmpdir: string };
 function tracedProof(
   proof: (typeof proofs)[number],
   dsn: string,
-  options: { xtrace?: boolean; childStatus?: number } = {}
+  options: { xtrace?: boolean; childStatus?: number; cgo?: "0" | "1" } = {}
 ) {
   const directory = scratch();
+  let proofRoot = root;
+  if (proof.script === "dispatch-served-addresses.sh") {
+    proofRoot = join(directory, "tree");
+    for (const path of [
+      "scripts/e2e",
+      "packages/envoy/scripts",
+      "packages/envoy/internal/dispatch/mdengine",
+      "packages/proof-editor/scripts",
+      "node_modules",
+    ]) {
+      mkdirSync(join(proofRoot, path), { recursive: true });
+    }
+    copyFileSync(join(root, "scripts/e2e", proof.script), join(proofRoot, "scripts/e2e", proof.script));
+    symlinkSync(join(root, "scripts/e2e/lib"), join(proofRoot, "scripts/e2e/lib"));
+    copyFileSync(join(root, "packages/envoy/go.mod"), join(proofRoot, "packages/envoy/go.mod"));
+    copyFileSync(
+      join(root, "packages/envoy/scripts/markdown-engine.sh"),
+      join(proofRoot, "packages/envoy/scripts/markdown-engine.sh")
+    );
+    writeFileSync(join(proofRoot, "packages/proof-editor/scripts/build-engine-bundle.ts"), "");
+  }
   const bin = join(directory, "bin");
   mkdirSync(bin);
   for (const [name, path] of proofPrograms) {
@@ -542,6 +566,9 @@ tool = Path(sys.argv[1]).name
 args = sys.argv[2:]
 record = {"argv": sys.argv[1:]}
 if tool == "go":
+    if args[-2:] == ["env", "CGO_ENABLED"]:
+        print(os.environ["CGO_ENABLED"])
+        sys.exit(0)
     record["dsn"] = os.environ.get(os.environ["PROOF_DATABASE_VARIABLE"])
     record["tmpdir"] = os.environ["TMPDIR"]
 Path(os.environ["PROOF_RECORD_DIR"], tool + ".json").write_text(json.dumps(record))
@@ -563,7 +590,14 @@ sys.exit(int(os.environ["PROOF_CHILD_STATUS"]))
   const standIns: [string, string][] = [
     ["go", `exec python3 "$PROOF_RECORDER" "$0" "$@"`],
     ["env", `exec python3 "$PROOF_RECORDER" "$0" "$@"`],
-    ["bun", `[ "$#" -eq 1 ] && [ "$1" = install ]`],
+    [
+      "bun",
+      `case "$*" in
+  install) ;;
+  scripts/build-engine-bundle.ts) printf 'fixture bundle\\n' > "$PROOF_ENGINE_BUNDLE" ;;
+  *) exit 93 ;;
+esac`,
+    ],
     ["psql", `echo "unexpected psql invocation" >&2; exit 91`],
     ["service", `echo "unexpected service invocation" >&2; exit 92`],
   ];
@@ -582,16 +616,18 @@ sys.exit(int(os.environ["PROOF_CHILD_STATUS"]))
       "-c",
       `source "$0"
 printf '%s' "$-" > "$PROOF_FLAGS_FILE"`,
-      join(root, "scripts/e2e", proof.script),
+      join(proofRoot, "scripts/e2e", proof.script),
     ],
     {
-      cwd: root,
+      cwd: proofRoot,
       env: {
         HOME: directory,
         PATH: bin,
         TMPDIR: directory,
         XDG_CACHE_HOME: join(directory, "cache"),
         LC_ALL: "C",
+        CGO_ENABLED: options.cgo ?? "1",
+        PROOF_ENGINE_BUNDLE: join(proofRoot, "packages/envoy/internal/dispatch/mdengine/engine.js"),
         LEGION_TEST_PG_DSN: dsn,
         DISPATCH_BIN: service,
         BASE_BIN: service,
@@ -678,4 +714,11 @@ host.describe("proof entrypoints keep DSNs out of traces and argv", () => {
       expectNoCanary(run);
     });
   }
+  proofHost.test("dispatch-served-addresses.sh refuses a test build without cgo", () => {
+    const run = tracedProof(proofs[1], proofDsn("127.0.0.1"), { cgo: "0" });
+    expect(run.code).not.toBe(0);
+    expect(run.trace).toContain("needs cgo and the pinned clang");
+    expect(run.child).toBeUndefined();
+    expectNoCanary(run);
+  });
 });

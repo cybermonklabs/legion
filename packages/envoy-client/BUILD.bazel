@@ -23,6 +23,7 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
+    ":srcs",
     "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
@@ -96,10 +97,7 @@ bun_script_test(
 # Job envoy-client (unit envoy-client/envoy-client): the build (`bun run build`).
 bun_script_test(
     name = "build",
-    data = _PACKAGE + [
-        "//packages/cipher-client:srcs",
-        "//packages/contracts:srcs",
-    ],
+    data = _PACKAGE + [":srcs"],
 )
 
 # The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
@@ -271,7 +269,10 @@ bun_test(
 filegroup(
     name = "srcs",
     srcs = glob(
-        ["src/**"],
+        [
+            "src/**",
+            "types/**",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
         "bunfig.toml",
