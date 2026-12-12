@@ -7,6 +7,7 @@ ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 go_library(
     name = "architecture",
     srcs = [
+        "doc.go",
         "flight.go",
         "importer.go",
         "push.go",

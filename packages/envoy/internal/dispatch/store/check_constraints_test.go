@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -76,6 +77,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":                           words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),

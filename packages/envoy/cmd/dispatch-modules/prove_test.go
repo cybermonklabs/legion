@@ -1133,7 +1133,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 
 		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
 			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
-				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
+				return strings.Replace(text, "depends_on: {clock: build, weborigin: build}", "depends_on: {clock: build}", 1)
 			})
 			problems := recheck(t, p, 1)
 			restore()

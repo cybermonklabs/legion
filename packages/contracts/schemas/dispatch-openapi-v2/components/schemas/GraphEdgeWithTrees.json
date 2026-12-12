@@ -8,6 +8,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "dependency_kind": {
+      "enum": [
+        "build",
+        "runtime"
+      ],
+      "type": "string"
+    },
     "direction": {
       "type": "string"
     },

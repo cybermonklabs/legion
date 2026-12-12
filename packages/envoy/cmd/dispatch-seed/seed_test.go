@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -144,6 +145,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
 		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
+	})
+	t.Run("every dependency edge is stored with the plan's kind", func(t *testing.T) {
+		assertDependencyEdgesCarryThePlansKinds(t, first, firstRun)
 	})
 	t.Run("the store census reads no difference and every comment its author", func(t *testing.T) {
 		assertStoreCensusAgrees(t, first)
@@ -438,15 +442,25 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	}
 }
 
+// TestSeedCommentsOnTheSchemaBeforeAnswers seeds a database whose comments carry no answers
+// column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
+// seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
+// 20261204023035 adds, so that later migration's rollback runs first and gives the view its seven
+// columns back.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261105014808_comments_answers.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
-		t.Fatalf("restore the schema before comment answers: %v", err)
+	for _, rollback := range []string{
+		"20261204023035_component_depends_kind.down.sql",
+		"20261105014808_comments_answers.down.sql",
+	} {
+		text, err := os.ReadFile("../../internal/dispatch/store/migrations/" + rollback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
+		}
 	}
 	run := seedAtOnce(t, oldSchemaScale, database)[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
@@ -456,6 +470,96 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
+// column, the schema of a release before 20261204023035, which the measurement protocol seeds
+// with --no-migrate (Seed): the writer asks the catalogue for the column
+// (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
+// end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
+// on a database migrated to the head, since a test process has no checkout of that release to
+// migrate from.
+func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261204023035_component_depends_kind.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, string(rollback)); err != nil {
+		t.Fatalf("restore the schema before dependency kinds: %v", err)
+	}
+	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds {
+		t.Fatal("component_depends carries kind after the rollback, so this seed ran on the head's schema")
+	}
+	if got, want := storedEdges(t, database, false), plannedEdges(run.plan, false); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+}
+
+// plannedEdges is every dependency edge of plan as `<project>/<from>-><to>`, sorted, each with
+// ` <kind>` after it when withKind is set.
+func plannedEdges(plan *seedPlan, withKind bool) []string {
+	var edges []string
+	for _, component := range plan.components {
+		if component.Depends.ID == "" {
+			continue
+		}
+		edge := plan.projects[component.Project].Key + "/" + component.ID + "->" + component.Depends.ID
+		if withKind {
+			edge += " " + string(component.Depends.Kind)
+		}
+		edges = append(edges, edge)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+// storedEdges is every component_depends row as plannedEdges spells an edge, sorted, with "null"
+// for a row that holds no kind when withKind is set.
+func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
+	t.Helper()
+	kind := ""
+	if withKind {
+		kind = ` || ' ' || coalesce(kind, 'null')`
+	}
+	rows, err := database.Pool.Query(context.Background(),
+		`select project_key || '/' || from_id || '->' || to_id`+kind+` from component_depends`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+// assertDependencyEdgesCarryThePlansKinds holds every stored component_depends row to the plan's
+// edge, kind and all, and the plan to at least one edge of each kind. The checksums cannot see a
+// kind the writer left out, since both runs would leave it out alike.
+func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store, run *seedRun) {
+	t.Helper()
+	want := plannedEdges(run.plan, true)
+	if got := storedEdges(t, database, true); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+	planned := map[notes.DependencyKind]int{}
+	for _, component := range run.plan.components {
+		if component.Depends.ID != "" {
+			planned[component.Depends.Kind]++
+		}
+	}
+	if planned[notes.Build] == 0 || planned[notes.Runtime] == 0 {
+		t.Fatalf("the plan's edges are %d build and %d runtime, want at least one of each", planned[notes.Build], planned[notes.Runtime])
 	}
 }
 
@@ -1696,10 +1800,11 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
-// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
-// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
-// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261204023035_component_depends_kind, the last migration to restate graph_edges, copies
+// those 29 arms and adds a column alone, dependency_kind. Seven arms answer only the rows of their
 // table that name no node, and the seed names the node of every row it writes to those tables
 // (writeAsks for the asks and their followers): the four over comments, document blocks and block
 // references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
@@ -1743,7 +1848,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261204023035, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

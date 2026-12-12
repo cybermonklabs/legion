@@ -8,6 +8,7 @@ go_library(
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",
+        "doc.go",
         "head_runes.go",
         "origins.go",
         "refs.go",

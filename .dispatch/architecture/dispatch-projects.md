@@ -1,7 +1,7 @@
 ---
 title: Dispatch projects and access
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform]
+depends_on: {dispatch-lib: build, dispatch-platform: build}
 paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/dispatchwire/projects

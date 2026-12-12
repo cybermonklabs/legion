@@ -1,7 +1,7 @@
 ---
 title: Dispatch posts
 parent: dispatch-server
-depends_on: [dispatch-asks]
+depends_on: {dispatch-asks: build}
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
   - packages/envoy/dispatchbody
