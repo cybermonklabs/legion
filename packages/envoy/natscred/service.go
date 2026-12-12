@@ -84,13 +84,14 @@ func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) 
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
-// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader,
-// the clock its Keeper reads the time and waits on (clk), and the token the last CONNECT
-// presented.
+// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader
+// and the token the last CONNECT presented.
 type serviceCredential struct {
 	user   string
 	reader TokenReader
-	clock  clock.Clock
+	// clock is nil but in a test: the Keeper waits beside a connection to a real server, which no
+	// synctest bubble can hold, so its test moves a clocktest.Fake instead.
+	clock clock.Clock
 
 	mu        sync.Mutex
 	presented string
@@ -115,9 +116,6 @@ func (c *serviceCredential) token() string {
 	return c.presented
 }
 
-// clk is the clock the Keeper reads the time and waits on: clock.Real() but in a test, which
-// hands it a clocktest.Fake, since the Keeper waits beside a connection to a real server, which
-// no synctest bubble can hold.
 func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
@@ -220,7 +218,7 @@ func probe(nc *nats.Conn, user, token string) error {
 	return nil
 }
 
-// sleep waits d on the Keeper's clock, reporting false when ctx ended first.
+// sleep waits d, reporting false when ctx ended first.
 func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil

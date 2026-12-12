@@ -51,8 +51,6 @@ func (p *presented) count(token string) int {
 	return n
 }
 
-// renewalOf is when a service's keeper moves its connection off token: ServiceRenewBefore ahead of
-// its expiry.
 func renewalOf(t *testing.T, token string) time.Time {
 	t.Helper()
 	expiry, err := natscred.ExpiryOf(token)
@@ -61,9 +59,8 @@ func renewalOf(t *testing.T, token string) time.Time {
 }
 
 // awaitRenewalOf waits until a service's keeper, past a reconnect that presented token, waits on
-// fake for token's renewal. The keeper checks every ServicePoll whether its reconnect has presented
-// another token yet, so once it waits on fake the fake is moved one poll on: that ends a poll still
-// pending, and fires no renewal, which is further off.
+// fake for token's renewal. The keeper may still be in a ServicePoll wait for the reconnect to
+// present it, so the fake is moved one poll on: that ends such a wait and fires no renewal.
 func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 	t.Helper()
 	fake.AwaitArmed(t, "the keeper's wait past its reconnect", 1)
@@ -75,8 +72,7 @@ func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 // ahead of it, dials a throwaway connection with the later token its file holds by then, and once
 // that is admitted reconnects once with it: the auth service is presented the later token twice,
 // by the probe and by the reconnect, the connection is cut once, after the probe was admitted, and
-// it stays up. The keeper then waits for the later token's renewal, having probed and reconnected
-// no more.
+// it stays up.
 func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)

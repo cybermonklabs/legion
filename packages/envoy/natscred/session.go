@@ -167,15 +167,11 @@ func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	_ = c.run(ctx, c.onToken(nc))
 }
 
-// reconnector is the connection the session keeper's decision moves to a renewed token: a
-// *nats.Conn, or in a test of the decision a connection with no server behind it.
+// reconnector is a *nats.Conn, or in a test of the decision a connection with no server behind it.
 type reconnector interface {
 	ForceReconnect() error
 }
 
-// onToken is Keep's handler of each token the renewal loop lands: it reconnects conn on a token
-// conn did not present, but for the loop's first when the presented token outlives that one's
-// renewal.
 func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
 	first := true
 	return func(_ context.Context, token *cipherclient.Token) error {

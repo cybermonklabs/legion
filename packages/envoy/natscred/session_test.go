@@ -120,11 +120,8 @@ func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	})
 }
 
-// A session's keeper reconnects its connection on a real server when its renewal loop lands a
-// token after the first that the connection did not present. Which tokens it reconnects on is
-// decided without a server (TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater); this
-// row checks that the reconnect it decides on reaches the server. The control is the keeper that
-// never reconnects, which leaves the connection as it is.
+// The renewal loop's first token is no renewal while the presented token outlives its renewal, so
+// the reconnect a real server sees is the one on the second.
 func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	_, url := testnats.Start(t)
 	var reconnected atomic.Int64
@@ -176,16 +173,9 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	})
 }
 
-// A session's keeper moves its connection on a real server off a presented token that lapses
-// before the renewal loop's first token is renewed. The connection presents the token the client
-// holds until that token's renewal moment (cipherclient.Client.Token, Client.RenewalAt), and the
-// loop trades at once and renews the token it traded only at that token's Client.RenewalAt
-// (Client.Run), so a presented token that lapses before then would be dropped by the server at its
-// own expiry before any later token landed. Whether the keeper moves off the presented token is
-// decided without a server (TestTheSessionKeeperMovesOffAPresentedTokenThatLapsesFirst); this row
-// checks that the reconnect reaches the server, presenting the token the loop holds. The
-// control is the keeper that skips the first token whatever the presented one has left, which
-// leaves the connection on the token that lapses first.
+// A presented token that lapses before the loop's first token is renewed would be dropped by the
+// server at its own expiry before a later token landed, so the keeper reconnects on the first,
+// and the reconnect presents the token the loop holds rather than trading again.
 func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)
