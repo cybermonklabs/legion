@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,214 @@
+@@ -21,83 +21,207 @@
   * any app-shell singleton.
   */
  
@@ -202,14 +202,6 @@
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
-+import {
-+  mathCreatable,
-+  mathInputPlugin,
-+  mathSchemas,
-+  withoutEmptyInlineMath,
-+  withTextGroupSoftBreaksAsSpaces,
-+} from "./math";
-+import { mathViewPlugin } from "./math-view";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
 +import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -242,6 +234,7 @@
 +  referencePickerPlugin,
 +} from "./reference-picker";
 +import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
++import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 +import {
 +  connectWithLocalUndo,
 +  connectWithSharedUndo,
@@ -277,7 +270,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +236,81 @@ export type {
+@@ -105,22 +229,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -332,6 +325,7 @@
 +  ReferenceInsertion,
 +  ReferencePickerCaret,
 +} from "./reference-picker";
++export type { ScrollerLabels } from "./scroller-names";
 +export type {
    TypedBlockAttributes,
 +  TypedBlockAttributeValue,
@@ -363,7 +357,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +327,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +321,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -394,7 +388,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +359,91 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +353,94 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -454,6 +448,9 @@
 +   *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
 +   *  it saves as markdown. */
 +  proofMarks?: boolean;
++  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
++   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
++  scrollerLabels?: ScrollerLabels;
  }
  
 +/**
@@ -489,7 +486,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +452,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +449,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -601,7 +598,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +563,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +560,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -615,7 +612,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +594,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +591,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -632,7 +629,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +608,285 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +605,282 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -869,7 +866,6 @@
 +    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
 +    // ProseMirror's own basic schema defines `link` first.
 +    .use(linkSchema)
-+    .use(mathInputPlugin(opts.blockSchema))
 +    .use(commonmarkPreset)
 +    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
 +    .use(clipboardPastePlugin)
@@ -882,7 +878,6 @@
 +    // text/plain paste makes a visible one (./clipboard-paste.ts).
 +    .use(
 +      milkdownRemarkPlugins({
-+        math: mathCreatable(opts.blockSchema),
 +        rawHtml: "refuse",
 +        softBreaks: "inline",
 +        typedBlocks: opts.blockSchema
@@ -895,7 +890,6 @@
 +    // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
 +    // of plugins — is an argument Milkdown accepts but its own signature cannot express.
 +    .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
-+    .use(mathSchemas as unknown as MilkdownPlugin[])
      // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
 -    .use(opts.blockSchema ? blockSchemaPlugins(opts.blockSchema, opts.renderBlock) : [])
 +    .use(
@@ -937,7 +931,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +896,118 @@ export async function createProofEditor(
+@@ -304,49 +890,114 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -965,9 +959,9 @@
      .use(findHighlightsPlugin)
      .use(taskCheckboxesPlugin)
 -    .use(mermaidDiagramsPlugin)
-+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema))
++    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
 +    .use(codeHighlightingPlugin(opts.highlightCode))
-+    .use(mathViewPlugin)
++    .use(scrollerNamesPlugin(opts.scrollerLabels))
      .use(markdownLinkClickPlugin)
      // Register unified marks plugin
      .use(marksPlugins)
@@ -1027,10 +1021,6 @@
 +    installSelfHealingParser(ctx);
 +    if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
      setDefaultMarkdownParser(ctx.get(parserCtx));
-+    const serialize = ctx.get(serializerCtx);
-+    ctx.set(serializerCtx, (doc) =>
-+      serialize(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)))
-+    );
    });
  
    const view = editor.ctx.get(editorViewCtx);
@@ -1067,7 +1057,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1015,219 @@ export async function createProofEditor(
+@@ -354,91 +1005,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1152,7 +1142,6 @@
          editor.ctx.get(schemaCtx),
 -        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace)
 +        applyParseRemarkPlugins(unified().use(remarkParse), {
-+          math: mathCreatable(opts.blockSchema),
 +          rawHtml: "refuse",
 +          softBreaks: "space",
 +          typedBlocks: opts.blockSchema
@@ -1231,8 +1220,7 @@
 +      // document that has lost it (INFRA-2409).
 +      if (view.isDestroyed) return { refused: "missing" };
 +      return retypeRecordMark(view, markId, kind, opts.user.name);
-     },
--    focusMark(markId: string): void {
++    },
 +    remarkMark(
 +      markId: string,
 +      kind: SelectionBarActionKind,
@@ -1241,7 +1229,8 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
@@ -1330,7 +1319,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1237,147 @@ export async function createProofEditor(
+@@ -448,16 +1226,147 @@ export async function createProofEditor(
        }
        return null;
      },

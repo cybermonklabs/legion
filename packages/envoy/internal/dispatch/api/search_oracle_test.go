@@ -2282,7 +2282,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		withoutViewer(searchQueryArguments(parameters)), searchScanSettings(searchKeywordScan, searchStatementBound))
+		mainAt4975Arguments(searchQueryArguments(parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}

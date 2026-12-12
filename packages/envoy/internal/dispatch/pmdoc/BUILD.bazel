@@ -245,6 +245,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -419,7 +420,8 @@ filegroup(
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the shared math rows tests/math-testdata.ts reads, the
 # math fixtures tests/math.test.ts reads, the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts, and the span escape table for tests/span-escape.test.ts.
+# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, and
+# the typed-block parity table for tests/typed-block-parity.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -432,6 +434,7 @@ filegroup(
         "testdata/math-property-sources.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
