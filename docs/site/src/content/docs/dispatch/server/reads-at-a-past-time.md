@@ -109,7 +109,7 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 
 `GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
 The keyword legs of issues, comments, messages and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
-The document leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
+For the documents selected by [the past-time document arms](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), the document leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
 The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded at or before the cut with the query's model.
 The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.

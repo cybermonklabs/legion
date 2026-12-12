@@ -43,6 +43,7 @@ So an ask of no project the caller may not read can take a place among the arm's
 A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
+The document arms' selection rules are described in [the search implementation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go).
 An issue's vector includes its key, title and latest primary document, so words found only in its spec can still find it, below a match in its key or title.
 The vector's weights are owned by `issue_search_vector`, and `ts_rank_cd`, which reads them, ranks every keyword arm of a search at a past time; BM25, which ranks a search of the present, reads the item's text in `search_items` and no weight.
 The spec is read as the document arm reads that same document, through `search_document_text`.

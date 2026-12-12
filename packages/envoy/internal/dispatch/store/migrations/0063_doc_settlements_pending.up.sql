@@ -11,9 +11,10 @@
 -- here. The row is derived from the document's updates, so it goes with the document. A new table:
 -- no existing row is read, refused or rewritten.
 --
--- Both room load and resumption cover documents of closed issues.
--- `docs.Service.RunSettlementResumption` runs once a minute. The pending row lets settlement
--- resume after shutdown or an issue close cuts it short.
+-- A shutdown or an issue's close does not discard a row's owed settlement, and a closed issue
+-- alone does not prevent settlement. A room's load and the once-a-minute settlement resumption
+-- (`docs.Service.RunSettlementResumption`, docs/resume.go) arm it under that implementation's
+-- document-selection rules.
 create table doc_settlements_pending (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   marked_at timestamptz not null default now()

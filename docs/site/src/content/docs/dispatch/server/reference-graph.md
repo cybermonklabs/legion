@@ -26,7 +26,7 @@ A route reads the reference it is given whatever its length (`text.ParseRef`):
 An ask block and an anchor in a block are written under an id of any length ([migration `0127`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0127_asks_block_id_key.up.sql) and [migration `0128`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0128_comments_anchor_block_id_key.up.sql)).
 A mention written inside a block starts at the innermost block holding it, so `?to=` a cited node names that block, whose `document` is the citing document;
 a document's own read also lists the links at its blocks, each edge naming its block as `block`, and `?kind=part_of` on a document lists each of its current blocks.
-A block reference pinned to a version of its document, `#b-<id>@v<N>` with N at most 9223372036854775807, reads the block as that version held it:
+When the document's text may be read, a block reference pinned to a version of its document, `#b-<id>@v<N>` with N at most 9223372036854775807, reads the block as that version held it:
 the node's `pin` carries the block's text at `N` and says whether the block is `unchanged`, `changed` or `removed` since.
 `GET /api/v1/block-links?from=<document>&to=<document>` lists the links from the blocks of one document to the blocks of another.
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
@@ -85,7 +85,7 @@ The dashboard has no page for any of them, so no renderer links one, and a read 
 DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
 
-reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges of deleted sources are removed), marks every document owed a block index and every comment, message and ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N messages=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments, messages and asks.
+reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges whose source row no longer exists are removed), marks every document owed a block index and every comment, message and ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N messages=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments, messages and asks.
 It leaves a retired document's references as they are, reading the retirement under each document's owner lock, the lock a retirement takes, and lists no retired document, so `documents` counts none of them.
 It reads `DISPATCH_SERVER_URL`, or `dispatch.serverUrl` in `envoy.json`, the same way the server does and refuses an empty value:
 dashboard-URL mentions are recognised only against it and the addresses beside it, so an empty URL would drop them all.

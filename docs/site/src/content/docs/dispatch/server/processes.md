@@ -185,7 +185,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  Timer loops that record a period write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
+  The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
 - Leased woken loops take their lease with no period:
@@ -204,6 +204,7 @@ What the two processes share, and what each keeps to itself:
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
+  The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs `api.RunParentStatusFixAtBoot` after every caller of the lease pool has reserved its connection.
@@ -283,7 +284,8 @@ What the two processes share, and what each keeps to itself:
 
 **Two processes share a live document session through Postgres.**
 Durable convergence does not depend on it:
-every edit is appended under the document's advisory lock, Yjs updates commute, and the stored history is the union of them, so no edit is lost whichever process took it.
+every admitted edit is appended under the document's advisory lock, Yjs updates commute, and the stored history is the union of them, so no admitted edit is lost whichever process took it.
+The append rules below are subject to the refusals described by `gateAppend` in the [append gate](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/append_gate.go).
 Each process holds its own room for a document.
 Postgres is the only channel between the rooms (`docs/room_sync.go`), so the message bus can be down and the rooms still sync:
 
@@ -293,17 +295,16 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   The room stays open, and its browsers see the edit on the socket they already have.
 
 - **Closes.**
-  Room sync closes and reloads a room only when its stored history is replaced:
-  a rebuild, a prune, a delete, or a compaction that folds rows the room has not taken in yet.
+  The stored-history catch-up closes and reloads a room only when its stored history is replaced:
+  a rebuild, a prune, a delete of stored history, or a compaction that folds rows the room has not taken in yet.
   A compaction keeps the head row, so it closes only a room that is behind at that moment.
   A browser's append that such a fold lets through closes its room at once in the same way (below).
-  The service also closes a room in three other cases:
-  its issue closes or reopens, the room fails and its eviction closes it (`failRoom`), or the process shuts down with an editor connected to the room.
-  No other close disconnects a browser.
-  After a close, the browser reconnects and syncs a reloaded room.
+  The [document service](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/service.go) describes the other room closes:
+  an issue's close or reopen, a document's deletion or retirement (`documentRemoved`), a failed room's eviction (`failRoom`), and shutdown with an editor connected to the room.
+  A browser disconnected by a room close reconnects and syncs a reloaded room only if its new connection passes [socket admission](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/socket_admission.go).
 
 - **Appends from a room that is behind.**
-  A browser's edit is accepted: it is stored at the head, and the room's cursor takes it in when the catch-up fills the gap.
+  Being behind does not by itself refuse a browser's edit: an admitted edit is stored at the head, and the room's cursor takes it in when the catch-up fills the gap.
   It is accepted too when a compaction folded the rows the room holds, because the fold keeps every item the edit builds on.
   The append that stored the edit then closes the room at once (`closeRoomOnReplacedHistory`), and its browsers reconnect to a room reloaded at the head.
   A write computed from the room's content (a settlement's repair, a live write's fork, a version's capture) still needs a room at the head (`ErrRoomBehindHead`).
@@ -332,10 +333,10 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Every process of this build then closes its rooms of the issue's documents, and their browsers reconnect read-only or read-write as the issue now allows.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
-  An edit that the room took before then is stored, even when its append reaches the database after the close.
-  The document's next settlement saves it, whether or not the issue is closed.
+  The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
+  Once stored, the document's next settlement saves it, whether or not the issue is closed.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
-  An edit typed while the close's transaction runs is stored, however long the close takes to withdraw the issue's open asks.
+  The issue-close test admits an edit typed while the close's transaction runs, however long the close takes to withdraw the issue's open asks.
   The `issue.closed` event takes `closed_at` from the row, so it carries the stored stamp, and so do the response and every later read.
   A close written before this change carries in its `issue.closed` the earlier stamp, from the start of the close's transaction.
   A close made through the earlier build stamps `closed_at` only at the start of its transaction, so for that close the 2 seconds count from that start.
@@ -652,7 +653,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
-On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
+Where a build removes a document's row, the orders cover creation at the freed address and removal of a document the other build made.
+Beside a build that writes no document nodes, they hold the census to naming a removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops.
+Beside a build whose removals write document nodes, they hold each node to that build's own statement and the census to naming none.
+The same-tree pairing (CI job `dispatch-two-builds-same`) follows the deletion behavior described in those tests rather than assuming that a delete frees an address.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.

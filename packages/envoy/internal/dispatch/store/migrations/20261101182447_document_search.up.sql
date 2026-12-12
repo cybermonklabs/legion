@@ -20,11 +20,10 @@
 -- table. When written, a foreign key would also have subjected the referenced table to the
 -- then-current migration-size policy.
 --
--- No delete path, and no trigger for one. Every reader of this table joins artifacts on
--- a.kind = 'doc', so a row for a document that no longer exists cannot surface, and no production
--- code path deletes an artifact or an artifact_version - the only deletes of either in the tree
--- are in tests. A failure nobody has seen earns no protection here, so the release that first
--- deletes a document is the release that adds the delete path.
+-- No trigger deletes a row of this table. Nothing is lost without a foreign key to artifacts:
+-- every reader of this table joins artifacts on a.kind = 'doc', so a row whose document no longer
+-- exists cannot surface. The artifact lifecycle implementation (api/artifact_removal.go)
+-- describes what the delete route keeps or removes.
 --
 -- The table is `document_search (artifact_id, number, created_at, search)` and its GIN index is
 -- `document_search_vector`. Before the release the related-item check and the related-terms probe

@@ -807,6 +807,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // any, from the record the index holds of the version it pins: a pin at the owed version itself,
 // which the index has not recorded, is its 404 of a version with no record of its blocks until an
 // index pass records that version.
+//
+// It reads the document first (documentAtAddress), before it reads a block's text or its pin, so
+// a document the caller (who) may not see, or that no row stands for at its address, answers its
+// 404 ahead of every pinned-block answer above.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")

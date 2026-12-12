@@ -38,10 +38,12 @@
 --
 -- This release clears the row in the statement that follows its delete from `refs_forms_owed` in
 -- every transaction that indexes a source's whole text, the one that clears the Decisions page's
--- queues, as one more delete of that statement (`refs.queueSettleSourceOwed`,
--- `ItemIndexing.queueRecordIndexed` and `refs.ForgetDocument`), so a write of this release costs
--- no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep
--- clears the rows of every gone source.
+-- queues, as one more delete of that statement (`refs.queueSettleSourceOwed` and
+-- `ItemIndexing.queueRecordIndexed`), so a write of this release costs no statement more, only
+-- the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone
+-- source. Where a physical document removal clears the store-forms queue, its delete shares the
+-- statement that clears the reference backoff and the relayed queues, adding no statement there
+-- either. The shared settlement order is described in refs/refs.go and refs/item_blocks.go.
 -- The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the
 -- live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the
 -- documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it

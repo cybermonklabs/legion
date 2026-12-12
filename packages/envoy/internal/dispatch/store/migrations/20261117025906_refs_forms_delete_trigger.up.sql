@@ -21,6 +21,8 @@
 -- rendering - settles nothing of this table, and the source stays owed until this build's own
 -- block index of it. So only a delete by a build that does not settle this table, or one this
 -- build's whole index has not yet followed, leaves its source owed.
+-- A physical document removal settles this table after deleting the document's reference rows
+-- and before deleting the document's row.
 --
 -- A statement trigger over the deleted rows rather than a row trigger: a write's re-index deletes
 -- its edges in one statement (refs.replaceRefs), and the source it owes is the same for every row

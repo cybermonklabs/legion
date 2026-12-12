@@ -7,7 +7,8 @@
 -- statement after the delete from refs_forms_owed: a statement trigger fires after its statement,
 -- so a delete beside that first delete would run before the relay. That statement is the one that
 -- clears the Decisions and store forms queues (refs.settleRelayedFormsStatement, which
--- refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed run, and refs.ForgetDocument's).
+-- refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed run); where a physical document
+-- removal clears those queues, it clears this one in the same statement.
 -- As in 20261206140100, a gone source owes no text, an issue message needs its issue, and a row
 -- already owed keeps its enqueued_at. The statement trigger inserts once even for a bulk delete.
 -- The forms duty drains this queue in the order docs.newFormsDrains gives, indexing each document
