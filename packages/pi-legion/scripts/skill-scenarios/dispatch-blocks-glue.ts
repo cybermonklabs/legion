@@ -483,7 +483,9 @@ export const LAYOUT_GLUE = {
 } as const satisfies Glue;
 
 /** The read-back glue delegates to the docs package's declared readBack API: either a valid
- * document, or its node with the exact rendering and offsets finishBatch supplies.
+ * document, or its node with the exact rendering and offsets finishBatch supplies, from
+ * documentRenderingValidWithLayout where the package declares no renderValidTextSources, or from
+ * renderValidTextSources, the render with its text sources, where it does.
  * A package with neither readBack nor Written omits the read-back, as its edit route does. */
 export const READ_BACK_GLUE = {
   reads: "docs",
@@ -491,6 +493,7 @@ export const READ_BACK_GLUE = {
   declarations: {
     "editBatch.readBack": declaredFunction("editBatch.readBack"),
     "EditOutcome.Written": declaredMember("EditOutcome", "Written"),
+    renderValidTextSources: declaredFunction("renderValidTextSources"),
   },
   forms: {
     declared: {
@@ -509,9 +512,42 @@ export const READ_BACK_GLUE = {
         "EditOutcome.Written": /^Written\s+string\b/,
       },
     },
+    sources: {
+      source: "dispatch-blocks-docs-with-sources-read-back.go",
+      declares: {
+        "editBatch.readBack":
+          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
+        "EditOutcome.Written": /^Written\s+string\b/,
+        renderValidTextSources:
+          /^func renderValidTextSources\(\w+ pmdoc\.ValidDocument, \w+ bool\) \(renderedTree, error\)/,
+      },
+    },
     undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: {} },
   },
   refusal: namedRefusal("read-back glue"),
+} as const satisfies Glue;
+
+/** The anchor glue, through which dispatch-blocks-docs-anchor.go writes a comment's mark over its
+ *  quote as a commit's MarkQuote does: dispatch-blocks-docs-with-quote-in-txn.go calls
+ *  markQuoteInTxn, for a docs package that declares no (*Service).markAt;
+ *  dispatch-blocks-docs-with-mark-range.go, for one whose MarkQuote hands markAt its find of the
+ *  quote, finds it with pmdoc.FindQuote and writes the mark with pmdoc.MarkRange, the two steps
+ *  markAt takes inside its transaction. */
+export const ANCHOR_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_anchor_mark.go",
+  declarations: { "Service.markAt": declaredFunction("Service.markAt") },
+  forms: {
+    quoteInTxn: { source: "dispatch-blocks-docs-with-quote-in-txn.go", declares: {} },
+    markRange: {
+      source: "dispatch-blocks-docs-with-mark-range.go",
+      declares: {
+        "Service.markAt":
+          /^func \(\w+ \*Service\) markAt\(\w+ context\.Context, \w+ string, \w+ MarkSpec, \w+ func\(\*pmdoc\.Node\) \(pmdoc\.Range, error\)\) \(Anchored, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("anchor glue"),
 } as const satisfies Glue;
 
 /** The schema glue, a commit's install of the block schema a case's bundle holds:
@@ -723,6 +759,7 @@ export const COVERAGE_GLUE = {
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
+type AnchorGlue = SourceOf<typeof ANCHOR_GLUE>;
 type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
@@ -759,6 +796,16 @@ export function readBackGlue(
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ReadBackGlue {
   return formSource(READ_BACK_GLUE, module, commit, docs);
+}
+
+/** The form of the anchor glue (ANCHOR_GLUE) `module` at `commit` takes, whose docs package's
+ *  code is `docs`. */
+export function anchorGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): AnchorGlue {
+  return formSource(ANCHOR_GLUE, module, commit, docs);
 }
 
 /** The form of the schema glue (SCHEMA_GLUE) `module` at `commit` takes, whose pmdoc package's
@@ -840,6 +887,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   WRITTEN_ASK_GLUE,
   LAYOUT_GLUE,
   READ_BACK_GLUE,
+  ANCHOR_GLUE,
   SCHEMA_GLUE,
   INPUT_GLUE,
   JSON_BODY_GLUE,
@@ -862,6 +910,7 @@ export type ParserBuildForms = {
   writtenAskGlue: WrittenAskGlue;
   layoutGlue: LayoutGlue;
   readBackGlue: ReadBackGlue;
+  anchorGlue: AnchorGlue;
   schemaGlue: SchemaGlue;
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
@@ -907,6 +956,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       writtenAskGlue: writtenAskGlue(module, commit, code.docs),
       layoutGlue: layoutGlue(module, commit, code.docs),
       readBackGlue: readBackGlue(module, commit, code.docs),
+      anchorGlue: anchorGlue(module, commit, code.docs),
       schemaGlue: schemaGlue(module, commit, code.pmdoc),
       inputGlue: inputGlue(module, commit, code.api),
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
@@ -938,6 +988,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(WRITTEN_ASK_GLUE.placed, forms.writtenAskGlue),
     placed(LAYOUT_GLUE.placed, forms.layoutGlue),
     placed(READ_BACK_GLUE.placed, forms.readBackGlue),
+    placed(ANCHOR_GLUE.placed, forms.anchorGlue),
     placed(SCHEMA_GLUE.placed, forms.schemaGlue),
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
