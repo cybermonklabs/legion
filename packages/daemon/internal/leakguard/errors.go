@@ -7,30 +7,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
 )
 
-// RefusedBy is the check a refusal names. Its three values are the three constants below: a named
-// type rather than a bare string, so a reader of a Refusal sees which values the field holds. An
-// untyped string constant still converts to it, so the type documents the three values and does
-// not enforce them.
+// RefusedBy is the reason a refusal names. Its values are the constants below: a named type
+// rather than a bare string, so a reader of the field can see the known reasons.
 type RefusedBy string
 
-// The three sentences a refusal names the refusing check by. byRules is this package's rule pass
-// over the deployment's private-name rules; bySharedCheck is the shared public leak check, whose
-// own report the refusal carries; byCredentialRules is the pass of the credential rules,
-// gitleaks' own default rules and the rule of Dispatch's agent token (CheckCredentials), which
-// runs alone.
 const (
 	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
 	byCredentialRules RefusedBy = "the credential rules match it"
+	byMovedRef        RefusedBy = "the source ref moved during the checks"
 )
 
-// Refusal is a write refused because of the text it carries. It is one of the three answers this
-// package refuses a write with; the others are *SetupFailure and *NotFound. All three refuse the
-// write, and a call site tells them apart with errors.As to say which one it met.
+// Refusal is a write refused because of its text or a moved source ref. The other two answers are
+// *SetupFailure and *NotFound. All three refuse the write, and a call site tells them apart with
+// errors.As.
 type Refusal struct {
 	// What is the write, in the entry point's words: "the push to origin", "the gh call".
 	What string
-	// By names the check that refused: byRules, bySharedCheck or byCredentialRules.
+	// By names the check or condition that refused the write.
 	By RefusedBy
 	// Lines is the report. The rule pass writes one line for each distinct finding, to
 	// maxLinesShown lines and one more that counts the matches past them (shownReport), naming the
@@ -39,7 +33,7 @@ type Refusal struct {
 	// path, each label as shownText shows it. A refusal by the shared check carries that check's own report
 	// instead, which is the only account of it anyone gets. A refusal by the credential rules
 	// names each line and rule id alone, within the same bounds, and last the id of every rule that
-	// matched (CheckCredentials).
+	// matched (CheckCredentials). A moved-ref refusal names the ref and the two object IDs.
 	Lines []string
 }
 
