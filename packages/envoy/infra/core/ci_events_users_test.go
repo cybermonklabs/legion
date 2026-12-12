@@ -100,6 +100,11 @@ const staticTopologyUser = "example-topology"
 // authorization renders it for the listener input.
 const hubListenerUser = "example-hub-listener"
 
+// streamNamesUsers are the static users staticHubUsers renders from natsgrant's listener-based
+// sets, Host, ListenerHost, WebhookListenerHost, Dispatch, Listener and Edge, each of which holds
+// JetStream's stream names ($JS.API.STREAM.NAMES), rendered whole or narrowed beside a callout.
+var streamNamesUsers = []string{"example-host", "example-listener-host", "example-webhook-listener", "example-dispatch-user", hubListenerUser, "example-edge"}
+
 // staticHubUsers are every static user this head's hub authorization renders from natsgrant's
 // sets, as gcp's authorization maps a hub's users onto core's: a host's (machineId), a listener's
 // own (listenerMachineId), the webhook listener's (listenerMachineId with githubWebhook),
@@ -131,11 +136,17 @@ func staticHubUsers(t *testing.T) []core.User {
 }
 
 // ciEventsUserFaults is each call on the CI events stream that a user of the rendered text reaches
-// outside what it keeps, and each publish allow overlapping the CI subjects without a deny
-// covering that whole family, sorted. Every user keeps no call but the static topology user,
-// which keeps what the provisioning step keeps of the stream: before the cut its info, create,
-// update and restore with a restore's chunks, and beside a callout once streams are operator-made
-// (narrowed) its info and the chunk subject alone, which carries nothing without the restore.
+// outside what it keeps, each call it holds that it does not reach, and each publish allow
+// overlapping the CI subjects without a deny covering that whole family, sorted. Every user keeps
+// no call but the static topology user and the users of streamNamesUsers. The static topology user
+// keeps what the provisioning step keeps of the stream: before the cut its info, create, update and
+// restore with a restore's chunks, and beside a callout once streams are operator-made (narrowed)
+// its info and the chunk subject alone, which carries nothing without the restore. Each user of
+// streamNamesUsers, whole or narrowed, keeps and holds STREAM.NAMES alone, which answers the
+// account's stream names, its filter matched against the subjects each stream declares, and no CI
+// message, configuration record or per-stream total: STREAM.LIST, which answers each stream's
+// configuration and totals, the stream's info, its stored-message and direct gets, its snapshot
+// and every consumer call stay refused to it.
 func ciEventsUserFaults(t *testing.T, text string, narrowed bool) []string {
 	t.Helper()
 	topologyKeeps := []string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE"}
@@ -144,13 +155,23 @@ func ciEventsUserFaults(t *testing.T, text string, narrowed bool) []string {
 	}
 	var faults []string
 	for name, rules := range renderedPublishRules(t, text) {
-		var keeps []string
-		if name == staticTopologyUser {
+		var keeps, holds []string
+		switch {
+		case name == staticTopologyUser:
 			keeps = topologyKeeps
+		case slices.Contains(streamNamesUsers, name):
+			keeps = []string{"STREAM.NAMES"}
+			holds = keeps
 		}
-		for _, call := range ciEventsCallsReached(rules) {
+		reached := ciEventsCallsReached(rules)
+		for _, call := range reached {
 			if !slices.Contains(keeps, call) {
 				faults = append(faults, name+" reaches "+call)
+			}
+		}
+		for _, call := range holds {
+			if !slices.Contains(reached, call) {
+				faults = append(faults, name+" does not reach "+call+", which its set holds")
 			}
 		}
 		for _, entry := range rules.Allow {
@@ -166,19 +187,23 @@ func ciEventsUserFaults(t *testing.T, text string, narrowed bool) []string {
 }
 
 // No static user of the hub reaches the CI events stream, ENVOY_CI_EVENTS on notifications.ci.>,
-// but the static topology user, which keeps the provisioning step's calls: every user this head's
-// hub authorization renders (staticHubUsers), rendered as nats-server reads it (core.Authorization.
-// Render), with no callout and beside a callout whose streamsOperatorMade input is true, which
-// narrows each user as the auth service narrows its answers. For each rendered user it resolves
-// every wildcard allow and every deny against each call on the stream (ciEventsCalls) and fails on
-// a call outside what the user keeps. natsgrant's
+// but the static topology user, which keeps the provisioning step's calls, and the users rendered
+// from natsgrant's listener-based sets (streamNamesUsers), which keep and reach the account's
+// stream names (STREAM.NAMES) alone: every user this head's hub authorization renders
+// (staticHubUsers), rendered as nats-server reads it (core.Authorization.Render), with no callout
+// and beside a callout whose streamsOperatorMade input is true, which narrows each user as the
+// auth service narrows its answers. For each rendered user it resolves every wildcard allow and
+// every deny against each call on the stream (ciEventsCalls) and fails on a call outside what the
+// user keeps, or on a call it holds that it does not reach. natsgrant's
 // TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream reads the same of every grant the
 // auth service answers. The deployment's static users outside these kinds are the deployment
 // repository's to hold: it takes envoy-measure out of its static users or gives it Measure's deny
 // of the stream's info, and gives envoy-move the same deny, so that no static user but its JetStream
 // reader reads the stream's info. Each publish allow overlapping notifications.ci.> needs a deny
 // covering that entire family. The controls give the rendered listener user the stream's
-// stored-message get or remove its CI publish deny; each names only that user, in each rendering.
+// stored-message get, remove its CI publish deny, give it the stream list beside its stream names
+// or remove its stream names, and give the rendered daemon user the stream names; each names only
+// that user, in each rendering.
 func TestNoStaticUserOfTheHubReachesTheCIEventsStream(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "ENVOY_CI_EVENTS", topology.CIEventsStream)
@@ -229,6 +254,48 @@ func TestNoStaticUserOfTheHubReachesTheCIEventsStream(t *testing.T) {
 				require.Equal(t, []string{hubListenerUser + " publishes notifications.> without a deny covering notifications.ci.>"}, faults)
 				t.Logf("inventory rejects the control:\n%s", strings.Join(faults, "\n"))
 			})
+
+			for _, plant := range []struct {
+				name  string
+				user  string
+				plant func(*core.Rules)
+				want  []string
+			}{
+				{
+					"control: the rendered listener user given the stream list beside its stream names", hubListenerUser,
+					func(r *core.Rules) {
+						r.Allow = append(slices.Clone(r.Allow), "$JS.API.STREAM.LIST")
+					},
+					[]string{hubListenerUser + " reaches STREAM.LIST"},
+				},
+				{
+					"control: the rendered listener user without its stream names", hubListenerUser,
+					func(r *core.Rules) {
+						r.Allow = slices.DeleteFunc(slices.Clone(r.Allow), func(entry string) bool { return entry == streamNames })
+					},
+					[]string{hubListenerUser + " does not reach STREAM.NAMES, which its set holds"},
+				},
+				{
+					"control: the rendered daemon user given the stream names", "example-daemon-user",
+					func(r *core.Rules) {
+						r.Allow = append(slices.Clone(r.Allow), streamNames)
+					},
+					[]string{"example-daemon-user reaches STREAM.NAMES"},
+				},
+			} {
+				t.Run(plant.name, func(t *testing.T) {
+					t.Parallel()
+					planted := staticHubUsers(t)
+					at := slices.IndexFunc(planted, func(u core.User) bool { return u.Name == plant.user })
+					require.NotEqual(t, -1, at, "the static users hold no %s", plant.user)
+					publish := *planted[at].Publish
+					plant.plant(&publish)
+					planted[at].Publish = &publish
+					faults := ciEventsUserFaults(t, render(t, planted, narrowed), narrowed)
+					require.Equal(t, plant.want, faults)
+					t.Logf("inventory rejects the control:\n%s", strings.Join(faults, "\n"))
+				})
+			}
 		})
 	}
 }
