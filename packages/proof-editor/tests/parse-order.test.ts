@@ -120,8 +120,15 @@ test("live editor remarkCtx and setMarkdown processors match headless parseProce
   const parsers = spyOn(ParserState, "create");
   spies.push(parsers);
   const label = attacherLabels();
+  // The writer-only passes wrap the compiler remark-stringify sets and read no Markdown, so the
+  // live editor's `remarkCtx`, which also serves its writer, holds them where no parser does.
   const plugins = (processor: Processor) =>
-    pluginsOf(processor, label, [remarkParse, remarkStringify, remarkWholeCharacterReferences]);
+    pluginsOf(processor, label, [
+      remarkParse,
+      remarkStringify,
+      remarkWithoutEmptyTexts,
+      remarkWholeCharacterReferences,
+    ]);
 
   const live = await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
