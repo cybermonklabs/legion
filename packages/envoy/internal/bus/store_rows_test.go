@@ -390,7 +390,7 @@ func TestAStoreKeepsEachRefusalOfPublishStoredAs(t *testing.T) {
 		{"a send no stream takes while the stream captures the subject is sent again and stored", func(t *testing.T) {
 			client, counted := offSubjectClient(t)
 			counted.after = func(n int, err error) {
-				if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+				if n == 1 && isNoStreamResponse(err) {
 					counted.off.Store(false)
 				}
 			}
