@@ -619,7 +619,7 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	ctx := t.Context()
+	ctx := store.WithViewer(t.Context(), everyProjectViewer)
 	server := &server{deps: deps}
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {

@@ -1622,6 +1622,8 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 // searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
 // meaning_<kind> in the keyword arms' column shape, under scope's project predicate and window's
 // filters, with the acting credential at seen.
+// Ask and message issue owners are keyed lateral probes behind OFFSET 0, so the candidate
+// read cannot hash all issues in place of probing each candidate's owner under row security.
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (
@@ -1660,7 +1662,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
          e.embedding <=> $9::vector as distance
     from embeddings e
     join lateral (select * from asks k where k.id = `+windowItemKey+` limit 1) k on true
-    left join issues i on i.key = k.issue_key
+    left join lateral (select * from issues i where i.key = k.issue_key offset 0) i on true
     left join artifacts a on a.id = `+askDocumentID+`
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
@@ -1673,7 +1675,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
          e.embedding <=> $9::vector as distance
     from embeddings e
     join lateral (select * from messages m where m.id = `+windowItemKey+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
+    join lateral (select * from issues i where i.key = m.issue_key offset 0) i on true, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+label+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+

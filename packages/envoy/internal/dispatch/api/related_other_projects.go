@@ -56,9 +56,9 @@ import (
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), and its cosine score.
 //
-// It joins the ask on its window's item as a column (windowItemRow) and reads the ask's document
-// by primary key in a lateral subquery that offset 0 keeps from being folded into the joins.
-// The document lookup stays keyed per ask when the access test reads both owners' projects.
+// It joins the ask on its window's item as a column (windowItemRow). The ask, its issue and its
+// document are read by primary key in lateral subqueries that offset 0 keeps from being folded
+// into whole-table joins when the access test reads both owners' projects.
 var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
@@ -71,8 +71,8 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.embedding <=> $1::vector as distance
     from embeddings e
     `+windowItemRow+`
-    join asks k on k.id = window_item.uuid
-    left join issues i on i.key = k.issue_key
+    join lateral (select * from asks k where k.id = window_item.uuid offset 0) k on true
+    left join lateral (select * from issues i where i.key = k.issue_key offset 0) i on true
     left join lateral (select a.project_key, a.slug, a.name from artifacts a
                         where a.id = `+askDocumentID+` offset 0) a on true
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3

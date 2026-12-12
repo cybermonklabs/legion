@@ -630,14 +630,18 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
+			ctx := store.WithViewer(ctx, viewer)
+			request := fixture.served.deps.Store
 			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
 				limit: searchMaxLimit, who: bob, viewer: viewer}
 			statement := parameters.kinds.statements().meaningEvery
 			if scoped {
 				statement = parameters.kinds.statements().meaningScoped
 			}
-			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
-			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
+			drainSearchItems(t, ctx, fixture.database)
+			arguments := bm25ReadAnswered(t, ctx, request, parameters,
+				searchMeaningQueryArguments(parameters, queryVector(), fixture.served.deps.Embedder.Identity()))
+			return readStatementAnswer(t, ctx, request, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
 		for _, item := range vault {

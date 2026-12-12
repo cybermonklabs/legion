@@ -149,6 +149,9 @@ func searchBM25Top(p searchBM25Params) string {
 // searchOwnKeyLead), at their place in the body list. Each arm rechecks the live
 // owner's access, including the named-key arm, because the read and page are
 // separate statements. A deleted or missing candidate drops out as well.
+// UUID casts and the ask's document address are computed behind OFFSET 0 before their joins,
+// so the indexed comparisons see plain UUID columns under row security. Each issue reread is
+// a keyed lateral probe, not a join the planner can turn into a whole-issues scan.
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -156,15 +159,17 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, b.r
-    from keyword_top b join issues i on i.key = b.id, q
+    from keyword_top b
+    join lateral (select * from issues i where i.key = b.id offset 0) i on true, q
    where b.kind = 'issue' and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") + `
   union all
   select 'issue', ` + store.QuoteLiteral(searchListKeyword) + `, i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
-    from q, unnest(q.own_keys) as named(key), issues i
-   where i.key = named.key and ` + projects.ofReadable("i.project_key") +
+    from q, unnest(q.own_keys) as named(key)
+    join lateral (select * from issues i where i.key = named.key offset 0) i on true
+   where ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
@@ -173,8 +178,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          coalesce(i.updated_at, b.written_at),
          false, b.r
     from keyword_top b
-    join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
-    left join issues i on i.key = a.issue_key
+    cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
+    join artifacts a on a.id = item_key.id
+    left join lateral (select * from issues i where i.key = a.issue_key offset 0) i on true
     join projects p on p.key = a.project_key
    where b.kind = 'document' and a.kind = 'doc' and ` + projects.ofReadable("a.project_key")
 	comment := `
@@ -184,8 +190,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          coalesce(i.updated_at, c.created_at),
          false, b.r
     from keyword_top b
-    join comments c on c.id = ` + store.CastableUUID("b.id") + `
-    left join issues i on i.key = c.issue_key
+    cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
+    join comments c on c.id = item_key.id
+    left join lateral (select * from issues i where i.key = c.issue_key offset 0) i on true
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
    where b.kind = 'comment' and c.deleted_at is null and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")
@@ -196,9 +203,11 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, b.r
     from keyword_top b
-    join asks k on k.id = ` + store.CastableUUID("b.id") + `
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
+    join asks k on k.id = item_key.id
+    left join lateral (select * from issues i where i.key = k.issue_key offset 0) i on true
+    cross join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) document_address
+    left join artifacts a on a.id = document_address.id
     left join projects p on p.key = a.project_key
    where b.kind = 'ask' and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")
 	message := `
@@ -207,8 +216,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, b.r
     from keyword_top b
-    join messages m on m.id = ` + store.CastableUUID("b.id") + `
-    join issues i on i.key = m.issue_key
+    cross join lateral (select ` + store.CastableUUID("b.id") + ` as id offset 0) item_key
+    join messages m on m.id = item_key.id
+    join lateral (select * from issues i where i.key = m.issue_key offset 0) i on true
    where b.kind = 'message' and m.deleted_at is null and ` + projects.ofReadable("i.project_key")
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }

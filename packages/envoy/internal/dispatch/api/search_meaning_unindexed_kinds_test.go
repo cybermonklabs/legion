@@ -441,10 +441,10 @@ var presentMeaningReadKinds = func() []string {
 // ('{issue,...}'::text[])` as EXPLAIN does), and the anchored alternation migration
 // 20261118011208 and its kin index by. The column may carry its relation's alias (`e.kind`).
 var embeddingsKindBounds = []*regexp.Regexp{
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = '([a-z_]+)'::text$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
 }
 
 // embeddingsKindsBound is the kinds expression lets a read of embeddings reach, and false where
@@ -1051,6 +1051,8 @@ func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
 	}{
 		{"(kind = 'issue'::text)", []string{"issue"}, true},
 		{"(e.kind = 'issue'::text)", []string{"issue"}, true},
+		{"((e_1.kind = 'issue'::text) OR (c_2.kind = ANY (ARRAY['document_block'::text]))) OR ((e_3.kind = ANY ('{comment_block}'::text[])) OR (c_4.kind ~ '^(ask_part|message_block)$'::text))",
+			[]string{"issue", "document_block", "comment_block", "ask_part", "message_block"}, true},
 		{"((kind = 'issue'::text) AND (embedding IS NOT NULL))", []string{"issue"}, true},
 		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text]))",
 			[]string{"issue", "document_block", "comment_block"}, true},
