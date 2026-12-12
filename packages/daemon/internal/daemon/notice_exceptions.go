@@ -204,7 +204,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	var denied notify.ErrPublishDenied
 	switch {
 	case published == nil:
-		r.noticePublished(row, payload, architect)
+		r.noticePublished(row, payload, tree.phaseRead, architect)
 		// The architect has the catch-up and reads its whole context from it, so this attempt is
 		// the wake the pacing held the row for, and the line it writes is written here: once for
 		// the row, whatever the attempts before it met (wakeRan).
@@ -377,16 +377,20 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed
 }
 
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row
-// and the architect claim it reached, and for a catch-up the generation it states, the launch it
-// was written for and how many issues it lists. It is written on the attempt that publishes, so
-// once per publish: a row that waited or failed before writes nothing for those attempts, and a
-// copy a re-hold queues is a row of its own, which writes its own line when it publishes. It is
-// how the daemon's log shows which architect each notice reached, a sub-architect's catch-up at
-// its launch among them.
-func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, architect claim.Token) {
+// and the architect claim it reached, for a catch-up the generation it states, the launch it was
+// written for and how many issues it lists, and for a close-wait notice the phase and the status
+// of its issue the delivery read and the moment of that read (read). It is written on the attempt
+// that publishes, so once per publish: a row that waited or failed before writes nothing for those
+// attempts, and a copy a re-hold queues is a row of its own, which writes its own line when it
+// publishes. It is how the daemon's log shows which architect each notice reached, a
+// sub-architect's catch-up at its launch among them.
+func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, read *closeWaitRead, architect claim.Token) {
 	fields := []any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect}
 	if payload.CatchUp != nil {
 		fields = append(fields, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch, "issues", len(payload.CatchUp.Issues))
+	}
+	if read != nil {
+		fields = append(fields, read.fields()...)
 	}
 	r.log.Info("outbox notice published", fields...)
 }
