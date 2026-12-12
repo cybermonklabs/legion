@@ -155,8 +155,9 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 // openWorkspaceAt opens the workspace at dir for one request's commands: with the jj of PATH,
 // which the pane's or pod's own shell runs, since no runtime pins it on a pane or a pod, the
 // environment env, each command started by start (a shim's guard, procgroup.NoReaper outside a
-// shim), and the budget as a bound on ctx that clock sets (the shim's own clock, whose deadline a
-// test's fake clock moves), rather than a context of its own, so the end of ctx ends the request's
+// shim), and the budget as a bound on ctx that clock sets (the shim's own clock, s.clock, for a
+// request the shim answers, and the wall clock for the exported ReadUnpushed), rather than a
+// context of its own, so the end of ctx ends the request's
 // commands at once and a command that outlives the budget is still reported as a timeout. The
 // caller calls done once its commands have run. A PATH with no jj is refused with "no jj to <verb>
 // the workspace with", verb being what the caller does to the workspace.

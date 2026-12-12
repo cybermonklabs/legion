@@ -1356,19 +1356,19 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 // nothing unpushed. The budget is runtime.UnpushedReadTimeout.
 //
 // The reviewer works in the issue workspace as every other role does, but a reviewer an earlier
-// release started may still work in its private clone of the issue (WorkspaceWork's paragraph on
+// own-clone deployment started may still work in its private clone of the issue (WorkspaceWork's paragraph on
 // the reviewer), where its answer would leave out every other role's unpushed work. So a read
 // through any reviewer is refused before any connection is made.
 func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
 	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier release started may still work in its private clone of the issue, not the issue workspace", read.Issue)
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
 	conn, held, err := r.runningClaimConn(ctx, read.Issue, token)
 	if err != nil {
 		return runtime.UnpushedWork{}, err
 	}
 	if held.Role == claim.RoleReviewer {
-		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier release started may still work in its private clone of the issue, not the issue workspace", read.Issue)
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
 	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
 	if err != nil {

@@ -277,9 +277,8 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	})
 }
 
-// The reviewer works in a clone of its own (workspace.ReviewLocation), and its shim reads that
-// clone, which holds none of the other roles' working copy or local commits, so the release reads
-// no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
+// The release reads no workspace through a reviewer's shim (sandbox.Runtime.ReadUnpushed says
+// why), so it reads no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
 // sorts first, is read through the tester's shim alone; its shim refuses, so both its roles are
 // asked. LEGION-209's pod, where only the reviewer runs, is read through no shim: the release
 // reads it as a pod where no role process runs, through its launcher once, before its delete, and

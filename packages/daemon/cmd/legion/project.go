@@ -466,7 +466,7 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 			changed = "a change"
 		}
 		// A refused last read writes no count, so a count on a deleted_read_refused line is the one
-		// an earlier read took, kept because no role process that works in the issue workspace ran
+		// an earlier read took, kept because no role process other than the reviewer's ran
 		// at the last (api.ReleasedSandbox).
 		read := "the last read"
 		if line.Outcome == api.ReleaseDeletedReadRefused {

@@ -126,7 +126,7 @@ func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 }
 
 // The project release's read for unpushed work is never made through the reviewer: a reviewer an
-// earlier release started may still work in its private clone of the issue, and would answer none
+// earlier own-clone deployment started may still work in its private clone of the issue, and would answer none
 // of the unpushed work of the issue workspace every other role shares. ReadUnpushed refuses the reviewer before it
 // makes any connection, though the reviewer's process runs in the issue's pod and its shim is
 // connected, and the reviewer's shim is asked nothing. The control is the read through the tester,
@@ -149,7 +149,7 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_tester"}}
 
 	work, err := g.r.ReadUnpushed(g.ctx, read, otherToken)
-	want := "read " + testTree + "'s workspace for unpushed work: a reviewer an earlier release started may still work in its private clone of the issue, not the issue workspace"
+	want := "read " + testTree + "'s workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace"
 	if err == nil || err.Error() != want || work != (runtime.UnpushedWork{}) {
 		t.Fatalf("the read through the reviewer = %+v, %v; want the refusal %q", work, err, want)
 	}
@@ -199,7 +199,7 @@ func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
 	}
 
 	work, err = g.r.ReadUnpushed(g.ctx, read, secondReviewer)
-	want := "read " + testTree + "'s workspace for unpushed work: a reviewer an earlier release started may still work in its private clone of the issue, not the issue workspace"
+	want := "read " + testTree + "'s workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace"
 	if err == nil || err.Error() != want || work != (runtime.UnpushedWork{}) {
 		t.Fatalf("the read through keyed reviewer %s = %+v, %v; want the refusal %q", secondReviewer, work, err, want)
 	}

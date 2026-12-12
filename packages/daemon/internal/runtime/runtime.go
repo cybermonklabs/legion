@@ -741,8 +741,8 @@ type IssueVolumeReader interface {
 // Sandbox of the project as the runtime watches it and as the
 // API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
 // the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
-// or only the reviewer's, which an earlier release may have started in a private clone of the
-// issue, and the deletes of the
+// or only the reviewer's, which an earlier own-clone deployment may have started in a private
+// clone of the issue, and the deletes of the
 // Sandboxes that are no issue's. The issue pods themselves go through IssueSuspender. A runtime
 // that runs no pod implements none of it, so the daemon on it refuses a release, and the assertion
 // is made where the release is built, as IssueSuspender's is.
@@ -761,8 +761,8 @@ type ProjectPods interface {
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
 	// ReadUnpushed has token's shim read the issue's unpushed work in the workspace of read.Issue
 	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused: a
-	// reviewer an earlier release started may still work in its private clone of the issue, not
-	// the issue workspace.
+	// reviewer an earlier own-clone deployment started may still work in its private clone of the
+	// issue, not the issue workspace.
 	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
 	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox

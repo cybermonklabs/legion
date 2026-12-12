@@ -578,7 +578,7 @@ func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
 	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, unchanged := 3, false
 	kept := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedReadRefused,
-		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process that works in the issue workspace ran at the last read",
+		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process other than the reviewer's ran at the last read",
 		Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer, Bound: true}}}
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{kept}, []api.ReleasedClaim{releasedArchitect}))
 	code, out, errb := d.projectRelease(d.reach()...)
@@ -586,7 +586,7 @@ func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
 		t.Fatalf("legion project release = %d, stderr %q; want 0", code, errb)
 	}
 	want := "sandbox legion-legion-legion-209 issue LEGION-209 deleted_read_refused: the workspace of LEGION-209 held 3 unpushed commit(s) and its working copy no change at an earlier read; " +
-		"no role process that works in the issue workspace ran at the last read; asked implementer did not answer by the bound"
+		"no role process other than the reviewer's ran at the last read; asked implementer did not answer by the bound"
 	if !strings.Contains(out, want+"\n") {
 		t.Fatalf("legion project release printed %q, want the line %q", out, want)
 	}

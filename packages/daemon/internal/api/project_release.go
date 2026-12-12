@@ -114,19 +114,19 @@ const (
 	// ReleaseWaiting: the release has not ended this Sandbox yet.
 	ReleaseWaiting ReleaseOutcome = "waiting"
 	// ReleaseDeletedClean: deleted, its last read finding nothing unpushed; for a pod no role
-	// process that works in the issue workspace ran in at any read, that read is its launcher's,
+	// process other than the reviewer's ran in at any read, that read is its launcher's,
 	// whose narrower count the reason names.
 	ReleaseDeletedClean ReleaseOutcome = "deleted_clean"
-	// ReleaseDeletedUnread: deleted unread: no role process that works in the issue workspace ran
+	// ReleaseDeletedUnread: deleted unread: no role process other than the reviewer's ran
 	// in it at any read, and its launcher did not answer the read or refused it, which the reason
 	// gives.
 	ReleaseDeletedUnread ReleaseOutcome = "deleted_unread"
 	// ReleaseDeletedLost: deleted with the work its last read found unpushed; for a pod no role
-	// process that works in the issue workspace ran in at any read, that read is its launcher's,
+	// process other than the reviewer's ran in at any read, that read is its launcher's,
 	// whose narrower count the reason names.
 	ReleaseDeletedLost ReleaseOutcome = "deleted_lost"
 	// ReleaseDeletedReadRefused: deleted with its workspace unread at the end: its shim refused
-	// the last read, or no role process that works in the issue workspace ran at the last read
+	// the last read, or no role process other than the reviewer's ran at the last read
 	// while an earlier read reached one. The line then keeps that earlier read's count or
 	// refusal, and its reason says so.
 	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
@@ -155,7 +155,7 @@ var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDelete
 // read that reached one instead. A left line gives its reason — such as an ask to its roles that
 // could not be written by the bound, so no role of it was asked — and a deleted_read_refused line
 // whose last read found no such role process says that as its reason. The line of a pod no role
-// process that works in the issue workspace ran in at any read gives as its reason that its
+// process other than the reviewer's ran in at any read gives as its reason that its
 // launcher read the workspace, counting only the commits under a working copy or a local bookmark,
 // which is fewer than a role's shim counts, or that the launcher did not read it and why; several
 // reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an image other than the

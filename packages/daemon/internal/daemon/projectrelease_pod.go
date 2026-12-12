@@ -61,7 +61,7 @@ func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead
 
 // read reads issue's workspace through one running claim's shim, the first by token that is not
 // the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). A reviewer
-// an earlier release started may still work in its private clone of the issue rather than the
+// an earlier own-clone deployment started may still work in its private clone of the issue rather than the
 // issue workspace (internal/runtime/sandbox's WorkspaceWork), so its shim's answer could leave out
 // the workspace's unpushed work, and a pod where only the reviewer runs is unread here, as a pod
 // where no role process runs now is; one no such read reaches is read through its
@@ -160,7 +160,7 @@ func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releas
 }
 
 // writeRead sets line's count, flag and refusal from read, and clears what an earlier read left;
-// the last read of a deleted pod that found no role process that works in the issue workspace
+// the last read of a deleted pod that found no role process other than the reviewer's
 // clears nothing (writeDeleted).
 // Unpushed is decided by the count of commits alone: a role that pushed its working-copy commit
 // itself reads no commit and a changed working copy, which is nothing unpushed, and the flag is
@@ -607,7 +607,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 
 // unreached is whether no read of pod through a role's shim reached a role process: each such read
 // writes a count or a refusal on the pod's line (writeRead), and a read that found no role process
-// that works in the issue workspace writes nothing (read, takePod, writeDeleted), so a line with
+// other than the reviewer's writes nothing (read, takePod, writeDeleted), so a line with
 // neither is a pod no such read reached.
 func (run *releaseRun) unreached(pod *releasePod) bool {
 	run.mu.Lock()
@@ -672,7 +672,7 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 }
 
 // writeDeleted writes on line the last read of a pod the release deleted, and the line's outcome
-// (deletedOutcome). A last read that found no role process that works in the issue workspace, where
+// (deletedOutcome). A last read that found no role process other than the reviewer's, where
 // none ran or only the reviewer did (read), clears nothing: the count, the flag and the refusal an
 // earlier read wrote are the last the release knows of the workspace, which went with the pod
 // unread at the end, so the outcome is deleted_read_refused with releaseNoRoleAtLastRead as its

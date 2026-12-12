@@ -84,11 +84,11 @@ const releaseAskAtBound = "the ask to its running roles was written only at the 
 // (supervise.SaidReady), so nobody was asked to push the pod's work (wait, takePod).
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
-const releaseNoRoleAtLastRead = "no role process that works in the issue workspace ran at the last read"
+const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
 
-const releaseLauncherRead = "no role process that works in the issue workspace ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
+const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
 
-const releaseLauncherUnread = "no role process that works in the issue workspace ran in it, and its launcher did not read its workspace (workspace-work): "
+const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
 
 const releaseNoMachine = "the daemon supervises no machine for it"
 
@@ -169,8 +169,8 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 // claim of it is suspended by an operator; read through its launcher, when no role process runs
 // there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
 // read through a role has its workspace read through the shim of one running role other than the
-// reviewer, which an earlier release may have started in a private clone of the issue that it
-// still works in, or through no shim where only the reviewer runs, and each running role of a pod
+// reviewer, which an earlier own-clone deployment may have started in a private clone of the
+// issue that it still works in, or through no shim where only the reviewer runs, and each running role of a pod
 // whose workspace holds unpushed work, whose shim
 // refused the read, that has a role in a turn, or that has a role whose activity report names
 // running background work or that has sent no report since its last turn started (background) is
