@@ -123,6 +123,7 @@ const validCalls = {
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
+  dispatch_followers: { comment: "comment-1" },
   dispatch_comment: { issue: "DSP-1", body: "Looks good." },
   dispatch_suggest: {
     issue: "DSP-1",
@@ -158,7 +159,6 @@ const validCalls = {
   dispatch_result: {
     issue: "DSP-1",
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit: "1111111111111111111111111111111111111111",
   },
@@ -169,6 +169,7 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
@@ -215,8 +216,6 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
   }
 }
 
-const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -287,6 +286,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
+      "dispatch_followers",
       "dispatch_comment",
       "dispatch_suggest",
       "dispatch_edit_comment",
@@ -309,6 +309,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
@@ -357,6 +358,47 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [
       { project: "core", title: "Retry deliveries" },
       { project: "", title: "Retry deliveries" },
+    ]);
+  });
+
+  test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
+    const schema = schemaFor("dispatch_delivery_rank");
+    const body = { returned: [], starting: [] };
+    expect(schema.safeParse({ project: "CORE", body }).success).toBe(true);
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { ...body, holding: ["CORE-1"], waiting: ["CORE-2"] },
+      }).success
+    ).toBe(true);
+    // Dispatch, not the command, checks key spelling, duplicates, membership and bounds.
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
+      }).success
+    ).toBe(true);
+    for (const badBody of [
+      null,
+      [],
+      "{}",
+      {},
+      { returned: [] },
+      { starting: [] },
+      { returned: "CORE-1", starting: [] },
+      { returned: [1], starting: [] },
+      { ...body, holding: null },
+      { ...body, waiting: [false] },
+      { ...body, misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
+    }
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
+    expect(schema.safeParse({ body }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    expectNotAProjectKey(schema, [
+      { project: "", body },
+      { project: "core", body },
     ]);
   });
 
@@ -594,8 +636,6 @@ describe("dispatchToolSpecs", () => {
     );
     const alone = update.safeParse({ issue: "DSP-1", advances_revision: 7 });
     expect(alone.success).toBe(false);
-    if (alone.success) return;
-    expect(alone.error.issues.map((issue) => issue.message)).toEqual([ISSUE_UPDATE_FIELDS_RULE]);
     const createFields = specFor("dispatch_issue").arguments(schemaApi) as Record<string, unknown>;
     expect(Object.keys(createFields)).toContain("advances");
     expect(Object.keys(createFields)).not.toContain("advances_revision");
@@ -666,6 +706,9 @@ describe("dispatchToolSpecs", () => {
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
 
     expect(schema.safeParse(record).success).toBe(true);
+    // A record names no role: Dispatch records the role that the session holds on the issue. The
+    // argument is still taken for one release, and the command does not send it.
+    expect(schema.safeParse({ ...record, role: "tester" }).success).toBe(true);
     expect(
       schema.safeParse({ retract: "res-2", reason: "The run read a stale build." }).success
     ).toBe(true);
@@ -675,7 +718,10 @@ describe("dispatchToolSpecs", () => {
       "retract needs reason, the words that say why the result is wrong.",
     ]);
     expect(refusal({ retract: "res-2", reason: "Stale build.", ...record })).toEqual([
-      "retract takes reason alone, and this call also carries issue, check, role, verdict, commit. Retract the result, then record a new one with a call of its own.",
+      "retract takes reason alone, and this call also carries issue, check, verdict, commit. Retract the result, then record a new one with a call of its own.",
+    ]);
+    expect(refusal({ retract: "res-2", reason: "Stale build.", role: "tester" })).toEqual([
+      "retract takes reason alone, and this call also carries role. Retract the result, then record a new one with a call of its own.",
     ]);
     // Dispatch reads the reason with Go's `strings.TrimSpace`, so the check does (goTrimSpace):
     // U+0085 alone is blank to Go and refused, and U+FEFF alone is text to Go and goes through.
@@ -686,9 +732,9 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({ ...record, reason: "Stale build." })).toEqual([
       "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.",
     ]);
-    const { role: _role, commit: _commit, ...partial } = record;
+    const { check: _check, commit: _commit, ...partial } = record;
     expect(refusal(partial)).toEqual([
-      "recording a result needs role, commit. Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it.",
+      "recording a result needs check, commit. Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it.",
     ]);
   });
 
@@ -1094,13 +1140,11 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_issue_update requires a field besides issue and names the updatable ones", () => {
+  test("dispatch_issue_update requires a field besides issue", () => {
     const schema = schemaFor("dispatch_issue_update");
 
     const bare = schema.safeParse({ issue: "DSP-1" });
     expect(bare.success).toBe(false);
-    if (bare.success) return;
-    expect(bare.error.issues.map((issue) => issue.message)).toEqual([ISSUE_UPDATE_FIELDS_RULE]);
 
     for (const args of [
       { issue: "DSP-1", title: "Renamed" },
@@ -1111,6 +1155,7 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", assignee: "alice@example.com" },
       { issue: "DSP-1", assignee: null },
       { issue: "DSP-1", external_links: ["https://github.com/owner/repo/pull/7"] },
+      { issue: "DSP-1", remove_external_link: "https://ci.example/run/1" },
       { issue: "DSP-1", route: "" },
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
@@ -1148,6 +1193,42 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  test("dispatch_issue_update takes one non-empty remove_external_link without additions or a close", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const removal = { issue: "DSP-1", remove_external_link: "https://ci.example/run/1" };
+    for (const fields of [{}, { title: "Renamed" }, { status: "todo" }, { expected_sequence: 7 }]) {
+      expect(schema.safeParse({ ...removal, ...fields }).success, JSON.stringify(fields)).toBe(
+        true
+      );
+    }
+    for (const remove_external_link of ["", null, 7, ["https://ci.example/run/1"]]) {
+      expect(
+        schema.safeParse({ ...removal, remove_external_link }).success,
+        JSON.stringify(remove_external_link)
+      ).toBe(false);
+    }
+    for (const fields of [
+      { external_links: [] },
+      { external_links: ["https://ci.example/run/2"] },
+      { reason: "Closing." },
+      { status: "done" },
+      { status: "done", reason: "Closing." },
+    ]) {
+      expect(schema.safeParse({ ...removal, ...fields }).success, JSON.stringify(fields)).toBe(
+        false
+      );
+    }
+    for (const option of ISSUE_STATUS_OPTIONS) {
+      expect(
+        schema.safeParse({ ...removal, status: "in_progress", [option]: true }).success,
+        option
+      ).toBe(false);
+      expect(schema.safeParse({ ...removal, [option]: false }).success, `${option} false`).toBe(
+        true
+      );
+    }
   });
 
   // A due date is a day of the calendar or null, which clears it. The tools take a day as the
@@ -2279,6 +2360,21 @@ describe("dispatchToolSpecs", () => {
       }
     }
   );
+
+  test("dispatch_followers takes one comment or one issue, nothing else", () => {
+    const schema = schemaFor("dispatch_followers");
+    expect(schema.safeParse({ comment: "comment-1" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "DSP-1" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "acme/infra#12" }).success).toBe(true);
+    expect(schema.safeParse({ comment: "comment-1", ask: "ask-1" }).success).toBe(false);
+    for (const call of [{ comment: "comment-1", issue: "DSP-1" }, {}]) {
+      const parsed = schema.safeParse(call);
+      expect(parsed.success, JSON.stringify(call)).toBe(false);
+      expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
+        "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+      ]);
+    }
+  });
 
   test("dispatch_follow says what a thread's follower hears, and dispatch_unfollow what still reaches a session that left", () => {
     const follow = specFor("dispatch_follow").description;

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -140,7 +141,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	<-expired.Done()
 
 	suggestions := srv.relatedCheck(expired, relatedInput{
-		project: "ANY", text: "a title that would otherwise search",
+		project: "ANY", text: "a title that would otherwise search", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: "ANY-1"},
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -271,7 +272,7 @@ func suggestionsBehindLock(
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	// Registered before the lock's rollback, so the rollback runs first and this closes after.
-	t.Cleanup(callStore.Pool.Close)
+	testcleanup.Add(t, callStore.Pool.Close)
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire the call's connection: %v", err)
@@ -291,7 +292,7 @@ func suggestionsBehindLock(
 	}
 	// The call below ends once its allowance does, which the move past it reaches, so the receive
 	// that answers it returns before this rollback releases the lock.
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	// table is a literal from this file's callers, never input.
 	if _, err := lockTx.Exec(context.Background(), "lock table "+table+" in access exclusive mode"); err != nil {
 		t.Fatalf("lock %s: %v", table, err)
@@ -299,7 +300,7 @@ func suggestionsBehindLock(
 
 	answered := make(chan *model.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source})
+		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	// The wait ends on one of two facts: the call's backend queued behind the lock, which takes
 	// milliseconds, or the call's answer arriving first, which fails the row; the call's allowance

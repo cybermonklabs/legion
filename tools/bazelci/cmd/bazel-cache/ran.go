@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -156,20 +153,13 @@ func ranInvocations(dirs []string) ([]string, error) {
 // compareRan prints the difference between the targets that were not served and the list, and
 // fails on one.
 func compareRan(out io.Writer, status map[string]string, list string) error {
-	f, err := os.Open(list)
+	labels, err := readNativeRequested(list)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	listed := map[string]bool{}
-	s := bufio.NewScanner(f)
-	for s.Scan() {
-		if line := strings.TrimSpace(s.Text()); line != "" && !strings.HasPrefix(line, "#") {
-			listed[line] = true
-		}
-	}
-	if err := s.Err(); err != nil {
-		return err
+	listed := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		listed[label] = true
 	}
 	var missing, unexpected []string
 	for label := range listed {

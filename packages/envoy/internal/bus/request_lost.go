@@ -23,7 +23,7 @@ import (
 // once rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it, and so do Client.RequestCore (the send route's connection
 // probe), a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets'
-// reads) and a JetStream request RequestOnConnection makes.
+// reads) and a JetStream request RequestOnConnection or RequestOnConnectionWithoutWait makes.
 //
 // A close, and so the replacement that follows one, is the exception. nats.go then fails each
 // request in its request map and wakes each sync subscription itself, with
@@ -154,4 +154,15 @@ func (c *Client) watchWentOnForTest() {
 // watched was lost with its connection.
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
+}
+
+// sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
+// refused because the request's connection was down as the request was about to go out: nats.go
+// refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting). The server holds nothing of
+// such a request, so requestConfirmed, RequestCore and RequestOnConnection answer it as a request
+// made while the connection is down: they wait for the connection within ctx and send it once it
+// is back.
+func sentNothingWhileDown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
 }

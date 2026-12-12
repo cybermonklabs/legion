@@ -31,11 +31,14 @@ import (
 // holds the registry to the node kinds the store itself resolves, in both directions at once,
 // and holds every read of the graph to predicates the registry rendered.
 //
-// The kinds it compares against are read from the store and from no list in Go: the kinds
-// `graph_nodes` holds, and the node kinds the `graph_edges` view states as literals, read out of
-// the view's own definition in the catalogue. A node kind a later migration adds to either is a
-// kind this test asks the registry for the day that migration lands, and one the registry holds
-// that neither names is a predicate nothing can bind.
+// The kinds it compares against are read from the store and from no list in Go: in one query,
+// every kind `graph_nodes` holds a row of together with every `to_kind` a row of the
+// `graph_edges` view answers over the seeded store - a recorded result, which a lens's part_of
+// tuple names at its far end and no `graph_nodes` row holds, among them - and then the node kinds
+// the view states as literals, read out of the view's own definition in the catalogue. A node
+// kind a later migration adds to any of them is a kind this test asks the registry for the day
+// that migration lands, and one the registry holds that none names is a predicate nothing can
+// bind.
 //
 // The reads it holds to the registry are every exported function of this package that reads
 // the graph for a viewer, and the test reads that list out of the package's own source, so a
@@ -84,9 +87,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it.
+	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
+	// (WithResultNodes), so the result loader sends the statement the census holds to the
+	// registry; a read that has not opted in sends none for a result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(ctx, database, linked)
+	families := graphReads(WithResultNodes(ctx), database, linked)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -215,6 +220,8 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":  noNode,
 	"ItemBlockAt":      nodeDetail,
 	"ItemsOwedWindows": serverWork,
+	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
+		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
@@ -226,6 +233,8 @@ var readsWithoutAViewer = map[string]string{
 		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
 		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
 		"lines already carry, and nothing of any other node",
+	"OwedDocuments": noNode + " - which of the documents its caller names by ref_key owe their block index; the caller reads " +
+		"a block of each only through OwedBlockNode, which binds the document's and the block's predicates",
 	"OwedItemBlocks": serverWork,
 	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts what its queue still owes, for its log line and " +
 		"to end the bootstrap queue's drain, and the count names no node",
@@ -253,6 +262,10 @@ var readsWithoutAViewer = map[string]string{
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
+		"source to fill; it answers a yes or no and no node",
+	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
+		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -273,26 +286,27 @@ var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database 
 var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 
 // storeNodeKinds is the node kinds the store resolves, read from the store: every kind
-// `graph_nodes` holds a row of, and every kind the `graph_edges` view names as the from or the
-// to end of one of its arms.
+// `graph_nodes` holds a row of and every `to_kind` a row of the `graph_edges` view answers, in one
+// `union` - a kind a tuple names only at its far end, such as a recorded result, among them - and
+// every kind the view's definition names as a literal from or to end of one of its arms.
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
-	rows, err := database.Pool.Query(ctx, `select distinct kind from graph_nodes`)
+	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_edges`)
 	if err != nil {
-		t.Fatalf("read the kinds graph_nodes holds: %v", err)
+		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
 	for rows.Next() {
 		var kind string
 		if err := rows.Scan(&kind); err != nil {
 			rows.Close()
-			t.Fatalf("scan a kind graph_nodes holds: %v", err)
+			t.Fatalf("scan a kind graph_nodes or graph_edges holds: %v", err)
 		}
 		held[kind] = struct{}{}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the kinds graph_nodes holds: %v", err)
+		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
 	var definition string
 	if err := database.Pool.QueryRow(ctx,
@@ -529,6 +543,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				return err
 			})
 		}
+	})
+	// A document whose block index is owed reads its block's node with the document's predicate and
+	// the block's (OwedBlockNode); a block of a document that owes nothing reads no row, and the
+	// statement is the one Postgres was asked either way.
+	family("OwedBlockNode", func(recorder *recordingQueryer, record recordCall) {
+		record("OwedBlockNode", "OwedBlockNode of a block of CORE-1/spec", func() error {
+			_, _, err := OwedBlockNode(ctx, recorder, who, "CORE-1/spec#no-such-block")
+			return err
+		})
 	})
 	family("BlockLinks", func(recorder *recordingQueryer, record recordCall) {
 		record("BlockLinks", "BlockLinks within the linked document", func() error {

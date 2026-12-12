@@ -3,6 +3,8 @@ import { createServer, type Server } from "node:http";
 
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
+import { harnessPorts } from "./harness-ports";
+import { realBrokerVariable, usesRealBroker } from "./harness-real-broker";
 import {
   aliceBrokerLogin,
   aliceSecret,
@@ -36,9 +38,24 @@ const originRefusal =
 
 /** Skips a row this run has no real broker for: the harness starts it beside the fake broker
  *  only (e2e/harness-listeners.ts). Every row of this file runs in `chromium` and in no other
- *  project, since none of the tagged projects selects it. */
+ *  project, since none of the tagged projects selects it.
+ *
+ *  On the fake broker a row fails rather than skips when the pair is missing. A run whose command
+ *  line reaches this file starts both halves (e2e/harness-real-broker.ts), so a process that read
+ *  the answer `0`, or a stack with either port unset, means the answer and the stack disagree:
+ *  for example, a run against servers that `e2e/harness-up.ts` started with the variable at `0`.
+ *  The row names both ports rather than failing later on a request to port 0. */
 function requireRealBroker(): void {
   test.skip(!usesFakeBroker, "the harness starts the real broker beside the fake broker only");
+  const { devIssuer, realBroker } = harnessPorts();
+  if (usesRealBroker && devIssuer.port !== 0 && realBroker.port !== 0) return;
+  throw new Error(
+    "This row runs on the fake broker, and its stack has no real broker beside it: " +
+      `${realBrokerVariable}=${process.env[realBrokerVariable] ?? ""}, ` +
+      `${realBroker.variable}=${realBroker.port}, ${devIssuer.variable}=${devIssuer.port}. ` +
+      "A run that selects this file starts the pair (e2e/harness-real-broker.ts), and a run " +
+      "against servers it did not start needs a harness that started the pair too."
+  );
 }
 
 /** Lists `requests` in alice's Inbox as the broker lists them, each linking to its real page. */

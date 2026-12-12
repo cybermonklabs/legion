@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A bare reference to a project's document, such as `dispatch doc-read --project <KEY> --artifact
+  <slug>`, no longer reads the list of the project's documents once the project's document route
+  has answered with the document whose id the reference is, or whose slug it is where the
+  reference has no UUID's shape in any spelling: no other artifact can outrank that document. The
+  list is still read after a slug of a UUID's shape, after a filename and after Dispatch's 404.
+  Before, every bare reference read the whole list after the route, and a failed read of the list
+  failed a reference the route had already answered. At a cut, such a read's `Left out at` line
+  now names only the fields Dispatch left out of that document, and no longer those it left out
+  of the project's other documents, which the list answered.
+time: 2026-12-09T12:25:02Z
+custom:
+  Issue: INFRA-7290

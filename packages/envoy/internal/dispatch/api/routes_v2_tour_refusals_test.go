@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
@@ -91,6 +92,10 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+	},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
+		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
@@ -307,9 +312,13 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
 	response := tour.send(t, route, request, "")
-	code, _ := refusalOf(t, response)
+	code, words := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
+	}
+	if want == apicode.ActorSessionMismatch &&
+		(!strings.Contains(words, "/api/v1/whoami") || strings.Contains(words, brokerTestSession)) {
+		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", words, brokerTestSession)
 	}
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	operation := openAPIAt(contract.document, "paths", route.Pattern, method)
@@ -447,7 +456,7 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
 		t.Fatalf("delete the delivery settings: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
 			t.Errorf("write the delivery settings back: %v", err)
 		}

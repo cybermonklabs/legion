@@ -349,12 +349,16 @@ export function useAddressFallback({
   const navigate = useNavigate();
   useEffect(() => {
     if (threadsMessage === undefined || threadsRecord === undefined) return;
-    const state: EntryFocus = { threadEntry: threadsMessage };
-    navigate(buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord }), {
+    const to = buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord });
+    const state: EntryFocus = {
+      continuedFrom: { address: to, following },
+      threadEntry: threadsMessage,
+    };
+    navigate(to, {
       replace: true,
       state,
     });
-  }, [issue.key, navigate, threadsMessage, threadsRecord]);
+  }, [following, issue.key, navigate, threadsMessage, threadsRecord]);
   const historyTurn = useMemo(
     () =>
       unheldId === undefined

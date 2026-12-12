@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -214,7 +214,7 @@ jobs:
           # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
           cache: ${{ matrix.arch == 'amd64' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -703,12 +703,13 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [build, dispatch_grant, image_index, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, merge_window_attest, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
+      needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
       needs.targets.result == 'success'
     concurrency:
       # One run at a time, and every run's turn comes (`queue: max`).

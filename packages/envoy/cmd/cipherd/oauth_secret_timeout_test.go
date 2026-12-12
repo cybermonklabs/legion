@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout measures the headroom
@@ -41,6 +41,7 @@ func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) 
 	t.Parallel()
 	const pods = 2
 	oauthStore := oauthstore.New(storetest.Open(t).Pool)
+	ctx := testwait.Context(t)
 
 	var (
 		wg      sync.WaitGroup
@@ -54,7 +55,7 @@ func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) 
 			defer wg.Done()
 			<-release
 			began := time.Now()
-			_, err := oauthStore.Secret(context.Background())
+			_, err := oauthStore.Secret(ctx)
 			took[pod], errs[pod] = time.Since(began), err
 		}()
 	}

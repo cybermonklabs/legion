@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+    Consumer delivery no longer reads task frames: `ConsumerDeliveryHost.onTaskValue` is gone, and
+    `@legion/envoy-client/relay-frame` no longer exports `TaskHeader`, `RelayTaskValue` or
+    `decodeTaskFrame`. A message on the relay subject that carries `Envoy-Task-Claim` is read as
+    any other relay message, and no listener of this release sends one. `ConsumerDelivery.answered`
+    takes the answer as before and returns nothing: it no longer says whether the answer is the
+    first of the current epoch.
+time: 2026-12-09T18:30:00Z
+custom:
+    Issue: pr8611

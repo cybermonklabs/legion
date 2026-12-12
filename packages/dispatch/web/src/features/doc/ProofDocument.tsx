@@ -73,6 +73,8 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
@@ -121,8 +123,8 @@ export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
  *  costs no read; a block the editor draws twice carries its id twice, which is that one block. */
 function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
   const ids: string[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    ids.push(element.getAttribute("data-block-id") ?? "");
+  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
+    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
   }
   return uniquePrefixMatch(ids, prefix);
 }
@@ -275,8 +277,6 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
-  /** Uses Yjs history for Undo and Redo in this live editor. */
-  sharedUndo?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -284,6 +284,10 @@ export interface ProofDocumentProps {
    *  (the Inbox's), which claims none of them, publishes no presence and takes no edits; its
    *  decision blocks still host their answer form. Fixed for the life of a mount. */
   surface?: "page" | "pane";
+  /** Which history the editor's Undo and Redo take the reader's edits back from
+   *  (`@legion/proof-editor`'s `undo`): `shared` (default), this reader's changes to the room's
+   *  document, or `local`, the editor's own history. Fixed for the life of a mount. */
+  undo?: EditorOptions["undo"];
   user: AuthenticatedUser;
   version?: number;
 }
@@ -370,9 +374,9 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
-  sharedUndo = false,
   showDiff,
   surface = "page",
+  undo = "shared",
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -691,16 +695,22 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
-  // drawing around its target, until the reader moves on or the limit passes
-  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
-  // hosted cards and pictures draw after it opened and push a target below them down. The
-  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
-  // newer focus drops an older one's, and so does the editor unbinding.
-  const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
+  // click to a block - runs `focus` now, and again in the frame after each move of the drawing
+  // around its target, until the reader moves on or the limit passes (`refocusWhenSettled`): the
+  // page's mermaid diagrams, and this editor's own blocks, whose hosted cards and pictures draw
+  // after it opened and push a target below them down. The editor's drawn root is what grows, so
+  // it is what is watched. One watch runs at a time: a newer focus drops an older one's, and so
+  // does the editor unbinding. `focus` answers whether it found its target, and is told whether
+  // to open the folds that hide it: every run does until one has found it, since the reader asked
+  // to go there and has not seen it yet, and no run after that does, so a fold the reader closes
+  // over the target again stays closed, in a document where that click moves neither the focus
+  // nor the selection and so ends no watch.
+  const focusInEditor = useCallback((focus: (reveal: boolean) => boolean | undefined) => {
     disposeRefocusRef.current?.();
-    focus();
-    disposeRefocusRef.current = refocusWhenSettled(refocus, editorRef.current?.view.dom);
+    let found = focus(true) === true;
+    disposeRefocusRef.current = refocusWhenSettled(() => {
+      if (focus(!found)) found = true;
+    }, editorRef.current?.view.dom);
   }, []);
   // The fragment the block focus last followed, which the focus of a short id rewrites to the
   // whole block's: an address this document wrote itself is no change for it to follow again.
@@ -722,14 +732,18 @@ export function ProofDocument({
       // The hash the address holds: the one the reader followed until a short id resolves, the
       // whole block's from then on.
       let linkHash = blockLink;
-      const focusLinked = () => {
+      focusInEditor((reveal) => {
+        // The hash names this block at the first run; a re-run lands only while it still does.
+        if (window.location.hash !== linkHash) {
+          return false;
+        }
         // An id written short names the one block of this document it starts; a whole id is
         // the block's own, with nothing to resolve and no read to make.
         const whole = isIdPrefix(linkedBlockId)
           ? wholeBlockId(handle.view.dom, linkedBlockId)
           : linkedBlockId;
         if (whole === undefined) {
-          return;
+          return false;
         }
         if (whole !== linkedBlockId) {
           // The address carries the whole id from here on, so one copied off the page names
@@ -739,11 +753,7 @@ export function ProofDocument({
           followedHashRef.current = linkHash;
           window.history.replaceState(null, "", linkHash);
         }
-        handle.focusBlock(whole);
-      };
-      // The re-run lands only while the hash still names this block.
-      focusInEditor(focusLinked, () => {
-        if (window.location.hash === linkHash) focusLinked();
+        return handle.focusBlock(whole, { reveal });
       });
     },
     [focusInEditor]
@@ -953,10 +963,10 @@ export function ProofDocument({
           artifactId: artifact.id,
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
-              if (bound) focusInEditor(() => handle.focusBlock(blockId));
+              if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
             });
           },
-          focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
+          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
           removeMark: (markId) => handle.removeMark(markId),
           // The composer keeps the placement it was opened over, or nothing where the editor had
           // none to give; the editor reads an absent one as null. This is where the two meet, so
@@ -972,25 +982,42 @@ export function ProofDocument({
       const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
       const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
       let frame = 0;
-      const publishPlacements = () => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          // A hidden editor has no layout. Reporting its zero offsets would make the
-          // link hold read a press after the panel is shown again as a placed landing.
-          if (handle.view.dom.getClientRects().length === 0) {
-            marginRef.current.withdrawPlacements();
-            return;
-          }
-          marginRef.current.setMarkPlacements(
-            markPlacements(handle.view.state.doc, handle.markOffsets())
-          );
-          marginRef.current.setBlockPlacements(
-            collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom))
-          );
+      const publish = () => {
+        const report = window.__dispatchPlacementReport;
+        const started = report === undefined ? 0 : performance.now();
+        const reads = places.reads;
+        // A hidden editor has no layout. Reporting its zero offsets would make the
+        // link hold read a press after the panel is shown again as a placed landing.
+        if (handle.view.dom.getClientRects().length === 0) {
+          marginRef.current.withdrawPlacements();
+          return;
+        }
+        const { doc } = handle.view.state;
+        const marks = markPlacements(doc, handle.markOffsets());
+        marginRef.current.setMarkPlacements(marks);
+        const blocks = collectBlockPlacements(doc, places.read());
+        marginRef.current.setBlockPlacements(blocks);
+        report?.({
+          blocks,
+          fullRead: () => ({
+            blocks: collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom)),
+            marks: markPlacements(handle.view.state.doc, handle.markOffsets()),
+          }),
+          marks,
+          ms: performance.now() - started,
+          readBlocks: places.reads !== reads,
         });
       };
-      const resizeObserver = new ResizeObserver(publishPlacements);
-      resizeObserver.observe(handle.view.dom);
+      // The report of a change waits for the frame that draws it to be laid out, when the sizes
+      // that frame changed are known, so it reads every block only where one could have moved.
+      const publishPlacements = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => places.settle());
+      };
+      const places = watchBlockPlaces(handle.view.dom, {
+        changed: publishPlacements,
+        laidOut: publish,
+      });
       publishPlacements();
       fragment.observeDeep(publishPlacements);
       return () => {
@@ -998,7 +1025,7 @@ export function ProofDocument({
         disposeRefocusRef.current?.();
         disposeRefocusRef.current = undefined;
         cancelAnimationFrame(frame);
-        resizeObserver.disconnect();
+        places.dispose();
         unbindRemoteMarks();
         fragment.unobserveDeep(publishPlacements);
         if (page) {
@@ -1221,7 +1248,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
-                undo: sharedUndo ? "shared" : "local",
+                undo,
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1271,7 +1298,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
-    sharedUndo,
+    undo,
     whenSent,
   ]);
 
@@ -1445,7 +1472,7 @@ export function ProofDocument({
                     return;
                   }
                   window.location.hash = blockFragment(blockID);
-                  focusInEditor(() => editorRef.current?.focusBlock(blockID));
+                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
                 // Until the engine has answered, the question as written, so the link is never
                 // left with no words: the reading list's `document-open-decision`.
@@ -1560,7 +1587,9 @@ export function ProofDocument({
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
-                          focusInEditor(() => editorRef.current?.focusBlock(block.id));
+                          focusInEditor((reveal) =>
+                            editorRef.current?.focusBlock(block.id, { reveal })
+                          );
                         }}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
                         type="button"

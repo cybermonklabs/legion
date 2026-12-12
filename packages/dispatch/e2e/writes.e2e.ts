@@ -86,8 +86,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await context.close();
 });
 
-// @pr: An idempotent repeat: a double-clicked Submit posts exactly one comment.
-test("double-clicking Submit posts exactly one comment @pr", async ({ browser }) => {
+test("double-clicking Submit posts exactly one comment", async ({ browser }) => {
   await createProject({ key: "WR", name: "Writes" });
   const issue = await createIssue({
     project: "WR",

@@ -31,6 +31,10 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
+	// sets is the set of pull requests of each issue a test gives one for, in the order the real
+	// store answers it (record.Store.PullRequestSetsOf); an issue it names none for has its one
+	// pull request of pullRequests, its merge, as its set.
+	sets map[string][]record.PullRequest
 	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
 	// acts on (record.Store.StartsWaitingForPodSince).
 	waitingForPod map[string][]record.WaitingStart
@@ -119,16 +123,23 @@ func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string]
 	return s.phases, nil
 }
 
-// PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real
-// store reads them in one statement: an issue with none has no entry.
-func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
-	requests := make(map[string]record.PullRequest, len(issues))
+// PullRequestSetsAndMergesOf answers the set and the merge of each of issues the store holds a
+// pull request for, by key, as the real store reads them in one read: an issue it holds none for
+// has no entry. The fake's one pull request of an issue is its merge's, and the set answers that
+// same row as the issue's only one, unless sets gives the issue a set of its own.
+func (s projectionStore) PullRequestSetsAndMergesOf(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.PullRequest, map[string]record.PullRequest, error) {
+	sets := make(map[string][]record.PullRequest, len(issues))
+	merges := make(map[string]record.PullRequest, len(issues))
 	for _, issue := range issues {
 		if pr := s.pullRequests[issue]; pr != nil {
-			requests[issue] = *pr
+			sets[issue] = []record.PullRequest{*pr}
+			merges[issue] = *pr
+		}
+		if set, given := s.sets[issue]; given {
+			sets[issue] = set
 		}
 	}
-	return requests, nil
+	return sets, merges, nil
 }
 
 // OpenIntakeGiveUps answers no give-up open: the projection's reading of real records is
@@ -573,6 +584,65 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 	}
 	if pr := got.Issues["LEGION-209"].PullRequest; pr == nil || pr.ReviewDecision != "" {
 		t.Fatalf("LEGION-209's pull request = %+v, want no decision before one is made", pr)
+	}
+}
+
+// An issue's set of pull requests is served under `pullRequests`, each with its task, whether the
+// issue links it and the decision of its own review round, and `pullRequest` is the task's own, its
+// merge, with the decision of its own round. LEGION-208's one task, a, holds its branch, on which
+// stand its own acme/widgets#40 onto main, its merge, whose decision is the reviewer's row's, and
+// acme/widgets#41 onto another base, which the issue does not link and no round reviews; the issue
+// links acme/gadgets#7, which holds its own approval and which GitHub changed last. The set of
+// LEGION-209 holds its merge alone, closed unmerged: it serves that merge as its pull request.
+//
+// The faults it catches: a newer open pull request of the set served as `pullRequest` in place of
+// the merge, the reviewer's decision served on every pull request of the set, and a set served
+// without its task or its link.
+func TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision(t *testing.T) {
+	issue := func(key string) record.Issue {
+		return record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+			Status: "in_progress", Phase: phase.Implementing}
+	}
+	own := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 40, Branch: "legion/LEGION-208", Base: "main", Task: "a",
+		HeadSHA: "head-40", State: record.PullRequestOpen, MergeState: record.MergeStateBlocked, HeadUpdatedAt: projectedAt.Add(-2 * time.Hour)}
+	other := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 41, Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base",
+		Task: "a", HeadSHA: "head-40", State: record.PullRequestOpen, HeadUpdatedAt: projectedAt.Add(-3 * time.Hour)}
+	linked := record.PullRequest{Issue: "LEGION-208", Repo: "acme/gadgets", Number: 7, Branch: "fix/widgets", Base: "main", Linked: true,
+		HeadSHA: "head-7", State: record.PullRequestOpen, HeadUpdatedAt: projectedAt.Add(-time.Hour),
+		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "head-7"}}
+	closed := record.PullRequest{Issue: "LEGION-209", Repo: "acme/widgets", Number: 43, Branch: "legion/LEGION-209", Base: "main",
+		HeadSHA: "head-43", State: record.PullRequestClosed}
+	store := projectionStore{
+		issues: []record.Issue{issue("LEGION-208"), issue("LEGION-209")},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-208": {{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "gone-reviewer",
+				Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename it", Head: "head-40"}}},
+		},
+		pullRequests: map[string]*record.PullRequest{"LEGION-208": &own, "LEGION-209": &closed},
+		sets:         map[string][]record.PullRequest{"LEGION-208": {linked, own, other}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	newest := api.PullRequestView{Repo: "acme/gadgets", Number: 7, Head: "head-7", State: "open", ReviewDecision: "approved"}
+	ownView := api.PullRequestView{Repo: "acme/widgets", Number: 40, Head: "head-40", State: "open", MergeState: "blocked",
+		ReviewDecision: "changes_requested"}
+	if pr := got.Issues["LEGION-208"].PullRequest; pr == nil || !reflect.DeepEqual(*pr, ownView) {
+		t.Errorf("LEGION-208's pull request = %+v, want its task's own, its merge, %+v, with its own round's decision", pr, ownView)
+	}
+	wantSet := []api.SetPullRequestView{
+		{PullRequestView: newest, Linked: true},
+		{PullRequestView: api.PullRequestView{Repo: "acme/widgets", Number: 40, Head: "head-40", State: "open", MergeState: "blocked",
+			ReviewDecision: "changes_requested"}, Task: "a"},
+		{PullRequestView: api.PullRequestView{Repo: "acme/widgets", Number: 41, Head: "head-40", State: "open"}, Task: "a"},
+	}
+	if set := got.Issues["LEGION-208"].PullRequests; !reflect.DeepEqual(set, wantSet) {
+		t.Errorf("LEGION-208's pull requests = %+v, want %+v", set, wantSet)
+	}
+	wantMerge := &api.PullRequestView{Repo: "acme/widgets", Number: 43, Head: "head-43", State: "closed"}
+	if pr := got.Issues["LEGION-209"].PullRequest; !reflect.DeepEqual(pr, wantMerge) {
+		t.Errorf("LEGION-209's pull request = %+v, want its merge %+v: none of its set is open", pr, wantMerge)
 	}
 }
 

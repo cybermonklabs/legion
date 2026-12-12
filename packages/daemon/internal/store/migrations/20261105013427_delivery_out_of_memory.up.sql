@@ -6,4 +6,6 @@
 -- every existing delivery, which carries no such end, and the column has a default because the
 -- previous release's daemon writes this table without it (the note at internal/store/claims.go
 -- records why a rollback has to stay a rollback of the image alone).
+--
+-- It carries no way back: a rollback has to stay a rollback of the image alone.
 alter table pending_task_deliveries add column out_of_memory boolean not null default false;

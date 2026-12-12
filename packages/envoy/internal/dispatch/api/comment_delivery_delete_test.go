@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +90,7 @@ func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	// The Retry's resolution of s1 waits, between its claim and the record of that resolution on
 	// the claim; the delete is written while it does.
 	letResolve := mention.listener.holdLookups("/v1/registry/s1")
-	t.Cleanup(letResolve)
+	testcleanup.Add(t, letResolve)
 	retried := mention.retry(t)
 	waitForCommentDeliveries(t, mention.database, mention.comment.ID, "the Retry's claim of attempt 2",
 		func(attempts []model.CommentDelivery) bool { return len(attempts) == 2 })
@@ -117,7 +118,7 @@ func TestAMentionSendWhoseClaimADeleteSettledDuringItsCopyRuleSendsNothing(t *te
 	// resolution on the claim and the re-check of that claim; the delete is written while it does.
 	inCopyRule, release := make(chan struct{}), make(chan struct{})
 	reached, letSend := sync.OnceFunc(func() { close(inCopyRule) }), sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letSend)
+	testcleanup.Add(t, letSend)
 	mention.served.afterMentionCopyRule = func() {
 		reached()
 		<-release
@@ -142,7 +143,7 @@ func TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete(t *test
 	t.Parallel()
 	mention := newMentionRetryBehindADelete(t, "A delete after a send left")
 	landed, answer := mention.listener.holdAnswer("s1")
-	t.Cleanup(answer)
+	testcleanup.Add(t, answer)
 	retried := mention.retry(t)
 	testwait.Receive(t, "the Retry's frame at the listener", landed)
 	deleteThreadComment(t, mention.handler, mention.comment.ID, "alice")

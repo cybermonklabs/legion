@@ -12,7 +12,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The commits of this test: A, the final head of #70, which merged; B, the head of #71, which is
@@ -73,7 +75,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 
 	t.Run("a fail at the named commit", func(t *testing.T) {
 		github.set("acme/widgets", namedCIMergedHead, completedRun(63, "go-checks", "failure"))
-		t.Cleanup(func() { github.set("acme/widgets", namedCIMergedHead, completedRun(61, "go-checks", "success")) })
+		testcleanup.Add(t, func() { github.set("acme/widgets", namedCIMergedHead, completedRun(61, "go-checks", "success")) })
 		stands := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIMergedHead), "c1").PassStands
 		if stands.Answer != model.PassStandsNo || stands.Reason != model.PassStandsReasonFail ||
 			!slices.Equal(stands.Results, []string{"ci-run:63"}) || stands.Commit != namedCIMergedHead {
@@ -126,14 +128,14 @@ const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
 // `ci` alone would answer yes.
 func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T) {
 	t.Parallel()
-	passAndFail := model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
+	passAndFail := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
 		Results: []string{"ci-run:81", "ci-run:82"}, Commit: namedCISharedHead}
 	// infra is the conclusion of acme/infra's go-checks at S, and "" where GitHub lists no runs
 	// there, so the read of them fails (ciEachHeadGitHub.set).
 	for _, each := range []struct {
 		name, project, widgets, infra string
 		verdicts                      map[string]string
-		want                          model.CheckPassStands
+		want                          displaymodel.CheckPassStands
 	}{
 		{name: "an open head beside a merged one", project: "RESNB", widgets: "open", infra: "failure",
 			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
@@ -141,7 +143,7 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
 		{name: "a pass beside a read GitHub refused", project: "RESNE", widgets: "open",
 			verdicts: map[string]string{"ci-run:81": "pass"},
-			want:     model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}},
+			want:     displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()

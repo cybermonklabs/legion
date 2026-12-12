@@ -54,7 +54,7 @@ func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 	}})
 	addr := process.Addr
 	requireHealthy(t, addr)
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	daemon := broker.LogIn(daemonService, daemonLogin)
 

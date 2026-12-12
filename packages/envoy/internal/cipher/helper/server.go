@@ -44,8 +44,10 @@ type Server struct {
 	// Clock is the time this server's own timers run on: a register's wait, the backoff of every
 	// retry (retryUntilStop) and the enroll retry's held ladder, the first confirming renew's
 	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
-	// answers it (brokerCall), and each connection's deadline (connDeadline). Nil is clock.Real,
-	// and production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
+	// answers it (brokerCall), and each connection's deadline (connDeadline). A dormant session is
+	// measured on it too: the moment it is parked (dormantRecord, Recover), the cutoff
+	// SweepDormant reads that moment against, and the tick of SweepLoop. Nil is clock.Real, and
+	// production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
 	// still until something moves it, the exchange bound (ExchangeBound) and the first confirming
 	// renew's bound among them, which then never end a stuck read or a broker that does not
 	// answer. A test hands it a clocktest.Fake and moves it rather than waiting a cadence out.
@@ -651,7 +653,7 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 		if cur.SessionID == "" {
 			return Record{}, false
 		}
-		gone := time.Now()
+		gone := s.clock().Now()
 		rec, err := s.Registry.record(sess, cur)
 		if err != nil {
 			s.Log.Error("this session is parked without its signing key, so coming back under its name gets it a new identity, not the requests and grants of the one it had",
@@ -1963,7 +1965,7 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 // DormantGrace ago and did not come back, and forgets it: the one its key holds and any it was
 // still to revoke. The helper runs it on a ticker (SweepLoop); a test calls it directly.
 func (s *Server) SweepDormant(ctx context.Context) {
-	expired := s.Registry.ExpiredDormant(time.Now().Add(-s.dormantGrace()))
+	expired := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
 	if len(expired) == 0 {
 		return
 	}
@@ -2010,17 +2012,19 @@ func (s *Server) goRevoke(ctx context.Context, id string) {
 	}()
 }
 
-// SweepLoop runs SweepDormant until ctx ends. every is the tick; cmd/cipher-helper passes
-// a minute.
+// SweepLoop runs SweepDormant until ctx ends. every is the tick, on the server's clock (Clock);
+// cmd/cipher-helper passes a minute.
 func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
+	ticks := clock.NewTicker(s.clock(), every, false)
+	defer ticks.Stop()
 	for {
 		select {
-		case <-t.C:
-			s.SweepDormant(ctx)
 		case <-ctx.Done():
 			return
+		case <-ticks.C():
+			ticks.Took()
+			s.SweepDormant(ctx)
+			ticks.Next()
 		}
 	}
 }
@@ -2103,7 +2107,7 @@ func (s *Server) Recover(ctx context.Context) {
 			if peer != nil {
 				peer.Close()
 			}
-			gone := time.Now()
+			gone := s.clock().Now()
 			rec.GoneAt = &gone
 			// A named record is parked whether or not it has an enrollment yet, exactly as
 			// retire parks one: a session saved before its first enroll landed — the helper

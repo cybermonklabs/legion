@@ -1,0 +1,5 @@
+kind: Fixed
+body: Retry a Claude Code transcript read that overlaps an append, so a restarted session can restore its earlier turns while the transcript is growing. The read waits up to 1.5 seconds for an append in progress to finish, and gives the existing warning when the file stays changed in place for that long.
+time: 2026-12-09T16:15:43Z
+custom:
+    Issue: pr8446

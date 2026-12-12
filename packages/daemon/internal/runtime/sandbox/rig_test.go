@@ -382,6 +382,40 @@ type fakeStore struct {
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
 	planReads int
+	// read is each claims read the runtime made, in order, as `<read>(<arguments>)`: what a test
+	// holds a caller to beside its answer (claimsReads).
+	read []string
+}
+
+// claimsReads is every claims read the runtime made of the store since the last call, and
+// forgets them.
+func (s *fakeStore) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+// issueClaimsOf is the claims of project's issues in claims, in their order.
+func issueClaimsOf(claims []supervise.Claim, project string, issues ...string) []supervise.Claim {
+	var of []supervise.Claim
+	for _, c := range claims {
+		if c.Project == project && slices.Contains(issues, c.Issue) {
+			of = append(of, c)
+		}
+	}
+	return of
+}
+
+// claimOfToken is token's claim in claims, and false where none holds it.
+func claimOfToken(claims []supervise.Claim, token claim.Token) (supervise.Claim, bool) {
+	for _, c := range claims {
+		if c.Token == token {
+			return c, true
+		}
+	}
+	return supervise.Claim{}, false
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -430,10 +464,27 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	defer s.mu.Unlock()
 	return s.unretired[token], nil
 }
-func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
+
+func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.claims), nil
+	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("IssuesClaims(%s, %s)", project, strings.Join(issues, ",")))
+	return issueClaimsOf(s.claims, project, issues...), nil
+}
+
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("ReadClaim(%s)", token))
+	c, found := claimOfToken(s.claims, token)
+	return c, found, nil
 }
 
 // admit records token's claim as stored and unretired, as the supervisor writes it before its
@@ -1826,7 +1877,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 // connectRunning is a fake launcher connection for token whose launcher already runs generation
 // running (0 for none), as one that survived a daemon restart reports its child at once. It returns
 // once the runtime has read the launcher's first state, so the session is ready: a read of the
-// pod's workspace takes only a ready launcher and waits for none (launchers.workspaceReader), and a
+// pod's workspace takes only a ready launcher and waits for none (launchers.podLaunchers), and a
 // launch that read before the server goroutine had read that state found no launcher connected.
 // The rig calls it from the fake controller's goroutine too (createPod), so a launcher that never
 // gets ready is an error of the test, not a stop of the goroutine.
@@ -1970,7 +2021,7 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 
 // workspaceReadsSent is every workspace read any fake launcher of the rig received, each
 // launcher's in the order it received them, the launchers in their tokens' order: which launcher
-// of a pod a read goes to is the runtime's choice (launchers.workspaceReader), and a test of what a
+// of a pod a read goes to is the runtime's choice (launchers.podLaunchers), and a test of what a
 // read carries reads it wherever it went.
 func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
 	g.commandsMu.Lock()

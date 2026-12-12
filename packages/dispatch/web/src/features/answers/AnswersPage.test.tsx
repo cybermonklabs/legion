@@ -74,6 +74,8 @@ function answerRow(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     edited_at: null,
     kind: "answer",
     owner: { issue: { key: "CORE-1", title: "Release train" } },
+    project: "CORE",
+    root: "CORE-1",
     question: "Which release path?",
     ref: "/issues/CORE-1/asks/ask-1",
     ...overrides,

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -147,16 +148,34 @@ func renderExclusions(exclusions []exclusion, indent string) string {
 	return b.String()
 }
 
+// scalars holds scalar's answer for each string it has been given, by the string. The answer
+// depends on s alone, and a process asks for the same strings again and again: renderRules and
+// renderExclusions print every rule name, every files, deny and allow entry and every exclusion's
+// path and text at each fillSections, which outputsOf calls for each write, each check --exact and
+// each tree that prove plants, and each answer costs a whole yaml.Unmarshal. The map grows only with
+// the distinct rule and exclusion strings that the process renders. It is a sync.Map, whose doc
+// names this case, a key written once and read many times from many goroutines: tests render in
+// parallel.
+var scalars sync.Map
+
 // scalar writes s as a plain YAML scalar where YAML reads that back as the string s, and in single
-// quotes otherwise.
+// quotes otherwise. It parses each distinct s once in a process, and keeps the answer in scalars.
 func scalar(s string) string {
+	if written, ok := scalars.Load(s); ok {
+		return written.(string)
+	}
+	plain := false
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte("v: "+s+"\n"), &doc); err == nil {
-		if v, ok := doc["v"].(string); ok && v == s {
-			return s
-		}
+		v, ok := doc["v"].(string)
+		plain = ok && v == s
 	}
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	written := s
+	if !plain {
+		written = "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	scalars.Store(s, written)
+	return written
 }
 
 // lintConfig is the part of the lint file that write's sections are in.

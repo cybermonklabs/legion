@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The native-receipt smoke starts its reader build alongside serial tests, after the shared stamped Dispatch build, instead of waiting until Dispatch has drained.
+  Only runs selecting the smoke start this build; the smoke later takes the same command from the build memo.
+  The smoke also logs how long each of its steps took.
+  It passes its Dispatch the shorter shutdown probe pause that the shutdown tests use.
+time: 2026-12-09T21:11:17Z
+custom:
+  Issue: pr8504

@@ -61,10 +61,13 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // broker token in every state, and for a broker token while some project is private or its person
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
+//
+// It names projects by its schema, public.projects, so a statement bound at a cut still reads
+// present projects. Resolve's other access tables have no shadows.
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
-			select exists (select 1 from projects where visibility = 'private') as private
+			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
@@ -91,7 +94,7 @@ func VisibleProjectsSQL() string {
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
-		left join projects p on true
+		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
 }
 
@@ -164,6 +167,12 @@ func ListsClause(projectExpr, viewerParam string) string {
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+}
+
+// EveryProjectClause passes when the viewer sees every present project. The uncorrelated
+// subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
+func EveryProjectClause(viewerParam string) string {
+	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
 }
 
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is

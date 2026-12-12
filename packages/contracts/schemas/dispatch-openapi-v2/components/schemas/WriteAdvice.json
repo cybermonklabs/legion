@@ -29,6 +29,7 @@
       "$ref": "#/components/schemas/MovedApprovalRequest"
     },
     "session_writes_since_human": {
+      "description": "The calling session's messages, comments and asks (message.created, comment.created and ask.opened events) on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. This write is counted when it is one of them; any other write, such as a document write, is not.",
       "type": "integer"
     },
     "suggestions": {

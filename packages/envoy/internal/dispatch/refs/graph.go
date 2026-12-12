@@ -250,6 +250,12 @@ func keyedBlockArm(blockKind, ids, source string) string {
 			where ` + source
 }
 
+const (
+	blockRefTupleRelation = `t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`
+	blockRefTupleFilter   = `t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
+					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
+)
+
 // keyedTupleArm is graph_edges' tuple arm (migration 20261126050007, which restates
 // 20261125163554's arm with the store's own class beside it, keyedStoreArm) for the edges that
 // end at the block k.node_id, of storage kind blockKind: its class block_ref, the links of the
@@ -265,10 +271,9 @@ func keyedBlockArm(blockKind, ids, source string) string {
 func keyedTupleArm(blockKind string) string {
 	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at, newest.legacy_source_seq
 				from block_refs b
-				cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+				cross join lateral (` + graphstore.CurrentTupleRead(blockRefTupleRelation,
 		`t.at, t.legacy_source_seq, t.asserted`,
-		`t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
-					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+		blockRefTupleFilter) + `
 				) newest
 				where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id and b.node_kind is not null and newest.asserted
 				and (b.kind = 'mentions' or block_ref_listed(block_pointer_targets(b.node_address, b.kind), b.to_id))

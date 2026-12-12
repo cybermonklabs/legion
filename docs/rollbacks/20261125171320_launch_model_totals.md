@@ -1,8 +1,3 @@
-20261125171320_launch_model_totals adds the table `claim_launches` and the column `step_starts.start_totals`, and touches none of the six, so the block holds over it.
-A rollback past it first runs the way back of [its own section](#rolling-back-the-release-that-counts-each-steps-models), which drops both and deletes its version row.
-
-A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back in [`docs/rollbacks/`](README.md), the line of [`20261127193428_claim_left`](20261127193428_claim_left.md)'s among them.
-
 # Rolling back the release that counts each step's models
 
 This release names, on the end of each step record, the model the step's role was set to (`set_model`) and each model that answered (`answers`).
@@ -18,19 +13,8 @@ The release before cannot run on what this release leaves:
 - Its start of a step leaves `start_totals` as the run before kept it, since it names the column in no statement.
   After a roll forward, the end of such a run would count from the read of an earlier run.
 
-Run the way back below with every daemon of the database stopped, before the earlier image is pinned.
-Run it in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session, before the block of any older release, each in its file of [`docs/rollbacks/`](README.md) or in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses):
+Run the way back in the header of `20261125171320_launch_model_totals.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
-```sql
-begin;
-update outbox set payload = payload - 'set_model' - 'answers' where kind = 'step_record';
-alter table step_starts drop column start_totals;
-drop table claim_launches;
-delete from schema_version where version = 20261125171320;
-commit;
-```
-
-The header of `20261125171320_launch_model_totals.up.sql` carries this same block.
 The `update` takes the two keys off each queued step record, so the end of that step lands with no counts.
 The `alter` and the `drop` take the column and the table.
 The `delete` makes the roll forward's `Migrate` apply the migration again, which adds them back empty.

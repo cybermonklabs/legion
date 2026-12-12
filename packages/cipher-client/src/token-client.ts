@@ -28,12 +28,12 @@
 // gave it never writes with no identity, nor with one that has been ended.
 //
 // When it waits: the broker answers a trade 503 with `Retry-After` when it could not check the
-// identity's token because the key set of that token's issuer could not be read, and the token
-// may well be sound once that wait has passed. The client keeps the moment the wait ends, read as
-// at most a minute on (`MAX_RETRY_AFTER_MS`), and sends no trade before it: the retry loop waits
-// the larger of its own step and that wait, and `proxyPlaceholder` waits for it until its signal
-// ends, or for two minutes in all where it is given none (`PLACEHOLDER_CALL_BOUND_MS`). The Go
-// client keeps the same rule.
+// identity's token because the discovery document or the key set of that token's issuer could not
+// be read, and the token may well be sound once that wait has passed. The client keeps the moment
+// the wait ends, read as at most a minute on (`MAX_RETRY_AFTER_MS`), and sends no trade before
+// it: the retry loop waits the larger of its own step and that wait, and `proxyPlaceholder` waits
+// for it until its signal ends, or for two minutes in all where it is given none
+// (`PLACEHOLDER_CALL_BOUND_MS`). The Go client keeps the same rule.
 
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
@@ -174,7 +174,26 @@ const UNREGISTERED_LOG_EVERY_MS = 30 * 60_000;
 /** The most one trade may take, from the subject token's read to the broker's answer, before it
  *  is a trade the broker did not answer: the Go client's `callTimeout`
  *  (packages/envoy/internal/cipherclient/environment.go). */
-export const TRADE_ATTEMPT_MS = 30_000;
+export const DEFAULT_TRADE_ATTEMPT_MS = 30_000;
+
+/** Tests only: the variable that names a shorter trade attempt than
+ *  {@link DEFAULT_TRADE_ATTEMPT_MS}, taken only as whole ms written in digits, from 1 to that
+ *  default; unset, or any other value, the attempt is the default. A device login's request
+ *  bound, its lock's staleness and heartbeat and its access margin are fractions or multiples of
+ *  the attempt and shorten with it, so a process that runs a device-login trade to its bound
+ *  (claude-envoy's open-asks hook rows) takes the same path in a fraction of the time. */
+export const TRADE_ATTEMPT_VARIABLE = "AGENT_SECRETS_TRADE_ATTEMPT_MS";
+
+/** The trade attempt of this process: what {@link TRADE_ATTEMPT_VARIABLE} names, else
+ *  {@link DEFAULT_TRADE_ATTEMPT_MS}. */
+export const TRADE_ATTEMPT_MS = tradeAttemptMs(process.env);
+
+/** The trade attempt `env` names (`TRADE_ATTEMPT_VARIABLE`). */
+function tradeAttemptMs(env: Readonly<Record<string, string | undefined>>): number {
+  const text = env[TRADE_ATTEMPT_VARIABLE] ?? "";
+  const ms = /^[1-9]\d*$/.test(text) ? Number(text) : Number.NaN;
+  return ms <= DEFAULT_TRADE_ATTEMPT_MS ? ms : DEFAULT_TRADE_ATTEMPT_MS;
+}
 
 /** How long one {@link BrokerTokenClient.proxyPlaceholder} given no signal waits out the
  *  broker's 503s before it answers the outage, so a caller that set no deadline of its own still
@@ -442,10 +461,11 @@ export class BrokerTokenClient {
    *   failure at once where it was one the loop trades again on, other than a pod session not
    *   registered yet; a wait-for-ready caller waits on ({@link TokenCallOptions}).
    * - A 503 that asks for a wait (`Retry-After`, the broker's answer when it could not read the
-   *   key set of the identity's issuer among them) is such a failure: the token in hand is
-   *   answered at once while it is live, with no trade and no wait, and the loop trades no sooner
-   *   than that wait allows (`#retried`). A caller that waits for ready waits as long as the loop
-   *   does: no bound of the client's own ends that wait, only its signal.
+   *   discovery document or the key set of the identity's issuer among them) is such a failure:
+   *   the token in hand is answered at once while it is live, with no trade and no wait, and the
+   *   loop trades no sooner than that wait allows (`#retried`). A caller that waits for ready
+   *   waits as long as the loop does: no bound of the client's own ends that wait, only its
+   *   signal.
    * - A refusal no trade cures ({@link isFinalRefusal}) ends the loop: it drops the token in hand
    *   and answers every caller with the refusal, and a caller arriving before the schedule's next
    *   slot is answered the same, with no trade.

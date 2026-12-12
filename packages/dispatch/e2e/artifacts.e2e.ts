@@ -946,6 +946,45 @@ test.describe("with touch on, as on a phone", () => {
   });
 });
 
+// A window the reader narrows is their own act: the Artifacts tab's bar it narrows below 640 px
+// moves Upload into More, and the focus Upload held goes to More, where Upload now is. At 1600 px
+// with the sidebar and a 384 px margin shown the bar stands at 640 px or more, and at 1280 px,
+// still a desktop width with both columns shown, below it; the module doc of
+// `web/src/components/focus-place.ts` states the rule.
+// SLOW(>=2s): an issue page loads, then the window is resized and the bar is drawn at its width.
+test("a window the reader narrows moves a focused Upload into More and hands the focus to More", async ({
+  page,
+}) => {
+  await createProject({ key: "WIDE", name: "Window narrowing" });
+  const issue = await createIssue({ project: "WIDE", title: "An action the window moves" });
+  await page.addInitScript(() => {
+    localStorage.setItem("dispatch.issue.page:alice", "tabs");
+    localStorage.setItem("dispatch.shell.sidebar:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin-width:alice", "384");
+  });
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  await expect(page.getByTestId("issue-header")).toContainText("An action the window moves");
+  const row = page.locator('[data-control="control-row"]').filter({
+    has: page.getByLabel("Filter artifacts", { exact: true }),
+  });
+  await expect(row).toHaveCount(1);
+  const width = () => row.evaluate((element) => element.getBoundingClientRect().width);
+  await expect.poll(width).toBeGreaterThanOrEqual(640);
+  const upload = row.getByRole("button", { exact: true, name: "Upload" });
+  const more = row.getByRole("button", { exact: true, name: "More" });
+  await expect(upload).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await upload.focus();
+  await expect(upload).toBeFocused();
+
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await expect.poll(width).toBeLessThan(640);
+  await expect(upload).toHaveCount(0);
+  await expect(more).toBeFocused();
+});
+
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({
   page,
 }) => {
