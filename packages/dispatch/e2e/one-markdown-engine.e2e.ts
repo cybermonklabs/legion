@@ -995,8 +995,15 @@ function compareDrawing(
  *  that holds an inline node (`INLINE_NODES`): ProseMirror's textblocks. */
 const TEXTBLOCKS: Readonly<Record<string, true>> = {
   code_block: true,
+  frontmatter: true,
   heading: true,
   paragraph: true,
+};
+/** The textblocks whose schema says `code: true`, which the painter draws inside `<code>`
+ *  (`paint-inline-markdown.ts`); frontmatter's is upstream's `editor/schema/frontmatter.ts`. */
+const CODE_TEXTBLOCKS: Readonly<Record<string, true>> = {
+  code_block: true,
+  frontmatter: true,
 };
 const INLINE_NODES: Readonly<Record<string, true>> = {
   footnote_reference: true,
@@ -1006,10 +1013,11 @@ const INLINE_NODES: Readonly<Record<string, true>> = {
   text: true,
 };
 
-/** The reading an inline painter (`paint-inline-markdown.ts`) draws of `tree`, one run of text:
- *  each non-empty textblock in document order, one space before each but the first, a hard break
- *  a space, a picture no words, a footnote reference its label (as `documentReadings` reads it),
- *  and a code block's words in the `<code>` it is drawn in. */
+/** The reading an inline painter (`paint-inline-markdown.ts`) draws of `tree`: one run of text in
+ *  the one element it paints, empty where no textblock holds words. Each non-empty textblock is in
+ *  document order, one space before each but the first, a hard break a space, a picture no words,
+ *  a footnote reference its label (as `documentReadings` reads it), and a code textblock's words
+ *  in the `<code>` it is drawn in. */
 function paintedReading(tree: DocumentJSON | undefined): Reading[] {
   const runs: Run[] = [];
   let first = true;
@@ -1024,7 +1032,7 @@ function paintedReading(tree: DocumentJSON | undefined): Reading[] {
     if (content.length === 0) return;
     if (!first) runs.push({ marks: [], text: " " });
     first = false;
-    const code = node.type === "code_block" ? ["inlineCode"] : [];
+    const code = CODE_TEXTBLOCKS[node.type] === true ? ["inlineCode"] : [];
     for (const child of content) {
       const text =
         child.type === "hardbreak"
@@ -1040,7 +1048,7 @@ function paintedReading(tree: DocumentJSON | undefined): Reading[] {
     }
   };
   if (tree !== undefined) visit(tree);
-  return runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
+  return inlineReadings([readingOf(runs)]);
 }
 
 /** A drawing of one inline run of text, as a preview or a diff draws a paragraph: its text and
