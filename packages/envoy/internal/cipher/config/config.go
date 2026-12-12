@@ -2634,6 +2634,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	storeConfig, err := openStoreSettings(getenv, policyInputs.Secrets)
+	if err != nil {
+		return Config{}, err
+	}
 	inputs := policyInputs.Configuration
 	if err := checkSignInOff(getenv, inputs.SignInOff); err != nil {
 		return Config{}, err
@@ -2644,7 +2648,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg := Config{
 		PolicyConfiguration:       inputs,
-		Secrets:                   policyInputs.Secrets,
+		Secrets:                   storeConfig,
 		ServicesByAccount:         policyInputs.ServicesByAccount,
 		ServiceEnrollers:          policyInputs.ServiceEnrollers,
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),

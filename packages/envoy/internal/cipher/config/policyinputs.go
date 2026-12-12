@@ -201,3 +201,26 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	slices.Sort(p.Defaulted)
 	return p, nil
 }
+
+// openStoreSettings reads the store's open settings (secretstore.Backend.ParseOpen) into secrets,
+// the policy parse's configuration of the store, and refuses each other store's
+// (Backend.OpenVariables) as the parse refuses another store's policy settings. They are a
+// credential's file and a runtime budget, no policy input, so LoadPolicyInputs reads none of them
+// and Load reads them here, at boot, before the store opens.
+func openStoreSettings(getenv func(string) string, secrets secretstore.Config) (secretstore.Config, error) {
+	backend, err := lookupStore(secrets.Store())
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range backends.All() {
+		if other.Name() == backend.Name() {
+			continue
+		}
+		for _, variable := range other.OpenVariables() {
+			if getenv(variable) != "" {
+				return nil, fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
+			}
+		}
+	}
+	return backend.ParseOpen(secrets, getenv)
+}

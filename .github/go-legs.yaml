@@ -240,6 +240,8 @@ packages/envoy:
       - internal/dispatch/decisionread
       - internal/nettimeout
       - legiontasks
+      - cievidence
+      - cievidence/kvask
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s

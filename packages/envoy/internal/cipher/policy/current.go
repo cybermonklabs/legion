@@ -251,10 +251,14 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 
 // reloadFrom is reloadUnlocked from head, the committed head it read before it starts listing:
 // the head its commit must still find (policyrev.Candidate.Base), and whose sources it describes
-// where its own listing differs from them.
+// where its own listing differs from them. A described source whose answer the store gave from
+// its last result (Lookup.held) is no evidence of a change: where the List read the store, the
+// List's entry for it stands, and otherwise it keeps the head's entry (Loader.entryOf), present or
+// absent, so held answers alone commit nothing and the set made live is the head. A store holds no
+// last result before its first read, so a load at revision 0 never meets a held answer.
 func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
-	set, err := c.loader.Load(ctx)
+	set, answered, err := c.loader.load(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -268,8 +272,10 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 			describes[c.storeID(name)] = name
 		}
 	}
-	if c.loader.Revisions != nil && head.Revision != 0 {
-		previous, err := sourcesIn(head)
+	bound := c.loader.Revisions != nil && head.Revision != 0
+	var previous map[string]*sourceMetadata
+	if bound {
+		previous, err = sourcesIn(head)
 		if err != nil {
 			return nil, false, err
 		}
@@ -297,9 +303,21 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	}
 	for _, id := range slices.Sorted(maps.Keys(describes)) {
 		name := describes[id]
-		lk, err := c.loader.loadID(ctx, id)
+		lk, err := c.loader.loadID(ctx, id, secretstore.ReadOptions{})
 		if err != nil {
 			return nil, false, err
+		}
+		if lk.held && bound {
+			if answered.fresh() {
+				continue
+			}
+			version := ""
+			if was := previous[id]; was != nil && lk.observed != nil && lk.observed.Source == was.Source {
+				version = lk.version
+			}
+			if lk, err = c.loader.entryOf(ctx, id, previous[id], version); err != nil {
+				return nil, false, err
+			}
 		}
 		merge(set, name, id, lk)
 		if name != "" && (c.base == nil || !answers(c.base, name, id, lk)) {
@@ -491,24 +509,40 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // notification is the signal that a stored value has a new one even where this pod's own reread
 // failed. RefreshOne takes that set itself, so no caller reads what moved against another one.
 func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{})
+}
+
+// RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
+// serve, the requests miss path's reread: the same reread and merge, with the store let answer
+// its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
+// may ask for such a name every few seconds. A store with a request budget answers
+// without a call; a store with no kept listing asks its service. A write's reread is
+// RefreshOne, which still asks for the write subject to the store's request budget.
+func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{FromLastList: true})
+}
+
+// refresh is RefreshOne, its Describe asked with opts.
+func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
 	before := c.Get()
-	lk, err := c.refreshOne(ctx, name)
+	lk, err := c.refreshOne(ctx, name, opts)
 	lk.Moved = c.movedByReread(name, before)
 	return lk, err
 }
 
-// refreshOne is RefreshOne for a name CheckName passed, but for Moved.
-func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
+// refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
+// opts.
+func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
 	// The one catch-up this reread may run, the operation's own where ctx carries one (OneCatchUp):
 	// the word path's second reread below shares it.
 	budget := catchUpBudget(ctx)
-	lk, err := c.rereadAndRead(ctx, read, budget)
+	lk, err := c.rereadAndRead(ctx, read, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -528,7 +562,7 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name, budget)
+		own, err := c.rereadAndRead(ctx, name, opts, budget)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -548,8 +582,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string, budget *atomic.Bool) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name, budget)
+func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -646,22 +680,29 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
-// base and the publish of a change, answering the reread's Lookup and the value read it calls for
-// (listOne), if any. A reread whose candidate differs from the head takes its catch-up load only
-// while budget is unspent, and spends it; once it is spent it answers ErrPolicyStale. A bound
-// reread that changed nothing and reads the head at the revision this process published commits
-// nothing, and it publishes only where that head's validation pair moved.
-func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) (Lookup, []valueRead, error) {
+// reread is RefreshOne up to its value read, under the writer lock: the reread, its Describe asked
+// with opts, its merge into base and the publish of a change, answering the reread's Lookup and
+// the value read it calls for (listOne), if any. A reread whose candidate differs from the head
+// takes its catch-up load only while budget is unspent, and spends it; once it is spent it answers
+// ErrPolicyStale. A bound reread that changed nothing and reads the head at the revision this
+// process published commits nothing, and it publishes only where that head's validation pair moved.
+// A bound reread whose answer the store gave from its last result (Lookup.held), as every
+// RefreshUnserved answer on a store with a request budget is, changes nothing: it takes the entry
+// the published set holds, and a head past that set is reached only through the catch-up load,
+// whose held answers keep the head's entries (reloadFrom).
+func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
 	}
 	defer c.unlock()
-	lk, err := c.loader.LoadOne(ctx, name)
+	lk, err := c.loader.loadOne(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, nil, err
 	}
 	id := c.storeID(name)
+	if lk.held && c.loader.Revisions != nil && c.base.Head.Revision != 0 {
+		lk = entryIn(c.base, name, id)
+	}
 	changed := !answers(c.base, name, id, lk)
 	recent, set := c.recent, c.base
 	if changed {
@@ -728,15 +769,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				if err != nil {
 					return Lookup{}, nil, err
 				}
-				if secret, served := c.base.Secrets[name]; served {
-					lk = Lookup{Secret: secret, Served: true, version: c.base.versions[name], observed: c.base.observed[id]}
-				} else if refusal, refused := c.base.Refused[id]; refused {
-					lk = Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail}
-				} else if waiting, pending := c.base.Pending[id]; pending {
-					lk = Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created}
-				} else {
-					lk = Lookup{Reason: ReasonAbsent}
-				}
+				lk = entryIn(c.base, name, id)
 				return lk, reads, nil
 			}
 		}
@@ -763,6 +796,23 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		return lk, nil, nil
 	}
 	return lk, []valueRead{read}, nil
+}
+
+// entryIn is the Lookup set records for name, whose whole name in the store is id: the secret it
+// serves at its value's version, its refusal, its wait for a value, or absent, with set's
+// observation of the source.
+func entryIn(set *Set, name, id string) Lookup {
+	observed := set.observed[id]
+	if secret, served := set.Secrets[name]; served {
+		return Lookup{Secret: secret, Served: true, version: set.versions[name], observed: observed}
+	}
+	if refusal, refused := set.Refused[id]; refused {
+		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail, supersededBy: refusal.SupersededBy, observed: observed}
+	}
+	if waiting, pending := set.Pending[id]; pending {
+		return Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy, observed: observed}
+	}
+	return Lookup{Reason: ReasonAbsent, observed: observed}
 }
 
 // CheckName answers ErrNameInvalid for a name no secret under the prefix can carry (free text, or

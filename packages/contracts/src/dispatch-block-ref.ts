@@ -542,9 +542,11 @@ export function typedBlockIdAttribute(id: string): string {
 }
 
 /**
- * A typed block's opening line as pmdoc's ParseTypedDirectiveOpen frames it: three colons or
- * more, a name of letters, digits, `_` and `-`, then `{` at once, and a line that ends with `}`.
- * Its attributes are not read: a stored document holds no opener whose attributes pmdoc refuses.
+ * A typed block's opening line as pmdoc's renderer writes it, which ParseTypedDirectiveOpen reads:
+ * three colons or more, a name of letters, digits, `_` and `-`, then `{` at once, and a line that
+ * ends with `}`. ParseTypedDirectiveOpen also takes spaces and tabs after the `}`, which no
+ * rendering writes. Its attributes are not read: a stored document holds no opener whose attributes
+ * pmdoc refuses.
  */
 const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
 

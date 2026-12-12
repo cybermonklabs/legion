@@ -378,9 +378,17 @@ func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, in
 // linkToDevFull puts a symbolic link to /dev/full at entry, a path inside the git directory of the
 // one temporary sibling of the volume's clone provision is filling (<clone>.clone-*).
 func (v *issueVolume) linkToDevFull(entry string) error {
-	staging, err := filepath.Glob(v.clone() + ".clone-*")
+	parent := filepath.Dir(v.clone())
+	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return err
+	}
+	var staging []string
+	prefix := filepath.Base(v.clone()) + ".clone-"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			staging = append(staging, filepath.Join(parent, entry.Name()))
+		}
 	}
 	if len(staging) != 1 {
 		return fmt.Errorf("the clone's directory holds %d temporary siblings %q, want provision's one", len(staging), staging)
@@ -1971,7 +1979,16 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 			if info, err := os.Stat("/dev/full"); err != nil || info.Mode()&os.ModeCharDevice == 0 {
 				t.Errorf("/dev/full is %v (%v) after provision, want the device the link named", info, err)
 			}
-			if staging, err := filepath.Glob(v.clone() + ".clone-*"); err != nil || len(staging) != 0 {
+			parent := filepath.Dir(v.clone())
+			entries, err := os.ReadDir(parent)
+			var staging []string
+			prefix := filepath.Base(v.clone()) + ".clone-"
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), prefix) {
+					staging = append(staging, filepath.Join(parent, entry.Name()))
+				}
+			}
+			if err != nil || len(staging) != 0 {
 				t.Errorf("provision left %q (%v) beside the clone", staging, err)
 			}
 		}},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -41,8 +42,12 @@ type Revisions interface {
 var ErrPolicyStale = errors.New("the policy is behind the committed head")
 
 // sourceMetadata retains the raw metadata read by policy, including the lazy key-check result.
-// OnKey is null when a preceding rule refused the source. Value version, value bytes, callbacks,
-// process-local value failures and the clock-dependent pending/refused classification are absent.
+// OnKey is null when a preceding rule refused the source. Duplicates is each source of a name that
+// more than one secret of the store holds (secretstore.Listing.Duplicates), sorted, and absent for
+// a name one secret holds, so a second secret taking a name moves the observation, and the commit
+// records its ReasonNameDuplicated as it records every other refusal. Value version, value bytes,
+// callbacks, process-local value failures and the clock-dependent pending/refused classification
+// are absent.
 type sourceMetadata struct {
 	ID              string            `json:"id"`
 	Source          string            `json:"source"`
@@ -52,6 +57,7 @@ type sourceMetadata struct {
 	HasCurrentValue bool              `json:"has_current_value"`
 	Unfilled        bool              `json:"unfilled"`
 	Created         time.Time         `json:"created"`
+	Duplicates      []string          `json:"duplicates,omitempty"`
 }
 
 func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata) {
@@ -61,6 +67,9 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 	}
 	observation := &sourceMetadata{ID: ls.ID, Source: ls.Source, Tags: tags, KeyReference: ls.KeyReference,
 		HasCurrentValue: ls.HasCurrentValue, Unfilled: ls.Unfilled, Created: ls.Created.UTC()}
+	if len(ls.Duplicates) > 1 {
+		observation.Duplicates = slices.Sorted(slices.Values(ls.Duplicates))
+	}
 	check := ls.OnKey
 	ls.OnKey = func(ctx context.Context) (bool, error) {
 		on, err := check(ctx)
@@ -70,6 +79,20 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 		return on, err
 	}
 	return ls, observation
+}
+
+// listing is the listing the head's observation o records, which observeSource of it observes as
+// o again: its key check answers what o recorded, and fails where o recorded none, since a
+// classification that reaches a check the head's did not is not the head's entry.
+func (o *sourceMetadata) listing() secretstore.Listing {
+	return secretstore.Listing{ID: o.ID, Source: o.Source, Tags: maps.Clone(o.Tags), KeyReference: o.KeyReference,
+		HasCurrentValue: o.HasCurrentValue, Unfilled: o.Unfilled, Created: o.Created, Duplicates: slices.Clone(o.Duplicates),
+		OnKey: func(context.Context) (bool, error) {
+			if o.OnKey == nil {
+				return false, fmt.Errorf("the committed head recorded no agent-secrets key check of %s", o.ID)
+			}
+			return *o.OnKey, nil
+		}}
 }
 
 type revisionSnapshot struct {

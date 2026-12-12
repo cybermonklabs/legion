@@ -32,14 +32,17 @@ var fixtureSettings = map[string]string{
 	"BROKER_MEMORY_SECRETS_FILE": "/fixture/values-never-opened.json",
 }
 
-// The store fixtures of the descriptor rows: an AWS key ARN and a Cloud KMS key name each of the
-// form its store holds the setting to, with a second of each for the key-selection rows.
+// The store fixtures of the descriptor rows: an AWS key ARN, a Cloud KMS key name and a 1Password
+// vault id each of the form its store holds the setting to, with a second of each for the
+// key-selection rows.
 const (
 	fixtureKeyARN      = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 	fixtureOtherKeyARN = "arn:aws:kms:us-east-1:111122223333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
 	fixtureGCPPrefix   = "projects/000000000000/secrets/fixture-"
 	fixtureKeyName     = "projects/fixture-project/locations/global/keyRings/fixture/cryptoKeys/fixture"
 	fixtureOtherKey    = "projects/fixture-project/locations/global/keyRings/fixture/cryptoKeys/other"
+	fixtureVault       = "fixturevault00000000000000"
+	fixtureOtherVault  = "fixturevault00000000000001"
 	fixtureVMServices  = "vm-worker=fixture-reader@fixture-project.iam.gserviceaccount.com"
 )
 
@@ -196,6 +199,9 @@ func TestTheSettingsListIsEveryNameThePolicyParseReads(t *testing.T) {
 			store["BROKER_SECRETS_KMS_KEY_NAME"] = fixtureKeyName
 		case "memory":
 			store["BROKER_MEMORY_SECRETS_FILE"] = "/fixture/values-never-opened.json"
+		case "onepassword":
+			store["BROKER_SECRETS_PREFIX"] = "fixture-"
+			store["BROKER_ONEPASSWORD_VAULT"] = fixtureVault
 		default:
 			t.Fatalf("the store %s has no fixture in this test: give it one", backend.ID())
 		}
@@ -240,7 +246,10 @@ func TestTheSettingsListIsEveryNameThePolicyParseReads(t *testing.T) {
 	credentials := append(slices.Clone(config.SignInSettings), "BROKER_DATABASE_URL", "BROKER_AIRLOCK_CA_KEY_FILE", "BROKER_AZURE_TOKEN_FILE",
 		"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE", "BROKER_NATS_XKEY_SEED_FILE")
 	for _, name := range listed {
-		if slices.Contains(credentials, name) || strings.Contains(name, "TOKEN") || strings.Contains(name, "PASSWORD") || strings.Contains(name, "SECRET_FILE") || strings.Contains(name, "KEY_FILE") || strings.Contains(name, "SEED") {
+		// The 1Password store's name holds PASSWORD (BROKER_ONEPASSWORD_VAULT names a vault); a
+		// password setting of it would hold the word again.
+		words := strings.ReplaceAll(name, "ONEPASSWORD", "")
+		if slices.Contains(credentials, name) || strings.Contains(name, "TOKEN") || strings.Contains(words, "PASSWORD") || strings.Contains(name, "SECRET_FILE") || strings.Contains(name, "KEY_FILE") || strings.Contains(name, "SEED") {
 			t.Errorf("policy-config settings prints %s, a setting of the sign-in client or one config.Load reads as a credential", name)
 		}
 	}
@@ -335,6 +344,7 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 	bin := buildBroker(t)
 	gcp := map[string]string{"BROKER_SECRETS_STORE": "gcp-secret-manager", "BROKER_MEMORY_SECRETS_FILE": "", "BROKER_SECRETS_PREFIX": fixtureGCPPrefix, "BROKER_SECRETS_KMS_KEY_NAME": fixtureKeyName}
 	aws := map[string]string{"BROKER_SECRETS_STORE": "aws-secrets-manager", "BROKER_MEMORY_SECRETS_FILE": "", "BROKER_SECRETS_KMS_KEY_ARN": fixtureKeyARN}
+	onePassword := map[string]string{"BROKER_SECRETS_STORE": "onepassword", "BROKER_MEMORY_SECRETS_FILE": "", "BROKER_SECRETS_PREFIX": "fixture-", "BROKER_ONEPASSWORD_VAULT": fixtureVault}
 	services := map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:fixture:worker", "BROKER_SERVICE_LOGINS": "launcher=system:serviceaccount:fixture:launcher"}
 	_, fixture := describe(t, bin, fixtureSettings)
 	for _, row := range []struct {
@@ -346,6 +356,7 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 		{"the second prefix", "second_prefix", nil, map[string]string{"BROKER_SECRETS_SECOND_PREFIX": "old/"}},
 		{"the gcp KMS key name", "key_selection", gcp, map[string]string{"BROKER_SECRETS_KMS_KEY_NAME": fixtureOtherKey}},
 		{"the aws key ARN", "key_selection", aws, map[string]string{"BROKER_SECRETS_KMS_KEY_ARN": fixtureOtherKeyARN}},
+		{"the 1Password vault", "key_selection", onePassword, map[string]string{"BROKER_ONEPASSWORD_VAULT": fixtureOtherVault}},
 		{"the services of BROKER_SERVICES", "registered_services", nil, map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:fixture:worker"}},
 		{"the services of BROKER_VM_SERVICES", "registered_services", nil, map[string]string{"BROKER_VM_SERVICES": fixtureVMServices}},
 		{"the service-account restrictions", "service_accounts", nil, map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "KEY=fixture-reader@fixture-project.iam.gserviceaccount.com"}},

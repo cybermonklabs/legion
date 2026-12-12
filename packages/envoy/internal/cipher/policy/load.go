@@ -134,6 +134,11 @@ const (
 	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
 	// that has turned the uppercase names off (Configuration.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
+	// ReasonNameDuplicated: more than one secret of the store holds the name
+	// (secretstore.Listing.Duplicates), as two active items of one title can in a 1Password vault,
+	// so no one of them is the secret a session asks for. It is refused before any tag is weighed,
+	// and its detail names each secret's source, so the owner can archive all but one.
+	ReasonNameDuplicated = "name-duplicated"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
 	// ReasonOwnerTagMalformed: the owner tag is not shared, a lowercase email, a group as
@@ -436,12 +441,28 @@ func (l Loader) clock() time.Time {
 // which keeps the set before, writes the lines a change of state calls for, and reads the values.
 // A failed store call fails the whole load.
 func (l Loader) Load(ctx context.Context) (*Set, error) {
+	set, _, err := l.load(ctx)
+	return set, err
+}
+
+// listAnswer is how one List answered: whether it answered any listing, and whether it answered
+// from the store's last result (secretstore.Listing.Held), which marks every listing of one answer
+// alike.
+type listAnswer struct{ listed, held bool }
+
+// fresh reports whether the List read the store: it answered a listing, unmarked. A List that
+// answered none says nothing either way, and is not fresh.
+func (a listAnswer) fresh() bool { return a.listed && !a.held }
+
+// load is Load, with how its List answered.
+func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	now := l.clock()
 	l.StoreReads.Inc(readList)
 	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	if err != nil {
-		return nil, err
+		return nil, listAnswer{}, err
 	}
+	answered := listAnswer{listed: len(listings) > 0, held: slices.ContainsFunc(listings, func(ls secretstore.Listing) bool { return ls.Held })}
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
@@ -456,7 +477,7 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, err
+			return nil, listAnswer{}, err
 		}
 		switch reason {
 		case "":
@@ -472,14 +493,17 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
-// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed, and
-// its superseded-by tag as written.
+// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed;
+// its superseded-by tag as written; and, for ReasonNameDuplicated, a detail of its own naming the
+// source of each secret that holds the name.
 func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 	switch reason {
+	case ReasonNameDuplicated:
+		return Refusal{Reason: reason, Owner: ls.Tags[TagOwner], Detail: "items " + strings.Join(ls.Duplicates, ", ") + " hold this name", SupersededBy: ls.Tags[TagSupersededBy]}
 	case ReasonOwnerTagMissing, ReasonOwnerTagMalformed:
 		return Refusal{Reason: reason, Detail: detail, SupersededBy: ls.Tags[TagSupersededBy]}
 	}
@@ -516,6 +540,9 @@ type Lookup struct {
 	detail string
 	// observed is raw metadata and the actual lazy key-check outcome, never a value.
 	observed *sourceMetadata
+	// held is a Describe's answer the store gave from its last result (secretstore.Listing.Held):
+	// no evidence of a change, so a bound Current keeps the committed head's entry rather than it.
+	held bool
 }
 
 // refusal is the Refusal lk answers, and the zero Refusal for a secret served, absent or pending.
@@ -555,25 +582,55 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
+	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+}
+
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
+func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	_, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
-	return l.loadID(ctx, id)
+	return l.loadID(ctx, id, opts)
 }
 
 // loadID also reads a malformed source id returned by List: its raw metadata and refusal must
 // be re-described when they differ from the head, even though no request can name that source.
-func (l Loader) loadID(ctx context.Context, id string) (Lookup, error) {
-	slug := strings.TrimPrefix(id, l.Configuration.Prefix)
+// Its Describe is asked with opts, and its answer is marked held where the store answered it from
+// its last result (secretstore.Listing.Held), absent or not.
+func (l Loader) loadID(ctx context.Context, id string, opts secretstore.ReadOptions) (Lookup, error) {
 	l.StoreReads.Inc(readDescribe)
-	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
+	ls, err := l.Store.Describe(ctx, id, opts)
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
-		return Lookup{Reason: ReasonAbsent}, nil
+		return Lookup{Reason: ReasonAbsent, held: ls.Held}, nil
 	case err != nil:
 		return Lookup{}, err
 	}
+	lk, err := l.lookupOf(ctx, id, ls)
+	lk.held = ls.Held
+	return lk, err
+}
+
+// entryOf is the Lookup the committed head records for the source id, observed as the head
+// observed it: absent where the head observed no such source, and otherwise its observation
+// classified as a Describe's listing of it is, with the key check the head recorded (the head
+// records no value version, so a served type secret takes version, the store's own, or none). It
+// asks the store nothing, so a reload whose answer for the source is held keeps the head's entry
+// for it, with its observation, its refusal and the secret it serves.
+func (l Loader) entryOf(ctx context.Context, id string, observed *sourceMetadata, version string) (Lookup, error) {
+	if observed == nil {
+		return Lookup{Reason: ReasonAbsent}, nil
+	}
+	ls := observed.listing()
+	ls.Version = version
+	return l.lookupOf(ctx, id, ls)
+}
+
+// lookupOf is the Lookup of ls, the listing of the source id, by the rules Load applies to each
+// secret it lists, at the loader's clock.
+func (l Loader) lookupOf(ctx context.Context, id string, ls secretstore.Listing) (Lookup, error) {
+	slug := strings.TrimPrefix(id, l.Configuration.Prefix)
 	ls, observation := observeSource(ls)
 	secret, reason, detail, err := l.secret(ctx, slug, ls, l.clock())
 	if err != nil {
@@ -598,8 +655,13 @@ func (l Loader) loadID(ctx context.Context, id string) (Lookup, error) {
 // and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
 // tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
 // agent-secrets key after the name, owner, namespace and tier checks, before later tag rules.
-// It preserves that lazy order; a failed key lookup fails the load.
+// It preserves that lazy order; a failed key lookup fails the load. A name more than one secret
+// holds is refused before any of that (ReasonNameDuplicated), since the store cannot say which
+// secret the name means.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
+	if len(ls.Duplicates) > 1 {
+		return Secret{}, ReasonNameDuplicated, "", nil
+	}
 	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
 		return Secret{}, reason, detail, err

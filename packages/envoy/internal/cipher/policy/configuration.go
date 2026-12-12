@@ -29,8 +29,8 @@ var membersAdded = map[string]int{"azure_login_secret": 2}
 //   - source_prefix and second_source_prefix (string): the store's source prefixes for the two
 //     (secretstore.Config.SourcePrefixes), the rule by which a grant still authorizes a moved
 //     source;
-//   - key_selection (string): the store's key name or ARN (secretstore.Config.KeySelection), ""
-//     for the memory store;
+//   - key_selection (string): the store's key name or ARN, or the 1Password vault's id
+//     (secretstore.Config.KeySelection), "" for the memory store;
 //   - registered_services (array of strings): the service-name set, BROKER_SERVICES' services
 //     and the identity providers' service bindings (BROKER_VM_SERVICES');
 //   - service_accounts (object of strings): BROKER_SERVICE_ACCOUNT_SECRETS;

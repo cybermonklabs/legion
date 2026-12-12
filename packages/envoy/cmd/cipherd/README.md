@@ -210,11 +210,14 @@ be read, or that is not a JSON array of log entries, exits 1 naming why.
 `approvals count` reads no configuration, opens no database and binds nothing.
 `envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
 reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
-prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the registered services,
-`BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and enrollers, `BROKER_AZURE_LOGIN_SECRET`,
-the project check's URL, the sign-in, uppercase-names and GitHub-field switches and lists, and the
-identity providers' service bindings (`BROKER_VM_SERVICES`).
-It holds no credential and no setting whose value is one, and no sign-in client setting.
+prefixes and key (the 1Password vault, `BROKER_ONEPASSWORD_VAULT`, among them), the memory store's
+file (`BROKER_MEMORY_SECRETS_FILE`), the registered services, `BROKER_SERVICE_ACCOUNT_SECRETS`, the
+service logins and enrollers, `BROKER_AZURE_LOGIN_SECRET`, the project check's URL, the sign-in,
+uppercase-names and GitHub-field switches and lists, and the identity providers' service bindings
+(`BROKER_VM_SERVICES`).
+It holds no credential and no setting whose value is one, and no sign-in client setting; a store's
+open settings, the 1Password token file and daily request count, are read at boot after the parse
+(`secretstore.Backend.ParseOpen`) and are not among them.
 `envoy-broker policy-config descriptor --settings-json <file>` reads that file and nothing else,
 never the process environment: one JSON object naming every listed setting, each a string, `""` for
 a setting the deployment leaves unset.
@@ -222,12 +225,12 @@ It prints one RFC 8785 line, `descriptor_version`, `digest` (`sha256:` and the h
 canonical `{"descriptor_version", "inputs"}`), `inputs`, the policy configuration with each default
 resolved, and `defaulted`, the settings given `""` that took this binary's defaults, which no digest
 covers.
-The inputs are the store, its prefix and second prefix, the source prefixes, the key selection, the
-registered services, the service-account restrictions, the azure-login secret, whether project
-checks run, the uppercase names, the service enrollers, the sign-in switch and the three
-GitHub-field settings; the memory store's file path, which locates values, which account proves a
-service, which is identity, and the issuer an azure-login token is checked against
-(`BROKER_AZURE_ISSUER`), which is proof, are not among them.
+The inputs are the store, its prefix and second prefix, the source prefixes, the key selection (a
+key's name or ARN, or the 1Password vault's id), the registered services, the service-account
+restrictions, the azure-login secret, whether project checks run, the uppercase names, the service
+enrollers, the sign-in switch and the three GitHub-field settings; the memory store's file path,
+which locates values, which account proves a service, which is identity, and the issuer an
+azure-login token is checked against (`BROKER_AZURE_ISSUER`), which is proof, are not among them.
 A key outside the list, a listed setting the file leaves out, a value that is not a string and a
 file that is not one JSON object exit 2, naming the key and never its value; a value the parser
 refuses, a required setting given `""` among them, exits 1 in the parser's words.
@@ -431,6 +434,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

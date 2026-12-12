@@ -34,6 +34,13 @@ func (Backend) Development() bool             { return true }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{fileVariable} }
 
+// OpenVariables are none, and ParseOpen answers cfg: the file the store opens is a policy setting
+// (Variables), which locates values and names no credential.
+func (Backend) OpenVariables() []string { return nil }
+func (Backend) ParseOpen(cfg secretstore.Config, _ func(string) string) (secretstore.Config, error) {
+	return cfg, nil
+}
+
 // config is the memory store's configuration: the prefix, the second prefix a rehearsed move
 // leaves or reaches ("" for none), and the file.
 type config struct{ prefix, second, file string }
@@ -76,7 +83,7 @@ func (Backend) ParseConfig(prefix string, getenv func(string) string) (secretsto
 }
 
 // OpenStore opens the file cfg names (Open).
-func (Backend) OpenStore(_ context.Context, cfg secretstore.Config) (secretstore.Opened, error) {
+func (Backend) OpenStore(_ context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	store, err := Open(cfg.(config).file)
 	if err != nil {
 		return secretstore.Opened{}, err
