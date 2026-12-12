@@ -470,6 +470,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
 					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", reviewerWaiting), `
 					then `, holdEnded, ` end,
+				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
 				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
 					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
