@@ -473,12 +473,16 @@ export function PhoneReadingView({
       {selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
+      {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+          Chromium and WebKit do not: -1 takes that stop away, while each control the menu holds
+          still takes the focus by Tab and is scrolled into view. */}
       <div
         className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
+        tabIndex={-1}
       />
       {/* 45 px, the one inset that meets both bounds the card's head stands between at 390 px.
           The strip is 44 px and its controls' centres sit at 22 px; the card's head line is one

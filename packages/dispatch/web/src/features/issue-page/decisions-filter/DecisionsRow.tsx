@@ -283,7 +283,12 @@ export function DecisionsRow({
             <NodeOptions node={node} writer={writer} />
           )}
           {node.answer === undefined || cardOpen ? null : (
-            <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
+            <AskAnswer
+              answerer={agentText.author(node.answer.by)}
+              focused={focused}
+              node={node}
+              own={ownAnswer}
+            />
           )}
           {entry.kind !== "ask" || entry.declined === undefined || cardOpen ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />

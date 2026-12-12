@@ -2,7 +2,9 @@
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
  * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole
- * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
+ * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`), but two: a `@phone`
+ * row that sets 1440 and 390 px itself outside `iphone`, and a `@firefox` row that sets a short
+ * phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
 import { ASK_CARD_WORDS } from "../web/src/features/ask-body/ask-body-words";
@@ -36,6 +38,7 @@ import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { PHONE_ASK_BODY_TOP } from "./table-controls";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -890,6 +893,52 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(panel).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("replay");
     await expect(inboxRow(page, seed.thread)).toBeVisible();
+  }
+});
+
+/** A short phone window: a phone 360 px wide held sideways, 640 by 360, with its page zoomed to
+ *  200%, leaves 320 by 180 CSS px. There an opened question's card, whose frame head holds the
+ *  item's controls, runs past the reading view's one scroller under the strip. */
+const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone an opened item's head controls stand in its card's frame
+// head, inside the reading view's one scroller, which scrolls once the card runs past it on a
+// short screen. The view draws no More, whose panel would hold nothing (the design's Part 2,
+// 9.4), so that scroller is the box the item's controls scroll in.
+// SLOW(>=2s): two questions and a thread seeded, one item opened at a short phone's window and
+// every Tab stop of the page walked.
+test("an opened phone Inbox item taller than a short screen makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    await page.setViewportSize(SHORT_PHONE_SCREEN);
+    await selectRow(page, seed.shortId);
+    const controls = await headControls(page);
+    await expect(
+      readingView(page).locator("[data-inbox-more]"),
+      "the view draws a More"
+    ).toHaveCount(0);
+    await expect(
+      paneScroller(page).locator("[data-ask-card-head]").first(),
+      "the reading view's scroller does not hold the card's head"
+    ).toBeVisible();
+    // Open page stands in the head's closed "⋯" menu, drawn `hidden` (`openPageLink`).
+    await expect(
+      controls.getByRole("link", { exact: true, includeHidden: true, name: "Open page" }),
+      "the card's head does not hold the question's controls"
+    ).toHaveCount(1);
+    await expectRunsPast(paneScroller(page), "the reading view's scroller at 320 by 180", {
+      axis: "y",
+    });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone Inbox item at 320 by 180": stops });
+  } finally {
+    await alice.close();
   }
 });
 

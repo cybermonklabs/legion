@@ -39,6 +39,8 @@
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
+ * - from `../../components/scroller-labels`, `HANDOFF_DATA_TEXT_LABEL`, the accessible name of
+ *   the box a handoff's JSON text is drawn in;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
  *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in;
  * - from `../issue/blocked-by-words`, `BLOCKED_BY_REFUSAL_WORDS`, the sentences a refused list of
@@ -48,7 +50,7 @@
  *   join preserves the order of phrases. The part files take their shared keys from there too,
  *   including those of `EMPTY_STATE_LINES`, `STATE_LINES` and the pull request's state words.
  *
- * The last six are the module's links to files today's pages use.
+ * The last seven are the module's links to files shared across the application.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -83,6 +85,7 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -1188,13 +1191,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save_blocked_by: SHARED_CONTROL_LABELS.save_blocked_by,
   save_parent: "Save parent",
   save_route: "Save route",
-  /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the
-   *  keyboard can reach it and scroll it sideways (decision 317): a code block, a drawn diagram,
-   *  a table, and content of any other kind. */
-  scrolls_code: "Code, scrolls sideways",
-  scrolls_content: "Content, scrolls sideways",
-  scrolls_diagram: "Diagram, scrolls sideways",
-  scrolls_table: "Table, scrolls sideways",
   /** Sends the change a reader wrote against a decision, named apart from the conversation's
    *  own Send so a page drawing both offers two controls a reader can tell apart (R7). */
   send_change: "Send change",
@@ -1213,6 +1209,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
+  /** What a handoff's opened fields call the box a list or an object of the session's data is
+   *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
+   *  its 16 rem and scrolls, a Tab stop of its own. The second is `HANDOFF_DATA_TEXT_LABEL`, which
+   *  today's pages may hold, as they may not hold this list (`web/scripts/today-chunks.ts`). */
+  handoff_data: "Handoff data",
+  handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an
