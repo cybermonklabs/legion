@@ -52,6 +52,13 @@ done
 shards=${shards:-$(nproc)}
 
 if [ "$production" = 1 ]; then
+  # A production run prints aggregate counts alone, and its texts stay under the directory the
+  # trap removes: no directory of the caller's, no input file of the caller's, no control.
+  if [ -n "$out" ] || [ -n "$inputs" ] || [ "$negative" = 1 ]; then
+    echo "run.sh: --production takes no --out, --inputs or --negative-control" >&2
+    exit 2
+  fi
+  command -v psql > /dev/null || { echo "run.sh: psql is not on PATH" >&2; exit 2; }
   # Every file of a production run is under this directory, which the trap removes however the
   # run ends; nothing the run writes or prints elsewhere holds a stored text.
   out=$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")
@@ -190,6 +197,7 @@ fi
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
 if [ "$counts_only" = 1 ]; then
+  # Counts per input class, field and kind alone: no class, id, text or example.
   "${compare[@]}" --counts-only
 else
   "${compare[@]}" --report "$out/report.jsonl"
@@ -197,8 +205,11 @@ fi
 
 if [ "$negative" = 1 ]; then
   # The negative control: the corpus alone, its engine dump with soft breaks read as `line`.
-  jq -c 'select(.source | startswith("corpus"))' "$out/inputs.jsonl" > "$out/control-inputs.jsonl"
-  jq -c 'select(.source | startswith("corpus"))' "$out/base.jsonl" > "$out/control-base.jsonl"
+  # The dump's lines follow the inputs', and a dump's tree can nest past jq's depth limit, so
+  # the base's lines are picked by the numbers of the corpus inputs' lines.
+  jq -r 'select(.source | startswith("corpus")) | input_line_number' "$out/inputs.jsonl" > "$out/control-lines"
+  awk 'NR == FNR { keep[$1]; next } FNR in keep' "$out/control-lines" "$out/inputs.jsonl" > "$out/control-inputs.jsonl"
+  awk 'NR == FNR { keep[$1]; next } FNR in keep' "$out/control-lines" "$out/base.jsonl" > "$out/control-base.jsonl"
   engine_dump "$out/control-inputs.jsonl" "$out/control-candidate.jsonl" --strict-soft-breaks line
   echo "run.sh: negative control: the corpus with the engine's strict read taking soft breaks as line" >&2
   bun "$tool/compare.ts" --stage 1 --root "$head_tree" --inputs "$out/control-inputs.jsonl" \

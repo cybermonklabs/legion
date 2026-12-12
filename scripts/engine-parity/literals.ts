@@ -28,14 +28,19 @@ function goEscape(source: string, at: number): { bytes: number[]; end: number } 
   };
   const letter = source[at] ?? "";
   if (letter in simple) return { bytes: [simple[letter] as number], end: at + 1 };
-  if (letter === "x") return { bytes: [Number.parseInt(source.slice(at + 1, at + 3), 16)], end: at + 3 };
+  if (letter === "x")
+    return { bytes: [Number.parseInt(source.slice(at + 1, at + 3), 16)], end: at + 3 };
   if (letter === "u" || letter === "U") {
     const width = letter === "u" ? 4 : 8;
     const point = Number.parseInt(source.slice(at + 1, at + 1 + width), 16);
-    const text = point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\uFFFD" : String.fromCodePoint(point);
+    const text =
+      point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)
+        ? "\uFFFD"
+        : String.fromCodePoint(point);
     return { bytes: [...Buffer.from(text, "utf8")], end: at + 1 + width };
   }
-  if (/[0-7]/.test(letter)) return { bytes: [Number.parseInt(source.slice(at, at + 3), 8)], end: at + 3 };
+  if (/[0-7]/.test(letter))
+    return { bytes: [Number.parseInt(source.slice(at, at + 3), 8)], end: at + 3 };
   return { bytes: [...Buffer.from(letter, "utf8")], end: at + 1 };
 }
 
@@ -72,9 +77,9 @@ export function goStringLiterals(source: string): string[] {
       let index = at + 1;
       while (index < source.length && source[index] !== char && source[index] !== "\n") {
         if (source[index] === "\\") {
-          const escape = goEscape(source, index + 1);
-          bytes.push(...escape.bytes);
-          index = escape.end;
+          const decoded = goEscape(source, index + 1);
+          bytes.push(...decoded.bytes);
+          index = decoded.end;
           continue;
         }
         const point = source.codePointAt(index) ?? 0;
@@ -134,7 +139,7 @@ export function tsStringLiterals(path: string, source: string): string[] {
 /** A base64 blob (a Yjs update), which no test reads as Markdown. */
 const BLOB = /^[A-Za-z0-9+/=_-]{64,}$/;
 
-/** Every string of a JSON value, and every ProseMirror document in it, whose strings are its own. */
+/** Every string of a JSON value, and every ProseMirror document in it, its strings its own. */
 export function jsonInputs(value: unknown): { texts: string[]; trees: JSONNode[] } {
   const texts: string[] = [];
   const trees: JSONNode[] = [];

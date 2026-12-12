@@ -30,10 +30,20 @@ export function* lines(path: string): Generator<string> {
   }
 }
 
-/** Each non-blank line of a file, parsed. */
+/** Each non-blank line of a file, parsed. A line that is no JSON is named by its number alone:
+ *  the parser's own message can quote it, and a production input is a stored text. */
 export function* records<T>(path: string): Generator<T> {
+  let number = 0;
   for (const line of lines(path)) {
-    if (line.trim() !== "") yield JSON.parse(line) as T;
+    number++;
+    if (line.trim() === "") continue;
+    let value: T;
+    try {
+      value = JSON.parse(line) as T;
+    } catch {
+      throw new Error(`${path}: line ${number} is no JSON`);
+    }
+    yield value;
   }
 }
 

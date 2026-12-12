@@ -9,8 +9,9 @@
 // {unsupported}, which compare.ts counts apart from every difference. --strict-soft-breaks reads
 // every strict-mode policy with that soft-break option: `line` is the run's negative control.
 import { parseArgs } from "node:util";
-import { canonicalTree, dropMintedIds, stableJSON, treeDifference } from "./canonical.ts";
+import { BLOCK_ID, canonicalTree, dropMintedIds, stableJSON, treeDifference } from "./canonical.ts";
 import {
+  type BlockSpan,
   createParityEngine,
   type JSONNode,
   type ReadAnswer,
@@ -29,7 +30,9 @@ const { values } = parseArgs({
   },
 });
 if (!values.root || !values.in || !values.out) {
-  console.error("usage: bun engine-dump.ts --root <engine tree> --in <inputs.jsonl> --out <dump.jsonl>");
+  console.error(
+    "usage: bun engine-dump.ts --root <engine tree> --in <inputs.jsonl> --out <dump.jsonl>"
+  );
   process.exit(2);
 }
 const softBreaks = values["strict-soft-breaks"] as SoftBreaks;
@@ -100,15 +103,29 @@ interface Write {
   read_back?: Read;
 }
 
+/** Each identified block of `tree` the engine wrote, as pmdoc's BlockOffset names it (ID, Type,
+ *  From, To), in document order: pmdoc writes an offset for every block that carries an id. */
+function offsetsOf(tree: JSONNode, blocks: BlockSpan[]) {
+  return blocks.flatMap(({ path, from, to }) => {
+    let node: JSONNode | undefined = tree;
+    for (const index of path) node = node?.content?.[index];
+    const id = node?.attrs?.[BLOCK_ID];
+    return typeof id === "string" && id !== ""
+      ? [{ ID: id, Type: node?.type, From: from, To: to }]
+      : [];
+  });
+}
+
 /** The writing of `tree`, which keeps the ids it was read with: the engine writes a typed block's
  *  id into its opening line, as pmdoc does, and compare.ts holds every minted id as one. */
 function writeOf(tree: JSONNode): Write {
-  const answer = engine.write(withoutAnchorMarks(tree));
+  const written = withoutAnchorMarks(tree);
+  const answer = engine.write(written);
   if ("refusal" in answer) return { refusal: { message: answer.refusal } };
   const offsets =
     answer.blocks === undefined
       ? { unsupported: "the engine gives no block offsets" }
-      : { value: answer.blocks };
+      : { value: offsetsOf(written, answer.blocks) };
   return {
     markdown: answer.markdown,
     facts: { offsets, layout: { unsupported: "the engine gives no layout" } },
@@ -131,7 +148,11 @@ function writtenRead(doc: JSONNode, written: Write, markdown: string): Read {
     canonicalTree(back.tree, engine.schema, options)
   );
   if (shape !== undefined) {
-    return { refusal: { message: `the Markdown the document would be stored as reads back otherwise: ${shape}` } };
+    return {
+      refusal: {
+        message: `the Markdown the document would be stored as reads back otherwise: ${shape}`,
+      },
+    };
   }
   return { tree: dropMintedIds(doc, markdown) };
 }
@@ -192,7 +213,11 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
     source_starts:
       "doc" in parsed && parsed.blocks
-        ? { value: parsed.blocks.filter((block) => block.path.length === 1).map((block) => block.from) }
+        ? {
+            value: parsed.blocks
+              .filter((block) => block.path.length === 1)
+              .map((block) => block.from),
+          }
         : { unsupported: "the engine gives no block starts" },
   };
   const record: Record<string, unknown> = { id: input.id, source: input.source, reads, facts };

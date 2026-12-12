@@ -118,7 +118,7 @@ queries[priority-description]="SELECT n.id, pg_catalog.json_build_object(
     'id', 'priority-description:' || pg_catalog.md5(n.id),
     'source', 'production:priority-description', 'md', n.attributes->>'description')::text
   FROM public.priority_nodes n
-  WHERE n.kind = 'priority' AND pg_catalog.coalesce(n.attributes->>'description', '') <> ''
+  WHERE n.kind = 'priority' AND COALESCE(n.attributes->>'description', '') <> ''
     AND n.id > :'last'
   ORDER BY n.id LIMIT :page;"
 

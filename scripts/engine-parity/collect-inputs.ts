@@ -151,7 +151,10 @@ function collectInventories(put: (input: Input) => void) {
     put({ id: `${source}:${fixture.name}`, source, tree: fixture.input });
     put({ id: `${source}:${fixture.name}:seed`, source, md: fixture.seed });
   }
-  const trees = readJSON(join(fixtures, "inline-writer-trees.json")) as Record<string, WriterTree[]>;
+  const trees = readJSON(join(fixtures, "inline-writer-trees.json")) as Record<
+    string,
+    WriterTree[]
+  >;
   for (const [set, rows] of Object.entries(trees)) {
     putWriterTrees(put, `fixture:inline-writer-trees:${set}`, rows);
   }
@@ -166,7 +169,11 @@ function collectInventories(put: (input: Input) => void) {
     run([join(root, "packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts"), path]);
     const generated = readJSON(path) as { name: string; doc: JSONNode }[];
     for (const tree of generated) {
-      put({ id: `probe:touching-marks:${tree.name}`, source: "probe:touching-marks", tree: tree.doc });
+      put({
+        id: `probe:touching-marks:${tree.name}`,
+        source: "probe:touching-marks",
+        tree: tree.doc,
+      });
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -183,7 +190,8 @@ function collectInventories(put: (input: Input) => void) {
 /** Runs a Bun script with `args`, failing where it fails. */
 function run(args: string[]) {
   const result = Bun.spawnSync(["bun", ...args], { stdout: "ignore", stderr: "inherit" });
-  if (result.exitCode !== 0) throw new Error(`bun ${basename(args[0] ?? "")} exited ${result.exitCode}`);
+  if (result.exitCode !== 0)
+    throw new Error(`bun ${basename(args[0] ?? "")} exited ${result.exitCode}`);
 }
 
 function collectGenerated(put: (input: Input) => void) {
@@ -224,25 +232,24 @@ function collectTests(put: (input: Input) => void) {
       if (!path.includes("node_modules")) files.add(path);
     }
   }
+  const putTexts = (source: string, texts: string[]) => {
+    for (const [index, md] of texts.entries()) {
+      if (md !== "") put({ id: `${source}#${index}`, source, md });
+    }
+  };
   for (const path of [...files].sort()) {
     const text = readFileSync(join(root, path), "utf8");
     if (path.endsWith(".go")) {
-      const source = `tests:go:${path}`;
-      goStringLiterals(text).forEach((md, index) => {
-        if (md !== "") put({ id: `${source}#${index}`, source, md });
-      });
+      putTexts(`tests:go:${path}`, goStringLiterals(text));
     } else if (path.endsWith(".json")) {
       const source = `tests:json:${path}`;
       const { texts, trees } = jsonInputs(JSON.parse(text));
-      texts.forEach((md, index) => {
-        if (md !== "") put({ id: `${source}#${index}`, source, md });
-      });
-      trees.forEach((tree, index) => put({ id: `${source}#tree${index}`, source, tree }));
+      putTexts(source, texts);
+      for (const [index, tree] of trees.entries()) {
+        put({ id: `${source}#tree${index}`, source, tree });
+      }
     } else {
-      const source = `tests:ts:${path}`;
-      tsStringLiterals(path, text).forEach((md, index) => {
-        if (md !== "") put({ id: `${source}#${index}`, source, md });
-      });
+      putTexts(`tests:ts:${path}`, tsStringLiterals(path, text));
     }
   }
 }

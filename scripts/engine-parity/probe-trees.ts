@@ -67,31 +67,148 @@ export function linkTrees(): ProbeTree[] {
     for (const k of ORDER) {
       for (const k2 of ORDER) {
         const n = `${k} ${charName(c)} ${k2}`;
-        add(`L3 outer-close ${n}`, [run("x"), run("A", [k2], L), run(`Zed${c}`, [k2, k], L), run("B", [k2], L), run("y")]);
-        add(`L3 outer-open ${n}`, [run("x"), run("A", [k2], L), run(`${c}Zed`, [k2, k], L), run("B", [k2], L), run("y")]);
-        add(`L3 prev-other-close ${n}`, [run("x"), run("A", [], L), run("Mo", [k2], L), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-        add(`L3 prev-other-only-close ${n}`, [run("x"), run("A", [k2], L), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-        add(`L3 k2-before-and-mark-close ${n}`, [run("x"), run("A", [k2], L), run(`Zed${c}`, [k2, k], L), run("B", [], L), run("y")]);
-        add(`L3 k2-mark-and-after-close ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k2, k], L), run("B", [k2], L), run("y")]);
-        add(`L3 k2-spans-outside ${n}`, [run("x"), run("p", [k2]), run("A", [k2], L), run(`Zed${c}`, [k2, k], L), run("B", [k2], L), run("q", [k2]), run("y")]);
-        add(`L3 close-then-open ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run(`${c}Mo`, [k2], L), run("B", [], L), run("y")]);
-        add(`L3 k2-after-in-link-close ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [k2], L), run("y")]);
-        add(`L3 k2-outer-open-close ${n}`, [run("x"), run("A", [k2], L), run(`${c}Zed${c}`, [k2, k], L), run("B", [k2], L), run("y")]);
+        add(`L3 outer-close ${n}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
+        add(`L3 outer-open ${n}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`${c}Zed`, [k2, k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
+        add(`L3 prev-other-close ${n}`, [
+          run("x"),
+          run("A", [], L),
+          run("Mo", [k2], L),
+          run(`Zed${c}`, [k], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L3 prev-other-only-close ${n}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`Zed${c}`, [k], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L3 k2-before-and-mark-close ${n}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L3 k2-mark-and-after-close ${n}`, [
+          run("x"),
+          run("A", [], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
+        add(`L3 k2-spans-outside ${n}`, [
+          run("x"),
+          run("p", [k2]),
+          run("A", [k2], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [k2], L),
+          run("q", [k2]),
+          run("y"),
+        ]);
+        add(`L3 close-then-open ${n}`, [
+          run("x"),
+          run("A", [], L),
+          run(`Zed${c}`, [k], L),
+          run(`${c}Mo`, [k2], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L3 k2-after-in-link-close ${n}`, [
+          run("x"),
+          run("A", [], L),
+          run(`Zed${c}`, [k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
+        add(`L3 k2-outer-open-close ${n}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`${c}Zed${c}`, [k2, k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
       }
     }
   }
   for (const c of ["\u000b", "\u0085"]) {
     for (const k of ORDER) {
       const n = `${k} ${charName(c)}`;
-      add(`L3 next-link2-close ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], [LINK2]), run("y")]);
-      add(`L3 next-code-close ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], [LINK, CODE]), run("y")]);
-      add(`L3 prev-code-close ${n}`, [run("x"), run("A", [], [LINK, CODE]), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-      add(`L3 next-starts-c ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run(`${c}B`, [], L), run("y")]);
-      add(`L3 three-in-link ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], L), run(`Q${c}`, [k], L), run("C", [], L), run("y")]);
-      add(`L3 close-end-then-text ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("y z")]);
-      add(`L3 from-before-close-end ${n}`, [run("x"), run("p", [k]), run(`Zed${c}`, [k], L), run("y")]);
-      add(`L3 from-before-open-in ${n}`, [run("x"), run("p", [k]), run(`${c}Zed`, [k], L), run("B", [], L), run("y")]);
-      add(`L3 open-start-past-end ${n}`, [run("x"), run(`${c}Zed`, [k], L), run("q", [k]), run("y")]);
+      add(`L3 next-link2-close ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run("B", [], [LINK2]),
+        run("y"),
+      ]);
+      add(`L3 next-code-close ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run("B", [], [LINK, CODE]),
+        run("y"),
+      ]);
+      add(`L3 prev-code-close ${n}`, [
+        run("x"),
+        run("A", [], [LINK, CODE]),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L3 next-starts-c ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run(`${c}B`, [], L),
+        run("y"),
+      ]);
+      add(`L3 three-in-link ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run(`Q${c}`, [k], L),
+        run("C", [], L),
+        run("y"),
+      ]);
+      add(`L3 close-end-then-text ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run("y z"),
+      ]);
+      add(`L3 from-before-close-end ${n}`, [
+        run("x"),
+        run("p", [k]),
+        run(`Zed${c}`, [k], L),
+        run("y"),
+      ]);
+      add(`L3 from-before-open-in ${n}`, [
+        run("x"),
+        run("p", [k]),
+        run(`${c}Zed`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L3 open-start-past-end ${n}`, [
+        run("x"),
+        run(`${c}Zed`, [k], L),
+        run("q", [k]),
+        run("y"),
+      ]);
     }
   }
   return trees;
@@ -144,7 +261,13 @@ export function firstSetTrees(): ProbeTree[] {
     for (const k2 of kinds) {
       for (const c of astral) {
         for (const [w1 = "", w2 = ""] of words) {
-          add(`R3 ${k1}|${k2} ${points(c)} ${points(w1)}|${points(w2)}`, [run("x"), run(w1, [k1]), run(c), run(w2, [k2]), run("y")]);
+          add(`R3 ${k1}|${k2} ${points(c)} ${points(w1)}|${points(w2)}`, [
+            run("x"),
+            run(w1, [k1]),
+            run(c),
+            run(w2, [k2]),
+            run("y"),
+          ]);
         }
       }
     }
@@ -152,14 +275,30 @@ export function firstSetTrees(): ProbeTree[] {
   for (const k1 of kinds) {
     for (const k2 of kinds) {
       for (const k3 of kinds) {
-        add(`R3c ${k1}|${k2}|${k3}`, [run("x"), run("a!", [k1]), run("\u{1D11E}"), run("!b!", [k2]), run("\u{1F600}"), run("!c", [k3]), run("y")]);
+        add(`R3c ${k1}|${k2}|${k3}`, [
+          run("x"),
+          run("a!", [k1]),
+          run("\u{1D11E}"),
+          run("!b!", [k2]),
+          run("\u{1F600}"),
+          run("!c", [k3]),
+          run("y"),
+        ]);
       }
     }
   }
   for (const outer of kinds) {
     for (const k1 of kinds) {
       for (const k2 of kinds) {
-        add(`R3n ${outer}/${k1}|${k2}`, [run("x"), run("p", [outer]), run("a!", [outer, k1]), run("\u{1D11E}", [outer]), run("!b", [outer, k2]), run("q", [outer]), run("y")]);
+        add(`R3n ${outer}/${k1}|${k2}`, [
+          run("x"),
+          run("p", [outer]),
+          run("a!", [outer, k1]),
+          run("\u{1D11E}", [outer]),
+          run("!b", [outer, k2]),
+          run("q", [outer]),
+          run("y"),
+        ]);
       }
     }
   }
@@ -167,30 +306,132 @@ export function firstSetTrees(): ProbeTree[] {
     for (const k of kinds) {
       const n = `${k} ${points(c)}`;
       const L = [LINK];
-      add(`L2 close-in-continuing ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 open-in-continuing ${n}`, [run("x"), run("A", [], L), run(`${c}Zed`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 both-in-continuing ${n}`, [run("x"), run("A", [], L), run(`${c}Zed${c}`, [k], L), run("B", [], L), run("y")]);
+      add(`L2 close-in-continuing ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 open-in-continuing ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`${c}Zed`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 both-in-continuing ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`${c}Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
       add(`L2 exact-close ${n}`, [run("x"), run(`Zed${c}`, [k], L), run("y")]);
       add(`L2 exact-open ${n}`, [run("x"), run(`${c}Zed`, [k], L), run("y")]);
-      add(`L2 start-close-continuing ${n}`, [run("x"), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
+      add(`L2 start-close-continuing ${n}`, [
+        run("x"),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
       add(`L2 open-end ${n}`, [run("x"), run("A", [], L), run(`${c}Zed`, [k], L), run("y")]);
       add(`L2 close-end ${n}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("y")]);
-      add(`L2 start-open-continuing ${n}`, [run("x"), run(`${c}Zed`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 from-before-close-in ${n}`, [run("x"), run("p", [k]), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 open-in-past-end ${n}`, [run("x"), run("A", [], L), run(`${c}Zed`, [k], L), run("q", [k]), run("y")]);
-      add(`L2 two-texts-close-in ${n}`, [run("x"), run("A", [], L), run("Ze", [k], L), run(`d${c}`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 two-texts-open-in ${n}`, [run("x"), run("A", [], L), run(`${c}Z`, [k], L), run("ed", [k], L), run("B", [], L), run("y")]);
-      add(`L2 links-adjacent-close ${n}`, [run("x"), run("A", [], [LINK2]), run(`Zed${c}`, [k], L), run("B", [], L), run("y")]);
-      add(`L2 char-is-next-close ${n}`, [run("x"), run("A", [], L), run("Zed", [k], L), run(`${c}B`, [], L), run("y")]);
-      add(`L2 char-is-prev-open ${n}`, [run("x"), run(`A${c}`, [], L), run("Zed", [k], L), run("B", [], L), run("y")]);
+      add(`L2 start-open-continuing ${n}`, [
+        run("x"),
+        run(`${c}Zed`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 from-before-close-in ${n}`, [
+        run("x"),
+        run("p", [k]),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 open-in-past-end ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`${c}Zed`, [k], L),
+        run("q", [k]),
+        run("y"),
+      ]);
+      add(`L2 two-texts-close-in ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run("Ze", [k], L),
+        run(`d${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 two-texts-open-in ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run(`${c}Z`, [k], L),
+        run("ed", [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 links-adjacent-close ${n}`, [
+        run("x"),
+        run("A", [], [LINK2]),
+        run(`Zed${c}`, [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
+      add(`L2 char-is-next-close ${n}`, [
+        run("x"),
+        run("A", [], L),
+        run("Zed", [k], L),
+        run(`${c}B`, [], L),
+        run("y"),
+      ]);
+      add(`L2 char-is-prev-open ${n}`, [
+        run("x"),
+        run(`A${c}`, [], L),
+        run("Zed", [k], L),
+        run("B", [], L),
+        run("y"),
+      ]);
       for (const k2 of kinds) {
-        add(`L2 nested-close-in ${n} ${k2}`, [run("x"), run("A", [k2], L), run(`Zed${c}`, [k2, k], L), run("B", [k2], L), run("y")]);
-        add(`L2 two-marks-close-in ${n} ${k2}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k2, k], L), run("B", [], L), run("y")]);
-        add(`L2 touching-close-in ${n} ${k2}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("Mo", [k2], L), run("B", [], L), run("y")]);
-        add(`L2 touching-open-in ${n} ${k2}`, [run("x"), run("A", [], L), run("Mo", [k2], L), run(`${c}Zed`, [k], L), run("B", [], L), run("y")]);
+        add(`L2 nested-close-in ${n} ${k2}`, [
+          run("x"),
+          run("A", [k2], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [k2], L),
+          run("y"),
+        ]);
+        add(`L2 two-marks-close-in ${n} ${k2}`, [
+          run("x"),
+          run("A", [], L),
+          run(`Zed${c}`, [k2, k], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L2 touching-close-in ${n} ${k2}`, [
+          run("x"),
+          run("A", [], L),
+          run(`Zed${c}`, [k], L),
+          run("Mo", [k2], L),
+          run("B", [], L),
+          run("y"),
+        ]);
+        add(`L2 touching-open-in ${n} ${k2}`, [
+          run("x"),
+          run("A", [], L),
+          run("Mo", [k2], L),
+          run(`${c}Zed`, [k], L),
+          run("B", [], L),
+          run("y"),
+        ]);
       }
       for (const block of ["list_item", "blockquote"]) {
-        add(`L2 close-in-continuing ${n} ${block}`, [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], L), run("y")], block);
+        add(
+          `L2 close-in-continuing ${n} ${block}`,
+          [run("x"), run("A", [], L), run(`Zed${c}`, [k], L), run("B", [], L), run("y")],
+          block
+        );
       }
     }
   }
@@ -199,12 +440,41 @@ export function firstSetTrees(): ProbeTree[] {
     for (const k1 of kinds) {
       for (const first of firsts) {
         const n = `${points(c)} ${k1} ${first}`;
-        add(`C3 chain ${n}`, [run("x"), run(first, [k1]), run(`${c}b\u{1F469}\u200d\u{1F4BB}`, ["E_"]), run("c&", ["E*"]), run("`d\u{1F600}", ["S_"]), run("_e", ["S*"]), run("y")]);
-        add(`C3 later ${n}`, [run("x"), run(first, [k1]), run(`${c}b`), run("d", ["S*"]), run("y")]);
+        add(`C3 chain ${n}`, [
+          run("x"),
+          run(first, [k1]),
+          run(`${c}b\u{1F469}\u200d\u{1F4BB}`, ["E_"]),
+          run("c&", ["E*"]),
+          run("`d\u{1F600}", ["S_"]),
+          run("_e", ["S*"]),
+          run("y"),
+        ]);
+        add(`C3 later ${n}`, [
+          run("x"),
+          run(first, [k1]),
+          run(`${c}b`),
+          run("d", ["S*"]),
+          run("y"),
+        ]);
         for (const k2 of kinds) {
           const m = `${points(c)} ${k1}|${k2} ${first}`;
-          add(`C3 later2 ${m}`, [run("x"), run(first, [k1]), run(`${c}b`), run("d", [k2]), run("e"), run("f", [k1]), run("y")]);
-          add(`C3 touching ${m}`, [run("x"), run(first, [k1]), run(c), run("d", [k2]), run("e", ["S*"]), run("y")]);
+          add(`C3 later2 ${m}`, [
+            run("x"),
+            run(first, [k1]),
+            run(`${c}b`),
+            run("d", [k2]),
+            run("e"),
+            run("f", [k1]),
+            run("y"),
+          ]);
+          add(`C3 touching ${m}`, [
+            run("x"),
+            run(first, [k1]),
+            run(c),
+            run("d", [k2]),
+            run("e", ["S*"]),
+            run("y"),
+          ]);
         }
       }
     }
