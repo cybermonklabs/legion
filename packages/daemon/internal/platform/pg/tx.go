@@ -87,6 +87,7 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 // body.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	class := ClassOf(ctx)
+	ctx = InClass(ctx, ClassFacts)
 	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
 		return fn(ctx, &typedTx{raw: raw, class: class, readOnly: options.AccessMode == pgx.ReadOnly})
 	})
