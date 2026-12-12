@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// refusedError is a read the service refuses with refusal, which the run answers in place of a
-// result: a merged read of a context whose subject holds no record, or whose record in force is a
-// retirement.
-type refusedError struct {
-	refusal *listenerwire.CatchupRefusal
-}
-
-func (e *refusedError) Error() string {
-	return "catch-up refuses the read: " + string(e.refusal.Code)
-}
-
 // mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
 // by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
 // another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
@@ -160,123 +149,37 @@ func directTo(subject, sid string) bool {
 // registrationInForce is the registration in force of context cid of session sid and its sequence
 // in ENVOY_NOTIFICATIONS, which is its cut: the record in force (recordInForce) when that is a
 // registration, and the registration it names when it is a follow or an unfollow. A context whose
-// record in force is a retirement is refused retired, naming that record's sequence.
+// subject holds no record in force is refused unknown, and one whose record in force is a
+// retirement retired, naming that record's sequence.
 func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (listenerwire.CatchupContextRecord, uint64, error) {
 	subject, err := native.ContextSubject(sid, cid)
 	if err != nil {
 		return listenerwire.CatchupContextRecord{}, 0, err
 	}
-	record, seq, err := s.recordInForce(ctx, subject, sid, cid)
+	state, err := s.recordInForce(ctx, subject, sid, cid)
 	if err != nil {
 		return listenerwire.CatchupContextRecord{}, 0, err
 	}
-	switch record.Kind {
-	case listenerwire.CatchupContextRegistration:
-		return record, seq, nil
-	case listenerwire.CatchupContextFollow, listenerwire.CatchupContextUnfollow:
-		named := *record.RegistrationSeq
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, named)
-		if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
-			return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the registration %d of %s: %w", named, subject, err)
-		}
-		if err != nil || msg.Sequence != named {
-			return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the registration %d, which the subject does not hold", seq, subject, named)
-		}
-		registration, err := contextRecordOf(msg, sid, cid)
-		if err != nil {
-			return listenerwire.CatchupContextRecord{}, 0, err
-		}
-		if registration.Kind != listenerwire.CatchupContextRegistration {
-			return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the record %d as its registration, which is a %s", seq, subject, named, registration.Kind)
-		}
-		return registration, named, nil
-	default:
-		return listenerwire.CatchupContextRecord{}, 0, retired(seq)
+	if err := state.refusal(); err != nil {
+		return listenerwire.CatchupContextRecord{}, 0, err
 	}
-}
-
-// retired is the refusal of a request of a context whose record in force, at seq, is a
-// retirement: the service's or an owner's.
-func retired(seq uint64) error {
-	return &refusedError{&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}}
-}
-
-// recordInForce is the record in force on a context's subject, and its sequence, read at the
-// leader of ENVOY_NOTIFICATIONS: the newest record, except an owner's retirement whose named
-// sequence is not the record just before it, which takes no effect, so the record before it is in
-// force, by the same rule. A subject that holds no record, or only owner's retirements that take
-// no effect, is refused unknown.
-func (s *Service) recordInForce(ctx context.Context, subject, sid, cid string) (listenerwire.CatchupContextRecord, uint64, error) {
-	unknown := &refusedError{&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown}}
-	msg, err := bus.LastBySubject(ctx, s.js, bus.Stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return listenerwire.CatchupContextRecord{}, 0, unknown
+	if state.record.Kind == listenerwire.CatchupContextRegistration {
+		return state.record, state.seq, nil
 	}
+	named := state.registrationSeq()
+	msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, named)
+	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
+		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the registration %d of %s: %w", named, subject, err)
+	}
+	if err != nil || msg.Sequence != named {
+		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the registration %d, which the subject does not hold", state.seq, subject, named)
+	}
+	registration, err := contextRecordOf(msg, sid, cid)
 	if err != nil {
-		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("read the newest record of %s: %w", subject, err)
+		return listenerwire.CatchupContextRecord{}, 0, err
 	}
-	for {
-		record, err := contextRecordOf(msg, sid, cid)
-		if err != nil {
-			return listenerwire.CatchupContextRecord{}, 0, err
-		}
-		if record.Kind != listenerwire.CatchupContextOwnerRetirement {
-			return record, msg.Sequence, nil
-		}
-		named := *record.NamedSeq
-		// The record just before the retirement is at or after the record it names, when the
-		// subject holds one there; else it is before that sequence.
-		from := uint64(1)
-		if named < msg.Sequence {
-			from = named
-		}
-		before, err := s.recordBefore(ctx, subject, from, msg.Sequence)
-		if err == nil && before == nil && from > 1 {
-			before, err = s.recordBefore(ctx, subject, 1, from)
-		}
-		if err != nil {
-			return listenerwire.CatchupContextRecord{}, 0, err
-		}
-		if before == nil {
-			return listenerwire.CatchupContextRecord{}, 0, unknown
-		}
-		if before.Sequence == named {
-			return record, msg.Sequence, nil
-		}
-		msg = before
+	if registration.Kind != listenerwire.CatchupContextRegistration {
+		return listenerwire.CatchupContextRecord{}, 0, fmt.Errorf("the record %d of %s names the record %d as its registration, which is a %s", state.seq, subject, named, registration.Kind)
 	}
-}
-
-// recordBefore is the newest message of subject in ENVOY_NOTIFICATIONS at or after from and below
-// seq, read forward at the stream's leader, one read for each message of the subject there; nil
-// when the subject holds none there.
-func (s *Service) recordBefore(ctx context.Context, subject string, from, seq uint64) (*jetstream.RawStreamMsg, error) {
-	var last *jetstream.RawStreamMsg
-	for next := from; next < seq; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the records of %s from %d: %w", subject, next, err)
-		}
-		if msg.Sequence >= seq {
-			break
-		}
-		last, next = msg, msg.Sequence+1
-	}
-	return last, nil
-}
-
-// contextRecordOf is the context record msg holds, refused unless it decodes as one of session sid
-// and context cid.
-func contextRecordOf(msg *jetstream.RawStreamMsg, sid, cid string) (listenerwire.CatchupContextRecord, error) {
-	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-	if err != nil {
-		return record, fmt.Errorf("the message %d of %s is no context record: %w", msg.Sequence, msg.Subject, err)
-	}
-	if record.SessionID != sid || record.ContextID != cid {
-		return record, fmt.Errorf("the record %d of %s names session %s and context %s", msg.Sequence, msg.Subject, record.SessionID, record.ContextID)
-	}
-	return record, nil
+	return registration, named, nil
 }

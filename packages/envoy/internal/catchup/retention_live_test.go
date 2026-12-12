@@ -195,6 +195,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 	newRow := func(t *testing.T, member int) retentionRow {
 		on := r.on(t)
 		ctx := newContext()
+		on.register(rigSession, ctx)
 		return retentionRow{t: t, r: on, ctx: ctx, c: on.client(member, ctx), holdUntilGone: holdUntilGone}
 	}
 	rows := []struct {

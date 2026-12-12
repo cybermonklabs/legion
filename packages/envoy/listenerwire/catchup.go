@@ -99,6 +99,13 @@ func catchupFail(what, format string, args ...any) error {
 	return fmt.Errorf("%w: %s: %s", errCatchup, what, fmt.Sprintf(format, args...))
 }
 
+// ErrCatchupListPastBound is wrapped by DecodeCatchup's error, beside the codec's refusal, when the
+// value refused holds a list of more items than its bound, such as a registration's topics past
+// CatchupTopicsMax: a caller that answers that cause apart from every other malformed body tells it
+// by errors.Is. The codec stops at the first refusal it meets, so the value may break other rules
+// too.
+var ErrCatchupListPastBound = errors.New("listenerwire: a catch-up list holds more items than its bound")
+
 // DecodeCatchup is the catch-up value of type T that raw holds. It refuses text the TypeScript
 // twin refuses: not one JSON object, a missing or malformed field, a value past its bound, an
 // answer with neither or both of result and refusal, a form T does not allow, and for a record a
@@ -449,7 +456,11 @@ func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out
 	if isJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
 		return catchupFail(what, "not a list")
 	}
-	if n := uint64(len(items)); n < field.minItems || (field.maxItems > 0 && n > field.maxItems) {
+	n := uint64(len(items))
+	if field.maxItems > 0 && n > field.maxItems {
+		return fmt.Errorf("%w: %w", ErrCatchupListPastBound, catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems))
+	}
+	if n < field.minItems {
 		return catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems)
 	}
 	list := reflect.MakeSlice(out.Type(), len(items), len(items))

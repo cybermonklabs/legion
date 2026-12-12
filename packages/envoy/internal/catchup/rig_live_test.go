@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -73,6 +74,8 @@ type rigConfig struct {
 	responseThreshold time.Duration
 	// daemonTokens are the Legion project tokens each given a daemon user in the store account.
 	daemonTokens []string
+	// sessions are the sessions given a session user in the session account beside rigSession.
+	sessions []string
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
 }
@@ -90,7 +93,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: cmp.Or(config.responseThreshold, responseThreshold),
 		DaemonTokens:      config.daemonTokens,
-		SessionIDs:        []string{rigSession},
+		SessionIDs:        append([]string{rigSession}, config.sessions...),
 	})
 	for _, store := range catchuptest.Stores() {
 		if config.store != nil {
@@ -133,6 +136,11 @@ type replicaConfig struct {
 	hooks catchup.Hooks
 	// now is the replica's clock, time.Now when nil.
 	now func() time.Time
+	// histories is the replica's reader of the sessions' verified transition histories, a fresh
+	// catchuptest.Histories when nil.
+	histories catchup.ProfileHistory
+	// logger takes the replica's lines, slog.Default() when nil.
+	logger *slog.Logger
 	// env is more of the program's environment, after the rig's.
 	env []string
 }
@@ -144,6 +152,10 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
+		c.Logger = config.logger
+		if config.histories != nil {
+			c.ProfileHistory = config.histories
+		}
 		catchup.SetHooks(c, config.hooks)
 	}, env...)
 	return &replica{name: name, proxy: proxy, service: service}
@@ -186,6 +198,26 @@ func (r *rig) queue(sid, ctx string, request listenerwire.CatchupCatchupRequest)
 	reply := queuedReplies + "." + request.RequestID
 	r.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{SessionID: sid, ContextID: ctx, Request: request, ReplySubject: reply, ReceivedAt: time.Now()})
 	return reply
+}
+
+// register writes a registration record of session sid's context ctx that sees
+// catchuptest.CopyProject and accepts topics, with the pair a registration keeps: ENVOY_MAILBOXES'
+// identity and tail, and the time now. It returns the record's sequence. A context a test checks
+// the tail of is registered so, since the tail check answers a context with no record unknown.
+func (r *rig) register(sid, ctx string, topics ...string) uint64 {
+	r.t.Helper()
+	return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		SessionID:       sid,
+		ContextID:       ctx,
+		Kind:            listenerwire.CatchupContextRegistration,
+		RequestID:       newRequestID(),
+		Scope:           "person",
+		Projects:        []string{catchuptest.CopyProject},
+		Topics:          append([]string{}, topics...),
+		MailboxStreamID: r.writer.MailboxIdentity(),
+		TailSeq:         r.writer.MailboxTail(),
+		TailAt:          time.Now(),
+	})
 }
 
 // queuedAnswerOf waits for the answer to the queued request requestID.
@@ -267,7 +299,13 @@ func (r *rig) consumers(stream string) []string {
 // request comes before its acknowledgement.
 func (r *rig) idle(ctx string) {
 	r.t.Helper()
-	subject := topology.CatchupRequestsSubjectPrefix + rigSession + "." + ctx
+	r.idleOf(rigSession, ctx)
+}
+
+// idleOf is idle for a context ctx of session sid.
+func (r *rig) idleOf(sid, ctx string) {
+	r.t.Helper()
+	subject := topology.CatchupRequestsSubjectPrefix + sid + "." + ctx
 	testwait.Until(r.t, "the context's earlier request to leave the queue", func() (uint64, bool) {
 		stream, err := r.js.Stream(testnats.Context(r.t), topology.CatchupRequestsStream)
 		if err != nil {
@@ -374,16 +412,22 @@ func (d delivery) isFrame() bool { return d.requestID == "" }
 // holds the interest of its live subject on every member, so a frame reaches it.
 func (r *rig) client(member int, ctx string) *client {
 	r.t.Helper()
-	conn := r.cluster.Connect(r.t, member, r.cluster.Session(r.t, rigSession, ctx))
-	live, err := native.SessionLiveSubject(rigSession, ctx)
+	return r.clientOf(member, rigSession, ctx)
+}
+
+// clientOf is client for a context ctx of session sid, one of the rig's sessions.
+func (r *rig) clientOf(member int, sid, ctx string) *client {
+	r.t.Helper()
+	conn := r.cluster.Connect(r.t, member, r.cluster.Session(r.t, sid, ctx))
+	live, err := native.SessionLiveSubject(sid, ctx)
 	if err != nil {
 		r.t.Fatalf("the live subject: %v", err)
 	}
-	prefix, err := native.SessionReplyPrefix(rigSession, ctx)
+	prefix, err := native.SessionReplyPrefix(sid, ctx)
 	if err != nil {
 		r.t.Fatalf("the reply prefix: %v", err)
 	}
-	c := &client{t: r.t, conn: conn, sid: rigSession, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}}
+	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}}
 	deliveries := make(chan *natsgo.Msg, 8192)
 	for _, subject := range []string{live, c.catchups + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -235,7 +236,9 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 }
 
 // Position puts the context's native position p in envoy_session_positions, as the library's
-// position write does, and returns the key's revision.
+// position write does, and returns the key's revision. A p that names a handled source's sequence
+// and no source stream names the stream "source-stream"; one that names no sequence names no
+// source, as a context that has handled no copy yet does.
 func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	w.t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
@@ -247,7 +250,7 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 			w.t.Fatalf("the position's mailbox: %v", err)
 		}
 	}
-	if p.SourceStreamID == "" {
+	if p.SourceStreamID == "" && p.SourceSeq != 0 {
 		p.SourceStreamID = "source-stream"
 	}
 	if p.Outcome == "" {
@@ -289,6 +292,56 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 func (w *Writer) Notification(subject string, data []byte) uint64 {
 	w.t.Helper()
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// NotificationUnderID stores data on subject of ENVOY_NOTIFICATIONS under the Nats-Msg-Id msgID,
+// as a session's send stores a publication under an id it chose, and returns the sequence the
+// stream stored it at. A store the stream answers as a duplicate fails the test: the id was taken.
+func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 {
+	w.t.Helper()
+	return w.store(&natsgo.Msg{Subject: subject, Header: natsgo.Header{jetstream.MsgIDHeader: []string{msgID}}, Data: data})
+}
+
+// NotificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata: the
+// source stream a transfer key's source_stream_id names.
+func (w *Writer) NotificationsIdentity() string {
+	w.t.Helper()
+	stream, err := w.js.Stream(testnats.Context(w.t), bus.Stream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	info, err := stream.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
+	}
+	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the
+// move tool writes a session's transfer key, and returns the key's revision.
+func (w *Writer) Transfer(transfer native.Transfer) uint64 {
+	w.t.Helper()
+	key, err := native.TransferKey(transfer.SessionID)
+	if err != nil {
+		w.t.Fatalf("the transfer key: %v", err)
+	}
+	raw, err := native.EncodeTransfer(transfer)
+	if err != nil {
+		w.t.Fatalf("encode the transfer of %s: %v", key, err)
+	}
+	transfers, err := w.js.KeyValue(testnats.Context(w.t), native.TransfersBucket)
+	if err != nil {
+		w.t.Fatalf("open %s: %v", native.TransfersBucket, err)
+	}
+	revision, err := transfers.Put(testnats.Context(w.t), key, raw)
+	if err != nil {
+		w.t.Fatalf("put the transfer %s: %v", key, err)
+	}
+	return revision
 }
 
 // AuthorityRecord stores r on its repository's authority subject, native.RepositoryAuthoritySubject
