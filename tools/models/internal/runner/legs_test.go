@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"maps"
 	"os"
@@ -229,6 +230,81 @@ func TestTheModelLegRunsNoFault(t *testing.T) {
 	}
 	if want := []string{"go baseline", "simulate baseline --invariants mutex", "simulate baseline --no-invariant --witnesses reached", "tlc baseline q_noObservation0 == ~reached", "tlc baseline q_temporalProps == live"}; !slices.Equal(searched.sorted(), want) {
 		t.Fatalf("checks %q, want %q", searched.sorted(), want)
+	}
+}
+
+// threeJobModel is twoJobModel with its faults leg split by kind, as ci-fold's ci depth runs in
+// three jobs: a leg of the Quint faults, no-guard and stall, which typechecks the model and sets
+// workers, its TLC workers, and a leg of the Go fault drift. The depth's exhaustive workers are 2.
+func threeJobModel(t *testing.T, workers json.Number) (*session, *manifest.Model) {
+	t.Helper()
+	s, m := twoJobModel(t)
+	ci := m.Depths["ci"]
+	ci.Exhaustive.Workers = "2"
+	ci.Legs = []manifest.Leg{ci.Legs[0],
+		{Name: "quint-faults", Stages: []string{"typecheck"}, Faults: true, FaultKind: "quint", Workers: workers},
+		{Name: "go-faults", Stages: []string{"go-tests"}, Faults: true, FaultKind: "go"}}
+	m.Depths["ci"] = ci
+	return s, m
+}
+
+// The leg of Quint faults searches no-guard and stall with TLC with the workers it sets, in place
+// of the depth's exhaustive workers, which it keeps where it sets none, and each fault row's bounds
+// name them. It runs no Go test and no Go fault.
+func TestTheFaultsLegsSearchesTakeItsWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		workers json.Number
+		want    string
+	}{
+		{"the leg's", "4", "4"},
+		{"the depth's", "", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := threeJobModel(t, tc.workers)
+			searched := &searches{}
+			answer := twoJobChecker(t, searched)
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				switch {
+				case len(c.Args) > 1 && c.Args[1] == "typecheck":
+					if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
+						t.Error(err)
+					}
+					return checker.Output{}
+				case isTLC(c):
+					searched.note("workers " + c.Args[slices.Index(c.Args, "-workers")+1])
+				}
+				return answer(ctx, c)
+			}
+			rows := runSelected(t, s, *m, selection.Options{Depth: "ci", Leg: "quint-faults"})
+			want := []string{"typecheck " + verdict.Pass, "mutex no-guard exhaustive " + verdict.Pass, "live stall exhaustive " + verdict.Pass}
+			if !slices.Equal(rows, want) || s.results.ExitCode() != 0 {
+				t.Fatalf("rows %q exit %d, want %q exit 0", rows, s.results.ExitCode(), want)
+			}
+			if want := []string{"tlc no-guard q_inv == mutex", "tlc stall q_temporalProps == live", "workers " + tc.want, "workers " + tc.want}; !slices.Equal(searched.sorted(), want) {
+				t.Fatalf("checks %q, want %q", searched.sorted(), want)
+			}
+			for _, row := range s.results.Rows[1:] {
+				if !strings.Contains(row.Bounds, "workers="+tc.want+" ") {
+					t.Errorf("%s bounds %q, want workers=%s", row.Fault, row.Bounds, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The leg of Go faults runs agrees' plain Go test, then drift, and no TLC search.
+func TestTheLegOfGoFaultsRunsOnlyTheGoFaults(t *testing.T) {
+	s, m := threeJobModel(t, "")
+	searched := &searches{}
+	s.Capture = twoJobChecker(t, searched)
+	rows := runSelected(t, s, *m, selection.Options{Depth: "ci", Leg: "go-faults"})
+	want := []string{"agrees go-tests " + verdict.Pass, "agrees drift go-tests " + verdict.Pass}
+	if !slices.Equal(rows, want) || s.results.ExitCode() != 0 {
+		t.Fatalf("rows %q exit %d, want %q exit 0", rows, s.results.ExitCode(), want)
+	}
+	if want := []string{"go baseline", "go drift"}; !slices.Equal(searched.list, want) {
+		t.Fatalf("checks %q, want %q", searched.list, want)
 	}
 }
 

@@ -165,10 +165,30 @@ type Depth struct {
 type Leg struct {
 	Name   string
 	Stages []string
-	// Faults marks the faults leg, which runs every planted fault of the depth: each Quint fault by
-	// TLC at the depth's exhaustive bounds with no baseline of its property, which another leg
-	// decides, and each Go fault after its plain Go test, the only check of its stages it runs.
+	// Faults marks a faults leg, which runs the depth's planted faults that RunsFault names: each
+	// Quint fault by TLC at the depth's exhaustive bounds with no baseline of its property, which
+	// another leg decides, and each Go fault after its plain Go test, the only check of its stages
+	// it runs.
 	Faults bool
+	// FaultKind is "quint" or "go" on a faults leg that runs only the Quint or only the Go faults,
+	// and "" on one that runs every planted fault of the depth.
+	FaultKind string
+	// Workers, on a faults leg that runs Quint faults, is the TLC workers of its searches of them in
+	// place of the depth's exhaustive workers; "" keeps those.
+	Workers json.Number
+}
+
+// RunsFault reports whether the faults leg l runs planted fault f. At a depth with a faults leg
+// each Quint fault the depth checks names exhaustive and no Go fault names a stage, so a leg of
+// Quint faults runs the faults that name a stage and a leg of Go faults those that name none.
+func (l Leg) RunsFault(f Fault) bool {
+	switch l.FaultKind {
+	case "quint":
+		return f.Stage != ""
+	case "go":
+		return f.Stage == ""
+	}
+	return l.Faults
 }
 
 // Leg returns the leg of the depth named name.
@@ -271,7 +291,8 @@ func runnerDepth(o object) Depth {
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
-			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true}
+			kind := l.text("faults")
+			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true || kind != "", FaultKind: kind, Workers: number(l, "workers")}
 		})
 	}
 	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs,

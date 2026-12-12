@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"encoding/json"
 	"io"
 	"reflect"
 	"slices"
@@ -172,5 +173,63 @@ func TestRunOfAFaultsLegDepthSelectsTheChecksOfEachLeg(t *testing.T) {
 				t.Fatalf("stages %v properties %+v faults %+v faults leg %t; want %v, %+v, %+v, %t", m.Stages, m.Properties, m.Faults, m.FaultsLeg, tc.stages, tc.props, tc.faults, tc.faultsLeg)
 			}
 		})
+	}
+}
+
+// threeJob is twoJob with its faults leg split by kind, as ci-fold's ci depth runs in three jobs:
+// the leg of the Quint faults typechecks the model and searches unsafe with four TLC workers, and
+// the leg of the Go faults runs drift after agrees' plain Go test.
+func threeJob() manifest.Model {
+	m := twoJob()
+	ci := m.Depths["ci"]
+	ci.Legs = []manifest.Leg{ci.Legs[0],
+		{Name: "quint-faults", Stages: []string{"typecheck"}, Faults: true, FaultKind: "quint", Workers: "4"},
+		{Name: "go-faults", Stages: []string{"go-tests"}, Faults: true, FaultKind: "go"}}
+	m.Depths["ci"] = ci
+	return m
+}
+
+// A faults leg of one kind runs only the planted faults of that kind and the properties they
+// violate, and carries its TLC workers: the leg of Quint faults runs unsafe and safe with four
+// workers, and the leg of Go faults drift and agrees with the depth's.
+func TestRunOfAFaultsLegOfOneKindSelectsThoseFaults(t *testing.T) {
+	routed, agrees := manifest.Property{Name: "safe", Kind: "hold", Stage: "simulate"}, manifest.Property{Name: "agrees", Kind: "hold", GoTest: "replay"}
+	faults := threeJob().Faults
+	for _, tc := range []struct {
+		leg     string
+		stages  []string
+		props   []manifest.Property
+		faults  []manifest.Fault
+		workers json.Number
+	}{
+		{"quint-faults", []string{"typecheck"}, []manifest.Property{routed}, faults[:1], "4"},
+		{"go-faults", []string{"go-tests"}, []manifest.Property{agrees}, faults[1:], ""},
+	} {
+		t.Run(tc.leg, func(t *testing.T) {
+			got, err := Select(t.Context(), t.TempDir(), []manifest.Model{threeJob()}, Options{Models: []string{"notice"}, Depth: "ci", Leg: tc.leg, Jobs: 1}, nil, io.Discard)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("got %+v (%v)", got, err)
+			}
+			m := got[0]
+			if !slices.Equal(m.Stages, tc.stages) || !reflect.DeepEqual(m.Properties, tc.props) || !reflect.DeepEqual(m.Faults, tc.faults) || !m.FaultsLeg || m.FaultsWorkers != tc.workers {
+				t.Fatalf("stages %v properties %+v faults %+v faults leg %t workers %q; want %v, %+v, %+v, true, %q",
+					m.Stages, m.Properties, m.Faults, m.FaultsLeg, m.FaultsWorkers, tc.stages, tc.props, tc.faults, tc.workers)
+			}
+		})
+	}
+}
+
+// Each faults leg of one kind is a matrix leg of its own: the leg of Quint faults needs Java for
+// its TLC searches though it runs no exhaustive stage, and the leg of Go faults, which searches no
+// fault with TLC, needs none but PostgreSQL for agrees' Go test.
+func TestMatrixEmitsAFaultsLegOfEachKind(t *testing.T) {
+	want := []Leg{
+		{ID: "notice/model", Model: "notice", Leg: "model", Kind: "quint", Java: true, Postgres: true},
+		{ID: "notice/quint-faults", Model: "notice", Leg: "quint-faults", Kind: "quint", Java: true},
+		{ID: "notice/go-faults", Model: "notice", Leg: "go-faults", Kind: "quint", Postgres: true},
+	}
+	got, err := Matrix(t.Context(), t.TempDir(), []manifest.Model{threeJob()}, Options{Depth: "ci"}, nil, io.Discard)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %+v (%v), want %+v", got, err, want)
 	}
 }

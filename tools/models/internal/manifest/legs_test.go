@@ -184,7 +184,8 @@ func TestFaultsLegRefusals(t *testing.T) {
 	}{
 		{"two faults legs", "depths.ci.legs[2].faults", "depths.ci.legs[1] is the faults leg already; one leg runs every planted fault of the depth",
 			[]fields{model, faults, {"name": "more", "stages": []string{"typecheck"}, "faults": true}}},
-		{"not true", "depths.ci.legs[1].faults", "expected true", []fields{model, {"name": "faults", "stages": []string{"go-tests"}, "faults": false}}},
+		{"not true", "depths.ci.legs[1].faults", `expected true, "quint" or "go"`, []fields{model, {"name": "faults", "stages": []string{"go-tests"}, "faults": false}}},
+		{"another kind", "depths.ci.legs[1].faults", `expected true, "quint" or "go"`, []fields{model, {"name": "faults", "stages": []string{"go-tests"}, "faults": "lean"}}},
 		{"a search stage", "depths.ci.legs[1].stages[1]", "a faults leg names only typecheck and go-tests: it searches each Quint fault with TLC itself and runs only the Go tests its Go faults need",
 			[]fields{model, {"name": "faults", "stages": []string{"go-tests", "exhaustive"}, "faults": true}}},
 		{"alone", "depths.ci.legs", "expected two or more legs; a depth without legs runs in one", []fields{faults}},
@@ -225,6 +226,100 @@ func TestFaultsLegRefusals(t *testing.T) {
 	}
 }
 
+// threeJobFixture is twoJobFixture with its faults leg split by kind, in the shape ci-fold's ci
+// depth runs as three jobs: the model leg, a leg of the Quint faults, which typechecks the model and
+// searches no-guard with four TLC workers, and a leg of the Go faults, which runs drift after
+// agrees' plain Go test.
+func threeJobFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := twoJobFixture(t)
+	f.depth("ci")["legs"] = []fields{
+		{"name": "model", "stages": []string{"typecheck", "simulate", "exhaustive", "go-tests"}},
+		{"name": "quint-faults", "stages": []string{"typecheck"}, "faults": "quint", "workers": 4},
+		{"name": "go-faults", "stages": []string{"go-tests"}, "faults": "go"},
+	}
+	return f
+}
+
+func TestFaultsLegsOfEachKindSplitTheDepthsPlantedFaults(t *testing.T) {
+	f := threeJobFixture(t)
+	ci := f.load().Models()[0].Depths["ci"]
+	want := []Leg{
+		{Name: "model", Stages: []string{"typecheck", "simulate", "exhaustive", "go-tests"}},
+		{Name: "quint-faults", Stages: []string{"typecheck"}, Faults: true, FaultKind: "quint", Workers: "4"},
+		{Name: "go-faults", Stages: []string{"go-tests"}, Faults: true, FaultKind: "go"},
+	}
+	if !reflect.DeepEqual(ci.Legs, want) || !ci.HasFaultsLeg() {
+		t.Fatalf("ci legs %+v, want %+v", ci.Legs, want)
+	}
+	// The leg of Go faults may typecheck the model too.
+	f.depth("ci")["legs"].([]fields)[2]["stages"] = []string{"typecheck", "go-tests"}
+	f.valid(1)
+	// A leg of every planted fault searches the Quint faults too, so it may set their workers.
+	f = twoJobFixture(t)
+	f.depth("ci")["legs"].([]fields)[1]["workers"] = 4
+	if leg := f.load().Models()[0].Depths["ci"].Legs[1]; leg.Workers != "4" || leg.FaultKind != "" || !leg.Faults {
+		t.Fatalf("faults leg %+v, want every planted fault with 4 workers", leg)
+	}
+}
+
+func TestFaultsLegsOfEachKindRefusals(t *testing.T) {
+	model := fields{"name": "model", "stages": []string{"typecheck", "simulate", "exhaustive", "go-tests"}}
+	every := fields{"name": "faults", "stages": []string{"go-tests"}, "faults": true}
+	quint := fields{"name": "quint-faults", "stages": []string{"typecheck"}, "faults": "quint"}
+	goFaults := fields{"name": "go-faults", "stages": []string{"go-tests"}, "faults": "go"}
+	const either = "a depth's faults legs are one leg of every planted fault, or one leg of each kind of fault"
+	for _, tc := range []struct {
+		name, field, reason string
+		legs                []fields
+	}{
+		{"a second leg of one kind", "depths.ci.legs[3].faults", "depths.ci.legs[1] runs the depth's Quint faults already; one leg runs each kind of planted fault",
+			[]fields{model, quint, goFaults, {"name": "more", "stages": []string{"typecheck"}, "faults": "quint"}}},
+		{"a kind beside true", "depths.ci.legs[2].faults", "depths.ci.legs[1] runs every planted fault of the depth; " + either, []fields{model, every, quint}},
+		{"true beside a kind", "depths.ci.legs[2].faults", "depths.ci.legs[1] runs the depth's Go faults; " + either,
+			[]fields{model, goFaults, {"name": "faults", "stages": []string{"typecheck"}, "faults": true}}},
+		// Each planted fault the depth checks runs in a leg, so none drops out of the depth.
+		{"the Go faults unrun", "depths.ci.legs", "no leg runs the depth's Go faults, so no leg checks faults[1] (drift)", []fields{model, quint}},
+		{"the Quint faults unrun", "depths.ci.legs", "no leg runs the depth's Quint faults, so no leg checks faults[0] (no-guard)", []fields{model, goFaults}},
+		{"go-tests in the leg of Quint faults", "depths.ci.legs[1].stages[1]", "a faults leg of Quint faults names only typecheck: it searches each Quint fault with TLC itself and runs no Go test",
+			[]fields{model, {"name": "quint-faults", "stages": []string{"typecheck", "go-tests"}, "faults": "quint"}, goFaults}},
+		{"a search stage in the leg of Go faults", "depths.ci.legs[2].stages[1]", "a faults leg of Go faults names only typecheck and go-tests: it runs each Go fault after its plain Go test and searches no Quint fault",
+			[]fields{model, quint, {"name": "go-faults", "stages": []string{"go-tests", "exhaustive"}, "faults": "go"}}},
+		{"no go-tests in the leg of Go faults", "depths.ci.legs[2].stages", "a faults leg of Go faults names go-tests, where it runs each Go fault after its plain Go test",
+			[]fields{model, quint, {"name": "go-faults", "stages": []string{"typecheck"}, "faults": "go"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := threeJobFixture(t)
+			f.depth("ci")["legs"] = tc.legs
+			f.refused(tc.field, tc.reason)
+		})
+	}
+	t.Run("a stage-less Quint fault beside a leg of Go faults", func(t *testing.T) {
+		f := threeJobFixture(t)
+		delete(f.fault(), "stage")
+		f.refused("faults[0].stage", "depths.ci.legs[1].faults searches each Quint fault of depths.ci with TLC, so the fault must name exhaustive")
+	})
+	const quintOnly = "only a faults leg that runs Quint faults takes workers, the TLC workers of its searches of them"
+	for _, tc := range []struct {
+		name, field, reason string
+		leg                 int
+		workers             any
+	}{
+		{"workers on a leg without faults", "depths.ci.legs[0].workers", quintOnly, 0, 4},
+		{"workers on the leg of Go faults", "depths.ci.legs[2].workers", quintOnly, 2, 4},
+		{"zero workers", "depths.ci.legs[1].workers", "expected a positive integer", 1, 0},
+		{"negative workers", "depths.ci.legs[1].workers", "expected a positive integer", 1, -2},
+		{"fractional workers", "depths.ci.legs[1].workers", "expected a positive integer", 1, 1.5},
+		{"workers as text", "depths.ci.legs[1].workers", "expected a positive integer", 1, "4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := threeJobFixture(t)
+			f.depth("ci")["legs"].([]fields)[tc.leg]["workers"] = tc.workers
+			f.refused(tc.field, tc.reason)
+		})
+	}
+}
+
 func TestHoldsRefusals(t *testing.T) {
 	for _, value := range []any{"exhaustive", "", true} {
 		t.Run(fmt.Sprintf("value %v", value), func(t *testing.T) {
@@ -250,7 +345,7 @@ func TestHoldsRefusals(t *testing.T) {
 		f.refused("depths.ci.holds", "only a Quint model's holds run in simulate", "models[1] (lean)")
 	})
 	// The fault would be checked against an exhaustive result of mutex that ci no longer gives.
-	const routed = "routes properties[0] (mutex) to simulate, so the depth gives no exhaustive result of it to check faults[0] (no-guard) against, which names exhaustive; only a leg with faults: true searches a fault without its property's result"
+	const routed = `routes properties[0] (mutex) to simulate, so the depth gives no exhaustive result of it to check faults[0] (no-guard) against, which names exhaustive; only a leg with faults: true or "quint" searches a fault without its property's result`
 	t.Run("an exhaustive fault of a routed hold", func(t *testing.T) {
 		f := newFixture(t)
 		f.fault()["stage"] = "exhaustive"

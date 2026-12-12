@@ -41,7 +41,7 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // the samples miss waits for TLC, and a run selects the property into each leg that runs either
 // stage. An unstaged temporal property is decided by exhaustive alone, and a property with a stage
 // or a Go test by one stage, so neither ties two legs. A planted fault is checked against its
-// property's results, so it goes with them, except at a depth with a faults leg (faultsLeg).
+// property's results, so it goes with them, except at a depth with faults legs (faultsLeg).
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -67,24 +67,30 @@ func (v validator) legs(m object, facts modelFacts) error {
 		names := make(set)
 		in := map[string]int{}
 		typechecked := false
-		faultsLeg := -1
+		var faultsLegs []legFaults
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)
-			leg, err := v.fields(item, legField, "name stages", "faults")
+			leg, err := v.fields(item, legField, "name stages", "faults workers")
 			if err != nil {
 				return err
 			}
 			if err := v.unique(leg.get("name"), names, legField+".name", modelIDPattern); err != nil {
 				return err
 			}
-			if leg.has("faults") {
-				if leg.get("faults") != true {
-					return v.error(legField+".faults", "expected true")
+			faults, kind := leg.has("faults"), ""
+			if faults {
+				if kind, err = v.faultsKind(leg.get("faults"), field, legField, faultsLegs); err != nil {
+					return err
 				}
-				if faultsLeg >= 0 {
-					return v.error(legField+".faults", fmt.Sprintf("%s[%d] is the faults leg already; one leg runs every planted fault of the depth", field, faultsLeg))
+				faultsLegs = append(faultsLegs, legFaults{i, kind})
+			}
+			if leg.has("workers") {
+				if !faults || kind == "go" {
+					return v.error(legField+".workers", "only a faults leg that runs Quint faults takes workers, the TLC workers of its searches of them")
 				}
-				faultsLeg = i
+				if !positive(leg.get("workers")) {
+					return v.error(legField+".workers", "expected a positive integer")
+				}
 			}
 			stages, err := v.array(leg, "stages", legField+".stages")
 			if err != nil {
@@ -104,8 +110,8 @@ func (v validator) legs(m object, facts modelFacts) error {
 					return v.error(stageField, "the leg names "+stage+" twice")
 				}
 				seen[stage] = true
-				if i == faultsLeg && stage != "typecheck" && stage != "go-tests" {
-					return v.error(stageField, "a faults leg names only typecheck and go-tests: it searches each Quint fault with TLC itself and runs only the Go tests its Go faults need")
+				if faults && !slices.Contains(faultsLegKinds[kind].stages, stage) {
+					return v.error(stageField, faultsLegKinds[kind].reason)
 				}
 				if !slices.Contains(runs, stage) {
 					return v.error(stageField, "depths."+name+" runs no "+stage+" for this model")
@@ -114,13 +120,16 @@ func (v validator) legs(m object, facts modelFacts) error {
 					typechecked = true
 					continue
 				}
-				if i == faultsLeg {
+				if faults {
 					continue // It runs only the Go tests its Go faults need, so another leg runs go-tests too.
 				}
 				if other, ok := in[stage]; ok {
 					return v.error(stageField, fmt.Sprintf("%s also runs in %s[%d]; each stage but typecheck runs in one leg", stage, field, other))
 				}
 				in[stage] = i
+			}
+			if kind == "go" && !seen["go-tests"] {
+				return v.error(legField+".stages", "a faults leg of Go faults names go-tests, where it runs each Go fault after its plain Go test")
 			}
 		}
 		if !typechecked {
@@ -151,23 +160,86 @@ func (v validator) legs(m object, facts modelFacts) error {
 				}
 			}
 		}
-		if faultsLeg >= 0 {
-			if err := v.faultsLeg(d, facts, name, fmt.Sprintf("%s[%d].faults", field, faultsLeg)); err != nil {
+		if len(faultsLegs) != 0 {
+			if err := v.faultsLeg(d, facts, name, faultsLegs); err != nil {
 				return err
 			}
 		}
-		if err := v.routedFaults(d, facts, name, faultsLeg >= 0); err != nil {
+		if err := v.routedFaults(d, facts, name, len(faultsLegs) != 0); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// faultsLeg checks the depth of a faults leg, which searches each Quint fault of the depth with TLC
-// at the depth's exhaustive bounds, as a patch, with no baseline of its property: the depth has
-// those bounds and no fault module, and each such fault names exhaustive, the stage it runs in.
-func (v validator) faultsLeg(d object, facts modelFacts, depth, leg string) error {
+// legFaults is a faults leg of a depth: its index among the depth's legs, and its kind, the key of
+// faultsLegKinds.
+type legFaults struct {
+	index int
+	kind  string
+}
+
+// faultsLegKinds are the kinds of faults leg, by their faults value, "" for true: the planted
+// faults each runs, and the stages it may name, for the reason given.
+var faultsLegKinds = map[string]struct {
+	faults, reason string
+	stages         []string
+}{
+	"": {"every planted fault of the depth", "a faults leg names only typecheck and go-tests: it searches each Quint fault with TLC itself and runs only the Go tests its Go faults need",
+		[]string{"typecheck", "go-tests"}},
+	"quint": {"the depth's Quint faults", "a faults leg of Quint faults names only typecheck: it searches each Quint fault with TLC itself and runs no Go test",
+		[]string{"typecheck"}},
+	"go": {"the depth's Go faults", "a faults leg of Go faults names only typecheck and go-tests: it runs each Go fault after its plain Go test and searches no Quint fault",
+		[]string{"typecheck", "go-tests"}},
+}
+
+// faultsKind reads a leg's faults: true for a leg of every planted fault of the depth, given as "",
+// or "quint" or "go" for a leg of one kind of them. A depth's faults legs are one leg of every
+// planted fault, or at most one leg of each kind, so it refuses a leg that joins another of the
+// depth's faults legs before it otherwise.
+func (v validator) faultsKind(value any, field, legField string, before []legFaults) (string, error) {
+	kind, _ := value.(string)
+	if value != true && kind != "quint" && kind != "go" {
+		return "", v.error(legField+".faults", `expected true, "quint" or "go"`)
+	}
+	for _, other := range before {
+		switch {
+		case other.kind == "" && kind == "":
+			return "", v.error(legField+".faults", fmt.Sprintf("%s[%d] is the faults leg already; one leg runs every planted fault of the depth", field, other.index))
+		case other.kind == "" || kind == "":
+			return "", v.error(legField+".faults", fmt.Sprintf("%s[%d] runs %s; a depth's faults legs are one leg of every planted fault, or one leg of each kind of fault",
+				field, other.index, faultsLegKinds[other.kind].faults))
+		case other.kind == kind:
+			return "", v.error(legField+".faults", fmt.Sprintf("%s[%d] runs %s already; one leg runs each kind of planted fault", field, other.index, faultsLegKinds[kind].faults))
+		}
+	}
+	return kind, nil
+}
+
+// faultsLeg checks the depth of faults legs (legs). Each planted fault the depth checks is run by
+// one of them: a Quint fault, of a property the model checks in Quint, by a leg of every planted
+// fault or of the Quint faults, and a Go fault, of a Go property, by a leg of every planted fault
+// or of the Go faults. The leg that runs the Quint faults searches each with TLC at the depth's
+// exhaustive bounds, as a patch, with no baseline of its property: the depth has those bounds and
+// no fault module, and each such fault names exhaustive, the stage it runs in, which is how
+// Leg.RunsFault tells it from a Go fault, which names none.
+func (v validator) faultsLeg(d object, facts modelFacts, depth string, legs []legFaults) error {
 	field := "depths." + depth
+	for j, f := range facts.faults {
+		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })]
+		kind := "quint"
+		if p.goTest {
+			kind = "go"
+		}
+		if p.routing().ChecksAt(depth) && !slices.ContainsFunc(legs, func(l legFaults) bool { return l.kind == "" || l.kind == kind }) {
+			return v.error(field+".legs", fmt.Sprintf("no leg runs %s, so no leg checks faults[%d] (%s)", faultsLegKinds[kind].faults, j, f.name))
+		}
+	}
+	quint := slices.IndexFunc(legs, func(l legFaults) bool { return l.kind != "go" })
+	if quint < 0 {
+		return nil // The depth checks no Quint fault, and its one faults leg runs the Go faults.
+	}
+	leg := fmt.Sprintf("%s.legs[%d].faults", field, legs[quint].index)
 	if d.has("faults") {
 		return v.error(field+".faults", "a depth with a faults leg ("+leg+") runs each fault as a patch, so it takes no fault module")
 	}
@@ -194,7 +266,7 @@ func (v validator) routedFaults(d object, facts modelFacts, depth string, faults
 		i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })
 		p := facts.props[i]
 		if f.stage == "exhaustive" && p.stage == "" && p.at(d).Stage == "simulate" && p.routing().ChecksAt(depth) {
-			return v.error("depths."+depth+".holds", fmt.Sprintf("routes properties[%d] (%s) to simulate, so the depth gives no exhaustive result of it to check faults[%d] (%s) against, which names exhaustive; only a leg with faults: true searches a fault without its property's result",
+			return v.error("depths."+depth+".holds", fmt.Sprintf(`routes properties[%d] (%s) to simulate, so the depth gives no exhaustive result of it to check faults[%d] (%s) against, which names exhaustive; only a leg with faults: true or "quint" searches a fault without its property's result`,
 				i, p.name, j, f.name))
 		}
 	}

@@ -352,8 +352,12 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
 	if m.FaultsInTLC(s.options.Depth) {
 		st.faultTLC = tlc
-		if tlc == nil { // The faults leg runs no exhaustive stage, so its fault searches have their own.
-			if st.faultTLC, err = s.newSearch(ctx, m.Model, "exhaustive", *d.Exhaustive); err != nil {
+		if tlc == nil {
+			// A faults leg runs no exhaustive stage, so its fault searches have their own, with the
+			// leg's own TLC workers where it sets them.
+			bounds := *d.Exhaustive
+			bounds.Workers = cmp.Or(m.FaultsWorkers, bounds.Workers)
+			if st.faultTLC, err = s.newSearch(ctx, m.Model, "exhaustive", bounds); err != nil {
 				return nil, err
 			}
 		}

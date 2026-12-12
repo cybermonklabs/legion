@@ -4,6 +4,7 @@ package selection
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -22,11 +23,14 @@ func decidedIn(p manifest.Property, leg []string) bool {
 }
 
 // forLeg narrows m, a run of its whole depth, to the run of one leg of that depth. A leg selects
-// the properties its stages decide; the faults leg (manifest.Leg.Faults) selects instead those
-// the model's planted faults violate, and runs every planted fault of them, so where the depth has
-// a faults leg the other legs run none.
+// the properties its stages decide; a faults leg (manifest.Leg.Faults) selects instead the planted
+// faults it runs (manifest.Leg.RunsFault), every one or one kind of them, and the properties they
+// violate, so where the depth has faults legs the other legs run none.
 func forLeg(m Model, leg manifest.Leg, depth manifest.Depth) Model {
-	m.FaultsLeg = leg.Faults
+	m.FaultsLeg, m.FaultsWorkers = leg.Faults, leg.Workers
+	if leg.Faults {
+		m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !leg.RunsFault(f) })
+	}
 	m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool {
 		if leg.Faults {
 			return !slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Violates == p.Name })
@@ -55,18 +59,22 @@ type Model struct {
 	Stages []string
 	// FaultsLeg is set on the run of a depth's faults leg (manifest.Leg.Faults). Its properties are
 	// those its planted faults violate, and of their checks it runs only its stages' Go tests.
-	FaultsLeg     bool
+	FaultsLeg bool
+	// FaultsWorkers is the faults leg's TLC workers for its searches of its Quint faults
+	// (manifest.Leg.Workers), "" for the depth's exhaustive workers.
+	FaultsWorkers json.Number
 	usesPinnedBun bool
 }
 
-// OnlyForFaults reports a property the run selects only for its planted faults: in the faults leg,
+// OnlyForFaults reports a property the run selects only for its planted faults: in a faults leg,
 // one that none of the leg's stages decides. The run checks no unpatched row of it, so its fault
 // rows alone end it.
 func (m Model) OnlyForFaults(p manifest.Property) bool { return m.FaultsLeg && !decidedIn(p, m.Stages) }
 
 // FaultsInTLC reports a run that searches each planted fault of a selected Quint property with TLC
-// alone, at the depth's exhaustive bounds and with no baseline of the property: at a depth with a
-// faults leg, the run of that leg, and a run of the whole depth that selects exhaustive.
+// alone, at the depth's exhaustive bounds and with no baseline of the property: at a depth with
+// faults legs, the run of a faults leg, with its own workers where it sets them (FaultsWorkers),
+// and a run of the whole depth that selects exhaustive.
 func (m Model) FaultsInTLC(depth string) bool {
 	d := m.Depths[depth]
 	return m.Kind == "quint" && d.Exhaustive != nil && d.HasFaultsLeg() && (m.FaultsLeg || slices.Contains(m.Stages, "exhaustive"))
