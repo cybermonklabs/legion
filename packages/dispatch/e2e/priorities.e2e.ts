@@ -36,6 +36,7 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
+import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -1725,6 +1726,14 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     "and nothing to ask anybody for.";
   const description = `${firstLine}\n\n${rest}`;
   const long = await createPriority({ description, owner, title: "Local testing is one command" });
+  const token = "UnbrokenPriorityToken".repeat(16);
+  expect(token).not.toMatch(/\s/);
+  expect(token.length).toBeGreaterThan(200);
+  const stress = await createPriority({
+    description: token,
+    owner,
+    title: "Unbroken description token",
+  });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1814,6 +1823,66 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
         ).toBe(true);
       }
     };
+    // Read the actual closed paragraph, including the line fragments the clamp hides. A
+    // projected trailing ellipsis alone cannot stand in for a browser's two-line clamp.
+    const expectExcerptGeometry = async (excerpt: Locator, where: string) => {
+      await expect(excerpt, `${where}: one actual excerpt paragraph`).toHaveCount(1);
+      expect(await excerpt.evaluate((element) => element.tagName), where).toBe("P");
+      const reading = await settledValue(where, () =>
+        excerpt.evaluate(async (element) => {
+          await document.fonts.ready;
+          const bounds = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const fragments = [...range.getClientRects()].filter(
+            (rect) => rect.width > 0 && rect.height > 0
+          );
+          const sideways: string[] = [];
+          const cell = element.closest("td");
+          for (let node: Element | null = element; node !== null; node = node.parentElement) {
+            if (node.scrollWidth > node.clientWidth + 1) sideways.push(node.tagName);
+            if (node === cell) break;
+          }
+          return {
+            boxOrient: style.webkitBoxOrient,
+            clamp: style.webkitLineClamp,
+            clientHeight: element.clientHeight,
+            height: bounds.height,
+            laidOutLines: new Set(fragments.map((rect) => Math.round(rect.top))).size,
+            lineHeight: Number.parseFloat(style.lineHeight),
+            overflow: style.overflowY,
+            scrollHeight: element.scrollHeight,
+            sideways,
+            text: element.textContent,
+            wideFragments: fragments.filter(
+              (rect) => rect.left < bounds.left - 1 || rect.right > bounds.right + 1
+            ).length,
+          };
+        })
+      );
+      expect(reading.clamp, `${where}: the browser clamps at two lines`).toBe("2");
+      expect(reading.boxOrient, `${where}: the clamp lays out a vertical box`).toBe("vertical");
+      expect(reading.overflow, `${where}: the browser hides the clamped overflow`).toBe("hidden");
+      expect(
+        Math.abs(reading.height - reading.lineHeight * 2),
+        `${where}: exactly two lines are drawn, within a pixel of rounding`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        reading.scrollHeight,
+        `${where}: actual text overflows the two drawn lines and triggers the clamp's ellipsis`
+      ).toBeGreaterThan(reading.clientHeight + 1);
+      expect(
+        reading.laidOutLines,
+        `${where}: text really wraps onto more than two lines`
+      ).toBeGreaterThan(2);
+      expect(reading.wideFragments, `${where}: no text fragment is clipped sideways`).toBe(0);
+      expect(
+        reading.sideways,
+        `${where}: neither the excerpt nor its cell overflows sideways`
+      ).toEqual([]);
+      return reading;
+    };
 
     // The Priorities tab.
     await page.goto(PRIORITIES_PATH);
@@ -1821,50 +1890,86 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     const row = table.getByRole("row", { exact: true, name: `#4 ${long.title}` });
     await expect(row).toBeVisible();
     await expect.poll(() => tablesOverflow(page)).toEqual({ "Priorities table": 0 });
-    // The owner, whole.
-    const ownerText = (await cellUnder(table, row, "Owner")).getByText(owner, { exact: true });
-    await expect(ownerText).toBeVisible();
-    soft(await cutBoxes(ownerText), "the 43-character owner is drawn whole").toEqual([]);
-    // The description, closed: its start, the paragraphs run together, in at most two lines
-    // ending in '…' where it runs on - a clamp of two lines whose text holds more than it shows,
-    // or a text cut and ended in '…' - with the reference read as its short name, the issue's key
-    // alone, and never as its `dispatch://` address or with the issue's title.
-    const summary = (await cellUnder(table, row, "Priority")).getByText(/^Start with/).first();
-    await expect(summary).toBeVisible();
-    const closed = await settledValue("the closed row's excerpt", () =>
-      summary.evaluate((element) => {
-        const style = getComputedStyle(element);
-        const lines = Math.round(
-          element.getBoundingClientRect().height / Number.parseFloat(style.lineHeight)
-        );
-        const clamped =
-          style.webkitLineClamp === "2" && element.scrollHeight > element.clientHeight;
-        const text = (element.textContent ?? "").trim();
-        return { atMostTwoLines: lines <= 2, endsInEllipsis: clamped || text.endsWith("…"), text };
-      })
-    );
-    soft(
-      { atMostTwoLines: closed.atMostTwoLines, endsInEllipsis: closed.endsInEllipsis },
-      "a closed row draws the description in at most two lines ending in '…'"
-    ).toEqual({ atMostTwoLines: true, endsInEllipsis: true });
-    soft(
-      closed.text,
-      "a closed row runs the paragraphs together: the second follows the short first line"
-    ).toContain("Every reader of this deployment");
-    soft(
-      {
-        address: closed.text.includes("dispatch://"),
-        key: closed.text.includes(seed.rollout),
-        title: closed.text.includes("Daemon rollout to the fleet"),
-      },
-      `a closed row reads the reference by its short name, its key alone (${closed.text.slice(0, 80)})`
-    ).toEqual({ address: false, key: true, title: false });
-    // Open, the row draws the whole of it: both paragraphs.
+    const stressRow = table.getByRole("row", { exact: true, name: `#5 ${stress.title}` });
+    await expect(stressRow).toHaveCount(1);
+    await expect(stressRow).toBeVisible();
+    for (const font of [16, LARGE_FONT]) {
+      await setDefaultFont(page, font);
+      // The owner, whole.
+      const ownerText = (await cellUnder(table, row, "Owner")).getByText(owner, { exact: true });
+      await expect(ownerText).toBeVisible();
+      soft(await cutBoxes(ownerText), "the 43-character owner is drawn whole").toEqual([]);
+      // The description, closed: its start, the paragraphs run together, in at most two lines
+      // ending in '…' where it runs on - a clamp of two lines whose text holds more than it shows,
+      // or a text cut and ended in '…' - with the reference read as its short name, the issue's key
+      // alone, and never as its `dispatch://` address or with the issue's title.
+      const summary = (await cellUnder(table, row, "Priority")).getByText(/^Start with/).first();
+      await expect(summary).toBeVisible();
+      const closed = await settledValue("the closed row's excerpt", () =>
+        summary.evaluate((element) => {
+          const style = getComputedStyle(element);
+          const lines = Math.round(
+            element.getBoundingClientRect().height / Number.parseFloat(style.lineHeight)
+          );
+          const clamped =
+            style.webkitLineClamp === "2" && element.scrollHeight > element.clientHeight;
+          const text = (element.textContent ?? "").trim();
+          return { atMostTwoLines: lines <= 2, endsInEllipsis: clamped || text.endsWith("…"), text };
+        })
+      );
+      soft(
+        { atMostTwoLines: closed.atMostTwoLines, endsInEllipsis: closed.endsInEllipsis },
+        "a closed row draws the description in at most two lines ending in '…'"
+      ).toEqual({ atMostTwoLines: true, endsInEllipsis: true });
+      soft(
+        closed.text,
+        "a closed row runs the paragraphs together: the second follows the short first line"
+      ).toContain("Every reader of this deployment");
+      soft(
+        {
+          address: closed.text.includes("dispatch://"),
+          key: closed.text.includes(seed.rollout),
+          title: closed.text.includes("Daemon rollout to the fleet"),
+        },
+        `a closed row reads the reference by its short name, its key alone (${closed.text.slice(0, 80)})`
+      ).toEqual({ address: false, key: true, title: false });
+      await expectExcerptGeometry(summary, `the production-shaped excerpt at a ${font}px default`);
+      const stressSummary = (await cellUnder(table, stressRow, "Priority")).getByText(token, {
+        exact: true,
+      });
+      const wrapped = await expectExcerptGeometry(
+        stressSummary,
+        `the separate unbroken-token excerpt at a ${font}px default`
+      );
+      expect(wrapped.text, "the stress excerpt keeps the whole unbroken token").toBe(token);
+      // Open, the row draws the whole of it: both paragraphs.
+      await row.getByRole("button", { name: new RegExp(`^Open #4 ${long.title}$`) }).click();
+      const opened = page.getByRole("textbox", { exact: true, name: "Description of #4" });
+      await soft(opened).toContainText("Start with");
+      await soft(opened).toContainText(rest);
+      await expectTablesAndToolbars("the Priorities tab");
+      await expect(opened.locator("p")).toHaveCount(2);
+      await expect(opened.locator("p").nth(1)).toHaveText(rest);
+      expect(
+        await settledValue(`the full opened description at a ${font}px default`, () =>
+          cutBoxes(opened)
+        ),
+        "the opened description has no clamped or clipped content up to its cell"
+      ).toEqual([]);
+      await row.getByRole("button", { name: new RegExp(`^Close #4 ${long.title}$`) }).click();
+      await stressRow.getByRole("button", { exact: true, name: `Open #5 ${stress.title}` }).click();
+      const stressOpened = page.getByRole("textbox", { exact: true, name: "Description of #5" });
+      await expect(stressOpened).toHaveText(token);
+      expect(
+        await settledValue(`the full opened token at a ${font}px default`, () =>
+          cutBoxes(stressOpened)
+        ),
+        "the opened description wraps the whole unbroken token without clipping"
+      ).toEqual([]);
+      await stressRow.getByRole("button", { exact: true, name: `Close #5 ${stress.title}` }).click();
+    }
+    await setDefaultFont(page, 16);
     await row.getByRole("button", { name: new RegExp(`^Open #4 ${long.title}$`) }).click();
-    const opened = page.getByRole("textbox", { exact: true, name: "Description of #4" });
-    await soft(opened).toContainText("Start with");
-    await soft(opened).toContainText(rest);
-    await expectTablesAndToolbars("the Priorities tab");
 
     // The two fault tabs.
     for (const tab of ["none", "backlog"] as const) {

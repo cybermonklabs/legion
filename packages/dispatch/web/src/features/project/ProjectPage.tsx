@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import { type TabDefinition, Tabs } from "@legion/design/components/Tabs";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import {
@@ -169,14 +170,15 @@ export function ProjectPage(): ReactNode {
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
-          <h1
-            className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            title={project.name}
-          >
-            {project.name}
-          </h1>
+          <Tooltip content={project.name}>
+            <h1
+              className={`min-w-0 truncate type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+            >
+              {project.name}
+            </h1>
+          </Tooltip>
           <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 type-meta font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
             to={buildProjectPath({ kind: "issues", project: route.project })}
           >
             {route.project}
@@ -200,66 +202,66 @@ export function ProjectPage(): ReactNode {
               gain Architecture, or why it cannot say. A refetch that fails after a read answered
               keeps that answer, and the tab strip with it, so it says nothing here. */}
           {sources.isPending ? (
-            <span className={`text-xs ${textMutedOnCanvas}`} role="status">
+            <span className={`type-meta ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
           ) : sources.isError && sources.data === undefined ? (
             <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
+              className={`flex flex-wrap items-center gap-2 type-meta ${dangerText}`}
               role="alert"
             >
               Could not check for an architecture.
-              <button
+              <Button
                 className="font-medium underline"
                 onClick={() => void sources.refetch()}
-                type="button"
+                variant="ghost"
               >
                 Retry
-              </button>
+              </Button>
             </span>
           ) : null}
         </div>
         {activeTab === "issues" ? (
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
+            <fieldset className={`inline-flex shrink-0 rounded-card border p-1 ${borderDefault}`}>
               <legend className="sr-only">Issue view</legend>
               {(["list", "board"] as const).map((view) => (
-                <button
+                <Button
                   aria-pressed={issueView === view}
-                  className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
+                  className={`min-h-11 rounded-control px-3 type-body font-medium md:min-h-9 md:px-2 ${
                     issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
                   } ${textSecondaryOnCanvas}`}
                   key={view}
                   onClick={() => setIssueView(view)}
-                  type="button"
+                  variant="ghost"
                 >
                   {view === "list" ? "List" : "Board"}
-                </button>
+                </Button>
               ))}
             </fieldset>
             {issueView === "board" ? (
-              <button
+              <Button
                 aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
+                className={`min-h-11 shrink-0 rounded-card border px-3 type-body font-medium md:min-h-9 md:px-2 ${borderDefault} ${
                   showEdges ? surfaceMutedStrongBg : surfaceMutedBg
                 } ${textSecondaryOnCanvas}`}
                 onClick={() => setShowEdges(!showEdges)}
-                type="button"
+                variant="secondary"
               >
                 {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
-              </button>
+              </Button>
             ) : null}
             {issueView === "board" ? (
-              <button
+              <Button
                 aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
+                className={`min-h-11 shrink-0 rounded-card border px-3 type-body font-medium md:min-h-9 md:px-2 ${borderDefault} ${
                   lanes ? surfaceMutedStrongBg : surfaceMutedBg
                 } ${textSecondaryOnCanvas}`}
                 onClick={() => setLanes(!lanes)}
-                type="button"
+                variant="secondary"
               >
                 {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : null}

@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
@@ -113,9 +114,9 @@ function OrderCell({ item }: { item: PriorityItem }) {
   return (
     <div className="flex flex-col items-start gap-1">
       {actions.canWrite && actions.canReorder ? (
-        <button
+        <Button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
-          className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
+          className={`-ml-1 flex cursor-grab items-center gap-1 rounded-control p-1 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
           draggable
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
@@ -129,23 +130,24 @@ function OrderCell({ item }: { item: PriorityItem }) {
             event.preventDefault();
             actions.onMove(item, event.key === "ArrowUp" ? -1 : 1);
           }}
-          type="button"
+          variant="ghost"
         >
           <GripIcon />
           {place}
-        </button>
+        </Button>
       ) : (
         place
       )}
-      <button
+      <Button
         aria-expanded={open}
         aria-label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
-        className={`-ml-1 rounded p-0.5 ${textMutedOnCanvas} ${focusVisibleRing}`}
+        className={`-ml-1 rounded-control p-1 ${textMutedOnCanvas} ${focusVisibleRing}`}
+        iconOnly
         onClick={() => actions.onOpen(item)}
-        type="button"
+        variant="ghost"
       >
         <ChevronIcon expanded={open} />
-      </button>
+      </Button>
     </div>
   );
 }
@@ -222,12 +224,11 @@ function TitleCell({ item }: { item: PriorityItem }) {
             excerpt === undefined || excerpt === "" ? null : (
               // Muted, in at most two lines that end in '…' where it runs on; the whole excerpt
               // is its tooltip, and the open row shows the whole description in its editor.
-              <p
-                className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`}
-                title={excerpt}
-              >
-                {excerpt}
-              </p>
+              <Tooltip content={excerpt}>
+                <p className={`line-clamp-2 break-words type-meta ${textMutedOnCanvas}`}>
+                  {excerpt}
+                </p>
+              </Tooltip>
             )
           }
         </PlainText>
@@ -254,7 +255,7 @@ function PhoneLine({ item }: { item: PriorityItem }) {
     </span>,
   ];
   return (
-    <p className={`break-words text-xs ${textSecondaryOnCanvas}`}>
+    <p className={`break-words type-meta ${textSecondaryOnCanvas}`}>
       {parts.map((part, at) => (
         <Fragment key={part.key}>
           {at === 0 ? null : " · "}
@@ -269,9 +270,9 @@ function PhoneLine({ item }: { item: PriorityItem }) {
  *  its words where its host is narrower than it, so nothing cuts it. */
 function NewestEvent({ at }: { at: string | null }) {
   return at === null ? (
-    <span className={`text-xs ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
+    <span className={`type-meta ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`text-xs ${textMutedOnCanvas}`} />
+    <Timestamp at={at} className={`type-meta ${textMutedOnCanvas}`} />
   );
 }
 

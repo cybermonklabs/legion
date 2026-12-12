@@ -1,3 +1,4 @@
+import { Button, FieldControl, Row } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -47,57 +48,56 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
   // shows in the list without being opened.
   const size = versionsNewestFirst(document.versions)[0]?.size;
   return (
-    <li
-      aria-label={document.name}
-      // From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-      // issue and the time share the line under it; a two-column grid would stack the kind
-      // over a blank cell and put the time a line below both.
-      className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
-    >
-      <div className="min-w-0 basis-full">
-        <div className="flex min-w-0 items-center gap-1">
-          {document.issue_key === null ? (
+    <li aria-label={document.name} className={`border-t py-3 ${borderDefault}`}>
+      {/* From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
+          issue and the time share the line under it; a two-column grid would stack the kind
+          over a blank cell and put the time a line below both. */}
+      <Row className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+        <div className="min-w-0 basis-full">
+          <div className="flex min-w-0 items-center gap-1">
+            {document.issue_key === null ? (
+              <Link
+                className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
+                to={buildProjectPath({
+                  kind: "document",
+                  project: document.project,
+                  slug: document.slug,
+                })}
+              >
+                <TruncatedText title={document.name}>{document.name}</TruncatedText>
+              </Link>
+            ) : (
+              <Link
+                className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
+                to={buildIssuePath({
+                  key: document.issue_key,
+                  kind: "artifact",
+                  slug: document.slug,
+                })}
+              >
+                <TruncatedText title={document.name}>{document.name}</TruncatedText>
+              </Link>
+            )}
+            <CopyRefButton route={documentRoute(document)} />
+          </div>
+          <ApprovalChip artifact={document} />
+        </div>
+        <span className={`type-meta ${textSecondaryOnCanvas}`}>
+          {document.kind}
+          {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
+        </span>
+        <span className="type-meta max-sm:empty:hidden">
+          {document.issue_key === null ? null : (
             <Link
-              className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-              to={buildProjectPath({
-                kind: "document",
-                project: document.project,
-                slug: document.slug,
-              })}
+              className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
+              to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
             >
-              <TruncatedText title={document.name}>{document.name}</TruncatedText>
-            </Link>
-          ) : (
-            <Link
-              className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({
-                key: document.issue_key,
-                kind: "artifact",
-                slug: document.slug,
-              })}
-            >
-              <TruncatedText title={document.name}>{document.name}</TruncatedText>
+              {document.issue_key}
             </Link>
           )}
-          <CopyRefButton route={documentRoute(document)} />
-        </div>
-        <ApprovalChip artifact={document} />
-      </div>
-      <span className={`text-xs ${textSecondaryOnCanvas}`}>
-        {document.kind}
-        {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
-      </span>
-      <span className="text-xs max-sm:empty:hidden">
-        {document.issue_key === null ? null : (
-          <Link
-            className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
-            to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
-          >
-            {document.issue_key}
-          </Link>
-        )}
-      </span>
-      <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
+        </span>
+        <Timestamp at={documentUpdatedAt(document)} className={`type-meta ${textMutedOnCanvas}`} />
+      </Row>
     </li>
   );
 }
@@ -122,32 +122,32 @@ export function DocumentList({ project }: { project: string }): ReactNode {
       <CreateDocument documents={documents.data ?? []} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <label
-          className={`block text-sm font-medium ${textSecondaryOnSurface}`}
+          className={`block type-body font-medium ${textSecondaryOnSurface}`}
           htmlFor="artifact-summary"
         >
           Summary (optional)
-          <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
+          <FieldControl
+            className={`mt-1 block w-full rounded-control px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
             id="artifact-summary"
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
           />
         </label>
         <ArtifactDropZone upload={upload}>
-          <button
-            className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
+          <Button
+            className={`flex w-full flex-col rounded-card border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
             onClick={upload.openPicker}
-            type="button"
+            variant="ghost"
           >
-            <span className={`block text-sm ${textSecondaryOnSurface}`}>
+            <span className={`block type-body ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
             <span
-              className={`mt-3 inline-block rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
+              className={`mt-3 inline-block rounded-control border px-3 py-2 type-body font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
             >
               Choose file
             </span>
-          </button>
+          </Button>
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
