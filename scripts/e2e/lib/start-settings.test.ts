@@ -105,10 +105,10 @@ function cmdlines(pid: number): string[] {
 /** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
-/** Runs `script` under bash in a directory of its own and answers what the chain was given: every
+/** Runs `body` under bash in a directory of its own and answers what the chain was given: every
  *  recorded argument vector, every live one of the service and its children, the service's own
- *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The driver
- *  writes the service's pid to `pid`. */
+ *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
+ *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
   const dir = driveDirs(label);
   const bin = join(dir, "bin");
@@ -135,13 +135,17 @@ fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
-# The service: it prints its pid and sleeps, so its arguments and its children's can be read while
-# it runs. It is given the descriptor a held start hands over and never binds a port itself.
+# The service: it writes its pid and then waits, so its arguments can be read while it runs. It
+# writes the pid last, from the program it then waits in, and execs nothing after: a pid written
+# before an exec can be read while that exec's environment still reads empty (untilExecDone,
+# lib/own-group.ts). It waits in bash's own read, on a fifo it holds open at both ends, for at
+# most 600 s. It is given the descriptor a held start hands over and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
+mkfifo "$1.hold"
 printf '%s\\n' "$$" >"$1"
-exec sleep 600
+read -r -t 600 _ <>"$1.hold"
 SERVICE
 chmod 755 "$service"
 ${body}
@@ -191,11 +195,11 @@ ${body}
   return { argv: [...recorded, ...live], environ, out };
 }
 
-// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env and sleep. A
-// host without them skips the rows outside CI, naming what it lacks, and fails each by name under
-// GITHUB_ACTIONS (hostGate).
+// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env, sleep and
+// mkfifo. A host without them skips the rows outside CI, naming what it lacks, and fails each by name
+// under GITHUB_ACTIONS (hostGate).
 const host = hostGate({
-  programs: ["bash", "python3", "env", "sleep"],
+  programs: ["bash", "python3", "env", "sleep", "mkfifo"],
   reason:
     process.platform === "linux"
       ? ""
@@ -313,7 +317,7 @@ function passedOver(
  *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
  *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
  *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:603-613, the export at :610) and `isolated K=V… --`
+ *  KEEP K=V… --` (envoy-session-delivery.sh:607-617, the export at :614) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
@@ -2006,6 +2010,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
+        why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
+        refused: [
+          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
+        ],
+      },
+      {
         why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
         refused: [
           ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
@@ -2097,8 +2107,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           ...[142, 98].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
@@ -2148,9 +2158,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:444. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
+        why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:438. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
-          'scripts/e2e/lib/rig.sh:444: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "dispatch-github-verified.sh's step (:379-411) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:388); unexported (:532-539) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:538). Every caller of step, directly or through need (:464-470) and spec (:875-878), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:904-905); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
+        refused: [
+          ...[388, 538].map(
+            (line) =>
+              "scripts/e2e/dispatch-github-verified.sh:" +
+              line +
+              ': ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
+          ),
         ],
       },
       {
@@ -2190,11 +2211,22 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "shared-review-kind.sh sources role_enter_sh, which lib/role-namespaces.sh composes from its two namespace-entry programs, and builds agent_bash/agent_proc_bash from find_agent and fixed execution or /proc-observation text (:133-168). The six command-string arguments hold that program text, not settings expanded by the harness. agent_bash deliberately replays the actual agent's captured environment; these entries record unread programs, not proof that the forwarded environment is credential-free.",
+        refused: [
+          'scripts/e2e/shared-review-kind.sh:171: bash "$agent_bash": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-review-kind.sh:172: bash "$agent_bash": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-review-kind.sh:175: bash "$agent_proc_bash": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-review-kind.sh:171: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-review-kind.sh:172: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/shared-review-kind.sh:175: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
+        ],
+      },
+      {
         why: "The fail/note words name a build input and its path or digest (DISPATCH_BIN, BASE_BIN, ISSUER_BIN), not a credential setting. dispatch-openapi-document.sh:60-63 and dispatch-served-addresses.sh:138-141 split each of those three overrides, written NAME:path, at its first colon into the input's name and its path. Both fail naming the input and path when the path is not executable. dispatch-openapi-document.sh also requires it to be a regular file.",
         refused: [
           'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:141: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/envoy-session-delivery.sh:700: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:696: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
@@ -2213,27 +2245,27 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:456); none of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
         refused: [
           "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
-          "scripts/e2e/lib/process-tree.sh:456: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1035, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:610), then execs only the words after it (:612); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1031, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:614), then execs only the words after it (:616); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1039: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:610: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:612: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:1035: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:614: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:616: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:444.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:438.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:913: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:444: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
         ],
       },
       {
@@ -2271,9 +2303,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
+        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
-          'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
@@ -2344,40 +2375,94 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "procs_naming's grep patterns are NAME=run-directory (:447). Reading substitution output as command words propagates them into pids, stat fields and start times; ps -o FIELD= names a ps field. Each site carries process metadata, not a credential.",
+        why: "procs_naming builds NAME=run-directory grep patterns (process-tree.sh:893); the reader carries those command words through naming and naming_files (:907-909) into /proc/PID paths and pids (:961-967). The shared p also labels the glob-listed /proc/PID/environ path and its /proc/PID prefix (:873-881), not their contents. The anchored regex at :920-924 captures only a numeric PID from grep's Permission denied complaint; unread_pids merges that capture into the same local pid at :1023. The reader's fixed point carries both origins through proc_start (:67-80, :969), exec_state (:717-735, :980, :997) and names_dir (:317-324, :996). Their stat reads carry PID-derived state, start time and numeric memory bounds, not environment values; exec_state's printf -v writes at :733 and :735 carry those bounds. naming_may_carry (:1078-1082, called at :1012 and :1024) passes the PID through run_descendant (:649) or unread_may_carry (:615) to parents_may_carry (:670-693), whose stat fields supply parent PIDs, start times and ancestry comparisons. The reader merges function argument positions, so it also labels names_dir's run-directory test (:320), proc_stat_field's ps field name (:48-57), exec_state's empty-or-1 SHOWN flag (:728, from bounds_shown at :743-752), and parents_may_carry's fixed older-parent helper name (:615, :649, :671, :687). These are process-metadata arguments, not secret-named settings or caller-supplied programs; ps -o FIELD= names a stat field. No refused value here is environment content or arbitrary diagnostic text.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:315: "$dir": an array whose words come at run time, from "$name=$dir"',
-          ...[319, 468, 469, 471, 472].map(
+          'scripts/e2e/lib/process-tree.sh:320: "$dir": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[324, 693, 968, 969, 974, 980, 996, 997, 1012, 1024].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$pid": an array whose words come at run time, from "$name=$dir"'
+              ': "$pid": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:456: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:457: "$naming": an array whose words come at run time, from "$name=$dir"',
-          ...[470, 472].map(
+          'scripts/e2e/lib/process-tree.sh:908: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:909: "$naming": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:879: "$p": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:881: "${p%/environ}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:922: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          ...[970, 980, 997].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$before": an array whose words come at run time, from "$name=$dir"'
+              ': "$before": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:472: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir"',
-          ...[53, 76].map(
+          'scripts/e2e/lib/process-tree.sh:693: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[53, 76, 677, 721].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$stat": an array whose words come at run time, from "$name=$dir"'
+              ': "$stat": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          ...[57, 71, 72].map(
+          ...[57, 71, 72, 615, 649, 1080, 1082].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$1": an array whose words come at run time, from "$name=$dir"'
+              ': "$1": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:57: "$3": an array whose words come at run time, from "$name=$dir"',
+          ...[615, 649, 726].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$2": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:57: "$3": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:728: "$4": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:687: "$@": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:615: "${@:3}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[684, 686, 687].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$at": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:687: "$older": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[684, 687, 690].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$parent": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          ...[683, 684, 686].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$shell": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          ...[681, 683, 693].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$start": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
           'scripts/e2e/lib/process-tree.sh:57: ps "$3=": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:78: "${fields[0]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[78, 679, 726].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:726: "${fields[19]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:690: "${fields[1]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:730: "${fields[23]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:730: "${fields[47]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:732: "${fields[47]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:732: "${fields[48]:-}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[733, 735].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': printf -v "$3": a write whose target name this reader cannot read, of a tainted value'
+          ),
         ],
       },
       {
@@ -2441,7 +2526,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2457,6 +2542,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
+          ...[628, 633].map(
+            (line) =>
+              "scripts/e2e/review-clone-refs-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
+          ),
         ],
       },
       {
@@ -2476,8 +2568,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
   // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
   // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
-  // calls, which the walk never reaches.)
+  // longer occurs.
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([

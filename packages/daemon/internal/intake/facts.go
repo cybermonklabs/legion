@@ -206,6 +206,16 @@ type DispatchIssue struct {
 	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
 	// a decoded event.
 	StatusMove bool
+	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
+	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
+	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
+	// write (OwnStatusWrite) leave it false, and so does an issue.updated of an older Dispatch that
+	// sent no changed list, so false on an update says only that no changed list showed a move; an
+	// issue.closed is true whatever its payload carries. The workflow reads it to retire the
+	// set-backs a later status change supersedes, before that event's cue (workflow's
+	// retireSupersededSetBacks), and to end a step's wait at a person's fresh retro (workflow's
+	// endPendingOnLeave). It is no field of any stored payload.
+	StatusChanged bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
@@ -1130,6 +1140,23 @@ type LingerDeadline struct{}
 
 func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
+// OwedPass is the timer's synthetic fact that runs the owed admission pass: a fact the pass rule
+// (admit's Admission.Apply) gives a pass for only because it wrote records, or because a catch-up
+// release owes one, owes that pass and its block judgement in place of running them, and the
+// daemon's one timer for them (internal/daemon's wakeForOwedPasses) applies this fact once a pass
+// is owed and the rest since the last pass of any kind has passed. It is never decoded from an
+// event. Admission is the only handler that acts on it, and runs the pass, the block judged, as a
+// fact that wrote records ran it before; the workflow engine and the blockers mirror do nothing
+// for it.
+type OwedPass struct {
+	// Since is when the last committed admission pass the timer measured its rest from began;
+	// the zero time where the timer knows of none. Admission runs no pass where a pass began
+	// after it, since the rest the timer measured is then from a stale pass.
+	Since time.Time
+}
+
+func (OwedPass) namedIssue() (string, bool) { return "", false }
+
 // ProjectResumed is the resume of the daemon's project's pause, applied as a synthetic fact once
 // the resume has committed and never decoded from an event (internal/daemon's
 // projectPause.Resumed, decision 22 of dispatch://INFRA-3759). It is the resume's one admission
@@ -1613,13 +1640,15 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
 // (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
-// generation the read was queued for, and ReadAt the moment its row began its first Dispatch call,
-// so a read in flight across an entry into verifying is not taken as a read after it. Answer is
-// what Dispatch answered, in the layout the close's stored read keeps (record.CheckReadAnswer): the
-// results, the results at the newest merge's final head where the close needs them, the issue's
-// children, and the Verification document's approval. It is nil where the read failed, and Failure
-// then says why. The workflow stores it as the issue's newest read (record.CheckRead) and judges
-// the close on it.
+// generation of the issue snapshot captured before the first Dispatch call, after any merge
+// metadata completion. An open next change counts passes toward resolving a production reason
+// only from its own generation (workflow's productionChecksPass). ReadAt is when that call began,
+// so a read in flight across an entry into verifying is not taken as one after that entry.
+// Answer is what Dispatch answered, in the layout the close's stored read keeps
+// (record.CheckReadAnswer): the results, the results at the newest merge's final head where the
+// close needs them, the issue's children, and the Verification document's approval. It is nil where
+// the read failed, and Failure then says why. The workflow stores it as the issue's newest read
+// (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
 	Issue      string
 	Generation uint64
@@ -1650,6 +1679,17 @@ type MergeSnapshotRead struct {
 }
 
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
+
+// ForwardMergeComputed is one outbox delivery's answer from Dispatch's conflict worker.
+// Read identifies the pending observation, including its generation and task. Applying this
+// fact records Answer alone; it sends no message and changes no approval or workflow position.
+type ForwardMergeComputed struct {
+	Issue  string
+	Read   record.ForwardMergeRead
+	Answer dispatch.ForwardMergeAnswer
+}
+
+func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
 
 // MergeRead is the outbox's read of an older issue's merge (record.MergeRead) finding it, carried
 // back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
@@ -2423,8 +2463,12 @@ func NamedClaim(c supervise.Claim) claim.Token {
 // lost its memory looks like one that is merely slow; the controller gets no copy (#4065).
 //
 // Cause is why the claim forgot the session; empty reads as gone (supervise.SessionLossGone).
-// Session is the session the claim forgot (supervise.AbandonedSession.Session), which the
-// workflow names in the words of a cause whose message does not quote Detail.
+// Two causes are told as forgotten and never as lost, since a store may still hold the session:
+// a launcher that could not look it up by its id (supervise.SessionLossNotResumedByID), and a kept
+// pod that cannot show its Oh My Pi takes --resume-in-cwd
+// (supervise.SessionLossResumeDirectoryUnknown). Session is the session the claim forgot
+// (supervise.AbandonedSession.Session), which the workflow names in the words of a cause whose
+// message does not quote Detail.
 type SessionLost struct {
 	Issue   string
 	Role    claim.Role
@@ -2909,11 +2953,16 @@ type Handler interface {
 // Defect is what the workflow answers report_defect and withdraw_defect where it took the call,
 // which the route writes as its answer (api's reportDefect, withdrawDefect), and nil for every
 // other fact and for a refusal.
+//
+// Started names the next step's worker whose start this completion queued in its transaction.
+// It is empty for any other start, including a child's architect revival, and while that step
+// waits for its agent rather than queuing a start.
 type Result struct {
 	Refusal   *Refusal
 	Duplicate bool
 	Unspent   bool
 	Defect    *DefectAnswer
+	Started   claim.Role
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -3600,7 +3649,13 @@ func LookIDLine(id string) string {
 // own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
 // while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
 // already open on ctx joins that transaction (store.TransactWith) and needs no connection, so it
-// takes no turn: taking one there could wait on the very fact whose transaction it joins.
+// takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
+// a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
+// before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
+// on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
+// that release's among them, wait for that answer; the hooks a handler registered for that outcome
+// (store.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
+// still holds the turn.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3620,11 +3675,9 @@ func LookIDLine(id string) string {
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
-	timing := applyTiming(ctx, joins)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
-	timing.mark(preparedStage)
 	turn := func() {}
 	if turns, ok := pool.(factTurns); ok && !joins {
 		release, err := turns.FactTurn(ctx)
@@ -3633,18 +3686,17 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		turn = release
 	}
-	timing.mark(turnedStage)
 	defer turn()
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
-		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, timing.release(turn))
+		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
+		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
+		ctx, handOn := beforeNextFact(ctx, joins, turn)
+		store.OnCommit(ctx, handOn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
-		timing.mark(lockedStage)
-		defer timing.mark(handledStage)
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -3705,10 +3757,54 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	return result, nil
 }
 
+// beforeNextFactKey is the context key of the hooks that a fact ApplyFact runs in its own
+// transaction runs at its commit, before it hands its turn on (OnCommitBeforeNextFact).
+type beforeNextFactKey struct{}
+
+// nextFactHooks is those hooks, in the order they were registered.
+type nextFactHooks struct{ hooks []func() }
+
+// beforeNextFact is ctx carrying the hooks of the fact ApplyFact runs in its own transaction, and
+// turn's release with those hooks run first. A fact that joins a transaction already open on ctx
+// hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
+// the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
+// hooks (store.OnCommit), and a savepoint its join rolls back cuts them (store.TransactWith).
+func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
+	if joins {
+		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
+	}
+	next := &nextFactHooks{}
+	return context.WithValue(ctx, beforeNextFactKey{}, next), func() {
+		for _, hook := range next.hooks {
+			hook()
+		}
+		turn()
+	}
+}
+
+// OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
+// process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
+// commit hook, while every hook of store.OnCommit runs after that release, when the next fact may
+// already hold the turn and the fact lock. So what fn records in memory is there for the next fact
+// to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
+// no ApplyFact opened, run fn as a hook of store.OnCommit. A commit whose outcome was unknown runs
+// it late, with the rest of its hooks (store.OnCommit), after the next fact may have taken the turn,
+// so fn must be safe to run late as every commit hook must; what the next fact must read in that
+// case is registered with store.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
+// on. It holds the turn while it runs, so it does no I/O and waits on nothing.
+func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
+		next.hooks = append(next.hooks, fn)
+		return
+	}
+	store.OnCommit(ctx, fn)
+}
+
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
-// they answer: the first refusal any of them gives, every handler run whatever an earlier one
-// refused, and whether any left the fact unspent. The first error stops the run and is the whole
-// answer. It is ApplyFact's one combination of its handlers, which a handler made of handlers
+// they answer: the first refusal and the first non-empty started role any of them gives, every
+// handler run whatever an earlier one refused, and whether any left the fact unspent.
+// The first error stops the run and is the whole answer.
+// It is ApplyFact's one combination of its handlers, which a handler made of handlers
 // (the daemon's test seam that drops a consumed event) answers with as well.
 func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler) (Result, error) {
 	var result Result
@@ -3722,6 +3818,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Defect == nil {
 			result.Defect = applied.Defect
+		}
+		if result.Started == "" {
+			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
 	}
