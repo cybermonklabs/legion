@@ -230,7 +230,7 @@ func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, 
 		return ReleaseCancelled{}, err
 	}
 	var told bool
-	cancelled, err := s.cancelIssueRelease(ctx, project, issue, woken, outOfWorkflow, paused, func(tx pgx.Tx) (err error) {
+	cancelled, err := s.cancelIssueRelease(ctx, project, issue, woken, outOfWorkflow, paused, func(ctx context.Context, tx pgx.Tx) (err error) {
 		told, err = recordDecline(ctx, tx, project, issue, decline)
 		return err
 	})
@@ -240,11 +240,13 @@ func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, 
 
 // cancelIssueRelease is CancelIssueRelease, and DeclineIssueRelease where declined is not nil:
 // declined runs in the cancel's transaction once the mark is read, before the mark is deleted, and
-// only where a mark stood that the cancel may end. Both refuse a paused whose moment is zero, or
-// that carries a backstop without both of its rules (checkBackstopRules), before the transaction
-// opens, so a refused cancel or decline writes nothing.
+// only where a mark stood that the cancel may end. It runs on the transaction's own context, so a
+// hook its writes register (OnCommit), such as the line of a notice it queues, waits for the
+// cancel's commit. Both refuse a paused whose moment is zero, or that carries a backstop without
+// both of its rules (checkBackstopRules), before the transaction opens, so a refused cancel or
+// decline writes nothing.
 func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, woken ReleaseWokenRow,
-	outOfWorkflow func(status string) bool, paused ReleaseCancelPause, declined func(pgx.Tx) error) (ReleaseCancelled, error) {
+	outOfWorkflow func(status string) bool, paused ReleaseCancelPause, declined func(ctx context.Context, tx pgx.Tx) error) (ReleaseCancelled, error) {
 	if project == "" || issue == "" || woken == nil || outOfWorkflow == nil {
 		return ReleaseCancelled{}, errors.New("cancelling a release needs its project, its issue, the row that resumes a claim and the workflow's own rule for a status")
 	}
@@ -285,7 +287,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		}
 		cancelled.SuspendsNoRole = kind == releaseKindUnowned
 		if declined != nil {
-			if err := declined(tx); err != nil {
+			if err := declined(ctx, tx); err != nil {
 				return err
 			}
 			cancelled.Declined = true

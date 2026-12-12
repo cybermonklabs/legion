@@ -56,7 +56,9 @@ type GoogleServiceAccountValue struct {
 
 // AzureLoginValue is an azure-login secret's value: the Entra tenant and client ids, neither
 // empty nor white space alone. It certifies those fields and never that a mint succeeds, since
-// the mint also needs the broker's projected token, which the value cannot carry.
+// the mint also needs a federated token the value cannot carry: the broker's projected token for
+// the secret BROKER_AZURE_LOGIN_SECRET names, and its own ServiceAccount's token from the
+// cluster for any other.
 type AzureLoginValue struct {
 	TenantID string
 	ClientID string
