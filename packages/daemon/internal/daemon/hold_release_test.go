@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -424,11 +425,12 @@ func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	if !ok || !c.admission.Held() {
 		return intake.Result{}, nil
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.floors = append(c.floors, position.AckFloorStream)
 	})
+
 	return intake.Result{}, nil
 }
 
@@ -924,8 +926,8 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	// right at commit — but its commit hook, which clears pending, has not run yet: the exact
 	// window a concurrent event can land in. The hook registered first runs first, so the newer
 	// labeled todo event lands in that window: LEGION-RACE is still in pending.
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {
@@ -1007,8 +1009,8 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	// The exact window between the commit and its hook leaves LEGION-RACE recorded but unpromoted once
 	// pending clears: the hook registered first, which applies the racing event, runs before the
 	// release's own.
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
 				Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "race", Rank: "A", HandedOver: true,
 			}, engine, admission); err != nil {
@@ -1057,7 +1059,7 @@ func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admissi
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, listed, target, position); err != nil {
 			return err
@@ -1169,7 +1171,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 			releaseLine = line
 		case strings.Contains(line, slotTakenMessage):
 			takenLines = append(takenLines, line)
-			// Each line is a hook of its transaction's commit (store.OnCommit), and within one
+			// Each line is a hook of its transaction's commit (pg.OnCommit), and within one
 			// transaction the hooks run in the order they were registered: the release registers
 			// its line before its pass takes any slot, so a slot the release's own pass takes is
 			// logged after the release line. Across transactions the line order is not the commit

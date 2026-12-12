@@ -57,7 +57,7 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 				seedPR(t, pool, pr)
 			}
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			if told := slices.Contains(noticeKinds(t, pool, "LEGION-208"), "pull-request-missing"); told != tc.told {
@@ -96,7 +96,7 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 		t.Fatalf("premise: acme/gadgets#7 is %+v, want it open on %s and linked by %s", pr, branch, key)
 	}
 	fact := intake.PullRequestMissing{Issue: key, Repo: repo, Branch: branch, HandoffCommit: "handoff"}
-	if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the missing pull request: %v", err)
 	}
 	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
@@ -209,7 +209,7 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			row.Issue, row.Role, row.Entry, row.HandoffCommit = "LEGION-208", claim.RoleImplementer, 1, "handoff"
 			seedPhase(t, pool, row)
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			var reason string

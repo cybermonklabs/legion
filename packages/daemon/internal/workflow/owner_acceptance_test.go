@@ -62,10 +62,12 @@ func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
 }
 
-// applyOwned applies fact under id through engine, failing the test on an error.
-func applyOwned(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
+// applyOwned applies fact under id through engine on pool counted (countedFixturePool), failing the
+// test on an error. A pool counted already is used as it is, so a store that writes on the same
+// pool joins the fact's transaction.
+func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "supervise", id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -194,7 +196,7 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 // the end of the run's notice at end, as the outbox's finish writes it with the row's delete.
 type finishingStore struct {
 	record.Store
-	pool *pgxpool.Pool
+	pool store.TxPool
 	end  time.Time
 }
 
@@ -221,9 +223,10 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
 	now := stepClock.Add(time.Hour)
 	engine := engineAt(now)
-	engine.store = finishingStore{Store: engine.store, pool: pool, end: now.Add(-time.Minute)}
+	counted := countedFixturePool(pool)
+	engine.store = finishingStore{Store: engine.store, pool: counted, end: now.Add(-time.Minute)}
 
-	if result := applyOwned(t, pool, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
+	if result := applyOwned(t, counted, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
 		t.Fatalf("the pass after the finish = %+v, want the fact left unspent", result)
 	}
 	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {

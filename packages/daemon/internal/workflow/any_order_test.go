@@ -27,7 +27,7 @@ func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // (rootsSignOff).
 func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the sign-off of %s: %v", key, err)
 	}

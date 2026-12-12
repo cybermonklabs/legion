@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
@@ -19,7 +19,7 @@ const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // recordedPush is one push the intake handed to its importer, and whether the context it came
 // with held a connection of the pool, under which the importer's read of its sources through the
-// pool would be refused (store.ErrNestedAcquire).
+// pool would be refused (poolguard.ErrNestedAcquire).
 type recordedPush struct {
 	repo, branch    string
 	holdsConnection bool
@@ -34,7 +34,7 @@ type recordingPushes struct {
 func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: store.HoldsPooledConnection(ctx)})
+	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
 	return nil
 }
 

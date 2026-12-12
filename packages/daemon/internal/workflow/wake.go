@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -503,7 +504,7 @@ func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, 
 		return err
 	}
 	if notify := e.cfg.MessageMarked; notify != nil && !mark.IsZero() {
-		store.OnCommit(ctx, func() { notify(token, mark) })
+		pg.OnCommit(ctx, func() { notify(token, mark) })
 	}
 	return nil
 }

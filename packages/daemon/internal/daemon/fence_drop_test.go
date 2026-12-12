@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -179,7 +180,7 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 	s.put = make(chan error, 1)
 	backend := make(chan int32, 1)
 	go func() {
-		s.put <- store.Transact(context.Background(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		s.put <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var pid int32
 			if err := tx.QueryRow(context.Background(), "select pg_backend_pid()").Scan(&pid); err != nil {
 				close(backend)

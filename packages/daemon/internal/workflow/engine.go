@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -139,7 +140,7 @@ type Config struct {
 	// (takeLinks), the issue and the whole of its links as written, each of its own repository in
 	// the issue's spelling: the daemon replaces the issue's entries in the intake decoder's index
 	// (intake.Consumers.ReplaceLinks) and hears each linked repository once the transaction has
-	// committed (store.OnCommit, daemon's linksTaken). Nil tells none.
+	// committed (pg.OnCommit, daemon's linksTaken). Nil tells none.
 	LinksTaken func(ctx context.Context, issue string, links []record.PullRequestLink)
 	// FollowIssue is asked, on the commit of a fact whose correction ApplyRepositoryChange did not
 	// write, for a follow of that issue where nothing else asked one: the record's repository
@@ -3934,7 +3935,7 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 		return err
 	}
 	issue, generation := s.issue.Key, s.issue.Generation
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		e.log.Warn(UnprovedStartLine, "issue", issue, "generation", generation, "claim", string(merger), "reason", reason,
 			"sinceBoot", e.unprovedStarts.Add(1))
 	})

@@ -307,7 +307,7 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	}
 	back := func(to phase.Phase) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), pool, "api", "back-to-"+string(to),
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "back-to-"+string(to),
 			intake.BackwardMove{Issue: root.Key, Requester: claim.RoleReviewer, To: to, Reason: "probe"}, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("the move back to %s: %v", to, err)
@@ -356,7 +356,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "tester-back-to-reviewing",
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing: %v", err)
@@ -373,7 +373,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	// The twin: an issue with no plan rows, in testing, is refused the same move.
 	todays := migratedPool(t)
 	today := stepRoot(t, todays, phase.Testing)
-	result, err = intake.ApplyFact(t.Context(), todays, "api", "tester-back-to-reviewing",
+	result, err = intake.ApplyFact(t.Context(), countedFixturePool(todays), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: today.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing with no plan rows: %v", err)

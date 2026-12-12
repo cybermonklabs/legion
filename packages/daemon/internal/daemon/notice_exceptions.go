@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -369,7 +370,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 		return nil
 	}
 	reported := false
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err = treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -408,7 +409,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 	if !ok {
 		return nil
 	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.noReaderRecordEndedTx(ctx, tx, issue, observed, recipient, mark, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
@@ -420,7 +421,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 // the lifecycle serializer before updating the record (store.EndNoReaderNoticeTx). A delivery
 // records this run's moment; an undelivered ending records none. A re-hold's mark is processed
 // first in the same transaction, and a duplicate mark writes nothing. A missing record is logged
-// only once the transaction commits (noReaderUnrecorded, store.OnCommit).
+// only once the transaction commits (noReaderUnrecorded, pg.OnCommit).
 func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue string, observed int64, recipient store.NoReaderRecipient, mark, outcome string) error {
 	if mark != "" {
 		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
@@ -433,7 +434,7 @@ func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue str
 		return err
 	}
 	if !recorded {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.noReaderUnrecorded(issue, observed, recipient, outcome)
 		})
 	}
@@ -572,9 +573,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	superseded := false
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
-	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
+	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
@@ -588,7 +589,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
@@ -794,7 +795,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 		return nil
 	}
 	// The release is its own transaction, so it owns the commit hooks the expedites register
-	// (projectRecords, store.OnCommit), each released notice's lane woken once they commit, and the
+	// (projectRecords, pg.OnCommit), each released notice's lane woken once they commit, and the
 	// hook that logs the release.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range released {
@@ -802,7 +803,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 				return err
 			}
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			ids := make([]int64, len(released))
 			for i, row := range released {
 				ids[i] = row.ID

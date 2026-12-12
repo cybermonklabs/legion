@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -96,7 +97,7 @@ type outbox struct {
 	// pool is the daemon's guarded pool (store.Pool): each lane opens its transactions on it
 	// under a hold mark of the lane's own (runLane), so a row's work that asks for a second
 	// connection while its transaction holds one is refused at that call
-	// (store.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
+	// (poolguard.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
 	// opens on trees.Pool(), so that method joins it even in a rig whose tree store is separate.
 	pool       *store.Pool
 	records    record.Store
@@ -712,7 +713,7 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
 // nobody and writes a line at ERROR, since the controller hears no alert.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
-// that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
+// that write registers (projectRecords, pg.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. A hand-over's finish settles as a
 // fact's does (settling), since the fence it drops is an input of the end of a merge's run. Other
 // refused finishes use store.Transact without settling runs; their writes can still take the fact
@@ -908,13 +909,19 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 // endRefused is finishRefused's transaction, the one finish of a refused row: follow, where set,
 // then the delete of row while its lease holds (FinishLeasedOutbox), and told logged once it
-// commits (store.OnCommit). An owner step's notice is finished through finishOwnerStep, which ends
+// commits (pg.OnCommit). An owner step's notice is finished through finishOwnerStep, which ends
 // its notice beside the delete, as finish does. Unlike finish, a lost lease is returned rather
 // than ignored, so no terminal refusal line is logged for a row this worker did not remove. It
 // uses settling where dropsFence says follow deletes a hand-over's fence, and store.Transact
-// otherwise. Either transaction can take the fact serializer through follow's own writes.
+// otherwise. Either transaction can take the fact serializer through follow's own writes (a
+// no-reader notice's end, refusedNoReaderEnd, does), and the fact lock refuses a connection not
+// counted in facts, so a plain finish with a follow counts in facts; one without counts in its
+// caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+		if follow != nil {
+			ctx = pg.InClass(ctx, pg.ClassFacts)
+		}
 		return store.Transact(ctx, r.pool, write)
 	}
 	if dropsFence {
@@ -934,7 +941,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 			return err
 		}
 		if told != nil {
-			store.OnCommit(ctx, told)
+			pg.OnCommit(ctx, told)
 		}
 		return nil
 	}); err != nil {
@@ -2514,7 +2521,7 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 // that drops a fence runs here, since it needs to settle runs. Other writes use store.Transact
 // without settling; they can still take the same serializer for their own records.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize with every fact: %w", err)
@@ -5165,7 +5172,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 
 // wakeTreeCloses makes every close row of tree on the issues still in it due now (TreeCloses), in
 // a transaction of its own, which owns the commit hooks the expedites register (projectRecords,
-// store.OnCommit), each moved row's lane woken once it commits, and the hook that logs the rows it
+// pg.OnCommit), each moved row's lane woken once it commits, and the hook that logs the rows it
 // moved.
 func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 	now := r.now()
@@ -5185,7 +5192,7 @@ func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 			}
 		}
 		if len(woken) > 0 {
-			store.OnCommit(ctx, func() { r.log.Info("outbox close rows woken", "tree", tree, "rows", woken) })
+			pg.OnCommit(ctx, func() { r.log.Info("outbox close rows woken", "tree", tree, "rows", woken) })
 		}
 		return nil
 	}); err != nil {
@@ -5756,7 +5763,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // the commit's hook, so a cancel whose reply is lost and that the store says committed still says
 // so.
 func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
-	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
 			r.pausedCancel())
 		if err != nil {
@@ -5767,7 +5774,7 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 			Reason: hold.String(), At: r.now().UTC()}); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			// A release that suspended no role resumes nothing, so the empty set of resumed roles
 			// is the whole story rather than a release whose claims another path took over, and
 			// the line must not say that the issue's roles go on in the pod, since no role of this

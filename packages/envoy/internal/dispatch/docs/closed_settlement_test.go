@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A closed issue's document settles as an open one's does (settleRoomWithin), whatever armed its
@@ -352,7 +353,7 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 	recorded := make(chan struct{})
 	go func() {
 		defer close(recorded)
-		f.service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "CORE-1")
+		f.service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "CORE-1")
 	}()
 	f.waitFor(t, "the close to be recorded on the room's record", func() bool {
 		return recordReadsClosed(f.service, f.artifactID)

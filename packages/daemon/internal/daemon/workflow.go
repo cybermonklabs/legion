@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -63,7 +64,7 @@ type workflowRuntime struct {
 	// pool is the daemon's guarded pool (store.Pool): every transaction the runtime's loops,
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
-	// (store.ErrNestedAcquire).
+	// (poolguard.ErrNestedAcquire).
 	pool      *store.Pool
 	records   record.Store
 	engine    *workflow.Engine
@@ -851,10 +852,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, nil
 	}
 	// The steps below are the boot's and run one after another, so they share one hold mark for
-	// the pool (store.WithTransactionTracking): the repository backfill and the two publications
+	// the pool (poolguard.WithTransactionTracking): the repository backfill and the two publications
 	// it queues are refused a second connection taken under one of their own transactions
-	// (store.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
-	ctx = store.WithTransactionTracking(ctx)
+	// (poolguard.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
+	ctx = pg.Track(ctx, pg.ClassBoot)
 	log.Info("legion workflow boot stage", "stage", "config")
 	tokens := suppliedTokens
 	var owned *appauth.Manager
@@ -1434,7 +1435,7 @@ func (w *workflowRuntime) enqueueRoleHolders(ctx context.Context, tx pgx.Tx, iss
 	if _, err := store.EnqueueRoleHolders(ctx, tx, w.dispatchProject, issue, nextAt); err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { w.wakeRoleHolders(issue) })
+	pg.OnCommit(ctx, func() { w.wakeRoleHolders(issue) })
 	return nil
 }
 
@@ -2173,7 +2174,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var root *record.Issue
 	var start workflow.ArchitectStart
 	var left []record.DecisionMark
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the narrowing with every fact: %w", err)
 		}
@@ -2604,7 +2605,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
-	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
+	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
@@ -2616,7 +2617,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	defer turn()
 	var refused []string
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
@@ -2647,7 +2648,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 						unlisted = append(unlisted, key)
 					}
 				}
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
 						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
 				})
@@ -2788,7 +2789,7 @@ func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string,
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
-// the commit hook that write registers (projectRecords, store.OnCommit) so each row's lane is
+// the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
 // supervision's update-round sweep and its stall backstop write their notices, their asks and
 // their issue message through (plan.enqueue), and the narrowest thing that gives
@@ -3106,7 +3107,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // admitted.
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
 // the pool's few connections before its read began.
@@ -3120,7 +3121,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		terminal = append(terminal, c)
 		ids = append(ids, terminalEventID(c, c.State))
 	}
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
 	cancel()
 	if err != nil {
@@ -3136,7 +3137,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
-		fact, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
 		cancel()
 		if err != nil {
@@ -3267,7 +3268,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the open of the uncounted runs with every fact: %w", err)
 		}
@@ -3276,13 +3277,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		if opened != 0 {
-			store.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
+			pg.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
 		}
 		unproved, err := w.records.UnprovedSignOffs(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
@@ -3303,7 +3304,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
 		}
@@ -3312,7 +3313,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			return err
 		}
 		if looks != 0 || generations != 0 {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				w.log.Info("gave open production check looks a look id and a new task, and open checks the generation they opened at",
 					"looks", looks, "generations", generations)
 			})
@@ -3353,9 +3354,9 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 // meantime, and a queue that stays longer than one attempt would never let the fact through.
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	// A machine calls this inside its own decision, on its own goroutine and beside its siblings,
-	// so the fact is applied under a hold mark of this call's own (store.ForConcurrentWorker). The
+	// so the fact is applied under a hold mark of this call's own (pg.Worker). The
 	// context carries no deadline and no cancellation, for the reasons above.
-	ctx := store.ForConcurrentWorker(context.Background())
+	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	if err := w.applyTerminal(ctx, c, state); err != nil {
 		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
 		select {
@@ -3482,40 +3483,40 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
-	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
+	// mark of its own for the pool (pg.Worker): on one shared mark the first loop
 	// to open a transaction would have the pool refuse every other loop its first connection,
 	// while on a mark apiece each is refused only the second connection it asks for while holding
-	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
+	// one (poolguard.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
 	group.Go(func() error {
-		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
+		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
 		}
 		return nil
 	})
 	group.Go(func() error {
-		w.outbox.Run(store.ForConcurrentWorker(running))
+		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.pollHoldRelease(store.ForConcurrentWorker(running))
+		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.refreshRepositories(store.ForConcurrentWorker(running))
+		w.refreshRepositories(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.reconnectWatchdog(store.ForConcurrentWorker(running))
+		w.reconnectWatchdog(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(store.ForConcurrentWorker(running))
+		w.tickController(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	if w.rates != nil {
@@ -3531,41 +3532,41 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		})
 	}
 	group.Go(func() error {
-		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
+		w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readDeliveryRank(store.ForConcurrentWorker(running))
+		w.readDeliveryRank(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
 		// The start read is the daemon's one read of every issue in the workflow: it covers the
 		// deliveries GitHub made while the daemon was down, which nothing redelivers.
-		w.readIssuesAtStart(store.ForConcurrentWorker(running))
+		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readHandedOff(store.ForConcurrentWorker(running))
+		w.readHandedOff(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.readMergeStates(store.ForConcurrentWorker(running))
+		w.readMergeStates(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickIdle(store.ForConcurrentWorker(running))
+		w.tickIdle(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickWakes(store.ForConcurrentWorker(running))
+		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
-		w.releaseReadied(store.ForConcurrentWorker(running))
+		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {
@@ -3573,7 +3574,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
 		// so it takes a mark of its own rather than the one this goroutine waits on.
 		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
+			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
 			}
 		})
@@ -3976,8 +3977,8 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
@@ -4149,8 +4150,8 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		// A read that fails decides nothing: the apply below skips an applied id under the lock.
 		if repeats {
@@ -4205,10 +4206,10 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	told.Claim = intake.NamedClaim(c)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, store.OnCommit), as
+		// hold mark of its own (pg.Worker). The notices are their own transaction,
+		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
 		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {

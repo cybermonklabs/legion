@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -225,7 +226,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 // deleted in a statement of its own. A delete that fails leaves the row to the sweep, which may
 // give it up later, and a replay of it answers no fact, which closes it.
 func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp)
 		return err
@@ -254,7 +255,7 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
-	terminate, err := r.recordUndecodable(store.ForConcurrentWorker(ctx), message, metadata, decodeErr, attributes)
+	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
 	if terminate {
 		return termMessage(spec.Logger, message)
 	}
@@ -298,7 +299,7 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -360,7 +361,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		defer cancel()
 		ctx = detached
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, now, retention, stopping)
 	if err != nil {
 		r.noteFailed(message, decoded, "record a failed delivery", err)
@@ -459,7 +460,7 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
-	store.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
+	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
 	return nil
 }
 
@@ -469,7 +470,7 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	for _, failure := range given {
 		if failure.NoticeID != 0 && spec.WakeOutbox != nil {
-			store.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
+			pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
 			return
 		}
 	}
@@ -528,7 +529,7 @@ type sweptPass struct {
 
 // sweepFailures runs a failureSweep every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	sweep := &failureSweep{consumers: c}
 	ticker := time.NewTicker(c.sweepEvery)
 	defer ticker.Stop()
@@ -622,7 +623,7 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 			return err
 		}
 		wakeOnGiveUps(ctx, spec, given)
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, failure := range given {
 				logGiveUp(spec.Logger, failure, uint64(failure.Deliveries), failure.LastError, "ack_floor", floor)
 			}

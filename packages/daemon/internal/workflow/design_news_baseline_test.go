@@ -115,7 +115,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), pool, "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "fact", eventID, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}

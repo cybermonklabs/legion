@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -21,7 +22,7 @@ func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if c.Role == claim.RoleController || c.Issue == "" {
 		return false
 	}
-	ctx := store.ForConcurrentWorker(context.Background())
+	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	if err := w.applyLaunch(ctx, intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}); err != nil {
 		w.log.Error("apply actual launch fact", "claim", c.Token, "generation", c.Generation, "error", err)
 		select {
@@ -50,7 +51,7 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
 		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from claim_launches l join claims c on c.token = l.claim
@@ -74,7 +75,7 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Durati
 		return err
 	}
 	for _, fact := range facts {
-		applying, stop := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		applying, stop := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyLaunch(applying, fact)
 		stop()
 		if err != nil {

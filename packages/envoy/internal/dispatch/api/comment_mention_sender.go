@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // mentionSendLanes is how many recipients the mention sender sends to at once.
@@ -744,7 +744,7 @@ func (m *mentionSender) wait() {
 // claim and its place, so the owner's later comments to the recipient stay behind it. Only a send
 // the rule lets go makes the whole delivery, which claims, resolves and asks the rule once more.
 func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (mentionSend, bool) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if item.heldFor != (mentionCopyRecipient{}) {
 		by, err := s.mentionCopyHolderFor(ctx, item.created, item.heldFor)
 		switch {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A read is never older than the stored head, nor than the room (plan D8): a resident room whose
@@ -139,10 +140,10 @@ func (pair readPair) leaveReaderBehind(t *testing.T, what string, write func()) 
 
 // joinedRead runs read inside a transaction of the reader's pool joined to the reader, on a context
 // the pool tracks, as an API request's: a second connection of that pool taken under the
-// transaction is refused (store.ErrNestedAcquire), not merely slow.
+// transaction is refused (poolguard.ErrNestedAcquire), not merely slow.
 func (pair readPair) joinedRead(t *testing.T, read func(ctx context.Context) error) error {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := pair.reader.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)

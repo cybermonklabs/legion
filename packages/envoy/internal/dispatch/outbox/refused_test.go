@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // refusedMaxPayload is the maximum payload refusingPublisher names when it refuses an envelope.
@@ -320,7 +321,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		const sessionTopic = "notifications.agent.s1"
 		var logged lockedBuffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database := storetest.Open(t)
 		publisher := &refusingPublisher{refuse: sessionTopic, attempts: map[string]int{}}
 		deps, registry := countingRefusals(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -360,7 +361,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	// attempt and is left unsettled, so the refused row's count of none is the refusal's.
 	t.Run("control: a failed fallback copy counts its attempt and stays to be claimed again", func(t *testing.T) {
 		const sessionTopic = "notifications.agent.s1"
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database := storetest.Open(t)
 		publisher := &refusingPublisher{fail: sessionTopic, failure: errors.New("the server answered with an error"), attempts: map[string]int{}}
 		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

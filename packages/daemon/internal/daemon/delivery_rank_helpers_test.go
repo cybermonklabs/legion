@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -88,7 +89,7 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
 	w.useRankWake()
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -180,7 +181,7 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 // drainFixtureRank settles the owed pass and runs the rank reader's fact path without daemon loops.
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
-	ctx := store.ForConcurrentWorker(t.Context())
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	settleOwedPasses(t, pool, handlers...)
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
@@ -205,7 +206,7 @@ var owedPassDelivery atomic.Uint64
 // pays the count, and the other runs no pass (admit's applyOwedPass).
 func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
-	if err := payOwedPasses(store.ForConcurrentWorker(t.Context()), pool, handlers...); err != nil {
+	if err := payOwedPasses(pg.Worker(t.Context(), pg.ClassSupervise), pool, handlers...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -247,7 +248,7 @@ func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
 	if !last.Began.IsZero() {
 		w.owedPasses.Passed(last)
 	}
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

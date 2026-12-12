@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // results_comparison.go says what each check compares its results with and where each result's
@@ -424,7 +424,7 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 			break
 		}
 		group.Go(func() error {
-			if fetchCtx, err := store.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
+			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
 				fetch(fetchCtx, index)
 			}
 			return nil

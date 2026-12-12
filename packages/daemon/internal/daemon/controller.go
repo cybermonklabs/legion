@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -156,7 +157,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 func (k *controllerKeeper) keep() error {
 	// Each look is a fresh call on k.ctx, beside the ready route, so it takes a hold mark of its
 	// own, which its create and its request share as they run one after another.
-	ctx := store.ForConcurrentWorker(k.ctx)
+	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
 	m, ok := k.supervisor.Machine(token)
 	if !ok {
@@ -298,7 +299,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	k.confirmLaunch(c)
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
@@ -329,7 +330,7 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 	default:
 		return
 	}
-	switch err := k.confirm(store.ForConcurrentWorker(k.ctx), c); {
+	switch err := k.confirm(pg.Worker(k.ctx, pg.ClassSupervise), c); {
 	case err == nil:
 	case errors.Is(err, runtime.ErrLaunchRecordMovedOn):
 		k.log.Info("controller: the launch record names a later generation; the ready confirms nothing", "claim", c.Token, "generation", c.Generation, "reason", err)
