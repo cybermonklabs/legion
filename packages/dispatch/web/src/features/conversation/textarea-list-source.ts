@@ -145,12 +145,13 @@ interface VerbatimBlock {
  *  indented code, whose start lies in the indent of its first line, is content past four columns
  *  past that content column. The lines of fenced code after its opening fence, up to but not
  *  including its closing fence, are content past the column of the opening fence's first
- *  character, tabs expanded from the start of the line: the fences' own indent is no code. The
- *  last line is that closing fence where, after its quotes, it stands less than four columns past
- *  the content column and holds the opening fence's character, at least as many as the opening
- *  fence, then only spaces or tabs, read from the source, as the code's value cannot tell an
- *  empty last line from none. An unclosed fence runs to its item's end, and its last line is
- *  content. */
+ *  character, tabs expanded from the start of the line, counted from where the fence line's quotes
+ *  end, past the markers of items that open on that line before them (`containerPrefix`), as in
+ *  `- > - ```js`: the fences' own indent is no code. The last line is that closing fence where,
+ *  after its quotes, it stands less than four columns past the content column and holds the
+ *  opening fence's character, at least as many as the opening fence, then only spaces or tabs,
+ *  read from the source, as the code's value cannot tell an empty last line from none. An unclosed
+ *  fence runs to its item's end, and its last line is content. */
 function codeBlock(
   text: string,
   from: number,
@@ -163,7 +164,7 @@ function codeBlock(
   const fence = opening.exec(text)?.[0];
   if (fence === undefined) return { column: content + 4, from, to };
   const before = text.slice(lineStart(text, from), from);
-  const column = columns(before) - columns(before.slice(0, quotePrefixLength(before, quotes)));
+  const column = columns(before) - containerPrefix(before, quotes).baseColumn;
   const last = lineStart(text, to);
   const line = text.slice(last, lineEndAt(text, last));
   const indent = indentation(line, quotes);

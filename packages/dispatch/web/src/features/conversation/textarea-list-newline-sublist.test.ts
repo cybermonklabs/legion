@@ -104,12 +104,16 @@ for (const [before, after, caret, items] of [
 // A line of only spaces or tabs inside code, or inside an HTML block that a blank line does not
 // end, as a `<pre>`, is a line of that block: its columns past the block's column are the block's.
 // So where a wider number moves the item's later lines right, that line moves with the block's
-// other lines, and each line of the block after its first keeps every byte past the block's own
-// column, here the item's content column, where the fence and the `<pre>` stand, a tab included,
-// so the block keeps its code or HTML. A tab that the column cuts through keeps its columns past
-// it as spaces. A line of only spaces or tabs anywhere else, one that ends a `<div>` block
-// included, is a blank line and stays as it is. A split inside the words, before `at`, and one at
-// their end move the later lines alike; the caret ends after the new item's marker.
+// other lines. Each line whose indent is the block's content keeps every byte past the block's own
+// column, which CommonMark strips: the column of its opening fence for each line of fenced code
+// between its fences, and the item's content column for each line of an HTML block after its
+// first. A tab past that column stays a tab, a tab that the column cuts through keeps its columns
+// past it as spaces, and the columns before it are written as spaces at their new place, so the
+// block keeps its code or HTML. The opening and the closing fence, and an HTML block's first line,
+// hold none of the block's content in their indent: each gets its whole indent written as spaces.
+// A line of only spaces or tabs anywhere else, one that ends a `<div>` block included, is a blank
+// line and stays as it is. A split inside the words, before `at`, and one at their end move the
+// later lines alike; the caret ends after the new item's marker.
 for (const [before, at, after, caret, values, blocks] of [
   [
     "9. Alpha\n\n   ```\n   x\n      \n   ```",

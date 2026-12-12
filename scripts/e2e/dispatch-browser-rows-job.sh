@@ -528,13 +528,13 @@ cleanup() {
     setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found
   else
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
-    setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
+    setsid -w kubectl -n "$namespace" delete job -l "dispatch-browser-rows-run=$run_label" --cascade=foreground --ignore-not-found ||
       echo "cleanup: the Job's delete failed"
     # An empty listing is no proof that none is left: a create the API server stored after this
     # listing leaves a Job this never saw. List it again once this script has ended, and delete it
     # with `kubectl -n <namespace> delete job -l dispatch-browser-rows-run=<the printed value>
     # --cascade=foreground`.
-    setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run_label"
+    setsid -w kubectl -n "$namespace" get jobs -l "dispatch-browser-rows-run=$run_label"
   fi
   echo "dispatch-browser-rows-job: exit $status"
   exit "$status"

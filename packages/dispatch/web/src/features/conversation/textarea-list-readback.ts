@@ -139,17 +139,17 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
  *  and words, an HTML block's opening indent by its width (`leafReading`), and stand right in the
  *  item or quote that its holder became, or at the top level where it stood there: a list, or an
  *  item or a quote, that moved blocks enter or leave does not count as changed for that. Each
- *  block of `moved`, which the plan names by where it starts
- *  before the key, as an item does and each of its blocks, stands where the plan puts it instead
- *  (`Destination`), one level from where it stood: out of the item that held it, or into an item
- *  that stood beside it; where it goes, it is no block, nor is any block it holds, as a task's box
- *  that goes with its marker. No two blocks may stand as one, and no block may stand where none
- *  stood: each block of the new text is one block of the text before. False where any block reads
- *  otherwise, where the key changes nothing: this is the key's whole guard of what it writes, so a
- *  plan moves no line of a block outside the items and blocks it moves to keep it in place. The
- *  writing of a moved item's own marker line that a key makes after its plan, as the space after a
- *  bare marker or a task's box (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task
- *  the newline key lifts (`emptyItemEdit`), is no move and is not read here. */
+ *  block of `moved`, which the plan names by where it starts before the key, as an item does and
+ *  each of its blocks, stands where the plan puts it instead (`Destination`), one level from where
+ *  it stood: out of the item that held it, or into an item that stood beside it; where it goes, it
+ *  is no block, nor is any block it holds, as a task's box that goes with its marker. No two blocks
+ *  may stand as one, and no block may stand where none stood: each block of the new text is one
+ *  block of the text before. False where any block reads otherwise, where the key changes nothing:
+ *  this is the key's whole guard of what it writes, so a plan moves no line of a block outside the
+ *  items and blocks it moves to keep it in place. The writing of a moved item's own marker line
+ *  that a key makes after its plan, as the space after a bare marker or a task's box
+ *  (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task the newline key lifts
+ *  (`emptyItemEdit`), is no move and is not read here. */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],

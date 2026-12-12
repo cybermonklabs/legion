@@ -58,14 +58,12 @@ export function changesNothing(edit: ListTabEdit): boolean {
  *  counted from where the quotes end, or all of them where the indent is shorter, are written
  *  again as spaces at their new width, no further left than its quotes, and every byte past them
  *  stays as written. A line of code or of an HTML block whose leading spaces and tabs are the
- *  block's content passes the column past which the block's lines are content (`verbatimColumn`):
- *  four columns past its item's content column for indented code, the column of its opening fence
- *  for fenced code, and its item's content column for HTML. A tab past that column stays a tab,
- *  and a tab that the column cuts through keeps only its columns past it, as spaces, as CommonMark
- *  reads the block's content there. Any other line passes its whole indent (`indent.indent`),
- *  since CommonMark reads only the columns of its leading spaces and tabs: they are all written as
- *  spaces at its old column plus `shift`, where a tab kept there could reach another tab stop and
- *  change the block the line reads as. */
+ *  block's content passes the column past which the block's lines are content (`verbatimColumn`).
+ *  A tab past that column stays a tab, and a tab that the column cuts through keeps only its
+ *  columns past it, as spaces, as CommonMark reads the block's content there. Any other line
+ *  passes its whole indent (`indent.indent`), since CommonMark reads only the columns of its
+ *  leading spaces and tabs: they are all written as spaces at its old column plus `shift`, where a
+ *  tab kept there could reach another tab stop and change the block the line reads as. */
 export function shiftLine(
   line: string,
   indent: Indentation,
@@ -242,8 +240,10 @@ export function moveItem(
       edits.push({ end: markerLineStart, start: markerLineStart, text: blank });
     }
     // The marker line's indent is no content of code or HTML: all of it moves (`shiftLine`).
-    const line = text.slice(markerLineStart, head.end);
-    if (by !== 0) shiftLine(line, head, markerLineStart, by, head.indent, edits);
+    if (by !== 0) {
+      const line = text.slice(markerLineStart, head.end);
+      shiftLine(line, head, markerLineStart, by, head.indent, edits);
+    }
   }
   if (token !== head.token) {
     edits.push({ end: head.at + head.token.length, start: head.at, text: token });
@@ -476,17 +476,17 @@ export function joinEdits(
  *  line (`selectionMarker`); Shift+Tab on such an item reads the paragraph, if any, that its line
  *  opens right after (`lineParagraph`), and takes the later items of its list, and the blocks
  *  after that list in its parent's item, into it (`liftItems`). Tab puts the item at the content
- *  column of the item before it (`contentIndent`), one past the marker of an empty item that only
- *  blanks follow, however many: two spaces under a `-` item and the width of the marker under a
- *  numbered one. Tab puts an item that lands right under the paragraph the item before it ends
- *  with as the Proof editor writes it there (`itemOpening`). Where Tab puts the item into an empty
- *  item that holds nothing, after blank lines that end that item in CommonMark, those blank lines
- *  go, as the editor stores the item there (`blanksAfterEmptyItem`), also where the item already
- *  stands at that item's content column. No other line changes: where the text the key writes
- *  would read a block outside the items and blocks it moves otherwise, or would not read those at
- *  their new place with their words (`readsBack`), the key changes nothing, as on the first item
- *  of a list. The changes are made in order of where they start, as a lift can put a blank line
- *  before a line. */
+ *  column of the item before it (`contentIndent`), which, for an empty item with no task box, is
+ *  one column past the marker: two columns under `-`, three under `1.`, however many spaces or
+ *  tabs follow the marker. Tab puts an item that lands right under the paragraph the item before
+ *  it ends with as the Proof editor writes it there (`itemOpening`). Where Tab puts the item into
+ *  an empty item that holds nothing, after blank lines that end that item in CommonMark, those
+ *  blank lines go, as the editor stores the item there (`blanksAfterEmptyItem`), also where the
+ *  item already stands at that item's content column. No other line changes: where the text the
+ *  key writes would read a block outside the items and blocks it moves otherwise, or would not
+ *  read those at their new place with their words (`readsBack`), the key changes nothing, as on
+ *  the first item of a list. The changes are made in order of where they start, as a lift can put
+ *  a blank line before a line. */
 export function itemTabEdit(
   text: string,
   start: number,

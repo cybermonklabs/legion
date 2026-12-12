@@ -260,6 +260,34 @@ for (const [key, before, after, words, code] of [
   }
 }
 
+// The column of fenced code is counted from where its fence line's quotes end, past the markers of
+// the items that open on that line before the quote (`containerPrefix`): in `- > - - ```js` the
+// quote ends at column 4 and the fence stands at column 8, so the code's column is four columns
+// past the quote. A selection from the inner item's marker lifts that item beside the item before
+// it. On the code's line the four columns before that column become two spaces and the tab after
+// them stays, so the code keeps `\tx`; the closing fence gets its whole indent written as spaces.
+test("selection Shift+Tab reads a fence's column past the markers before its line's quote", () => {
+  const before = "- > - - ```js\n  >     \tx\n  >     ```\n- Delta";
+  const edit = listSelectionTabEdit(before, before.indexOf("- ```"), before.indexOf("\n"), true);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = applyEdit(before, edit);
+  expect(moved).toBe("- > -\n  > - ```js\n  >   \tx\n  >   ```\n- Delta");
+  expect(codeValues(before)).toEqual(["\tx"]);
+  expect(codeValues(moved)).toEqual(["\tx"]);
+  expect(gfmItems(before)).toEqual([
+    ["", null, 1, null],
+    ["", "", 2, null],
+    ["", "", 3, null],
+    ["Delta", null, 1, null],
+  ]);
+  expect(gfmItems(moved)).toEqual([
+    ["", null, 1, null],
+    ["", "", 2, null],
+    ["", "", 2, null],
+    ["Delta", null, 1, null],
+  ]);
+});
+
 // A line of only spaces or tabs inside an HTML block that a blank line does not end, a `<pre>`,
 // `<script>`, `<style>` or `<textarea>`, a comment, a processing instruction, a declaration or
 // CDATA, is a line of that block, as in code: its columns past the block's column are HTML. Tab
@@ -755,14 +783,14 @@ for (const [key, before, after] of [
 }
 
 // Tab nests an item under an empty item whose marker only spaces or tabs follow at that item's
-// content column, one column past its marker however many follow it (`contentIndent`): two spaces
-// under a `-` item and the width of the marker under a numbered one, not at the end of the
+// content column (`contentIndent`), one column past the marker: two columns under `-`, three under
+// `1.`, however many spaces or tabs follow the marker. It does not nest it at the end of the
 // padding, which puts Charlie further in, where GFM can read it as code or as more of Alpha's
-// words. The box reads the empty item under Alpha's words as the first item of
-// Alpha's sublist (`emptyItemChain`), which stays where it is. A caret in Charlie's words and a
-// selection from Alpha's words to Charlie's move Charlie alike, and GFM reads the result as
-// `parent`'s words with Charlie in it: none, where Alpha's words read as a heading over the `-`
-// line, or Alpha's words and the `1.` line, which read as more of them.
+// words. The box reads the empty item under Alpha's words as the first item of Alpha's sublist
+// (`emptyItemChain`), which stays where it is. A caret in Charlie's words and a selection from
+// Alpha's words to Charlie's move Charlie alike, and GFM reads the result as `parent`'s words with
+// Charlie in it: none, where Alpha's words read as a heading over the `-` line, or Alpha's words
+// and the `1.` line, which read as more of them.
 for (const [before, after, parent] of [
   ["- Alpha\n  -    \n  - Charlie", "- Alpha\n  -    \n    - Charlie", ""],
   ["- Alpha\n  -\t\n  - Charlie", "- Alpha\n  -\t\n    - Charlie", ""],

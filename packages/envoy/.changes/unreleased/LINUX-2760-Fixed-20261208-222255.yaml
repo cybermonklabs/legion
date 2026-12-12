@@ -108,10 +108,10 @@ body: |-
   there moves the same way. In an empty item with no task box, a caret or end of a selection in
   the spaces after its marker goes one column past the marker, so words typed there keep the
   items under it, and Tab nests an item under such an empty item at that column, two spaces in
-  under a `-` and the marker's width in under a number, however many spaces or tabs follow the
-  marker. A pasted or dropped tab after an empty item's marker stays, with the caret
-  after it; words typed there start where the tab ends, so an item under the empty item can
-  become its sibling, while a document keeps it under the words.
+  under a `-` and three under `1.`, however many spaces or tabs follow the marker. A pasted or
+  dropped tab after an empty item's marker stays, with the caret after it; words typed there
+  start where the tab ends, so an item under the empty item can become its sibling, while a
+  document keeps it under the words.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
   In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker

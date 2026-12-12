@@ -92,7 +92,8 @@ function shiftLaterLines(
 ): void {
   const content = contentIndent(head);
   const markerLineStart = head.at - head.indentEnd;
-  const verbatim = verbatimColumn(text, blocks, content, quotes);
+  // Read the blocks only once a line moves, so a split that shifts nothing walks no tree.
+  let verbatim: ReturnType<typeof verbatimColumn> | undefined;
   let lazy = blankLine;
   let at = text.indexOf("\n", after) + 1;
   while (at > 0 && at < end) {
@@ -117,6 +118,7 @@ function shiftLaterLines(
       lazy = false;
       if (shift > 0 && indent.indent >= content) {
         // A line of only spaces or tabs moves only where they are content of code or HTML.
+        verbatim ??= verbatimColumn(text, blocks, content, quotes);
         const boundary = verbatim(at, indent.indentEnd);
         if (boundary !== undefined || !blank) {
           shiftLine(line, indent, at, shift, boundary ?? indent.indent, edits);
