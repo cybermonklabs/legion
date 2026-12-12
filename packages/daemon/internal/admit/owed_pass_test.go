@@ -894,7 +894,7 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 			rollback := fmt.Errorf("roll back the listing")
 			run := func(abort bool) error {
-				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}

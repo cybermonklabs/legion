@@ -5,7 +5,9 @@ import (
 	"sync"
 )
 
-// Hooks are test seams called after a transaction takes its barrier and keys.
+// Hooks are test seams, nil by default. AfterTake runs after every successful Take with the scope
+// and the roots held; an error it returns fails the attempt and is no fallback (Next), which is how
+// a test holds or fails a write inside its transaction.
 type Hooks struct {
 	AfterTake func(ctx context.Context, scope Scope, roots []string) error
 }
@@ -15,6 +17,7 @@ var hookState struct {
 	hooks Hooks
 }
 
+// UseHooks installs h for the process and answers the function that puts back the hooks before it.
 func UseHooks(h Hooks) func() {
 	hookState.Lock()
 	previous := hookState.hooks

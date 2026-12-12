@@ -84,7 +84,7 @@ func openGuardedPool(t *testing.T, dsn string) *store.Pool {
 		t.Fatalf("open a pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return testpg.ForProject(pool, testpg.Project).(*store.Pool)
+	return testpg.ForProject(pool).(*store.Pool)
 }
 
 // cancelWhileCommitting cancels a write that is still waiting for its commit's reply, and returns

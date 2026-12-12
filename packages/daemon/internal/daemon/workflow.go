@@ -995,7 +995,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
 	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues

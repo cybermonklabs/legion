@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -133,7 +132,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}

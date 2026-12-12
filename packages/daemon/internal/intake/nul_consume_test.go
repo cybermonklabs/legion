@@ -148,7 +148,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
 	// message delivered a second time, which these rows count. It is what is left of the test
 	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
-	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool, testpg.Project), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),

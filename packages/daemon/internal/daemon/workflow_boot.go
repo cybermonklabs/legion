@@ -281,7 +281,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := w.engine.OpenUncountedRuns(ctx, tx)
 		if err != nil {
 			return err
@@ -314,7 +314,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {
 			return err

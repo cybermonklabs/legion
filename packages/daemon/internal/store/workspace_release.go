@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -356,7 +355,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	if !claim.KeyOfProject(project, request.Issue) {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("%w: %s is not of project %s: %w", ErrPodReleaseOtherProject, request.Issue, project, claim.ErrKeyOfAnotherProject)
 	}
-	err = TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "confirm pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, s.pool, "confirm pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		observed, err := podObserved(ctx, tx, project, request.Issue, request.PodUID)
 		if err != nil {
 			return err
@@ -412,6 +411,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			project, request.Issue, request.PodUID, started, turn))
 		return err
 	})
+
 	if err != nil {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("confirm the release of %s's pod %s: %w", request.Issue, request.PodUID, err)
 	}
@@ -443,7 +443,7 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where project = $1 and issue = $2 and pod_uid = $3 order by id desc limit 1`, project, issue, pod))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -457,6 +457,7 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 		}
 		return err
 	})
+
 	if err != nil {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("read the confirmation of the release of %s's pod %s: %w", issue, pod, err)
 	}
@@ -479,7 +480,7 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 		return false, fmt.Errorf("the use of a confirmation of %s's pod needs an act the records know (%q) and its moment", issue, act)
 	}
 	var used bool
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "use pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "use pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where id = $1 and project = $2 and issue = $3 for update`, id, project, issue))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -495,6 +496,7 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 			where id = $1 and (used_at is null or used_at < $2)`, id, at, string(act))
 		return err
 	})
+
 	if err != nil {
 		return false, fmt.Errorf("record the use of confirmation %d of %s's pod %s: %w", id, issue, pod, err)
 	}

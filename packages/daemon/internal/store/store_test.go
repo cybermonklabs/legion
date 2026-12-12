@@ -113,6 +113,10 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
+// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
+// testpg.Held for this package's own tests: testpg imports store, so a test in package store
+// cannot import it.
+
 // testProject is the project whose barrier the transactions of a test store's pool take
 // (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
 const testProject = "TEST"
@@ -139,10 +143,12 @@ func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
 
 // heldForTest is ctx carrying a held record of testProject, for a test that calls a function
 // taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
-// states its project. The record ends with the test.
+// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
+// record ends with the test.
 func heldForTest(t *testing.T, ctx context.Context) context.Context {
 	t.Helper()
 	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
 	t.Cleanup(treelock.HeldOf(ctx).End)
 	return ctx
 }

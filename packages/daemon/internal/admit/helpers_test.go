@@ -491,7 +491,7 @@ func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	t.Helper()
-	tx, err := testpg.ForProject(pool, testpg.Project).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
+	tx, err := testpg.ForProject(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin transaction: %v", err)
 	}
@@ -544,7 +544,7 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 		listed[i] = intake.ListedIssue(summary)
 	}
 	var refused []string
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
 		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {

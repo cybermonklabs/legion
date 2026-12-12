@@ -146,7 +146,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	handler := &outboxFactHandler{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}

@@ -811,7 +811,7 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "queue design news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "queue design news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range trees {
 			if err := record.QueueDesignNews(ctx, w.records, tx, tree, now); err != nil {
 				return err

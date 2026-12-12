@@ -289,7 +289,7 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 // (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
 // what was settled in the error.
 func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx)
 	}); err != nil {
 		return err

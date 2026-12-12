@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
-// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
-// package's tests apply takes the fact lock on a connection counted in facts.
-func countedFixturePool(pool store.TxPool) store.TxPool {
-	return testpg.ForProject(pool, testpg.Project)
-}
-
 // applyRankedFact applies a committed fact as the daemon does and then settles every admission
 // among handlers as the daemon's timer and rank reader would (settleAdmission): the pass the fact
 // owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So an
@@ -30,7 +24,7 @@ func countedFixturePool(pool store.TxPool) store.TxPool {
 // test that pins that a fact runs no pass applies it with applyUnsettled instead.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
-	pool = testpg.ForProject(pool, testpg.Project)
+	pool = testpg.ForProject(pool)
 	result, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
 	if err == nil && !pg.CommitScoped(ctx) {
 		for _, h := range handlers {
@@ -46,7 +40,7 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 // owed pass runs and no rank read answers, so a test reads what the fact's own transaction did.
 func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	pool = testpg.ForProject(pool, testpg.Project)
+	pool = testpg.ForProject(pool)
 	if _, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
@@ -57,7 +51,7 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 // (drainRank), until a owes neither.
 func settleAdmission(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
-	pool = testpg.ForProject(pool, testpg.Project)
+	pool = testpg.ForProject(pool)
 	for {
 		settleOwedPasses(t, pool, a)
 		drainRank(t, pool, a)
@@ -92,7 +86,7 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, a *Admission) int {
 // the pass that began at since.
 func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Time) {
 	t.Helper()
-	pool = testpg.ForProject(pool, testpg.Project)
+	pool = testpg.ForProject(pool)
 	id := fmt.Sprintf("owed-pass:%s:test:%d", a.project, owedPassDelivery.Add(1))
 	if _, err := intake.ApplyFact(context.Background(), pool, "owed-pass", id, intake.OwedPass{Since: since}, a); err != nil {
 		t.Fatalf("apply the owed pass %s: %v", id, err)
@@ -131,7 +125,7 @@ var rankFixtureDelivery atomic.Uint64
 
 func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.RankDecisionRead) {
 	t.Helper()
-	pool = testpg.ForProject(pool, testpg.Project)
+	pool = testpg.ForProject(pool)
 	id := fmt.Sprintf("%s:%d", a.project, rankFixtureDelivery.Add(1))
 	if _, err := intake.ApplyFact(context.Background(), pool, "test-rank", id, fact, a); err != nil {
 		t.Fatalf("apply the rank decision: %v", err)

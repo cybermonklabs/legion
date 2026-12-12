@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // projectRecords scopes the shared daemon database to the daemon's configured project without
@@ -476,16 +474,4 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)
 	s.wake(row.Issue, row.Kind)
-}
-
-// serializedTx runs write in one transaction under scope's barrier and keys (store.TransactScoped),
-// so no fact applies with a copy of a record read before write wrote it or read it: the
-// backfill's writes (fillRepositories, nameRepositories), the rename pass's (renamePass.write)
-// and the refresher's read of the live records (refreshLive), each of which passes
-// treelock.Exclusive. write runs on the transaction's context, where its commit hooks register
-// (pg.OnCommit). The refresher's subscription update runs outside this transaction and after it,
-// in its commit hook (hearRecorded): a stream call made inside a transaction holds a connection
-// idle while JetStream answers.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, scope treelock.Scope, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, what, scope, write)
 }

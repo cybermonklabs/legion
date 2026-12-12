@@ -24,7 +24,7 @@ import (
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := testpg.ForProject(pool, testpg.Project)
+	counted := testpg.ForProject(pool)
 	ctx := context.Background()
 	// ACME-1 stands done, as its close leaves it.
 	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",

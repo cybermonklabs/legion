@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -277,7 +276,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		return ReleaseCancelled{}, err
 	}
 	var cancelled ReleaseCancelled
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "cancel issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "cancel issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled = ReleaseCancelled{}
 		var first, wake, last, recorded int64
 		var suspended []string
@@ -292,10 +291,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		if err != nil {
 			return err
 		}
-		// A release whose teardown recorded it has taken its pod (ReleaseDecision.PodTaken), and
-		// one whose teardown the runtime was authorized to carry out may have taken it
-		// (ReleaseDecision.Committed). Nothing undoes that: its teardown finishes it, and no cancel
-		// may resume its roles in a pod that is gone.
+
 		if recorded != 0 {
 			return fmt.Errorf("the release of %s took its pod and was recorded as release %d, so it cannot be cancelled: its teardown finishes it", issue, recorded)
 		}
@@ -314,13 +310,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			return err
 		}
 		stillReleased := releasedTokens(claims)
-		// The claims this release stopped whose wake's start, where a wake of them was taken, is the
-		// claim's one start: the claims whose stop the mark does not record, and the claims of the
-		// set that another path took over. paired are the claims whose stop the mark does not record
-		// and that are still `released`; the cancel resumes one of them only where no start of it
-		// is queued (below). takenOver are the claims of either set that are not suspended as
-		// `released`: another path took it over, or the claim's stop has not run yet. The reads
-		// write nothing, so they come before the locks below.
+
 		unrecorded, err := unrecordedStops(ctx, tx, issue, first, last, suspended)
 		if err != nil {
 			return err
@@ -345,8 +335,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		var held Pause
 		var open bool
 		if len(suspended) > 0 || len(unrecorded) > 0 {
-			// The issue's pause lock and the pause's row come after the mark and before any start
-			// or resume is written or deleted, as a take orders them (PodRecords.TakePodWake).
+
 			if err := LockIssueForPause(ctx, tx, issue); err != nil {
 				return err
 			}
@@ -354,10 +343,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 				return err
 			}
 		}
-		// A paired claim with a start queued at the generation its role's start serves, its wake's,
-		// keeps that start as its one start. One with none, as where no wake of it was taken, joins
-		// claims: the cancel resumes it, or records it stopped by the pause while the project is
-		// paused, as it does a claim of the set.
+
 		for _, r := range unrecordedReleased {
 			queued, err := startQueued(ctx, tx, issue, r.token, standing.run.StartOf(issue, r.role))
 			if err != nil {
@@ -367,10 +353,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 				claims = append(claims, r)
 			}
 		}
-		// Each of those claims is told in the words of a release that did not finish. The retell
-		// comes before dropTakenOverWakes deletes the resume that the retell reads as the wake
-		// taken under the mark. The resume of a paired claim stays, and it pairs with release 0
-		// from here on, whether the project runs or is paused (pairUnrecordedWakesWithNoRelease).
+
 		if err := retellWakesOf(ctx, tx, project, issue, slices.Concat(takenOver, paired), wake, last, paused.TakenOverWakeTask); err != nil {
 			return err
 		}
@@ -415,6 +398,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		}
 		return deleteIssueRelease(ctx, tx, project, issue)
 	})
+
 	if err != nil {
 		return ReleaseCancelled{}, fmt.Errorf("cancel the release of %s: %w", issue, err)
 	}

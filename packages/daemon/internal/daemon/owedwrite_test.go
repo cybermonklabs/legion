@@ -304,7 +304,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	if err != nil {
 		t.Fatalf("open a pool on the database that never answers: %v", err)
 	}
-	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	return &claimWriteFault{Store: behind, token: token, fault: func(ctx context.Context) error {
 		return store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {

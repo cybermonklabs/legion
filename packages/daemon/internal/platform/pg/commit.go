@@ -291,9 +291,11 @@ func OnCommitReleasing(ctx context.Context, release func()) {
 
 // OnCommitBeforeRelease runs fn once ctx's transaction has committed and before its fact gate is
 // released (OnCommitReleasing), so what fn records in memory is there before any later holder of
-// the gate starts. In a transaction with no gate it is OnCommit. Like OnCommit it writes nothing to
-// the store, waits on nothing, and a joined write's savepoint rollback cuts it. It holds the gate
-// while it runs.
+// the gate starts. It relies on OnCommitReleasing having run first in the transaction, as
+// store.TransactScoped calls it before the write; in a transaction where it has not, which holds no
+// gate, fn is an ordinary commit hook (OnCommit). Like OnCommit it writes nothing to the store,
+// waits on nothing, and a joined write's savepoint rollback cuts it. It holds the gate while it
+// runs.
 func OnCommitBeforeRelease(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitBeforeRelease")
 	if !scope.releasing {
@@ -411,7 +413,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
 	// The transaction's held barrier and keys (treelock): a new transaction starts with none, its
 	// savepoints rewind what they took (inSavepoint), and its end forgets them.
-	scoped = treelock.WithHeld(scoped, projectOf(pool), isolation(options))
+	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
 	defer treelock.HeldOf(scoped).End()
 	if err := runWrite(scoped, scope, write); err != nil {
 		return err
@@ -496,7 +498,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
 	held := treelock.HeldOf(ctx)
-	mark := 0
+	mark := false
 	if held != nil {
 		mark = held.Mark()
 	}
@@ -558,11 +560,14 @@ func layerOf(pool BeginPool) *Pool {
 	return nil
 }
 
-// projectOf is the project whose barrier pool's transactions take, which the pool names through
-// its Project method (store.Pool.UseProject), or "" for a pool that names none, on which treelock
-// refuses to take a barrier.
-func projectOf(pool BeginPool) string {
-	if named, ok := pool.(interface{ Project() string }); ok {
+// ProjectNamer is a pool that names the project whose barrier its transactions take
+// (store.Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+type ProjectNamer interface{ Project() string }
+
+// ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which
+// treelock refuses to take a barrier.
+func ProjectOf(pool BeginPool) string {
+	if named, ok := pool.(ProjectNamer); ok {
 		return named.Project()
 	}
 	return ""

@@ -4159,7 +4159,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	}
 	var result Result
 	all := handlers
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, fmt.Sprintf("fact %T", fact), scope, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), scope, func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the barrier and before anything the fact reads (kept.go).
@@ -4175,17 +4175,13 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if err != nil {
 			return err
 		}
-		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
-		// a later live delivery of the event is a duplicate. The id is marked already where the
-		// live delivery came first or an earlier generation's catch-up marked it, which is no
-		// error, and the answer is not read.
+
 		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
 			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
 				return err
 			}
 		}
-		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
-		// past it either way.
+
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}
@@ -4388,7 +4384,7 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 // its mark with it, and answers false, for the caller to handle the fact as one not applied.
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
-	err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, "duplicate fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -4401,6 +4397,7 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		}
 		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 	})
+
 	if errors.Is(err, errFoundUnmarked) {
 		return false, nil
 	}

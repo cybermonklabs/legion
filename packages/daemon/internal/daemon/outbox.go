@@ -741,11 +741,11 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, pg.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. A hand-over's finish settles as a
-// fact's does (settling), since the fence it drops is an input of the end of a merge's run. Other
-// refused finishes use store.Transact without settling runs; their writes can still take the fact
-// serializer, as a no-reader notice's end does (store.EndNoReaderNoticeTx). An owner step's notice
-// ends in that transaction too (finishOwnerStep). Each line says the refusal as the row and the
-// notice keep it (storetext.FarSideError); settle logged it whole.
+// fact's does (settling), since the fence it drops is an input of the end of a merge's run. A
+// no-reader notice's end takes the barrier (store.EndNoReaderNoticeTx), so its finish runs under
+// the runner, exclusive. Other refused finishes use store.Transact without settling runs. An owner
+// step's notice ends in that transaction too (finishOwnerStep). Each line says the refusal as the
+// row and the notice keep it (storetext.FarSideError); settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
@@ -764,7 +764,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		return r.endRefused(ctx, row, follow, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
-		}, false)
+		}, finishExclusive)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -937,30 +937,34 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
 		}
 	}
-	return r.endRefused(ctx, row, follow, told, dropsFence)
+	finish := finishPlain
+	if dropsFence {
+		finish = finishSettling
+	}
+	return r.endRefused(ctx, row, follow, told, finish)
 }
+
+// refusedFinish is the transaction endRefused finishes a refused row in.
+type refusedFinish int
+
+const (
+	// finishPlain is store.Transact, in the caller's connection class: its follow takes no barrier.
+	finishPlain refusedFinish = iota
+	// finishSettling is settling, for a follow that deletes a hand-over's fence.
+	finishSettling
+	// finishExclusive is the runner under the exclusive barrier (store.TransactScoped), for a
+	// follow that takes the barrier: a no-reader notice's end (refusedNoReaderEnd).
+	finishExclusive
+)
 
 // endRefused is finishRefused's transaction, the one finish of a refused row: follow, where set,
 // then the delete of row while its lease holds (FinishLeasedOutbox), and told logged once it
-// commits (pg.OnCommit). An owner step's notice is finished through finishOwnerStep, which ends
-// its notice beside the delete, as finish does. Unlike finish, a lost lease is returned rather
-// than ignored, so no terminal refusal line is logged for a row this worker did not remove. It
-// uses settling where dropsFence says follow deletes a hand-over's fence, and store.Transact
-// otherwise. Either transaction can take the fact serializer through follow's own writes (a
-// no-reader notice's end, refusedNoReaderEnd, does), and the fact lock refuses a connection not
-// counted in facts, so a plain finish with a follow counts in facts; one without counts in its
-// caller's class.
-func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
-	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-		if follow != nil {
-			ctx = pg.InClass(ctx, pg.ClassFacts)
-		}
-		return store.Transact(ctx, r.pool, write)
-	}
-	if dropsFence {
-		finish = r.settling
-	}
-	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
+// commits (pg.OnCommit), in the transaction finish names. An owner step's notice is finished
+// through finishOwnerStep, which ends its notice beside the delete, as finish does. Unlike finish,
+// a lost lease is returned rather than ignored, so no terminal refusal line is logged for a row
+// this worker did not remove.
+func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), finish refusedFinish) error {
+	write := func(ctx context.Context, tx pgx.Tx) error {
 		if follow != nil {
 			if err := follow(ctx, tx); err != nil {
 				return err
@@ -977,7 +981,17 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 			pg.OnCommit(ctx, told)
 		}
 		return nil
-	}); err != nil {
+	}
+	var err error
+	switch finish {
+	case finishSettling:
+		err = r.settling(ctx, write)
+	case finishExclusive:
+		err = store.TransactScoped(ctx, r.pool, "finish a refused outbox row", treelock.Exclusive(), write)
+	default:
+		err = store.Transact(ctx, r.pool, write)
+	}
+	if err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
@@ -2618,13 +2632,14 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 // write that changes no input of the end has neither a fact to wait for nor a run to settle, so it
 // runs in a plain store.Transact.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "settle an outbox write", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, r.pool, "settle an outbox write", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
 	})
+
 }
 
 // message posts under a row's key and checks the marker first. The marker also settles a retry
@@ -6124,13 +6139,13 @@ func (r *outbox) issueSandboxName(issue string) string {
 // records is (store.CancelIssueRelease).
 //
 // The hold the cancel records (store.RecordPodHoldTx) commits in the cancel's own transaction,
-// which CancelIssueRelease joins under its lifecycle serializer, so it is ordered with every other
-// hold record: a record written after the commit, late, would end the streak a newer pass opened.
-// A hold that cannot be recorded fails the cancel, and the row's lane runs it again. The line is
-// the commit's hook, so a cancel whose reply is lost and that the store says committed still says
-// so.
+// which runs under the project barrier held exclusive (store.TransactScoped) and which
+// CancelIssueRelease joins, so it is ordered with every other hold record: a record written after
+// the commit, late, would end the streak a newer pass opened. A hold that cannot be recorded fails
+// the cancel, and the row's lane runs it again. The line is the commit's hook, so a cancel whose
+// reply is lost and that the store says committed still says so.
 func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, r.trees.Pool(), "cancel an issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
 			r.pausedCancel())
 		if err != nil {

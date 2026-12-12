@@ -997,7 +997,7 @@ func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) 
 		t.Fatalf("open the recording pool: %v", err)
 	}
 	t.Cleanup(traced.Close)
-	runner := &outbox{pool: testpg.ForProject(traced, testpg.Project).(*store.Pool), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
+	runner := &outbox{pool: testpg.ForProject(traced).(*store.Pool), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
 		log: quietLogger(), now: func() time.Time { return now }}
 	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
 	err = runner.lookBoundAfterPause(ctx, row, 1, check)

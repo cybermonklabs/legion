@@ -194,7 +194,7 @@ func (r *rankProject) useDatabase(dsn string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	r.t.Cleanup(pool.Close)
 	r.cfg.PostgresDSN, r.pool = dsn, pool
 }

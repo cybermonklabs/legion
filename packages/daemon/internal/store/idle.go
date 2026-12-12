@@ -486,7 +486,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, nil
 	}
 	var wrote bool
-	if err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactScoped(ctx, s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
 			return err
@@ -773,10 +773,11 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		return false, err
 	}
 	var told bool
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "decline pod delete", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := TransactScoped(ctx, s.pool, "decline pod delete", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		told, err = recordDecline(ctx, tx, project, issue, decline)
 		return err
 	})
+
 	if err != nil {
 		return false, fmt.Errorf("%s %s's pod: %w", what, issue, err)
 	}

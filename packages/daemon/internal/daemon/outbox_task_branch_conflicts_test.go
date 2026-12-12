@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -55,11 +56,11 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 }
 
 // asAFact runs write in a transaction of its own that first takes the lock every fact applies
-// under (serializedTx), as each fact whose store writes it makes does. It runs on the fake
+// under (store.TransactScoped), as each fact whose store writes it makes does. It runs on the fake
 // GitHub's goroutine, so a failure is reported, not fatal.
 func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := serializedTx(context.Background(), rig.pool, "take the barrier", treelock.Exclusive(), write); err != nil {
+	if err := store.TransactScoped(context.Background(), rig.pool, "take the barrier", treelock.Exclusive(), write); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
 }

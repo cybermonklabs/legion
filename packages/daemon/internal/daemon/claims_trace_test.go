@@ -89,7 +89,7 @@ func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
-	testpg.ForProject(st.Pool(), testpg.Project)
+	testpg.ForProject(st.Pool())
 	t.Cleanup(st.Close)
 	return st
 }

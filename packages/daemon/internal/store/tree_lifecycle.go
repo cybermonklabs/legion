@@ -43,7 +43,7 @@ func (s *Store) OpenOperatorTreeLifecycle(ctx context.Context, project, tree str
 func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, authority treelifecycle.Authority,
 	created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error) {
 	var lifecycle treelifecycle.Lifecycle
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "open tree lifecycle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "open tree lifecycle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := treelifecycle.Open(ctx, tx, project, tree, authority)
 		if err != nil {
 			return err
@@ -56,6 +56,7 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 		lifecycle = opened
 		return nil
 	})
+
 	if err != nil {
 		return treelifecycle.Lifecycle{}, err
 	}
@@ -91,10 +92,9 @@ func runNothing(context.Context, pgx.Tx) error { return nil }
 // before, in a transaction of its own, answers the common start, whose tree is still open, without
 // taking the barrier every fact takes.
 func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
-	ctx = pg.InClass(ctx, pg.ClassFacts)
 	var current treelifecycle.Lifecycle
 	var found bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		current, found, err = treelifecycle.Read(ctx, tx, project, tree)
 		return err
@@ -141,7 +141,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return s.putClaim(ctx, tx, c)
 		})
 	} else {
-		err = TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
@@ -149,6 +149,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			c.TreeEpoch = epoch
 			return s.putClaim(ctx, tx, c)
 		})
+
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
@@ -164,12 +165,13 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
-	return TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "check launch", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		return nil
 	})
+
 }
 
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
@@ -193,7 +195,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "reserve workflow tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "reserve workflow tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		lifecycle, reserved = treelifecycle.Lifecycle{}, false
 		var started, confirmed bool
 		err := tx.QueryRow(ctx, `select cleanup_started, cleanup_confirmed_at is not null from tree_lifecycles
@@ -217,8 +219,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		}
 		var generation int64
 		var lingering, retroOpen bool
-		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
-		// project here is the normalized runtime project, so the key alone names the root.
+
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
@@ -231,6 +232,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		reserved = err == nil
 		return err
 	})
+
 	if err != nil {
 		return treelifecycle.Lifecycle{}, false, err
 	}
@@ -242,7 +244,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 // cleanup confirmed reserves nothing, so the operator's retry answers as the finished close it is.
 func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "reserve operator tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "reserve operator tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		reserved, err := treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityOperator)
 		if err != nil {
 			return err
@@ -250,6 +252,7 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 		lifecycle = reserved
 		return nil
 	})
+
 	if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 		return treelifecycle.Lifecycle{}, false, nil
 	}
@@ -310,7 +313,7 @@ type TreeReleaser interface {
 // The confirmation goes first, since it takes the project barrier, which every writer of a pod hold
 // takes before the issue's lock (LockIssueForPause).
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "check tree cleanup reservation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "check tree cleanup reservation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckReservation(ctx, tx, project, tree, epoch); err != nil {
 			return err
 		}
@@ -323,18 +326,20 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		}
 		return nil
 	})
+
 	if err != nil {
 		return err
 	}
 	if err := releaser.CleanupTree(ctx, tree); err != nil {
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
-	return TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "confirm tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, s.pool, "confirm tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
 			return err
 		}
 		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
 	})
+
 }
 
 // TreeLive is whether tree has a lifecycle whose cleanup is not confirmed: open, or reserved and

@@ -35,7 +35,7 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Two messages of the daemon's Dispatch durable that did not decode, given up at their first
 	// delivery. The second's subject names an issue of another project, which a replay decodes to

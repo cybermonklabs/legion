@@ -1264,7 +1264,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 
 // refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// project barrier held exclusive (serializedTx), so a record committed meanwhile is either
+// project barrier held exclusive (store.TransactScoped), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
 // checked on each repository the read added that no preparation checked (uncheckedLive), each
 // check bounded by reads().attempt and repositoryReads of them at once. Each write that can
@@ -1273,9 +1273,10 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	err := serializedTx(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
+
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -3390,7 +3391,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.TransactScoped(pg.InClass(writing, pg.ClassFacts), w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(writing, w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)

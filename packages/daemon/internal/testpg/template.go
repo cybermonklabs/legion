@@ -64,14 +64,14 @@ func Counted(pool store.TxPool) store.TxPool {
 	return pool
 }
 
-// ForProject is pool through Counted, naming project as the project whose barrier its
-// transactions take (store.Pool.UseProject): a pool that names no project refuses every barrier
+// ForProject is pool through Counted, naming Project as the project whose barrier its transactions
+// take (store.Pool.UseProject): a pool that names no project refuses every barrier
 // (treelock.ErrNoHeld). A daemon pool that names a project already keeps it, and any other pool is
 // answered as it is.
-func ForProject(pool store.TxPool, project string) store.TxPool {
+func ForProject(pool store.TxPool) store.TxPool {
 	counted := Counted(pool)
 	if p, ok := counted.(*store.Pool); ok && p.Project() == "" {
-		p.UseProject(project)
+		p.UseProject(Project)
 	}
 	return counted
 }
@@ -83,30 +83,33 @@ func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	ForProject(st.Pool(), Project)
+	ForProject(st.Pool())
 	return st, nil
 }
 
 // TakeExclusive takes the project barrier exclusive in tx, as a write the daemon runs under
 // treelock.Exclusive does, so the writes of the code under test wait for tx: under ctx's held
 // record where tx is a transaction of a pool that names its project, else under a record of
-// Project's own. Every exclusive holder also takes the one lock every project's exclusive holders
-// share, so a test of a daemon of another project waits for it too.
+// Project's own. The test's transaction stands for the runner's (treelock.Held.MarkRunner). Every
+// exclusive holder also takes the one lock every project's exclusive holders share, so a test of a
+// daemon of another project waits for it too.
 func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 	if held := treelock.HeldOf(ctx); held == nil || held.Project() == "" {
 		ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
 		defer treelock.HeldOf(ctx).End()
 	}
+	treelock.HeldOf(ctx).MarkRunner()
 	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
 // Held is ctx carrying a held record of Project, for a test that calls a function taking the
 // barrier (treelifecycle, treelock) on a transaction it began itself rather than through the
-// store, whose transactions carry their own: such a caller states its project. The record ends
-// with the test.
+// store, whose transactions carry their own: such a caller states its project, and its transaction
+// stands for the runner's (treelock.Held.MarkRunner). The record ends with the test.
 func Held(t testing.TB, ctx context.Context) context.Context {
 	t.Helper()
 	ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
 	t.Cleanup(treelock.HeldOf(ctx).End)
 	return ctx
 }
