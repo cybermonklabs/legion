@@ -1,10 +1,12 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/shapetest"
@@ -2279,6 +2282,365 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	}
 	if _, ok, err := consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept), "notifications.github.o.r.>"}, listed[kept]); err != nil || ok {
 		t.Fatalf("KeepListed with a new filter = %t, %v; want it left to RestartAtFloor", ok, err)
+	}
+}
+
+// A page of the consumer list ($JS.API.CONSUMER.LIST) can hold positions that answer no session
+// consumer: nats-server v2.15.1 names a consumer it could not read in `missing`, one it reports
+// offline in `offline` and in `missing`, and one all of whose peers are offline as a stand-in
+// record with an empty name beside its name in `missing` (consumerListPage). ListSessionConsumers
+// lists every answered session consumer of every page and none of those, and asks each page at the
+// offset past the positions of the page before it, so a page that answers no record does not end
+// the read. Each row's list is served by a stand-in for the server's list handler
+// (serveConsumerList) on a core server with no JetStream, where it is the only answer, from pages
+// built of the shapes of the committed fixtures (loadConsumerListShapes); the row holds the read to
+// the exact session ids it lists and to the exact offsets of the pages it asks for.
+func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
+	t.Parallel()
+	shapes := loadConsumerListShapes(t)
+	if shapes.limit != 256 {
+		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
+	}
+	for _, tc := range []struct {
+		name string
+		// total is the list's total, which every page reports, and held the number of positions
+		// the list holds, total unless the row says otherwise.
+		total, held int
+		// at is position i of the list.
+		at func(t *testing.T, i int) listPosition
+		// offsets are the offsets of the pages the read must ask for, in order.
+		offsets []int
+	}{
+		// Positions 256-511, the whole second page, are missing: that page answers no record, and
+		// the read goes on past it to the third. A read that advanced by the records of a page
+		// alone would stop at that page, having asked for the pages at 0 and 256, and list none
+		// of 512-599.
+		{name: "missing_page", total: 600, held: 600, offsets: []int{0, 256, 512}, at: func(t *testing.T, i int) listPosition {
+			if i >= 256 && i < 512 {
+				return shapes.missing(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// Position 100 is a stand-in: its record, with an empty name, and its name in `missing`
+		// are one position, so the first page holds 256 positions and the read asks for position
+		// 256 next, and position 100's session is not listed. A read that counted the stand-in's
+		// empty name as a position beside its name in `missing` would ask for the page at 257
+		// next, never reading position 256, the answered session that follows the first page. A
+		// read that advanced by the records of a page alone asks for the same pages as this one
+		// here, since it counts the stand-in's record among the 256: this row does not tell that
+		// read apart, and missing_page does.
+		{name: "unnamed_standin_boundary", total: 260, held: 260, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				return shapes.standIn(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// Positions 10-15 are offline, each named in `offline` and in `missing` with no record:
+		// each is one position, not one for each field that names it, so the second page starts
+		// at 256, and none of them is listed.
+		{name: "offline_missing_overlap", total: 300, held: 300, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i >= 10 && i <= 15 {
+				return shapes.offline(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// Position 0 is a listener's durable, no session consumer: it is a position of its page,
+		// so the second page starts at 256, and it is not listed.
+		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i == 0 {
+				return shapes.listener(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// The list holds 256 consumers and still reports a total of 300, as a server whose
+		// consumers were removed between two pages can: the page at 256 names no consumer at all,
+		// and the read ends there rather than asking for that page again.
+		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			positions := make([]listPosition, tc.held)
+			var want []string
+			for i := range positions {
+				positions[i] = tc.at(t, i)
+				if positions[i].listed != "" {
+					want = append(want, positions[i].listed)
+				}
+			}
+			_, uri := testnats.StartConfig(t, "", nil, true)
+			asked := serveConsumerList(t, uri, shapes, tc.total, positions)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect session consumers: %v", err)
+			}
+			t.Cleanup(consumers.Close)
+
+			listed, err := consumers.ListSessionConsumers(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			if got := asked(); !slices.Equal(got, tc.offsets) {
+				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
+			}
+			got := slices.Sorted(maps.Keys(listed))
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				lacks := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return listed[id] != nil })
+				extra := slices.DeleteFunc(got, func(id string) bool { return slices.Contains(want, id) })
+				t.Errorf("the list holds %d session consumers, want %d: it lacks %d (the first %q) and holds %d it should not (the first %q)",
+					len(listed), len(want), len(lacks), lacks[:min(len(lacks), 5)], len(extra), extra[:min(len(extra), 5)])
+			}
+		})
+	}
+}
+
+// consumerListShapes are the parts of the committed consumer list fixtures (testdata/consumer-list,
+// loadConsumerListFixture) a stand-in list (serveConsumerList) builds its pages from: an answer's
+// type and page limit, the records answered.json holds for a session consumer and for a listener's
+// durable, all-offline.json's stand-in record, and offline-reason.json's reason.
+type consumerListShapes struct {
+	typ            string
+	limit          int
+	sessionRecord  map[string]json.RawMessage
+	listenerRecord map[string]json.RawMessage
+	standInRecord  map[string]json.RawMessage
+	reason         string
+}
+
+// listPosition is one position of a stand-in list: the record its page answers for it, if any,
+// placed among the page's records by recordName as the server sorts them; whether the page names
+// it in `missing` and in `offline`; and the session id ListSessionConsumers must list for it, or
+// "" where it must list none.
+type listPosition struct {
+	name       string
+	record     json.RawMessage
+	recordName string
+	missing    bool
+	offline    bool
+	listed     string
+}
+
+// loadConsumerListShapes reads the shapes a stand-in list builds its pages from out of the
+// committed fixtures, failing t where a fixture lacks one.
+func loadConsumerListShapes(t *testing.T) consumerListShapes {
+	t.Helper()
+	var shapes consumerListShapes
+	fields, records := consumerListFixtureAnswer(t, "answered")
+	if err := json.Unmarshal(fields["type"], &shapes.typ); err != nil {
+		t.Fatalf("decode the answered fixture's type %s: %v", fields["type"], err)
+	}
+	if err := json.Unmarshal(fields["limit"], &shapes.limit); err != nil {
+		t.Fatalf("decode the answered fixture's limit %s: %v", fields["limit"], err)
+	}
+	for _, record := range records {
+		var name string
+		if err := json.Unmarshal(record["name"], &name); err != nil {
+			t.Fatalf("decode the answered fixture's record name %s: %v", record["name"], err)
+		}
+		switch {
+		case strings.HasPrefix(name, sessionConsumerPrefix):
+			shapes.sessionRecord = record
+		case strings.HasPrefix(name, consumernames.ListenerDurablePrefix):
+			shapes.listenerRecord = record
+		}
+	}
+	if shapes.sessionRecord == nil || shapes.listenerRecord == nil {
+		t.Fatalf("the answered fixture holds no session consumer record or no listener durable record: %d records", len(records))
+	}
+	if _, records := consumerListFixtureAnswer(t, "all-offline"); len(records) != 1 {
+		t.Fatalf("the all-offline fixture holds %d records, want its one stand-in", len(records))
+	} else {
+		shapes.standInRecord = records[0]
+	}
+	fields, _ = consumerListFixtureAnswer(t, "offline-reason")
+	var reasons map[string]string
+	if err := json.Unmarshal(fields["offline"], &reasons); err != nil || len(reasons) != 1 {
+		t.Fatalf("the offline-reason fixture's offline consumers are %s (%v), want one", fields["offline"], err)
+	}
+	for _, reason := range reasons {
+		shapes.reason = reason
+	}
+	return shapes
+}
+
+// consumerListFixtureAnswer is the answer the fixture name holds (loadConsumerListFixture): its
+// top-level fields as sent, and its records, each as its fields as sent.
+func consumerListFixtureAnswer(t *testing.T, name string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
+	t.Helper()
+	answer := loadConsumerListFixture(t, name).Answer
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(answer), &fields); err != nil {
+		t.Fatalf("decode the %s fixture's answer: %v\n%s", name, err, answer)
+	}
+	var records []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["consumers"], &records); err != nil {
+		t.Fatalf("decode the %s fixture's records: %v\n%s", name, err, answer)
+	}
+	return fields, records
+}
+
+// listedSessionID is the session whose consumer position i of a stand-in list holds: the ids are
+// zero-padded, so the list sorts them, as the server sorts its consumers by name, in the order of
+// their positions.
+func listedSessionID(i int) string { return fmt.Sprintf("ses_%03d", i) }
+
+// session is position i answered as ses_<i>'s session consumer: answered.json's session record,
+// renamed for it.
+func (s consumerListShapes) session(t *testing.T, i int) listPosition {
+	t.Helper()
+	id := listedSessionID(i)
+	name := fixedName(t, id)
+	return listPosition{name: name, record: renamedRecord(t, s.sessionRecord, name, false), recordName: name, listed: id}
+}
+
+// listener is position i answered as the durable of machine-<i>'s listener, no session consumer:
+// answered.json's listener record, renamed for it. Its name sorts before every session consumer's,
+// listener- before s-.
+func (s consumerListShapes) listener(t *testing.T, i int) listPosition {
+	t.Helper()
+	name := ListenerDurable(fmt.Sprintf("machine-%03d", i))
+	return listPosition{name: name, record: renamedRecord(t, s.listenerRecord, name, false), recordName: name}
+}
+
+// standIn is position i, ses_<i>'s consumer, as the clustered server answers a consumer all of
+// whose peers are offline: all-offline.json's stand-in record with its config renamed for the
+// consumer and its own name left the empty string it was captured with, and the consumer's name
+// in `missing`.
+func (s consumerListShapes) standIn(t *testing.T, i int) listPosition {
+	t.Helper()
+	name := fixedName(t, listedSessionID(i))
+	return listPosition{name: name, record: renamedRecord(t, s.standInRecord, name, true), missing: true}
+}
+
+// missing is position i, ses_<i>'s consumer, as a server answers one whose info did not come:
+// its name in `missing` and no record, as in missing-only.json.
+func (s consumerListShapes) missing(t *testing.T, i int) listPosition {
+	t.Helper()
+	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true}
+}
+
+// offline is position i, ses_<i>'s consumer, as a server answers one it reports offline: its name
+// in `offline`, with offline-reason.json's reason, and in `missing`, and no record.
+func (s consumerListShapes) offline(t *testing.T, i int) listPosition {
+	t.Helper()
+	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true, offline: true}
+}
+
+// renamedRecord is record, a consumer record of a fixture, with its config's durable_name and name
+// set to name, and its own name too unless keepName holds.
+func renamedRecord(t *testing.T, record map[string]json.RawMessage, name string, keepName bool) json.RawMessage {
+	t.Helper()
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(record["config"], &config); err != nil {
+		t.Fatalf("decode the fixture record's config %s: %v", record["config"], err)
+	}
+	quoted, err := json.Marshal(name)
+	if err != nil {
+		t.Fatalf("encode the name %q: %v", name, err)
+	}
+	config["durable_name"], config["name"] = quoted, quoted
+	renamed := maps.Clone(record)
+	if renamed["config"], err = json.Marshal(config); err != nil {
+		t.Fatalf("encode the renamed config: %v", err)
+	}
+	if !keepName {
+		renamed["name"] = quoted
+	}
+	encoded, err := json.Marshal(renamed)
+	if err != nil {
+		t.Fatalf("encode the renamed record: %v", err)
+	}
+	return encoded
+}
+
+// consumerListAnswer is a page of the consumer list as nats-server v2.15.1 encodes one, its fields
+// in the order of JSApiConsumerListResponse with its ApiResponse and ApiPaged
+// (server/jetstream_api.go:905-911, 432-435 and 458-462), each record the bytes renamedRecord made.
+type consumerListAnswer struct {
+	Type      string              `json:"type"`
+	Error     *jetstream.APIError `json:"error,omitempty"`
+	Total     int                 `json:"total"`
+	Offset    int                 `json:"offset"`
+	Limit     int                 `json:"limit"`
+	Consumers []json.RawMessage   `json:"consumers"`
+	Missing   []string            `json:"missing,omitempty"`
+	Offline   map[string]string   `json:"offline,omitempty"`
+}
+
+// serveConsumerList answers the consumer list of Stream on the core server at uri, which has no
+// JetStream, so these are the only answers a list request gets. It pages as the clustered server
+// does (nats-server v2.15.1 server/jetstream_cluster.go:12022-12039 and 12139-12147): each page is
+// at the offset asked, clamped to [0, total], and holds the positions of the list from there, the
+// page limit of them, as records sorted by name, names in `missing` and names in `offline`, and it
+// reports total, which may count more positions than the list holds. It returns a reading of the
+// offsets asked so far. A request past the 32nd is answered with an error page, so a read that
+// never ends fails, naming the offsets it asked for, rather than holding the test.
+func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, total int, positions []listPosition) func() []int {
+	t.Helper()
+	const maxRequests = 32
+	stand, err := testnats.ConnectSeed(t, uri, "", nats.Name(t.Name()+"-stand-in"))
+	if err != nil {
+		t.Fatalf("connect the stand-in list: %v", err)
+	}
+	t.Cleanup(stand.Close)
+	var mu sync.Mutex
+	var offsets []int
+	if _, err := stand.Subscribe(consumerListSubject, func(msg *nats.Msg) {
+		var request struct {
+			Offset int `json:"offset"`
+		}
+		decodeErr := json.Unmarshal(msg.Data, &request)
+		mu.Lock()
+		offsets = append(offsets, request.Offset)
+		asked := len(offsets)
+		mu.Unlock()
+		answer := consumerListAnswer{Type: shapes.typ}
+		switch {
+		case decodeErr != nil:
+			t.Errorf("decode the list request %s: %v", msg.Data, decodeErr)
+			answer.Error = &jetstream.APIError{Code: 400, Description: "the stand-in list could not decode the request"}
+		case asked > maxRequests:
+			answer.Error = &jetstream.APIError{Code: 500, Description: fmt.Sprintf("the stand-in list answers %d requests and no more", maxRequests)}
+		default:
+			offset := min(max(request.Offset, 0), total)
+			answer.Total, answer.Offset, answer.Limit = total, offset, shapes.limit
+			page := positions[min(offset, len(positions)):min(offset+shapes.limit, len(positions))]
+			records := slices.DeleteFunc(slices.Clone(page), func(p listPosition) bool { return p.record == nil })
+			slices.SortStableFunc(records, func(a, b listPosition) int { return cmp.Compare(a.recordName, b.recordName) })
+			answer.Consumers = make([]json.RawMessage, 0, len(records))
+			for _, p := range records {
+				answer.Consumers = append(answer.Consumers, p.record)
+			}
+			for _, p := range page {
+				if p.missing {
+					answer.Missing = append(answer.Missing, p.name)
+				}
+				if p.offline {
+					if answer.Offline == nil {
+						answer.Offline = map[string]string{}
+					}
+					answer.Offline[p.name] = shapes.reason
+				}
+			}
+		}
+		data, err := json.Marshal(answer)
+		if err != nil {
+			t.Errorf("encode the stand-in list's answer: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the list request: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in list: %v", err)
+	}
+	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the stand-in list's subscription: %v", err)
+	}
+	return func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(offsets)
 	}
 }
 

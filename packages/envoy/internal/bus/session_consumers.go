@@ -1043,9 +1043,19 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	return err
 }
 
+// consumerListPage is one page of the consumer list ($JS.API.CONSUMER.LIST): the fields of
+// nats-server v2.15.1's JSApiConsumerListResponse (server/jetstream_api.go:905-911) a reader of
+// the pages takes. The server reports each position of a page in one of three fields: Consumers,
+// the records it answered; Missing, the names whose record it could not read; and Offline, name to
+// the reason the server reports that consumer offline, whose names are in Missing too. A consumer
+// all of whose peers are offline is in two of them: the clustered server puts a stand-in record in
+// Consumers, with the consumer's config, created time and cluster but an empty name, and the
+// consumer's name in Missing (server/jetstream_cluster.go:12091-12100).
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing"`
+	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
 }
 
@@ -1063,9 +1073,12 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
-// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.10.29 answers 256 consumers a page),
-// so a listener that starts relaying every session at once reads them in a few requests rather
-// than one info each (KeepListed). A list the NATS user may not make is ErrConsumerNotGranted.
+// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.15.1 answers up to 256 positions a
+// page, JSApiListLimit), so a listener that starts relaying every session at once reads them in a
+// few requests rather than one info each (KeepListed). A consumer the server could not read, one a
+// page reports missing or offline (eachListedConsumer), is not listed: a relay restarts such a
+// session's consumer with its own read (RestartAtFloor), and the listener's sweep reaches it on a
+// later pass. A list the NATS user may not make is ErrConsumerNotGranted.
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
@@ -1083,19 +1096,48 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 }
 
 // eachListedConsumer hands each consumer of the stream to each, in the order the paged consumer
-// list ($JS.API.CONSUMER.LIST) answers them, until a page is empty or the list's total is reached.
-// A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+// list ($JS.API.CONSUMER.LIST) answers them: each answered record whose name is not empty and that
+// no name in the page's Missing or Offline names, once a page. So each is handed neither a
+// consumer the server could not read nor the stand-in of one whose peers are all offline, whose
+// name is empty (consumerListPage).
+//
+// A page's positions are the distinct names, empty ones aside, across its Consumers, Missing and
+// Offline together, and the next page is asked at the offset past them. A page whose positions are
+// all missing therefore moves the read on to the consumers after it rather than ending it, and a
+// stand-in counts one position, its name in Missing, not a second for its record. The read ends
+// once the offset reaches the list's total, or at a page that names no consumer at all, as a page
+// past the end of a list that lost consumers between two pages does while its total still counts
+// them. A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
 func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
+	positions := map[string]struct{}{}
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
 			return err
 		}
+		clear(positions)
+		for _, name := range page.Missing {
+			if name != "" {
+				positions[name] = struct{}{}
+			}
+		}
+		for name := range page.Offline {
+			if name != "" {
+				positions[name] = struct{}{}
+			}
+		}
 		for _, info := range page.Consumers {
+			if info == nil || info.Name == "" {
+				continue
+			}
+			if _, counted := positions[info.Name]; counted {
+				continue
+			}
+			positions[info.Name] = struct{}{}
 			each(info)
 		}
-		offset += len(page.Consumers)
-		if len(page.Consumers) == 0 || offset >= page.Total {
+		offset += len(positions)
+		if len(positions) == 0 || offset >= page.Total {
 			return nil
 		}
 	}
