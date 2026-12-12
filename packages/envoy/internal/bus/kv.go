@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -780,26 +781,24 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	}
 }
 
+// wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words
+// to the one error it wraps, and no cause, class or type of its own.
+var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+
 // endedOnly reports whether err is ended, the error a ctx ended with, and nothing else: ended
-// itself, or a chain of errors that each wrap exactly one other and claim no class of their own
-// (no Is method), such as fmt.Errorf with one %w naming the call, that reaches ended. An error
-// that also carries another cause - fmt.Errorf with two %w, errors.Join, reconnectingSend,
-// reconnectWaitEnded's ErrReconnecting beside ctx's error - or that ends at another error is not.
+// itself, or ended under words alone (wordsOnly), such as the leader read's `read key <key> of KV
+// bucket <bucket> from its stream's leader: context deadline exceeded`. An error that carries
+// anything beside ended is not: another cause (fmt.Errorf with two %w, errors.Join,
+// reconnectingSend, reconnectWaitEnded's ErrReconnecting beside ctx's error), a type a caller can
+// read with errors.As, or an end at another error.
 func endedOnly(err, ended error) bool {
-	for err != nil {
-		if err == ended {
-			return true
-		}
-		if _, classed := err.(interface{ Is(error) bool }); classed {
+	for err != ended {
+		if reflect.TypeOf(err) != wordsOnly {
 			return false
 		}
-		wrapper, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = wrapper.Unwrap()
+		err = errors.Unwrap(err)
 	}
-	return false
+	return true
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the

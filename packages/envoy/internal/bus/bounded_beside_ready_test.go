@@ -70,9 +70,10 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 // it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles
 // from its stream's leader: context deadline exceeded`. The ctx ends at the select's first pass,
 // once the call has sent its answer (endsAtFirstWait), and context.Canceled is the error its Err
-// then gives. The controls: an answer that carries its own cause beside ctx's error - a failure of
-// the call's own, or ErrReconnecting as reconnectWaitEnded words it - is answered with that error
-// and keeps its class, and so is a call's own error.
+// then gives. The controls: an answer that carries something of its own beside ctx's error - a
+// failure of the call's own, ErrReconnecting as reconnectWaitEnded words it, or a type a caller
+// reads with errors.As (typedEnd) - is answered with that error and keeps its class, and so is a
+// call's own error.
 func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 	t.Parallel()
 	leaderRead := fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled)
@@ -92,6 +93,7 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 		{"control: the call's error is its own", nats.ErrTimeout, true, 7, nats.ErrTimeout, nil},
 		{"control: the call's error wraps a failure of its own beside ctx's", ownFailure, true, 7, ownFailure, permanent},
 		{"control: the call's error wraps ErrReconnecting beside ctx's", reconnectEnded, true, 7, reconnectEnded, ErrReconnecting},
+		{"control: the call's error is a type of its own around ctx's", typedEnd{context.Canceled}, true, 7, typedEnd{context.Canceled}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -111,6 +113,13 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 		})
 	}
 }
+
+// typedEnd is an error of a type of its own that wraps ctx's error alone, as an error a caller
+// reads with errors.As can.
+type typedEnd struct{ err error }
+
+func (e typedEnd) Error() string { return "typed: " + e.err.Error() }
+func (e typedEnd) Unwrap() error { return e.err }
 
 // neverEnds is a ctx that never ends and whose Done waits, at each call, until every other
 // goroutine of the test's bubble is durably blocked or has exited (synctest.Wait): by then the
