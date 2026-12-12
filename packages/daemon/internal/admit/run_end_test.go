@@ -76,6 +76,11 @@ func appliedFactKinds(t *testing.T) []string {
 	}
 	collect("../workflow/engine.go", "Engine", "apply")
 	collect("admit.go", "Admission", "applyFact")
+	var list []string
+	for kind := range kinds {
+		list = append(list, kind)
+	}
+	sort.Strings(list)
 	// Each scan must retain its own known kinds, including those the other scan also finds.
 	// A deliberate removal from a handler needs the corresponding baseline update.
 	baselines := map[string]string{
@@ -108,11 +113,6 @@ func appliedFactKinds(t *testing.T) []string {
 			}
 		}
 	}
-	var list []string
-	for kind := range kinds {
-		list = append(list, kind)
-	}
-	sort.Strings(list)
 	if len(list) < 40 {
 		t.Fatalf("read %d fact kinds (%v), want the engine's and admission's whole lists", len(list), list)
 	}
