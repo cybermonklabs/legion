@@ -1,0 +1,902 @@
+{
+  "description": "The keys of a context's records in envoy_context_records, the topic digest, the head, sync and retirement-request subjects, the context operation's change codecs and the source limit's case (src/envoy-native-context-records.ts and envoy-native-subjects.ts; packages/envoy/listenerwire/native's context_records.go and subjects.go). keys: for each (sid, ctx), its ckey (the length-prefixed SHA-256 of envoy-context-key-v1, the session id and the context id), its head key h.<sid>.<ctx> and that key's subject, as long as the head subject, a topic's digest (the length-prefixed SHA-256 of envoy-topic-v1 and the topic's UTF-8 bytes) and its topic-text key <ckey>.topic.<topic>, 161 bytes as a subject, and the authority-part keys <ckey>.authority.<n> and staged-part keys <ckey>.staged.<change>.<n> of parts 0 and 10, n in decimal with no leading zero; each refused row is refused by every builder that takes it. The JSON forms are one object with no white space, fields in the order given: a commit answer {v, change, seq, registration_seq, registration_stream, watermark {seq, at}}, a manifest {v, change, kind, topics [{t, f}], parts}, a part answer {v, change, stored} and a refusal answer {v, change, refused, retry_after_ms}, v 1, change 32 lowercase hexadecimal characters, digests 64, numbers whole from 0 to 2^53 - 1 (seq and registration_seq from 1), at a canonical RFC 3339 time in UTC. A part request body, in hexadecimal, is the version byte 01, the change id's 32 ASCII characters, then one or more items, each its kind's byte (01 topic_text, 02 staged_authority_part), its part index and its length as unsigned 64-bit big-endian integers, and its bytes, any bytes; a topic text's part index is 0. Each valid vector encodes to its value from its record and decodes back to its record; each refused vector is refused by its decoder.",
+  "sync_key": "h.sync",
+  "sync_key_subject": "$KV.envoy_context_records.h.sync",
+  "keys": [
+    {
+      "name": "the first of two contexts of one session",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "ckey": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a",
+      "head_key": "h.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_key_subject": "$KV.envoy_context_records.h.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_subject": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "topic": "notifications.dispatch.issue.INFRA.>",
+      "topic_digest": "ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "topic_key": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.topic.ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "topic_key_subject": "$KV.envoy_context_records.0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.topic.ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "authority": [
+        {
+          "part": 0,
+          "key": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.authority.0",
+          "subject": "$KV.envoy_context_records.0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.authority.10",
+          "subject": "$KV.envoy_context_records.0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.0b88af4f8474ad45605cf8c93e53b0ae7f22e906c8ebd6f4ff10604498d0761a.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    },
+    {
+      "name": "the second of two contexts of one session",
+      "sid": "ses_a",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "ckey": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc",
+      "head_key": "h.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "head_key_subject": "$KV.envoy_context_records.h.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "head_subject": "notifications.envoy.context.ses_a.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "topic": "notifications.agent.INFRA.ses_a",
+      "topic_digest": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "topic_key": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.topic.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "topic_key_subject": "$KV.envoy_context_records.b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.topic.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "authority": [
+        {
+          "part": 0,
+          "key": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.authority.0",
+          "subject": "$KV.envoy_context_records.b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.authority.10",
+          "subject": "$KV.envoy_context_records.b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.b688ebebae926a262dc59e89d2d712e2a1d4545c10e4013d22e5dd8ce61569fc.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    },
+    {
+      "name": "a session id of one byte",
+      "sid": "s",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "ckey": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f",
+      "head_key": "h.s.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_key_subject": "$KV.envoy_context_records.h.s.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_subject": "notifications.envoy.context.s.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "topic": "notifications.github.cybermonklabs.legion.>",
+      "topic_digest": "476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f",
+      "topic_key": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.topic.476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f",
+      "topic_key_subject": "$KV.envoy_context_records.979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.topic.476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f",
+      "authority": [
+        {
+          "part": 0,
+          "key": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.authority.0",
+          "subject": "$KV.envoy_context_records.979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.authority.10",
+          "subject": "$KV.envoy_context_records.979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.979053c7d49252efcea6a55579fab26021932c0be87ad06a7469a6bf35d40d7f.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    },
+    {
+      "name": "a session id of 254 bytes, past the legacy path's bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "ckey": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895",
+      "head_key": "h.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_key_subject": "$KV.envoy_context_records.h.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_subject": "notifications.envoy.context.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "topic": "notifications.role.INFRA.legion-infra-infra-12-architect",
+      "topic_digest": "d22cdc73498b569f18b61da25d6145018d34547d1c03e6e6d7d35eb8d8f5ce4c",
+      "topic_key": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.topic.d22cdc73498b569f18b61da25d6145018d34547d1c03e6e6d7d35eb8d8f5ce4c",
+      "topic_key_subject": "$KV.envoy_context_records.522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.topic.d22cdc73498b569f18b61da25d6145018d34547d1c03e6e6d7d35eb8d8f5ce4c",
+      "authority": [
+        {
+          "part": 0,
+          "key": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.authority.0",
+          "subject": "$KV.envoy_context_records.522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.authority.10",
+          "subject": "$KV.envoy_context_records.522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.522a6595edddc706fb2177b9b466fa4d0190575437f4bb4939f9261130a4b895.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    },
+    {
+      "name": "a session id at the native session-id bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "ckey": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31",
+      "head_key": "h.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_key_subject": "$KV.envoy_context_records.h.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "head_subject": "notifications.envoy.context.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "topic": "notifications.dispatch.issue.INFRA.>",
+      "topic_digest": "ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "topic_key": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.topic.ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "topic_key_subject": "$KV.envoy_context_records.c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.topic.ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+      "authority": [
+        {
+          "part": 0,
+          "key": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.authority.0",
+          "subject": "$KV.envoy_context_records.c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.authority.10",
+          "subject": "$KV.envoy_context_records.c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.c9597c06a41c50f890906960795dc76d984f4ab64e670e5b8e3ee56e0966cc31.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    },
+    {
+      "name": "a session id of every character a key token holds",
+      "sid": "S-/_=9z",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "ckey": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76",
+      "head_key": "h.S-/_=9z.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "head_key_subject": "$KV.envoy_context_records.h.S-/_=9z.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "head_subject": "notifications.envoy.context.S-/_=9z.27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "topic": "notifications.legion.infra.wake",
+      "topic_digest": "9c30956629c680f01fa38050764a792fd5dfac454015f7253b4e8676a04ceff8",
+      "topic_key": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.topic.9c30956629c680f01fa38050764a792fd5dfac454015f7253b4e8676a04ceff8",
+      "topic_key_subject": "$KV.envoy_context_records.7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.topic.9c30956629c680f01fa38050764a792fd5dfac454015f7253b4e8676a04ceff8",
+      "authority": [
+        {
+          "part": 0,
+          "key": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.authority.0",
+          "subject": "$KV.envoy_context_records.7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.authority.0"
+        },
+        {
+          "part": 10,
+          "key": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.authority.10",
+          "subject": "$KV.envoy_context_records.7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.authority.10"
+        }
+      ],
+      "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      "staged": [
+        {
+          "part": 0,
+          "key": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0",
+          "subject": "$KV.envoy_context_records.7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.0"
+        },
+        {
+          "part": 10,
+          "key": "7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10",
+          "subject": "$KV.envoy_context_records.7c34a1428b82331a0483d71c6a6245e12dd48380888888abc7ce66d8fdf10c76.staged.5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5.10"
+        }
+      ]
+    }
+  ],
+  "key_refused": [
+    {
+      "name": "a session id one byte over the native session-id bound",
+      "sid": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "an empty session id",
+      "sid": "",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "a session id holding a dot",
+      "sid": "ses.a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "a context id in upper case",
+      "sid": "ses_a",
+      "ctx": "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"
+    },
+    {
+      "name": "a context id of 63 characters",
+      "sid": "ses_a",
+      "ctx": "20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    }
+  ],
+  "topic_refused": [
+    {
+      "name": "a topic digest in upper case",
+      "topic": "543836F040189C78C3FAD22F582460F4CF33FF68DB27025950891A93B08BA65B"
+    },
+    {
+      "name": "a topic digest of 63 characters",
+      "topic": "43836f040189c78c3fad22f582460f4cf33ff68db27025950891a93b08ba65b"
+    },
+    {
+      "name": "a topic's text in place of its digest",
+      "topic": "notifications.dispatch.issue.INFRA.>"
+    }
+  ],
+  "part_refused": [
+    {
+      "name": "a negative part index",
+      "part": -1
+    },
+    {
+      "name": "a part index with a fraction",
+      "part": 1.5
+    },
+    {
+      "name": "a part index past JSON_SEQUENCE_MAX",
+      "part": 9007199254740992
+    }
+  ],
+  "change_refused": [
+    {
+      "name": "a change id in upper case",
+      "change": "5F1D0C3A9B8E47D2A6C4E0F1B2D3C4A5"
+    },
+    {
+      "name": "a change id of 31 characters",
+      "change": "f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5"
+    },
+    {
+      "name": "a change id of 64 characters",
+      "change": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab"
+    }
+  ],
+  "topic_digests": [
+    {
+      "name": "an empty topic",
+      "topic": "",
+      "digest": "d1ccebf4d26e5524df0e1bae554a0eeef64da3b8d6c4159d39540505802657b7"
+    },
+    {
+      "name": "a multi-byte topic",
+      "topic": "notifications.agent.ÄÖ€.𝄞",
+      "digest": "e4b3024a6e85dcfaf12e1a798fc01d4cdbf5d2c1d3c913fc4c2760bed24f7bbb"
+    },
+    {
+      "name": "a topic of SUBJECT_MAX_BYTES bytes",
+      "topic": "notifications.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "digest": "d3104d7b93069532992288faeeb89d07c9df9fc72be3f11d09b435e901dd9ed9"
+    },
+    {
+      "name": "a wildcard topic",
+      "topic": "notifications.dispatch.issue.INFRA.>",
+      "digest": "ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700"
+    }
+  ],
+  "subjects": [
+    {
+      "fn": "contextSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "contextSyncSubject",
+      "args": [],
+      "want": "notifications.envoy.context.sync"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [0],
+      "want": "notifications.envoy.retire.0"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [17],
+      "want": "notifications.envoy.retire.17"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [4294967296],
+      "want": "notifications.envoy.retire.4294967296"
+    }
+  ],
+  "subjects_refused": [
+    {
+      "fn": "retirementRequestSubject",
+      "args": [-1]
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [1.5]
+    },
+    {
+      "fn": "contextSubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
+    },
+    {
+      "fn": "contextSubject",
+      "args": [
+        "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    }
+  ],
+  "commit_answers": [
+    {
+      "name": "a registration's commit answer, its cut its registration_seq",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "seq": 1042,
+        "registration_seq": 1042,
+        "registration_stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+        "watermark": {
+          "seq": 77,
+          "at": "2026-12-12T15:04:05.123456789Z"
+        }
+      }
+    },
+    {
+      "name": "a follow's commit answer, naming the registration in force",
+      "value": "{\"v\":1,\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"seq\":1100,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}",
+      "record": {
+        "change": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "seq": 1100,
+        "registration_seq": 1042,
+        "registration_stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+        "watermark": {
+          "seq": 77,
+          "at": "2026-12-12T15:04:05.123456789Z"
+        }
+      }
+    },
+    {
+      "name": "a registration on an empty mailbox stream, its watermark at 0",
+      "value": "{\"v\":1,\"change\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":1,\"registration_seq\":1,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":0,\"at\":\"2026-12-12T15:04:05Z\"}}",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "seq": 1,
+        "registration_seq": 1,
+        "registration_stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+        "watermark": {
+          "seq": 0,
+          "at": "2026-12-12T15:04:05Z"
+        }
+      }
+    }
+  ],
+  "commit_answer_refused": [
+    {
+      "name": "no registration_stream",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a registration_stream of null",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":null,\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a registration_stream in upper case",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9C56CC51B374C3BA189210D5B6D4BF57790D351C96C47C02190ECF1E430635AB\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a registration_stream of 63 characters",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a registration_seq of 0",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":0,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a seq of 0",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":0,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a seq written with a fraction",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042.0,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a registration_seq past JSON_SEQUENCE_MAX",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":9007199254740992,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a negative watermark seq",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":-1,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a watermark with no at",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77}}"
+    },
+    {
+      "name": "a watermark at a time with a trailing zero",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.120Z\"}}"
+    },
+    {
+      "name": "a watermark at a time with an offset",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789+00:00\"}}"
+    },
+    {
+      "name": "a watermark at Go's zero time",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"0001-01-01T00:00:00Z\"}}"
+    },
+    {
+      "name": "a watermark of null",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":null}"
+    },
+    {
+      "name": "an unknown field",
+      "value": "{\"v\":1,\"kind\":\"registration\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "an unknown field in the watermark",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"stream\":\"ENVOY_MAILBOXES\",\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "version 2",
+      "value": "{\"v\":2,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a version written as a string",
+      "value": "{\"v\":\"1\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a change id of 31 characters",
+      "value": "{\"v\":1,\"change\":\"f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "a change id in upper case",
+      "value": "{\"v\":1,\"change\":\"5F1D0C3A9B8E47D2A6C4E0F1B2D3C4A5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}"
+    },
+    {
+      "name": "no JSON object",
+      "value": "[{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}}]"
+    },
+    {
+      "name": "not JSON",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":1042,\"registration_seq\":1042,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}"
+    }
+  ],
+  "part_requests": [
+    {
+      "name": "a topic text and a staged authority part whose bytes end inside a character",
+      "body": "01356631643063336139623865343764326136633465306631623264336334613501000000000000000000000000000000246e6f74696669636174696f6e732e64697370617463682e69737375652e494e4652412e3e020000000000000000000000000000002b5b22656e766f792d636f6e746578742d7631222c227365735f61222c22616c6c222c66616c73652c5b22c3",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "items": [
+          {
+            "kind": "topic_text",
+            "index": 0,
+            "bytes": "6e6f74696669636174696f6e732e64697370617463682e69737375652e494e4652412e3e"
+          },
+          {
+            "kind": "staged_authority_part",
+            "index": 0,
+            "bytes": "5b22656e766f792d636f6e746578742d7631222c227365735f61222c22616c6c222c66616c73652c5b22c3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "staged authority parts 10 and 11",
+      "body": "01306131623263336434653566363037313832393361346235633664376538663902000000000000000a000000000000000922494e465241225d5d02000000000000000b0000000000000003ff00fe",
+      "record": {
+        "change": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "items": [
+          {
+            "kind": "staged_authority_part",
+            "index": 10,
+            "bytes": "22494e465241225d5d"
+          },
+          {
+            "kind": "staged_authority_part",
+            "index": 11,
+            "bytes": "ff00fe"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one topic text of a multi-byte topic",
+      "body": "01653362306334343239386663316331343961666266346338393936666239323401000000000000000000000000000000206e6f74696669636174696f6e732e6167656e742ec384c396e282ac2ef09d849e",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "items": [
+          {
+            "kind": "topic_text",
+            "index": 0,
+            "bytes": "6e6f74696669636174696f6e732e6167656e742ec384c396e282ac2ef09d849e"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an item of no bytes",
+      "body": "0165336230633434323938666331633134396166626634633839393666623932340200000000000000030000000000000000",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "items": [
+          {
+            "kind": "staged_authority_part",
+            "index": 3,
+            "bytes": ""
+          }
+        ]
+      }
+    }
+  ],
+  "part_request_refused": [
+    {
+      "name": "an empty body",
+      "body": ""
+    },
+    {
+      "name": "a body shorter than its change id",
+      "body": "01356631643063336139"
+    },
+    {
+      "name": "version 2",
+      "body": "023566316430633361396238653437643261366334653066316232643363346135010000000000000000000000000000000161"
+    },
+    {
+      "name": "version 0",
+      "body": "003566316430633361396238653437643261366334653066316232643363346135010000000000000000000000000000000161"
+    },
+    {
+      "name": "a change id in upper case",
+      "body": "013546314430433341394238453437443241364334453046314232443343344135010000000000000000000000000000000161"
+    },
+    {
+      "name": "no item",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135"
+    },
+    {
+      "name": "an item cut short before its bytes",
+      "body": "01356631643063336139623865343764326136633465306631623264336334613501000000000000000000"
+    },
+    {
+      "name": "an item longer than the bytes after its length",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135020000000000000000000000000000000a616263"
+    },
+    {
+      "name": "a length past every body",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135020000000000000000ffffffffffffffff61"
+    },
+    {
+      "name": "an item kind of 0",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135000000000000000000000000000000000161"
+    },
+    {
+      "name": "an item kind of 3",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135030000000000000000000000000000000161"
+    },
+    {
+      "name": "a topic text whose part index is 1",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135010000000000000001000000000000000161"
+    },
+    {
+      "name": "a part index past JSON_SEQUENCE_MAX",
+      "body": "013566316430633361396238653437643261366334653066316232643363346135020020000000000000000000000000000161"
+    },
+    {
+      "name": "a second item cut short",
+      "body": "0135663164306333613962386534376432613663346530663162326433633461350100000000000000000000000000000001610200"
+    }
+  ],
+  "manifests": [
+    {
+      "name": "a registration's manifest",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "kind": "registration",
+        "topics": [
+          {
+            "t": "ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+            "f": true
+          },
+          {
+            "t": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+            "f": true
+          },
+          {
+            "t": "476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f",
+            "f": false
+          }
+        ],
+        "parts": 3
+      }
+    },
+    {
+      "name": "a follow's manifest",
+      "value": "{\"v\":1,\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"kind\":\"follow\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true}],\"parts\":0}",
+      "record": {
+        "change": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "kind": "follow",
+        "topics": [
+          {
+            "t": "ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700",
+            "f": true
+          }
+        ],
+        "parts": 0
+      }
+    },
+    {
+      "name": "an unfollow's manifest",
+      "value": "{\"v\":1,\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"kind\":\"unfollow\",\"topics\":[{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":false}],\"parts\":0}",
+      "record": {
+        "change": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "kind": "unfollow",
+        "topics": [
+          {
+            "t": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+            "f": false
+          }
+        ],
+        "parts": 0
+      }
+    },
+    {
+      "name": "a retirement's manifest",
+      "value": "{\"v\":1,\"change\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"kind\":\"retirement\",\"topics\":[],\"parts\":0}",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "kind": "retirement",
+        "topics": [],
+        "parts": 0
+      }
+    }
+  ],
+  "manifest_refused": [
+    {
+      "name": "a manifest of another kind",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"rename\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a kind in upper case",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"Registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "no kind",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a topic digest in upper case",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"EC5A284B94FE337945E5057233E98864987D81F8E3D2D5C9B7D60F6C75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a topic named by its text",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"notifications.dispatch.issue.INFRA.>\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a topic whose f is a string",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":\"true\"},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a topic with no f",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\"}],\"parts\":3}"
+    },
+    {
+      "name": "a topic named twice",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    },
+    {
+      "name": "a topic with a field the manifest does not name",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false,\"b\":true}],\"parts\":3}"
+    },
+    {
+      "name": "topics of null",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":null,\"parts\":3}"
+    },
+    {
+      "name": "a topic that is no object",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\"],\"parts\":3}"
+    },
+    {
+      "name": "a negative parts",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":-1}"
+    },
+    {
+      "name": "parts with a fraction",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":2.5}"
+    },
+    {
+      "name": "no parts",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}]}"
+    },
+    {
+      "name": "version 2",
+      "value": "{\"v\":2,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"kind\":\"registration\",\"topics\":[{\"t\":\"ec5a284b94fe337945e5057233e98864987d81f8e3d2d5c9b7d60f6c75780700\",\"f\":true},{\"t\":\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"f\":true},{\"t\":\"476e4d54e6bbaf418f0d0ba585529f82b38eabe97bd2ebd52dfc48d309e9a84f\",\"f\":false}],\"parts\":3}"
+    }
+  ],
+  "part_answers": [
+    {
+      "name": "two items stored",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"stored\":2}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "stored": 2
+      }
+    },
+    {
+      "name": "no item stored",
+      "value": "{\"v\":1,\"change\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"stored\":0}",
+      "record": {
+        "change": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "stored": 0
+      }
+    }
+  ],
+  "part_answer_refused": [
+    {
+      "name": "a negative count",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"stored\":-1}"
+    },
+    {
+      "name": "no count",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a count written as a string",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"stored\":\"2\"}"
+    },
+    {
+      "name": "a change id of 33 characters",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5a\",\"stored\":2}"
+    },
+    {
+      "name": "an unknown field",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"stored\":2,\"parts\":1}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "refused as too_many_topics",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"too_many_topics\",\"retry_after_ms\":0}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "too_many_topics",
+        "retry_after_ms": 0
+      }
+    },
+    {
+      "name": "refused as too_many_contexts",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"too_many_contexts\",\"retry_after_ms\":250}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "too_many_contexts",
+        "retry_after_ms": 250
+      }
+    },
+    {
+      "name": "refused as transfer_pending",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"transfer_pending\",\"retry_after_ms\":500}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "transfer_pending",
+        "retry_after_ms": 500
+      }
+    },
+    {
+      "name": "refused as unavailable",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"unavailable\",\"retry_after_ms\":1000}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "refused as text_missing",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"text_missing\",\"retry_after_ms\":1000}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "text_missing",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "refused as authority_missing",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"authority_missing\",\"retry_after_ms\":1250}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "authority_missing",
+        "retry_after_ms": 1250
+      }
+    },
+    {
+      "name": "refused as authority_mismatch",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"authority_mismatch\",\"retry_after_ms\":1500}",
+      "record": {
+        "change": "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+        "refused": "authority_mismatch",
+        "retry_after_ms": 1500
+      }
+    }
+  ],
+  "refusal_refused": [
+    {
+      "name": "a word the refusal answer does not name",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"too_many_parts\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "a word in upper case",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"UNAVAILABLE\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "no word",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "no retry interval",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"unavailable\"}"
+    },
+    {
+      "name": "a retry interval with a fraction",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"unavailable\",\"retry_after_ms\":1000.5}"
+    },
+    {
+      "name": "a retry interval written as a string",
+      "value": "{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"refused\":\"unavailable\",\"retry_after_ms\":\"1000\"}"
+    },
+    {
+      "name": "a change of null",
+      "value": "{\"v\":1,\"change\":null,\"refused\":\"unavailable\",\"retry_after_ms\":1000}"
+    }
+  ],
+  "source_limit": {
+    "sourced_head_bytes": 82589,
+    "header_block_bytes": 4608,
+    "subject_bytes": 4032,
+    "source_limit_min_bytes": 87197
+  }
+}

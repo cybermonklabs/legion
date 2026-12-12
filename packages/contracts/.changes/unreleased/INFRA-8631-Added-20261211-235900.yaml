@@ -1,0 +1,58 @@
+kind: Added
+body: |-
+  The shared contracts of Envoy's native delivery: `src/envoy-native-subjects.ts` builds the
+  subject of every native family (mailboxes, live subjects, context records, fences, authority
+  records and passes, dead letters, the transfer key, catch-up requests and reply prefixes, and the
+  agent-input cut barrier), a project's wake lane (`projectWakeSubject`, with a private project's
+  `private.<project>.` prefix), and the daemon's agent-input family with its parser, the origin a
+  library gives its host and the `agent_input_refused` refusal's cases;
+  `src/envoy-native-context.ts` computes the context id; `src/envoy-native-records.ts` decodes
+  presence, session positions and transfer keys, encodes presence and native positions to the
+  bytes Go writes, and builds their keys, the presence and position key subjects and the
+  transfer's transition reason (a native position names no source, an empty `source_stream_id`
+  with `source_seq` 0, before its context handles a copy, the position a registration writes
+  carries the outcome `registered`, and a write that handles nothing carries the outcome
+  `accounted`: it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the
+  merged view excludes or past a marker that carries nothing for the host, or moves only the
+  watermark, keeps the source, and counts as neither a receipt nor a refusal); a native position
+  carries `registration_stream`, the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration
+  landed under, after `registration_seq`, and its key is `n.<pkey>`, the length-prefixed SHA-256
+  of `envoy-position-key-v1`, the session id and the context id (`envoyNativePositionKey`), whose
+  subject is 94 bytes and whose direct get (`nativePositionDirectGetSubject`) 140 whatever the
+  session id's length; `envoyPredecessorProgressKey` and `predecessorProgressKeySubject` build the
+  predecessor-progress key `p.<pred>` of `envoy_session_positions` over the successor's session
+  and context and the predecessor's session id (`envoy-pred-progress-v1`);
+  `src/envoy-native-digest.ts` computes the publication digest
+  over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id,
+  the fan-out marker id's digest and the digest a key names its texts by (`textDigest`);
+  `src/envoy-native-frames.ts` builds the copy header with its
+  `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
+  (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, decodes frames (a registration
+  marker with the registration record it stands for) and catch-up gaps, and states the copy header
+  and service-frame bounds as functions of the context cap and the stage budgets, with
+  `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, 87,197 bytes, the least source limit of
+  ENVOY_NOTIFICATIONS, which admits a sourced head of 82,589 bytes under a 4,608-byte header
+  block, its subject not counted; `src/envoy-native-context-records.ts` builds the keys of a
+  context's records in `envoy_context_records` and their subjects (the head key `h.<sid>.<ctx>`,
+  as long as its head subject, the sync key `h.sync`, and `<ckey>.topic.<topic>`,
+  `<ckey>.authority.<n>` and `<ckey>.staged.<change>.<n>`, where `<ckey>` is the length-prefixed
+  SHA-256 of `envoy-context-key-v1`, the session id and the context id, and `<topic>` the topic
+  digest, the length-prefixed SHA-256 of `envoy-topic-v1` and the topic, `envoyTopicDigest`), and
+  encodes and decodes the context operation's commit answer, part request, manifest, part answer
+  and refusal answer, each within its maximum (293, 524,288, 42,609 with 512 topics, 81 and 120
+  bytes); `retirementRequestSubject` and `ENVOY_CONTEXT_SYNC_SUBJECT` name the
+  retirement-request and sync subjects; and `src/envoy-native-receipts.ts` encodes and decodes the
+  role-receipt answer. A session id is a NATS KV key token of `-`, `/`, `_`, `=` and ASCII letters
+  and digits: on the native path at most `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`, 3,926 bytes, the
+  largest for which every session subject fits `SUBJECT_MAX_BYTES` (`isNativeSessionId`), and on
+  the legacy path, `<sid>.legacy`, at most `ENVOY_SESSION_ID_MAX_BYTES`, 253 (`isLegacySessionId`);
+  a catch-up verb is at most `ENVOY_CATCHUP_VERB_MAX_BYTES`, 15 bytes. Every decoder refuses a number not written as a whole
+  number, `null` where a value is required, an escaped lone surrogate, and JSON nested more than
+  10,000 levels deep, as Go's `encoding/json` does. `subjectProject` gains a row, answering no project, for each native family and for
+  `$KV.envoy_transfers.>`, and a row may name one literal subject. `scripts/gen-go.ts` writes the
+  shared words and bounds into `packages/envoy/listenerwire/native`, and `legionProjectToken` and
+  `projectWakeSubject` into `packages/envoy/listenerwire` as `LegionProjectToken` and
+  `ProjectWakeSubject`. `fixtures/envoy-native/` holds the vectors both languages run.
+time: 2026-12-11T23:59:00Z
+custom:
+    Issue: INFRA-8631

@@ -25,6 +25,7 @@ go_test(
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
+        "kv_read_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",

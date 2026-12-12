@@ -1,0 +1,12 @@
+# floor-under-old-stream-id: the merged view takes O's mailbox_seq as its floor under an old mailbox_stream_id, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -408,7 +408,7 @@
+ 
+   // ------------------------------------------------------------------ clients
+ 
+-  def floorOf(x: str): int = if (client(x).sid == mailbox.sid) client(x).mseq else 0
++  def floorOf(x: str): int = client(x).mseq
+ 
+   // c's activation point. Under an identity that a restore of ENVOY_MAILBOXES created, whose
+   // restored_through the client took with it from catch-up's tail answer: the marker of its

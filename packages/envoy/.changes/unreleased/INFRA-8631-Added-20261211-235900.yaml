@@ -1,0 +1,58 @@
+kind: Added
+body: |-
+  `listenerwire/native`, a package that imports the standard library alone, holds the wire
+  contracts of Envoy's native delivery for every service, Dispatch and the daemon: the native
+  subject builders, `ContextID`, the agent-input family's builder and parser with `ReadOrigin`,
+  the codecs, keys and key subjects of presence (`envoy_presence`), session positions
+  (`envoy_session_positions`) and transfer keys (`envoy_transfers`) (`PresenceKeySubject`,
+  `LegacyPositionKeySubject`, `NativePositionKeySubject`, `NativePositionDirectGetSubject`,
+  `PredecessorProgressKeySubject`, `TransferKeySubject`), the publication
+  digest over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests and
+  the copy id, the copy header builders with the `Envoy-Session-Contexts` header's builder and
+  parser, the header builder of fan-out's registration, rebuild_complete and gap markers with the
+  marker's id (`BuildFanoutMarkerHeader`, `FanoutMarkerID`), the copy header's and the service
+  frame's bounds as functions of the context cap (`CopyHeaderMaxBytes`,
+  `ServiceFrameHeaderMaxBytes`) and the stage budgets (`MailboxMaxMsgSize`, the republish growth,
+  the stored-read page budget) with the least source limit `NotificationsSourceLimitMinBytes`,
+  87,197 bytes, the service-frame builder and decoder, which reads a registration
+  marker's registration record (`MarkerSource`), the role-receipt answer, the keys of a context's
+  records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
+  `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
+  `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
+  (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
+  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders). A session id is a
+  NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 3,926 bytes, the
+  largest for which every session subject fits `SubjectMaxBytes` (`ValidNativeSessionID`), and on
+  the legacy path, `<sid>.legacy`, of at most `LegacySessionIDMaxBytes`, 253
+  (`ValidLegacySessionID`); a catch-up verb is at most `CatchupVerbMaxBytes`, 15 bytes. A native
+  position's key is `n.<pkey>`, the length-prefixed SHA-256 of `envoy-position-key-v1`, the session
+  id and the context id (`NativePositionKey`, `NativePosition.KeySubject`), and the
+  predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,
+  the successor's session and context and the predecessor's session id, each 94 bytes as a subject
+  whatever the session ids' lengths. A native position carries `registration_stream`
+  (`RegistrationStream`), the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration landed
+  under. A native position names no source (an empty `source_stream_id` with
+  `source_seq` 0) before its context handles a copy, and the position a context's registration
+  writes carries the outcome `registered`. A write that handles nothing carries the outcome
+  `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after
+  activation, past copies the merged view excludes or past a marker that carries nothing for the
+  host, or moves only the watermark (`accounted_seq`, `accounted_at`), keeps the source, and counts
+  as neither a receipt nor a refusal. The encoded maxima `PresenceMaxBytes`,
+  `PositionMaxBytes` and `TransferMaxBytes` and the `envoy_presence` sizing formula
+  `PresenceBucketBytes` give the provisioning table its inputs. Every decoder refuses a number that
+  is not written as a whole number, `null` where a value is required, and an escaped lone surrogate.
+  The new `presence` package gives the presence write and the daemon's `ReadSession` and `StopIf`,
+  and `positions` the legacy and native position writes (`UpdateLegacy`, `UpdateNative`,
+  `DeleteLegacy`), each a compare-and-set on the revision the caller read, 0 for a first write.
+  Each write takes a NATS connection, publishes to its key's `$KV.` subject as a request and reads
+  the publish acknowledgement, so a native session's account, which has no JetStream, writes
+  through the same call; it carries no `Nats-Msg-Id`, since a key-value write takes no publication
+  id; a write at a revision the key has moved past is a conflict
+  (`jetstream.ErrKeyRevisionMismatch`), never an outage. `natsgrant.KVRead` gives the read set
+  `ReadSession` needs. `listenerwire` gains `LegionProjectToken` and `ProjectWakeSubject`, which
+  the daemon's `claim.ProjectToken` now delegates to. `contracts.SubjectProject` answers no project
+  for each native family and for a transfer key, and the bus census holds every native family to a
+  row.
+time: 2026-12-11T23:59:00Z
+custom:
+    Issue: INFRA-8631

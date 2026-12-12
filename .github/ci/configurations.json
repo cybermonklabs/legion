@@ -1057,7 +1057,10 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/listenerwire/native:native_test",
+            "//packages/envoy/presence:presence_test",
+            "//packages/envoy/positions:positions_test"
           ]
         }
       ]
@@ -1664,6 +1667,7 @@
           "from": "formal-models/formal-models",
           "patterns": [
             "//packages/envoy/modelreplay/fixturelock:fixturelock_test",
+            "//packages/envoy/modelreplay/deliverypromise:deliverypromise_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
             "//packages/envoy/internal/cipher/proxyrules:airlock_model",
