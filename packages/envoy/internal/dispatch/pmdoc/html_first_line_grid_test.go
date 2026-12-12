@@ -881,7 +881,9 @@ type htmlFirstLineGoldenRow struct {
 // editor's writing of its tree (setDocumentJSON, then getMarkdown), headless the headless engine's
 // (serializeMarkdown); liveAgain and headlessAgain are each writer's writing of the engine's reading
 // of its first writing, "" where that is the first writing, the list left out where every one is.
-// enter holds the same of the Go golden's tree after Enter, and each writer's writing of its probe.
+// enter holds the same of the Go golden's tree after Enter, and each writer's writing of its probe;
+// its second holds the tree the live editor holds after a second Enter on the corpus file, block
+// ids left out, and each writer's writing of it, which Go's reader must read back as that tree.
 // A writer that throws on a tree fails the update: the file holds every writing.
 type htmlFirstLineBrowserGolden struct {
 	Inputs string                         `json:"inputs"`
@@ -898,12 +900,21 @@ type htmlFirstLineBrowserWritings struct {
 }
 
 type htmlFirstLineBrowserEnter struct {
-	Live          string `json:"live"`
-	Headless      string `json:"headless"`
-	LiveAgain     string `json:"liveAgain,omitempty"`
-	HeadlessAgain string `json:"headlessAgain,omitempty"`
-	ProbeLive     string `json:"probeLive"`
-	ProbeHeadless string `json:"probeHeadless"`
+	Live          string                           `json:"live"`
+	Headless      string                           `json:"headless"`
+	LiveAgain     string                           `json:"liveAgain,omitempty"`
+	HeadlessAgain string                           `json:"headlessAgain,omitempty"`
+	ProbeLive     string                           `json:"probeLive"`
+	ProbeHeadless string                           `json:"probeHeadless"`
+	Second        *htmlFirstLineBrowserSecondEnter `json:"second,omitempty"`
+}
+
+// htmlFirstLineBrowserSecondEnter is the tree after a second Enter, in ProseMirror's JSON, and each
+// browser writer's writing of it.
+type htmlFirstLineBrowserSecondEnter struct {
+	Tree     json.RawMessage `json:"tree"`
+	Live     string          `json:"live"`
+	Headless string          `json:"headless"`
 }
 
 // golden is the grid as the golden holds it, every writing, verdict and the digest unset but
@@ -997,6 +1008,9 @@ func readHTMLFirstLineBrowserGolden(golden *htmlFirstLineGolden) (*htmlFirstLine
 	}
 	if enter := browser.Enter; enter.Live == "" || enter.Headless == "" || enter.ProbeLive == "" || enter.ProbeHeadless == "" {
 		return nil, fmt.Errorf("%s holds no writing of the tree after Enter or of its probe by each writer", htmlFirstLineGridBrowserPath)
+	}
+	if second := browser.Enter.Second; second == nil || len(second.Tree) == 0 || second.Live == "" || second.Headless == "" {
+		return nil, fmt.Errorf("%s holds no tree after a second Enter, or no writing of it by each writer (enter.second)", htmlFirstLineGridBrowserPath)
 	}
 	return &browser, nil
 }

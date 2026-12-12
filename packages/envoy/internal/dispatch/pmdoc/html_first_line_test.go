@@ -792,7 +792,8 @@ func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node,
 // editor's writers' writing must read back as (checkHTMLFirstLineBrowserWriting), and sets each
 // row's verdicts on the browser writers' line: editorR1, from what the live editor writes after
 // the probe's text, which the headless engine's writing must give too, and goOpens, whether Go's
-// reader refuses that line alone for a block of HTML.
+// reader refuses that line alone for a block of HTML. Each writer's writing of the tree after a
+// second Enter must read back as that tree.
 func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineGolden, browser *htmlFirstLineBrowserGolden) {
 	t.Helper()
 	probes := make(map[[2]int][2]htmlFirstLineProbeWriting)
@@ -843,6 +844,20 @@ func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineG
 	} {
 		if writing.markdown != "" {
 			checkHTMLFirstLineBrowserWriting(t, name, writing.writer, writing.markdown, g.enter, refusals[writing.probe])
+		}
+	}
+	// readHTMLFirstLineBrowserGolden refuses a golden that holds no second Enter.
+	second := enter.Second
+	tree, err := FromJSON(second.Tree)
+	if err != nil {
+		t.Errorf("the tree after a second Enter in %s: %v", htmlFirstLineGridBrowserPath, err)
+		return
+	}
+	for _, writing := range []struct{ writer, markdown string }{{"the live editor", second.Live}, {"the headless engine", second.Headless}} {
+		if read, err := Parse(writing.markdown); err != nil {
+			t.Errorf("the tree after a second Enter: %s writes %q, which Go's reader refuses: %v", writing.writer, writing.markdown, err)
+		} else if !read.Equal(tree) {
+			t.Errorf("the tree after a second Enter: %s writes %q, which Go reads back as%s", writing.writer, writing.markdown, htmlFirstLineDifference(read, tree))
 		}
 	}
 }
