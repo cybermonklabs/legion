@@ -431,8 +431,12 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 // await waits until wake, a publication on subject that the read hears, or the end of ctx,
 // whichever comes first, and reports whether a publication ended it. It arms wait again for the
 // next publication as soon as it takes one, before the read decides on it, so a publication while
-// the read reads the store, or after a notification the read drops, is heard too. A wait it cannot
-// arm again is its error.
+// the read reads the store, or after a notification the read drops, is heard too. A wait that
+// ends with its connection, closed or replaced, or at a reconnect of it in place, after which
+// nothing published during the outage reaches it, ends as a publication does
+// (bus.Client.AwaitPublication): the read arms again, on the connection the storage client holds
+// then, and reads the store again rather than waiting until wake. A wait it cannot arm again is its
+// error.
 func (s *Service) await(ctx context.Context, wake time.Time, wait *publicationWait, subject string) (bool, error) {
 	timer := time.NewTimer(time.Until(wake))
 	defer timer.Stop()
@@ -454,8 +458,8 @@ func (s *Service) await(ctx context.Context, wake time.Time, wait *publicationWa
 }
 
 // publicationWait is a waiting read's wait for the next publication on the one subject it reads
-// (bus.Client.AwaitPublication): published closes at that publication, and arm makes the wait for
-// the one after it.
+// (bus.Client.AwaitPublication): published closes at that publication, or as the wait ends with
+// its connection or at a reconnect of it, and arm makes the wait for the one after it.
 type publicationWait struct {
 	published <-chan struct{}
 	stop      func()
