@@ -22,11 +22,13 @@ all_files()
 # naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
 # the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
 # (an input no file holds). In a CI leg, .github/scripts/ci-leg.sh points origin/main at the change
-# base and fetches HEAD's whole history before any test runs. The target inherits the two plugin
-# versions from the run: a person sets them only to reproduce a release's build, and in CI nothing
-# sets them, so the build keeps each plugin manifest's own version. The wrapper and the order
-# script are in its deps (worker_image_build), not its data: they run the build and are not files
-# the build reads, and check-image-trigger-paths.sh lets the data hold only files the build reads.
+# base and fetches HEAD's whole history before any test runs. The wrapper also sets the two plugin
+# versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
+# run, which a person sets only to reproduce a release's build, else to the empty string, as
+# worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
+# own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
+# they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
+# data hold only files the build reads.
 # keep
 step_test(
     name = "worker_image",
@@ -107,8 +109,8 @@ step_test(
     deps = [":worker_image_build"],
 )
 
-# The wrapper of //packages/daemon:worker_image, which sets the two build arguments the Dockerfile
-# requires and runs its build, and the merge-order script the wrapper runs.
+# The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments
+# and runs its build, and the merge-order script the wrapper runs.
 # keep
 sh_library(
     name = "worker_image_build",

@@ -145,7 +145,8 @@ bun_test(
 # (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
 # channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on PATH
 # and the install's nats package. It runs outside the sandbox for its Go build, as the suites above
-# do.
+# do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
+# LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
     command = [
@@ -159,11 +160,7 @@ bun_script_test(
     ],
     deadline = 900,
     directory = "",
-    env_inherit = [
-        "LEGION_E2E_DISPATCH_STACK",
-        "LEGION_E2E_ENVOY_STACK",
-        "LEGION_ENVOY_STACK_BIN",
-    ],
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",
         "requires-network",

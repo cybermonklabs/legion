@@ -31,7 +31,10 @@
 #     when a setting is not the one asked for, and added to the service step's services; its smoke
 #     images, built where a test of the part inherits ENVOY_SMOKE_IMAGE or
 #     ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the held-port image on the listener image, a
-#     failed build refused by name, and each variable passed to the ordinary run; gh_read_test's
+#     failed build refused by name, and each variable passed to the ordinary run; natsd and the
+#     listener, built once where a test of the part inherits LEGION_ENVOY_STACK_BIN and not
+#     otherwise, a failed build refused by name, and the directory exported to the ordinary run,
+#     never written to runtime.bazelrc; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
 #     refused by name; the PostgreSQL 18 client, installed where the part holds api_group2_test and
 #     not otherwise, a failed install refused by name; HEAD's history, fetched once, with origin/main
@@ -44,8 +47,8 @@
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
 # $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
 # edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
-# ci-images.yaml and ci-tools.yaml of fixed text, and a tools directory; gh-read.test.sh and
-# install-postgresql-client.sh there are stand-ins too.
+# ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy directory;
+# gh-read.test.sh and install-postgresql-client.sh there are stand-ins too.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -73,7 +76,7 @@ count() { grep -cF -- "$2" <<<"$1" || true; }
 head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
-mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools"
+mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
 cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
   "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
@@ -107,7 +110,8 @@ JSON
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment
-# on one line, and its two image variables on the next, and answers:
+# on one line, its two image variables on the next, and LEGION_ENVOY_STACK_BIN on a third, and
+# answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -146,6 +150,7 @@ case "$command" in
       "${GITHUB_EVENT_NAME-unset}" >> "$STUB_LOG"
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
+    printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -252,11 +257,15 @@ case "$*" in
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-# The stand-in Go: logs the directory it runs in, by its name, and its arguments to $STUB_GO_LOG.
+# The stand-in Go: logs the directory it runs in, by its name, and its arguments to $STUB_GO_LOG,
+# and exits $STUB_GO_BUILD_EXIT (0 by default) for a build.
 cat > "$work/bin/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
+if [ "$1" = build ]; then
+  exit "${STUB_GO_BUILD_EXIT:-0}"
+fi
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
 # The stand-ins for the two scripts beside ci-leg.sh that prepare runs: gh-read.test.sh
@@ -282,7 +291,7 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -303,13 +312,13 @@ select_leg() {
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
 }
 
-# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and
-# neither image variable but what the script exports; stdout in $out, stderr in $err, exit status
+# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
+# image or stack variable but what the script exports; stdout in $out, stderr in $err, exit status
 # in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
 # $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
@@ -736,11 +745,16 @@ smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
-# inherits_all: STUB_INHERITS's line for each of the three variables prepare asks about, and the
-# contract order, which the merge-order wrapper's inner links.
+smoke_role_test=//packages/pi-envoy:smoke_role_takeover
+nats_stall_test=//packages/envoy-client:bun_test_nats_stall
+stack_bin=envoy-stack-bin
+# inherits_all: STUB_INHERITS's lines for each of the four variables prepare asks about, two tests
+# for the last, and the contract order, which the merge-order wrapper's inner links.
 inherits_all="DISPATCH_PG_STAT_DATABASE_URL $pg_stat_test
 ENVOY_SMOKE_IMAGE $smoke_test
 ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
+LEGION_ENVOY_STACK_BIN $smoke_role_test
+LEGION_ENVOY_STACK_BIN $nats_stall_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
 new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
@@ -757,6 +771,8 @@ query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:r
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
+query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
@@ -764,7 +780,9 @@ check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/g
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-check "downloads no Go module for a part with no label under //tools" "$(is "$go_calls" "")"
+check "downloads no Go module for a part with no label under //tools, and builds no Envoy stack" "$(is "$go_calls" "")"
+check "records no stack directory, and makes none" \
+  "$(is "$(test -e "$temp/leg/envoy-stack" && echo record) $(test -e "$temp/$stack_bin" && echo directory)" " ")"
 check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
 check "fetches no history, and writes no stamp option or record" \
   "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
@@ -851,6 +869,8 @@ leg ordinary test-arm64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
 check "the ordinary run's environment holds the tag" \
   "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
+check "and no stack directory, since no test of the part inherits LEGION_ENVOY_STACK_BIN" \
+  "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=unset")"
 
 new_case "prepare builds the held-port image on the listener image where a test inherits ENVOY_SMOKE_HELD_PORT_IMAGE"
 select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -888,6 +908,42 @@ check "a failed held-port image exits 1" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag (//packages/envoy/infra/host/heldportwrapper:heldport_image) failed")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
+
+new_case "prepare builds natsd and the listener once where tests of the part inherit LEGION_ENVOY_STACK_BIN, and the ordinary run's environment holds the directory"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_role_test\", \"$nats_stall_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which tests it builds them for" \
+  "$(is "$(has "$out" "  $smoke_role_test") $(has "$out" "  $nats_stall_test")" "true true")"
+check "builds both once, in packages/envoy, by the command envoy-stack.ts names, into the leg's stack directory" \
+  "$(is "$go_calls" "envoy build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./cmd/listener")"
+check "makes the directory" "$(is "$(test -d "$temp/$stack_bin" && echo yes || echo no)" yes)"
+check "runs no Bazel test for it" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+check "records the variable, its directory and the tests it built them for" \
+  "$(is "$(cat "$temp/leg/envoy-stack")" "LEGION_ENVOY_STACK_BIN=$temp/$stack_bin $smoke_role_test $nats_stall_test")"
+check "writes no runtime.bazelrc line for it" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/envoy-stack.bazelrc" && echo yes || echo no)" no)"
+leg service test-arm64 1
+check "the service step exits 0" "$(is "$status" 0)"
+check "the frozen runtime.bazelrc does not hold the variable" \
+  "$(is "$(grep -c -F LEGION_ENVOY_STACK_BIN "$temp/runtime.bazelrc" || true)" 0)"
+rm -f "$temp/bazel.log"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the ordinary run's environment holds the directory, for the tests that inherit it" \
+  "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=$temp/$stack_bin")"
+check "the leg built the stack once in all, in prepare" "$(is "$(count "$go_calls" " build ")" 1)"
+
+new_case "a failed build of natsd and the listener fails prepare by name"
+select_leg test-arm64 1 "[\"$smoke_role_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_GO_BUILD_EXIT=1
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the build and the test that starts the stack" \
+  "$(contains "$err" "building natsd and the listener (go build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $smoke_role_test")"
+check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
 
 new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

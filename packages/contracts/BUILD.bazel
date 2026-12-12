@@ -56,11 +56,6 @@ bun_script_test(
         exclude = ["dist/**"],
     ),
     deadline = 900,
-    env_inherit = [
-        "LEGION_E2E_DISPATCH_STACK",
-        "LEGION_E2E_ENVOY_STACK",
-        "LEGION_ENVOY_STACK_BIN",
-    ],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,

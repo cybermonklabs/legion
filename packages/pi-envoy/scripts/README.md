@@ -118,13 +118,15 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as a step of the `envoy-session-stall` job.
+runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
-`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
-ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
-does, and drives them with real client processes:
+`LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
+(`.github/scripts/ci-leg.sh prepare`) builds both into, once, and sets for the target, and runs
+both on loopback ports of its own, as
+[`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does, and
+drives them with real client processes:
 
 - one Bun process per Oh My Pi Envoy extension instance (`role-takeover/omp-client.ts`), each
   loading this checkout's `extensions/envoy.ts` against the stand-in host the package's own suite
@@ -144,7 +146,8 @@ stack `envoy-stack.ts` starts with the listener's Slack webhook on: it posts sig
 Slack events and reads which sessions were shown them (`ENVOY_ROLE_TOPICS`, in the package
 README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim` records among
 them, so that test compares the client instance id a claim recorded with the one the listener's
-role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, in the envoy-session-stall job.
+role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, which the env of its target
+`//packages/pi-envoy:bun_test_role_topics` sets, in the `test-arm64` leg.
 
 [`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
@@ -247,8 +250,9 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
 ```
 
 `<dir>` holds `natsd` and the listener built from this checkout. Build both with
-`(cd packages/envoy && go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener)`, as the
-`envoy-session-stall` job does. The smoke checks only that the two files exist and are executable.
+`(cd packages/envoy && go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener)`, the
+command `packages/envoy-client/test/envoy-stack.ts` names for this variable, as the `test-arm64`
+leg's prepare step does in CI. The smoke checks only that the two files exist and are executable.
 If you edit `packages/envoy` after the build, the smoke runs the rows against the older binaries.
 The smoke refuses with exit 2 if `LEGION_ENVOY_STACK_BIN` names a relative path or a directory
 without both `natsd` and `listener` as executable files.

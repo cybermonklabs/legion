@@ -51,7 +51,7 @@ A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` 
 `@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
 read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
 readings each guard was sized on, and names the rows that keep a guard of their own: those of the
-files the envoy-session-stall job runs with a bare `bun test <file>`, the files whose
+files a Bazel target of the `test-arm64` leg runs with a bare `bun test <file>`, the files whose
 `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
 they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
@@ -396,9 +396,9 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
 `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
 target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
-`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
-session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
-the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs, with the one guard of that
+command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload.
+`bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
 natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
@@ -407,12 +407,14 @@ to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
-that builds the two itself can take longer under load than the guard leaves it.
+regular file there. A CI leg whose part holds a test that inherits the variable, the `test-arm64`
+leg, builds the two once into such a directory in its prepare step
+(`.github/scripts/ci-leg.sh prepare`), before any test runs, and exports `LEGION_ENVOY_STACK_BIN`
+to the leg's Bazel runs, which pass it to the targets that inherit it (`env_inherit`), so none of
+those suites builds them beside rows that read real clocks. The three scripts' guards are sized on
+stacks started that way, so run them as the leg does: build the two first and add
+`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
+longer under load than the guard leaves it.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -449,8 +451,8 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   src/__tests__/retired-document-read.live.test.ts
 ```
 
-CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
-both a PostgreSQL and a Go.
+CI runs each as its own Bazel target (`//packages/envoy-client:bun_test_<lane>`) in `ci.yaml`'s
+`test-arm64` leg, which has both a PostgreSQL service and a Go.
 
 The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
 Its driver and candidate checkouts are pinned separately.
