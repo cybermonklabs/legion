@@ -791,9 +791,11 @@ exports_files(
             "$${%s}" % out,
         ],
         data = ["build-dispatch-build.sh"],
+        # release-comparison: the release route's population (a two-builds-previous dispatch).
         tags = [
             "no-cache",
             "no-sandbox",
+            "release-comparison",
             "requires-network",
             "x86_64",
         ],

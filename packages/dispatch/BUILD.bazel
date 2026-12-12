@@ -312,9 +312,15 @@ _SHARDS = 6
         ],
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
+        # browser: the browser image's container class. exclusive: Bazel runs it alone in its
+        # leg, as one target per runner ran it before. e2e-lane and e2e-shard: the identity the
+        # browser row reader expects records under, read from the graph, not from the label.
         tags = [
             "browser",
             "cpu:4",
+            "e2e-lane:" + lane,
+            "e2e-shard:%d" % shard,
+            "exclusive",
             "no-sandbox",
         ],
     )
@@ -346,8 +352,11 @@ _SHARDS = 6
         ],
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
+        # e2e-project: the identity the browser row reader expects records under (see above).
         tags = [
             "browser",
+            "e2e-project:" + project,
+            "exclusive",
             "no-sandbox",
         ],
     )
@@ -383,6 +392,7 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY,
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -414,7 +424,9 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY,
     tags = [
+        "exclusive",
         "no-sandbox",
+        "release-comparison",
         "requires-network",
         "x86_64",
     ],
@@ -436,7 +448,9 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY,
     tags = [
+        "exclusive",
         "no-sandbox",
+        "release-comparison",
         "requires-network",
         "x86_64",
     ],
@@ -456,6 +470,7 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY,
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -463,7 +478,8 @@ step_test(
 )
 
 # Selects CI's ask-card unit; the job executes the suite natively.
-# It writes e2e/test-results in the checkout, so this target runs alone.
+# It writes e2e/test-results in the checkout, so this target runs alone. merge-group-excluded: it
+# runs on pull requests and on the schedule, never in a merge group (INFRA-8856's spec v2 R1).
 step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
@@ -476,6 +492,7 @@ step_test(
     directory = "packages/dispatch",
     tags = [
         "exclusive",
+        "merge-group-excluded",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -498,6 +515,7 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY,
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
