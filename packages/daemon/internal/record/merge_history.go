@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // MergeHistoryClass is what the record's rows show of an issue's merge: ANSWERED, PARTIAL or NONE.
@@ -144,6 +145,9 @@ func (s *Postgres) MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (M
 // projection, in key order: of the issues on one of repos, compared without case, or of every
 // issue of the project where repos is empty.
 func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]MergeHistoryRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	lowered := make([]string, 0, len(repos))
 	for _, repo := range repos {
 		lowered = append(lowered, strings.ToLower(repo))

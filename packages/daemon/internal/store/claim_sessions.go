@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // errHeldElsewhere rolls back a HoldSessions transaction one of whose names another claim holds,
@@ -37,6 +38,9 @@ var errHeldElsewhere = errors.New("a name is held for another claim")
 // is counted after the inserts, over the rows the claim holds then, so it is exact: the claim's own
 // registrations are one machine's decisions, one after another.
 func (s *Store) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	order := make([]int, len(holds))
 	for i := range order {
 		order[i] = i
@@ -177,6 +181,9 @@ type SessionConflict struct {
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project string) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, nil, nil, err
+	}
 	rows, err := q.Query(ctx, `select token, session, session_file,
 			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
 			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
@@ -309,6 +316,9 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 // can hold far more rows than the claims name; at that scale the read follows what the claims
 // record, about 4.5 names a claim, not what the table has gathered (reviews N2 and F2 of #4220).
 func (s *Store) SessionConflicts(ctx context.Context, project string) ([]SessionConflict, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var conflicts []SessionConflict
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		current, abandoned, unholdable, err := recordedNames(ctx, tx, project)
