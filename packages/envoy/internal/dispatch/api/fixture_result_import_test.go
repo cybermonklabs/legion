@@ -155,19 +155,9 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 					after["events"] != state["events"]+wantEvents || after["graph_nodes"] != state["graph_nodes"] || after["graph_tuples"] != state["graph_tuples"] {
 					t.Fatalf("historical result moved counts from %v to %v, want only result rows and their events", state, after)
 				}
-				published := fixtureOwedEvents(t, database, input.ID)
-				if importIssueEvents(t, database, issue.Key, "result.recorded") != 1 || importIssueEvents(t, database, issue.Key, "result.retracted") != int(wantRetractions) || len(published) != 0 {
-					t.Fatalf("wrong result events or %d events owed to the outbox; want recorded history excluded from the outbox", len(published))
-				}
-				var total, alreadyPublished int64
-				if err := database.Pool.QueryRow(t.Context(), `
-					select count(*), count(*) filter (where published_at is not null)
-					from events where payload->>'result_id' = $1
-				`, input.ID).Scan(&total, &alreadyPublished); err != nil {
-					t.Fatalf("read imported result event publication: %v", err)
-				}
-				if total != wantEvents || alreadyPublished != total {
-					t.Fatalf("imported result has %d events, %d already published; want all %d excluded from the outbox", total, alreadyPublished, wantEvents)
+				requireFixtureEventsPublished(t, database, input.ID, int(wantEvents))
+				if importIssueEvents(t, database, issue.Key, "result.recorded") != 1 || importIssueEvents(t, database, issue.Key, "result.retracted") != int(wantRetractions) {
+					t.Fatal("wrong result.recorded or result.retracted event count")
 				}
 				if current := documentVersions(t, handler, document.Artifact.ID); !reflect.DeepEqual(current, before) {
 					t.Fatalf("result import changed versions from %+v to %+v", before, current)
@@ -554,5 +544,26 @@ func TestFixtureCompletionRefusesInvalidMaps(t *testing.T) {
 		requireFixtureRefusal(t, handler, database, path, map[string]any{"ids": []any{map[string]any{
 			"kind": "comment", "source": identity.Source, "target": identity.Target, "extra": true,
 		}}}, http.StatusBadRequest, apicode.InvalidJSON)
+	}
+}
+
+// Control: omit commit_repo or bypass either shared result writer.
+func TestFixtureResultImportKeepsLinkedCommitRepositoryAndRetractionTime(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	document := fixtureVerification(t, handler, issue.Key)
+	input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
+	input.CommitRepo = new("linked/repository")
+	reason := "The source retracted this run."
+	input.Retraction = &fixtureResultRetraction{SourceReason: &reason, SourceSHA256: fixtureDigest([]byte(reason)), Actor: fixtureBob, CreatedAt: importTime(5, 0)}
+	requireFixtureItem[fixtureResultReceipt](t, handler, fixtureResultPaths[0], input)
+	stored, err := scanCheckResult(database.Pool.QueryRow(t.Context(), `select `+checkResultColumns+` from check_results where id = $1::uuid`, input.ID))
+	if err != nil || deref(stored.CommitRepo) != *input.CommitRepo || !stored.CreatedAt.Equal(input.CreatedAt) {
+		t.Fatalf("linked result = %+v (%v), want source repository and creation time", stored, err)
+	}
+	var at time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from check_result_retractions where result_id = $1::uuid`, input.ID).Scan(&at); err != nil || !at.Equal(input.Retraction.CreatedAt) {
+		t.Fatalf("retraction time = %s (%v), want source time", at, err)
 	}
 }

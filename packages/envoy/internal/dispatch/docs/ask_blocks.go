@@ -957,11 +957,8 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			var opening openedFollow
-			chosen := s.chosenBlockAsk(ctx, artifactID, block.id)
-			if chosen.Author.ID != "" {
-				blockActor = chosen.Author
-			}
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, chosen.ID, chosen.CreatedAt)
+			id, blockActor, insertedAt := s.chosenBlockAsk(ctx, artifactID, block.id, blockActor)
+			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, id, insertedAt)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
@@ -973,10 +970,6 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			var insertedAt *time.Time
-			if !chosen.CreatedAt.IsZero() {
-				insertedAt = &ask.CreatedAt
-			}
 			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question, insertedAt)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
@@ -1566,7 +1559,7 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 // after this, so the ask's node and the author's node are made at the sentinel and learn it then
 // (causedByEvent). id is the ask's id where its caller chose one - a fixture import's, which
 // gives the copy its allocated identity and source creation time (ImportFixture, SettleImported).
-// Every ordinary call supplies an empty id and zero createdAt, taking the database clock.
+// Every ordinary call supplies an empty id and nil createdAt, taking the database clock.
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1575,7 +1568,7 @@ func createAskBlock(
 	block askBlock,
 	author model.Actor,
 	id string,
-	createdAt time.Time,
+	createdAt *time.Time,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1595,14 +1588,14 @@ func createAskBlock(
 			return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
 		}
 	}
-	ask.CreatedAt = createdAt
-	if ask.CreatedAt.IsZero() {
+	if createdAt == nil {
 		if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
 			return model.Ask{}, openedFollow{}, err
 		}
+	} else {
+		ask.CreatedAt = *createdAt
 	}
 	id = ask.ID
-	createdAt = ask.CreatedAt
 	project, parties := owner.Project, []string(nil)
 	if project == "" {
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, owner.IssueKey, &artifactID); err != nil {
@@ -1615,7 +1608,7 @@ func createAskBlock(
 	if err != nil {
 		return model.Ask{}, openedFollow{}, err
 	}
-	nodes, facts, marked := graphstore.AskFacts(id, project, parties, author, createdAt, graphstore.NoEvent, places)
+	nodes, facts, marked := graphstore.AskFacts(id, project, parties, author, ask.CreatedAt, graphstore.NoEvent, places)
 	// The ask is the node this block makes, first of the nodes AskFacts answers
 	// (graphstore.Created).
 	nodes[0] = graphstore.Created(nodes[0])
@@ -1623,7 +1616,7 @@ func createAskBlock(
 	// The author's follow of the ask this transaction creates is planned with no read: its node is
 	// queued before the follow's own statement below, and its follower row is new
 	// (asks.PlanFollowNewAsk), dated by the ask's created_at.
-	follow := asks.PlanFollowNewAsk(id, author, createdAt)
+	follow := asks.PlanFollowNewAsk(id, author, ask.CreatedAt)
 	opening := openedFollow{ask: id, followed: new(graphstore.Uncaused)}
 	node := graphstore.PlanUncaused(nodes, facts)
 	opening.node = &node
@@ -1632,7 +1625,7 @@ func createAskBlock(
 		b.Queue("create ask block row", `
 			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency, kind, created_at, node_kind, node_address)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13)
-		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, createdAt, nodeKind, nodeAddress)
+		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, ask.CreatedAt, nodeKind, nodeAddress)
 		var err error
 		*opening.followed, err = follow.Queue(b, graphstore.NoEvent)
 		return err

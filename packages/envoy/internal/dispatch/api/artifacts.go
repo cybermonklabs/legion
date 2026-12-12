@@ -1756,15 +1756,16 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var content []byte
 	var contentType, sha *string
 	var size *int64
+	var markdownAbsent bool
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select content, mime, sha256, size from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size); err != nil {
+		select content, mime, sha256, size, markdown is null from artifact_versions where artifact_id = $1 and number = $2
+	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &markdownAbsent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// In a row-backed proof runtime a document with neither Markdown nor bytes is absent,
-	// even when its retained metadata names a hash. Refuse before any conditional-file read.
-	if artifact.Kind == "doc" && content == nil && s.deps.Files == nil {
+	// The version's own Markdown MIME distinguishes a sparse text version from a file-era or
+	// untyped row. A retained hash still names a file and keeps its file-store refusals.
+	if markdownAbsent && contentType != nil && *contentType == "text/markdown" && content == nil && sha == nil {
 		s.writeHandlerError(w, r, &docs.DocumentBodyAbsentError{ArtifactID: artifact.ID, Version: number})
 		return
 	}

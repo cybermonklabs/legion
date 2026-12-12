@@ -1196,7 +1196,6 @@ go_test(
         "fixture_issue_create_test.go",
         "fixture_message_import_test.go",
         "fixture_result_import_test.go",
-        "fixture_review_test.go",
         "fixture_shared_test.go",
         "forward_merges_error_redaction_test.go",
         "forward_merges_test.go",

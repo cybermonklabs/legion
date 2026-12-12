@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and 404 ARTIFACT_NOT_FOUND. Both version numbers are checked for existence first, version_from before " +
 			"version_to. Then each version, in that order, must store Markdown: recorded empty Markdown is valid; " +
 			"a version that stores a file is 400 NOT_DOCUMENT naming the version, without a file-store read. " +
-			"A version with no Markdown, no bytes and no hash answers as GET of that version does: 500 FILE_MISSING " +
+			"A version with no Markdown, no bytes and no hash keeps the file-store refusal: 500 FILE_MISSING " +
 			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured " +
 			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text.",
 		Handler:  s.getArtifactChangesV2,

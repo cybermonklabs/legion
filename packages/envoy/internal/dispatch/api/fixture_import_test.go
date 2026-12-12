@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,7 +91,7 @@ func selectedText(number int, body string, at time.Time, authors ...model.Actor)
 
 // unselectedText is a Markdown version whose body the import does not select: its metadata alone.
 func unselectedText(number, size int, at time.Time, authors ...model.Actor) fixtureImportVersion {
-	return fixtureImportVersion{Number: number, Authors: authors, Size: &size, CreatedAt: at}
+	return fixtureImportVersion{Number: number, Authors: authors, MIME: new("text/markdown"), Size: &size, CreatedAt: at}
 }
 
 // fileVersion is a file's version holding content's hash; a selected one carries the bytes.
@@ -1368,5 +1371,360 @@ func TestFixtureImportRewritesMappedResultReferences(t *testing.T) {
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, strings.ReplaceAll(body, source, target))
 	if !slices.Equal(receipt.AllocatedNotCreated, []string{target}) || len(receipt.Unresolved) != 0 {
 		t.Fatalf("result reference receipt = %+v, want the target allocated but not consumed", receipt)
+	}
+}
+
+func fixtureBlockDocument(t *testing.T, handler http.Handler, issue, state string) fixtureImportInput {
+	t.Helper()
+	body := storedSource(t, handler, "# Choices\n\n:::ask{#q1 urgency=\"med\" multiple=\"false\"}\n"+transportQuestion+":::\n")
+	input := fixtureArtifact(issue, "doc", "choices.md", "choices-md", selectedText(1, body, importTime(2, 0), fixtureAlice))
+	entry := fixtureImportBlockAsk{BlockID: "q1", ID: uuid.NewString(), State: state, Author: fixtureBob, CreatedAt: importTime(1, 1)}
+	switch state {
+	case asks.StateAnswered:
+		entry.Answer = &fixtureAskAnswer{User: "alice", Selected: []string{"REST"}, At: importTime(3, 0)}
+	case asks.StateResolved:
+		reason := "The source chose the transport elsewhere."
+		entry.Resolution = &fixtureAskResolution{Kind: "resolved", Actor: fixtureAlice, At: importTime(3, 0), SourceReason: reason, SourceSHA256: new(fixtureDigest([]byte(reason)))}
+	}
+	input.BlockAsks = []fixtureImportBlockAsk{entry}
+	return input
+}
+
+// Control: disable the historical batch policy. Inspect every new event row, including ownerless
+// reference events.
+func TestFixtureArtifactImportExcludesEveryHistoricalEventFromTheOutbox(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	input := fixtureBlockDocument(t, handler, issue.Key, asks.StateAnswered)
+	body := *input.Versions[0].SourceMarkdown + "\n:::ask{#open urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n:::ask{#resolved urgency=\"med\" multiple=\"false\"}\nWhich runtime?\n:::\n"
+	input.Versions[0] = selectedText(1, body, importTime(2, 0), fixtureAlice)
+	reason := "The source resolved it."
+	input.BlockAsks = append(input.BlockAsks,
+		fixtureImportBlockAsk{BlockID: "open", ID: uuid.NewString(), State: asks.StateOpen, CreatedAt: importTime(1, 2)},
+		fixtureImportBlockAsk{BlockID: "resolved", ID: uuid.NewString(), State: asks.StateResolved, Author: fixtureBob, CreatedAt: importTime(1, 3),
+			Resolution: &fixtureAskResolution{Kind: "resolved", Actor: fixtureAlice, At: importTime(3, 1), SourceReason: reason, SourceSHA256: new(fixtureDigest([]byte(reason)))}})
+	var before int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+	for _, sourceAsk := range input.BlockAsks {
+		if got := readBlockAsk(t, handler, sourceAsk.ID); !got.CreatedAt.Equal(sourceAsk.CreatedAt) {
+			t.Fatalf("block %s created_at = %s, want source %s", sourceAsk.BlockID, got.CreatedAt, sourceAsk.CreatedAt)
+		}
+	}
+	// Exercise artifact.version for a primary and references.published for historical-only text.
+	primary := readDocument(t, handler, issue.PrimaryArtifactID)
+	primaryInput := fixtureArtifact(issue.Key, "doc", primary.Name, primary.Slug, selectedText(3, "# Imported spec\n", importTime(2, 0), fixtureAlice))
+	primaryInput.Artifact.ID, primaryInput.Artifact.Primary = primary.ID, true
+	primaryInput.Artifact.CreatedBy, primaryInput.Artifact.CreatedAt = primary.CreatedBy, primary.CreatedAt
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, primaryInput)
+	history := "# History\n\nSee dispatch://" + issue.Key + ".\n"
+	historical := fixtureArtifact(issue.Key, "doc", "history.md", "history-md",
+		selectedText(1, history, importTime(2, 0), fixtureAlice), unselectedText(2, 100, importTime(3, 0), fixtureBob))
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, historical)
+	rows, err := database.Pool.Query(t.Context(), `select type, published_at is not null from events where id > $1 order by id`, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := map[string]int{}
+	for rows.Next() {
+		var kind string
+		var published bool
+		if err := rows.Scan(&kind, &published); err != nil {
+			t.Fatal(err)
+		}
+		seen[kind]++
+		if !published {
+			t.Errorf("historical %s event remains owed to the outbox", kind)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"artifact.created", "artifact.version", "ask.opened", "ask.answered", "ask.resolved", "references.published"} {
+		if seen[kind] == 0 {
+			t.Errorf("event control did not exercise %s: %v", kind, seen)
+		}
+	}
+}
+
+// Controls: bypass answer/reason digest derivation, keep target text
+// unchecked, omit unresolved references, or accept selections the parsed block does not offer.
+func TestFixtureBlockAskDecisionsVerifyAndMapTheirSourceText(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{asks.StateAnswered, asks.StateResolved} {
+		t.Run(state, func(t *testing.T) {
+			handler, database, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			input := fixtureBlockDocument(t, handler, issue.Key, state)
+			from, copied, outside := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			text := "See dispatch://SRC-1/comment/" + from + " and dispatch://SRC-1/message/" + outside + "."
+			digest := fixtureDigest([]byte(text))
+			input.IDs = []fixtureImportIdentity{{Kind: "comment", Source: from, Target: copied}}
+			if state == asks.StateAnswered {
+				input.BlockAsks[0].Answer.SourceText, input.BlockAsks[0].Answer.SourceSHA256 = &text, &digest
+			} else {
+				input.BlockAsks[0].Resolution.SourceReason, input.BlockAsks[0].Resolution.SourceSHA256 = text, &digest
+			}
+			goodDigest := digest
+			digest = strings.Repeat("0", 64)
+			requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+			digest = goodDigest
+			if state == asks.StateAnswered {
+				input.BlockAsks[0].Answer.Selected = []string{"not-an-option"}
+				requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+				input.BlockAsks[0].Answer.Selected = []string{"REST"}
+			} else {
+				input.BlockAsks[0].Resolution.Actor.Kind = "invented"
+				requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+				input.BlockAsks[0].Resolution.Actor = fixtureAlice
+			}
+			receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+			ask := readBlockAsk(t, handler, input.BlockAsks[0].ID)
+			got := ""
+			if ask.Answer != nil {
+				got = deref(ask.Answer.Text)
+			}
+			if ask.Resolution != nil {
+				got = ask.Resolution.Reason
+			}
+			if want := strings.ReplaceAll(text, from, copied); got != want {
+				t.Fatalf("decision text = %q, want verified mapped source %q", got, want)
+			}
+			if len(receipt.Unresolved) != 1 || receipt.Unresolved[0].Source != outside || receipt.Unresolved[0].Kind != "message" {
+				t.Fatalf("decision unresolved references = %+v, want the out-of-scope message", receipt.Unresolved)
+			}
+		})
+	}
+}
+
+// Controls: require an ask for a copied
+// block, accept a requested ask on a copy, or fail to seed copied_from and its kept source state.
+// Reparse the prepared rendering through SeedText/ReplaceText as an additional failing control:
+// their upload parse strips its server-owned attributes and settlement then adds a fresh version.
+func TestFixtureArtifactImportKeepsCopiedAskBlocksWithoutInventingAsks(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{asks.StateOpen, asks.StateAnswered, asks.StateResolved} {
+		t.Run(state, func(t *testing.T) {
+			handler, database, documents := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			source := fixtureBlockDocument(t, handler, issue.Key, state)
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, source)
+			requireVersionsAsImported(t, handler, source.Artifact.ID, source.Versions)
+			version := latestSourceVersion(t, handler, issue.Key, source.Artifact.Name)
+			for _, primary := range []bool{false, true} {
+				t.Run(fmt.Sprintf("primary=%t", primary), func(t *testing.T) {
+					copyInput := fixtureArtifact(issue.Key, "doc", "copy.md", "copy-md", version)
+					if primary {
+						scaffold := readDocument(t, handler, issue.PrimaryArtifactID)
+						copyInput.Artifact.ID, copyInput.Artifact.Primary = scaffold.ID, true
+						copyInput.Artifact.Name, copyInput.Artifact.Slug = scaffold.Name, scaffold.Slug
+						copyInput.Artifact.CreatedBy, copyInput.Artifact.CreatedAt = scaffold.CreatedBy, scaffold.CreatedAt
+					}
+					receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, copyInput)
+					if len(receipt.OpenedBlockAsks) != 0 || !slices.Equal(receipt.Created, []string{copyInput.Artifact.ID}) {
+						t.Fatalf("copied ask receipt = %+v, want no new ask", receipt)
+					}
+					var asksOnCopy int
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from asks where block_artifact_id = $1::uuid`, copyInput.Artifact.ID).Scan(&asksOnCopy); err != nil || asksOnCopy != 0 {
+						t.Fatalf("copy invented %d asks (%v)", asksOnCopy, err)
+					}
+					requireVersionsAsImported(t, handler, copyInput.Artifact.ID, copyInput.Versions)
+					requireVersionMarkdown(t, handler, copyInput.Artifact.ID, version.Number, *version.SourceMarkdown)
+					if text := documentMarkdown(t, handler, copyInput.Artifact.ID); !strings.Contains(text, `copied_from="`+source.BlockAsks[0].ID+`"`) {
+						t.Fatalf("copy does not show its source ask: %s", text)
+					}
+					forceFixtureSettlement(t, database, documents, issue.Key, copyInput.Artifact.ID)
+					requireVersionsAsImported(t, handler, copyInput.Artifact.ID, copyInput.Versions)
+					requireVersionMarkdown(t, handler, copyInput.Artifact.ID, version.Number, *version.SourceMarkdown)
+				})
+			}
+			bad := fixtureArtifact(issue.Key, "doc", "bad-copy.md", "bad-copy-md", version)
+			bad.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: asks.StateOpen, CreatedAt: importTime(1, 0)}}
+			requireFixtureRefusal(t, handler, database, fixtureImportPath, bad, http.StatusBadRequest, apicode.ArtifactInput)
+		})
+	}
+}
+
+// Control: resolve only whole UUID map keys, or choose the first
+// matching prefix instead of requiring exactly one same-kind match.
+func TestFixtureArtifactImportMapsOnlyUnambiguousShortItemReferences(t *testing.T) {
+	t.Parallel()
+	for _, ambiguous := range []bool{false, true} {
+		t.Run(fmt.Sprint(ambiguous), func(t *testing.T) {
+			handler, _, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			source, target := "2a7f1c90-1111-4111-8111-111111111111", "9b6e2d80-2222-4222-8222-222222222222"
+			body := "See dispatch://SRC-1/comment/2a7f1c90.\n"
+			input := fixtureArtifact(issue.Key, "doc", "prefix.md", "prefix-md", selectedText(1, body, importTime(2, 0), fixtureAlice))
+			input.IDs = []fixtureImportIdentity{{Kind: "comment", Source: source, Target: target}, {Kind: "message", Source: "2a7f1c90-3333-4333-8333-333333333333", Target: uuid.NewString()}}
+			if ambiguous {
+				input.IDs = append(input.IDs, fixtureImportIdentity{Kind: "comment", Source: "2a7f1c90-4444-4444-8444-444444444444", Target: uuid.NewString()})
+			}
+			receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+			want := strings.ReplaceAll(body, source[:8], target[:8])
+			if ambiguous {
+				want = body
+			}
+			requireVersionMarkdown(t, handler, input.Artifact.ID, 1, want)
+			if !ambiguous && len(receipt.Unresolved) != 0 || ambiguous && (len(receipt.Unresolved) != 1 || receipt.Unresolved[0].Source != source[:8]) {
+				t.Fatalf("short-id receipt = %+v, ambiguous=%t", receipt.Unresolved, ambiguous)
+			}
+		})
+	}
+}
+
+// Control: omit the pre-write freshness check for an open block ask and commit before opening it.
+func TestFixtureArtifactImportRefusesOccupiedBlockAskIdentitiesAtomically(t *testing.T) {
+	t.Parallel()
+	for _, retainedNodeOnly := range []bool{false, true} {
+		t.Run(fmt.Sprint(retainedNodeOnly), func(t *testing.T) {
+			handler, database, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			occupied := fixtureAskBody(issue.Key, "Already allocated standalone ask?")
+			requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], occupied)
+			if retainedNodeOnly {
+				seedExec(t, database, "retain the graph identity without its ask row", `delete from asks where id = $1::uuid`, occupied.Ask.ID)
+			}
+			input := fixtureBlockDocument(t, handler, issue.Key, asks.StateOpen)
+			input.BlockAsks[0].ID = occupied.Ask.ID
+			input.IDs = occupied.IDs
+			requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+			if got := importedArtifactRows(t, database, input.Artifact.ID); got != 0 {
+				t.Fatalf("occupied block ask left %d artifact rows, want zero", got)
+			}
+		})
+	}
+}
+
+// Control: discard importedUUID's parsed source id and lowercase the
+// caller's spelling. UUID URNs and braced inputs must still produce canonical receipts.
+func TestFixtureArtifactReceiptCanonicalizesItsSourceIdentity(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	input := fixtureArtifact(issue.Key, "doc", "canonical.md", "canonical-md", selectedText(1, "# Canonical\n", importTime(2, 0), fixtureAlice))
+	canonical := input.Artifact.SourceID
+	input.Artifact.SourceID = "urn:uuid:" + strings.ToUpper(canonical)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+	if receipt.Artifact.SourceID != canonical {
+		t.Fatalf("source identity = %q, want canonical %s", receipt.Artifact.SourceID, canonical)
+	}
+	wire, err := json.Marshal(receipt)
+	if err != nil || strings.Contains(string(wire), "urn:uuid:") {
+		t.Fatalf("noncanonical receipt %s (%v)", wire, err)
+	}
+}
+
+// Control: accept repeated canonical sources in the ids map, letting a target overwrite another.
+func TestFixtureArtifactImportRefusesRepeatedCanonicalMapSources(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	input := fixtureArtifact(issue.Key, "doc", "map.md", "map-md", selectedText(1, "# Map\n", importTime(2, 0), fixtureAlice))
+	source := uuid.NewString()
+	input.IDs = []fixtureImportIdentity{
+		{Kind: "comment", Source: source, Target: uuid.NewString()},
+		{Kind: "comment", Source: "urn:uuid:" + strings.ToUpper(source), Target: uuid.NewString()},
+	}
+	requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+	input.IDs[1].Source = uuid.NewString()
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+}
+
+// Control: defer open block asks until post-commit settlement. A cancelled request must leave
+// ordinary settlement with the chosen ask already durable and no historical outbox obligation.
+func TestFixtureImportKeepsOpenBlockAsksWhenPostCommitSettlementIsCancelled(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, settle: time.Hour,
+	})
+	documents := deps.Docs.(*docs.Service)
+	issue := createArtifactIssue(t, handler)
+	input := fixtureBlockDocument(t, handler, issue.Key, asks.StateOpen)
+	input.BlockAsks[0].Author = model.Actor{}
+	var before int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := store.WithHistoricalEvents(requestCtx)
+	srv := directServer(deps)
+	tx, err := srv.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	target, err := input.target()
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := srv.lockFixtureImportOwner(ctx, tx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := input.request(target, project, deps.Origins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := documents.ImportFixture(joined, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := documents.SettleImported(ctx, imported.Artifact.ID, request.BlockAsks); !errors.Is(err, context.Canceled) {
+		t.Fatalf("settlement after cancellation = %v, want context cancellation", err)
+	}
+	var pending bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, input.Artifact.ID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("import's settlement debt = %t (%v), want durable pending work", pending, err)
+	}
+	if err := documents.ResumeOwedSettlementsForTest(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	settleIssue(t, documents, issue.Key)
+	var asks, otherIDs, unpublished int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from asks where block_artifact_id = $1::uuid),
+		       (select count(*) from asks where block_artifact_id = $1::uuid and id <> $2::uuid),
+		       (select count(*) from events where id > $3 and published_at is null),
+		       exists(select 1 from doc_settlements_pending where artifact_id = $1::uuid)
+	`, input.Artifact.ID, input.BlockAsks[0].ID, before).Scan(&asks, &otherIDs, &unpublished, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if asks != 1 || otherIDs != 0 || unpublished != 0 || pending {
+		t.Fatalf("ordinary recovery left asks=%d other ids=%d unpublished=%d pending=%t; want 1, 0, 0, false", asks, otherIDs, unpublished, pending)
+	}
+	got := readBlockAsk(t, handler, input.BlockAsks[0].ID)
+	if !got.CreatedAt.Equal(input.BlockAsks[0].CreatedAt) || !got.Author.SameAs(fixtureAlice) {
+		t.Fatalf("recovered ask provenance = %+v at %s, want source time and seed author", got.Author, got.CreatedAt)
+	}
+	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+}
+
+// Control: accept a hash on an unselected Markdown version without a file MIME type.
+func TestFixtureImportRefusesUnselectedMarkdownWithAFileHashAndNoMIME(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	version := unselectedText(1, 80, importTime(2, 0), fixtureAlice)
+	version.MIME = nil
+	version.SHA256 = new(strings.Repeat("a", 64))
+	input := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md", version)
+	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "sha256", "mime")
+	input.Versions[0].SHA256 = nil
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+	var mime string
+	if err := database.Pool.QueryRow(t.Context(), `select mime from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&mime); err != nil || mime != "text/markdown" {
+		t.Fatalf("sparse Markdown MIME = %q (%v), want text/markdown", mime, err)
 	}
 }

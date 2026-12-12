@@ -104,11 +104,25 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 	if strings.TrimSpace(input.IssueKey) == "" || strings.TrimSpace(input.CheckBlockID) == "" {
 		return fixture, errorf(apicode.ArtifactInput, "a result import names issue_key and check_block_id")
 	}
-	item, err := readFixtureItem("result", input.SourceID, input.ID, input.Actor, input.CreatedAt, input.SourceObserved, &input.SourceSHA256)
+	source, err := importedUUID("source_id", input.SourceID)
 	if err != nil {
 		return fixture, err
 	}
-	id, source := item.ID, item.SourceID
+	id, err := importedUUID("id", input.ID)
+	if err != nil {
+		return fixture, err
+	}
+	actor, err := validateFixtureActor("actor", input.Actor)
+	if err != nil {
+		return fixture, err
+	}
+	if err := validateFixtureTime("created_at", input.CreatedAt); err != nil {
+		return fixture, err
+	}
+	digest := strings.ToLower(input.SourceSHA256)
+	if err := readFixtureSource("source_observed", input.SourceObserved, digest); err != nil {
+		return fixture, err
+	}
 	artifact, err := importedUUID("check_artifact_id", input.CheckArtifactID)
 	if err != nil {
 		return fixture, err
@@ -123,16 +137,14 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 	if preassigned.targets["result/"+source] != id {
 		return fixture, errorf(apicode.ArtifactInput, "id must be the preassigned map's target for result source_id")
 	}
-	// Verify every source field before deriving any mapped reference, including the retraction.
-	if err := verifyFixtureSource("source_observed", input.SourceObserved, item.SourceSHA256); err != nil {
-		return fixture, err
-	}
-	if input.SourceNegativeControl != nil || input.SourceNegativeControlSHA256 != "" {
-		if err := verifyFixtureSource("source_negative_control", input.SourceNegativeControl, strings.ToLower(input.SourceNegativeControlSHA256)); err != nil {
+	negativeDigest := strings.ToLower(input.SourceNegativeControlSHA256)
+	if input.SourceNegativeControl != nil || negativeDigest != "" {
+		if err := readFixtureSource("source_negative_control", input.SourceNegativeControl, negativeDigest); err != nil {
 			return fixture, err
 		}
 	}
 	var retractionSource *string
+	var retractionDigest string
 	if row := input.Retraction; row != nil {
 		if (row.Reason == nil) == (row.SourceReason == nil) {
 			return fixture, errorf(apicode.ArtifactInput, "retraction names exactly one of reason and source_reason")
@@ -141,7 +153,8 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 		if retractionSource == nil {
 			retractionSource = row.Reason
 		}
-		if err := verifyFixtureSource("retraction.source_reason", retractionSource, strings.ToLower(row.SourceSHA256)); err != nil {
+		retractionDigest = strings.ToLower(row.SourceSHA256)
+		if err := readFixtureSource("retraction.source_reason", retractionSource, retractionDigest); err != nil {
 			return fixture, err
 		}
 		by, err := validateFixtureActor("retraction.actor", row.Actor)
@@ -159,23 +172,23 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 		}
 	}
 	derive := func(source, digest string) (string, error) {
-		body, unresolved, err := docs.DeriveFixtureItemBody(source, strings.ToLower(digest), preassigned.targets, origins)
+		body, unresolved, err := docs.DeriveFixtureItemBody(source, digest, preassigned.targets, origins)
 		fixture.Unresolved = append(fixture.Unresolved, unresolved...)
 		return body, err
 	}
-	observed, err := derive(*input.SourceObserved, input.SourceSHA256)
+	observed, err := derive(*input.SourceObserved, digest)
 	if err != nil {
 		return fixture, err
 	}
 	var negativeControl string
 	if input.SourceNegativeControl != nil {
-		negativeControl, err = derive(*input.SourceNegativeControl, input.SourceNegativeControlSHA256)
+		negativeControl, err = derive(*input.SourceNegativeControl, negativeDigest)
 		if err != nil {
 			return fixture, err
 		}
 	}
 	if fixture.Retraction != nil {
-		fixture.Retraction.Reason, err = derive(*retractionSource, input.Retraction.SourceSHA256)
+		fixture.Retraction.Reason, err = derive(*retractionSource, retractionDigest)
 		if err != nil {
 			return fixture, err
 		}
@@ -188,10 +201,10 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 		Role: input.Role, Surface: pmdoc.LineFeeds(input.Surface), Run: pmdoc.LineFeeds(input.Run), Observed: pmdoc.LineFeeds(observed),
 		CommitSHA: input.CommitSHA, CommitRepo: input.CommitRepo, NegativeControl: pmdoc.LineFeeds(negativeControl), Failed: input.Failed,
 		Skipped: input.Skipped, Excluded: input.Excluded, Verdict: input.Verdict,
-		Screenshots: nonNilStrings(input.Screenshots), Session: input.Session, Actor: item.Author,
-		CreatedAt: item.CreatedAt,
+		Screenshots: nonNilStrings(input.Screenshots), Session: input.Session, Actor: actor,
+		CreatedAt: input.CreatedAt.UTC(),
 	}
-	fixture.SourceID, fixture.SourceSHA256 = source, strings.ToLower(input.SourceSHA256)
+	fixture.SourceID, fixture.SourceSHA256 = source, digest
 	fixture.Allocated = preassigned.allocated
 	return fixture, nil
 }
@@ -263,11 +276,11 @@ func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultW
 		return errorf(apicode.ResultInput, "role %q is not a result role", result.Role)
 	}
 	result.CheckSubject, result.CheckProgram = attributes.Subject, attributes.Program
-	event, err := s.appendEvent(ctx, tx, fixtureEvent(issueOwner(check.IssueKey).event("result.recorded", result.Actor, model.CheckResultEventPayload{
+	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", result.Actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: result.IssueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: result.CheckVersion,
 		When: attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
-	})))
+	}))
 	if err != nil {
 		return err
 	}
@@ -280,10 +293,10 @@ func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultW
 		return err
 	}
 	if retraction := fixture.Retraction; retraction != nil {
-		event, err := s.appendEvent(ctx, tx, fixtureEvent(issueOwner(check.IssueKey).event("result.retracted", retraction.Actor, model.CheckResultRetractedEventPayload{
+		event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.retracted", retraction.Actor, model.CheckResultRetractedEventPayload{
 			ResultID: result.ID, Issue: result.IssueKey, CheckIssue: check.IssueKey,
 			CheckBlockID: check.BlockID, CommitSHA: result.CommitSHA, Reason: retraction.Reason,
-		})))
+		}))
 		if err != nil {
 			return err
 		}

@@ -230,9 +230,10 @@ func askOpeningChanges(sources []moduleSource) map[string]string {
 var approvalCallers = map[string][]string{
 	"openApprovalAsk":           {"requestApproval"},
 	"renewApprovalAsk":          {"requestApproval"},
-	"docs.QueueReview(person)":  {"queueApprovalReviews"},
+	"docs.QueueReview(person)":  {"queueReviewsOn"},
 	"docs.WriteRestoredAsks":    {"prepareRestoration", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
+	"queueReviewsOn":            {"queueApprovalReviews", "writeFixtureAsk", "writeFixtureAsk"},
 	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "prepareRestoration", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
@@ -366,7 +367,7 @@ func approvalCallee(call *ast.CallExpr) string {
 		return ""
 	}
 	switch selector.Sel.Name {
-	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "specFormOf", "approvalDocuments":
+	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "specFormOf", "approvalDocuments", "queueReviewsOn":
 		return selector.Sel.Name
 	case "WriteRestoredAsks":
 		if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "docs" {

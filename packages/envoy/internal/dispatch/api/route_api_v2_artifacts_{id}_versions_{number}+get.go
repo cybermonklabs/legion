@@ -23,9 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
 			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
-			"that names no version of it, 404 ARTIFACT_NOT_FOUND. In a server without a file store, a document " +
-			"version with neither Markdown nor bytes is 409 DOCUMENT_BODY_ABSENT, even when its metadata keeps a hash; " +
-			"this refusal precedes If-None-Match and never returns 304.",
+			"that names no version of it, 404 ARTIFACT_NOT_FOUND. A version whose row records text/markdown " +
+			"but no Markdown, bytes or hash is 409 DOCUMENT_BODY_ABSENT. File-era, untyped and hash-bearing " +
+			"rows keep their file-store refusals, including 503 FILE_STORE_UNCONFIGURED with no store. " +
+			"These refusals precede If-None-Match and never return 304.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},

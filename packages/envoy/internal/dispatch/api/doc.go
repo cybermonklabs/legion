@@ -378,9 +378,11 @@
 // A selected body is checked against its fixed digest before anything parses it, and a selected
 // Markdown text is derived on the server from that source and the map, keeping its length. An
 // unselected version keeps NULL Markdown and bytes. Current text/block reads refuse an absent
-// document body with 409 DOCUMENT_BODY_ABSENT. In a row-backed runtime, numbered document reads
-// and downloads return the same code, even if source metadata retains a hash; byte-less non-doc
-// files retain their file-store refusal. Selected historical Markdown remains readable even where
+// document body with 409 DOCUMENT_BODY_ABSENT. An omitted Markdown version records text/markdown
+// in mime when the source names no type. Numbered reads and downloads return that refusal only
+// for a Markdown-typed row with no Markdown, bytes or hash, before conditional handling.
+// File-era, untyped and hash-bearing rows keep their file-store refusals; cut reads and change
+// sets keep their existing refusals. Selected historical Markdown remains readable even where
 // the latest body is unselected; the import indexes and windows the newest stored Markdown without
 // seeding a current body. Each block ask names its source created_at. Its answer.source_text and
 // resolution.source_reason require fixed source_sha256 digests and are mapped just like standalone
@@ -388,8 +390,8 @@
 // defaults to the seed's author. A copied ask block names no new ask: it keeps its source's state
 // and copied_from, as ordinary settlement does.
 //
-// The import commits before the request settles the document with the open asks' chosen ids. A
-// settlement failure after the commit answers 500 TEST_HOOK_FAILED with the import committed, and
+// Every block ask is committed with its chosen id, source author and time before the request
+// settles the document. A settlement failure after the commit answers 500 TEST_HOOK_FAILED, and
 // the caller restores its database before importing again.
 //
 // It returns 201 with the receipt: allocated, created and allocated-not-created ids, the opened

@@ -147,6 +147,34 @@ func (fixture *fixtureCommentWrite) validate(ctx context.Context, tx pgx.Tx) err
 	return requireFreshFixtureIdentity(ctx, tx, "comments", graphstore.KindComment, fixture.ID, fixture.CreatedAt)
 }
 
+func (fixture *fixtureCommentWrite) validateThread(ctx context.Context, tx pgx.Tx, target commentThreadTarget) error {
+	if fixture == nil {
+		return nil
+	}
+	if deref(target.ReplyTo) != deref(fixture.ReplyTo) || deref(target.AskID) != deref(fixture.AskID) {
+		return errorf(apicode.ArtifactInput, "the comment's source dependencies do not describe the copied thread")
+	}
+	if !fixture.HandedBack {
+		return nil
+	}
+	var approval bool
+	if err := tx.QueryRow(ctx, `select kind = 'approval' from asks where id = $1::uuid`, fixture.AskID).Scan(&approval); err != nil {
+		return err
+	}
+	if !approval {
+		return errorf(apicode.ArtifactInput, "comment.handed_back requires a reply in its approval ask's own thread")
+	}
+	return nil
+}
+
+// queueHandBack follows the reply's insert so both sides of the foreign key commit atomically.
+func (fixture *fixtureCommentWrite) queueHandBack(ledger *docs.Ledger, commentID string) error {
+	if fixture == nil || !fixture.HandedBack {
+		return nil
+	}
+	return queueExec(ledger, `update asks set handed_back_reply_id = $2::uuid where id = $1::uuid`, fixture.AskID, commentID)
+}
+
 func (fixture *fixtureCommentWrite) receipt(comment model.Comment) fixtureCommentReceipt {
 	return fixtureCommentReceipt{
 		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, comment.ID, fixture.SourceSHA256, comment.Body, fixture.Allocated, fixture.Unresolved),

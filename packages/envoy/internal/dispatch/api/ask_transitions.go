@@ -106,11 +106,8 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 					return model.Ask{}, err
 				}
 			default:
-				if !ask.Multiple && len(selected) > 1 {
-					return model.Ask{}, errorf(apicode.InvalidAnswer, "single-select asks accept at most one selected answer")
-				}
-				if len(selected) > 0 && !selectedOptions(ask.Options, selected) {
-					return model.Ask{}, errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
+				if err := asks.ValidateSelection(ask.Options, ask.Multiple, selected); err != nil {
+					return model.Ask{}, errorf(apicode.InvalidAnswer, "%v", err)
 				}
 				if len(selected) == 0 && !hasText {
 					return model.Ask{}, errorf(apicode.InvalidAnswer, "answer requires a selected option or free-text answer")
@@ -351,7 +348,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if lead == nil {
 			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
 		}
-		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID), nil, false)
+		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -772,21 +769,4 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
 	return applied, scope, err
-}
-func selectedOptions(options []model.AskOption, selected []string) bool {
-	labels := make(map[string]struct{}, len(options))
-	for _, option := range options {
-		labels[option.Label] = struct{}{}
-	}
-	seen := make(map[string]struct{}, len(selected))
-	for _, value := range selected {
-		if _, exists := labels[value]; !exists {
-			return false
-		}
-		if _, duplicate := seen[value]; duplicate {
-			return false
-		}
-		seen[value] = struct{}{}
-	}
-	return true
 }

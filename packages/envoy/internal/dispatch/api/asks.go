@@ -329,7 +329,7 @@ func (s *server) openAsk(
 		}
 		return nil
 	}
-	event, err := s.queueNewAsk(r.Context(), tx, ledger, ask, nil, refs.AskScopeOf(ask, deref(issueSpec)), false, beforeOpened)
+	event, err := s.queueNewAsk(r.Context(), tx, ledger, ask, nil, refs.AskScopeOf(ask, deref(issueSpec)), beforeOpened)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -370,7 +370,7 @@ func (s *server) openAsk(
 // queueNewAsk is the node-before-row, follow, references and ask.opened sequence shared by
 // ordinary question creation and fixture ask import. insertedAt dates imported reference rows;
 // nil keeps ordinary reference clocks. beforeOpened preserves an anchor snapshot's event order.
-func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, insertedAt *time.Time, scope string, skipPublication bool, beforeOpened func() error) (*model.Event, error) {
+func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, insertedAt *time.Time, scope string, beforeOpened func() error) (*model.Event, error) {
 	options, err := encodeJSON(ask.Options)
 	if err != nil {
 		return nil, err
@@ -403,6 +403,7 @@ func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger
 	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
 	node := graphstore.PlanUncaused(nodes, facts)
+	// The ask's node goes in before its row, which names that node.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, node)
 		return nil
@@ -419,6 +420,7 @@ func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger
 		anchor, ask.Kind, approval, ask.CreatedAt, ask.EditedAt, nodeKind, nodeAddress, ask.AskedOf, ask.AskedOfBy, ask.AskedOfAt); err != nil {
 		return nil, err
 	}
+	// The asker follows the ask it opened, after that ask's row exists.
 	follow := asks.PlanFollowNewAsk(ask.ID, ask.Author, ask.CreatedAt)
 	var followed graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -438,7 +440,7 @@ func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger
 		}
 	}
 	event := ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.opened", ask.Author, model.NewAskEventPayload(ask, changes, scope))
-	event.SkipPublication = skipPublication
+	// The event's insert reads thread_logins after the ask's insert and its user_threads trigger.
 	appended, err := s.queueLoggedEvent(ledger, event, events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		return nil, err

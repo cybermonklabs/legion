@@ -253,11 +253,6 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	}
 
 	state := strings.TrimSpace(row.State)
-	switch state {
-	case asks.StateOpen, asks.StateAnswered, asks.StateResolved:
-	default:
-		return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "ask.state must be open, answered or resolved")
-	}
 
 	var approval *model.AskApproval
 	var reviews []fixtureAskReviewWrite
@@ -280,10 +275,20 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	}
 
 	answer, priorAnswers, resolution, decisionUnresolved, err := validateFixtureAskState(
-		kind, state, options, multiple, createdAt, row.Answer, row.AnswerHistory, row.Resolution, preassigned.targets, origins,
+		kind, state, createdAt, row.Answer, row.AnswerHistory, row.Resolution, preassigned.targets, origins,
 	)
 	if err != nil {
 		return fixtureAskWrite{}, err
+	}
+	if answer != nil {
+		if err := asks.ValidateSelection(options, multiple, answer.Selected); err != nil {
+			return fixtureAskWrite{}, errorf(apicode.InvalidAnswer, "%v", err)
+		}
+	}
+	for _, prior := range priorAnswers {
+		if err := asks.ValidateSelection(options, multiple, prior.Selected); err != nil {
+			return fixtureAskWrite{}, errorf(apicode.InvalidAnswer, "%v", err)
+		}
 	}
 	unresolved = append(unresolved, decisionUnresolved...)
 
@@ -542,8 +547,6 @@ func deriveFixtureOptionalText(
 
 func validateFixtureAskAnswer(
 	field, kind string,
-	options []model.AskOption,
-	multiple bool,
 	createdAt time.Time,
 	raw fixtureAskAnswer,
 	identities map[string]string,
@@ -562,12 +565,6 @@ func validateFixtureAskAnswer(
 	selected := raw.Selected
 	if selected == nil {
 		selected = []string{}
-	}
-	if !multiple && len(selected) > 1 {
-		return model.AskAnswer{}, nil, errorf(apicode.InvalidAnswer, "%s selects multiple options on a single-choice ask", field)
-	}
-	if options != nil && !selectedOptions(options, selected) {
-		return model.AskAnswer{}, nil, errorf(apicode.InvalidAnswer, "%s.selected must name unique ask option labels", field)
 	}
 	textValue, unresolved, err := deriveFixtureOptionalText(
 		field+".source_text", raw.SourceText, raw.SourceSHA256, identities, origins,
@@ -614,8 +611,6 @@ func sameAskAnswer(left, right model.AskAnswer) bool {
 
 func validateFixtureAskState(
 	kind, state string,
-	options []model.AskOption,
-	multiple bool,
 	createdAt time.Time,
 	rawAnswer *fixtureAskAnswer,
 	rawHistory []fixtureAskAnswer,
@@ -638,11 +633,13 @@ func validateFixtureAskState(
 		if rawResolution == nil {
 			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "a resolved ask carries a resolution")
 		}
+	default:
+		return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.state must be open, answered or resolved")
 	}
 
 	var answer *model.AskAnswer
 	if rawAnswer != nil {
-		parsed, answerUnresolved, err := validateFixtureAskAnswer("ask.answer", kind, options, multiple, createdAt, *rawAnswer, identities, origins)
+		parsed, answerUnresolved, err := validateFixtureAskAnswer("ask.answer", kind, createdAt, *rawAnswer, identities, origins)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -653,7 +650,7 @@ func validateFixtureAskState(
 	history := make([]model.AskAnswer, 0, len(rawHistory))
 	for index, entry := range rawHistory {
 		parsed, entryUnresolved, err := validateFixtureAskAnswer(
-			fmt.Sprintf("ask.answer_history[%d]", index), kind, options, multiple, createdAt, entry, identities, origins,
+			fmt.Sprintf("ask.answer_history[%d]", index), kind, createdAt, entry, identities, origins,
 		)
 		if err != nil {
 			return nil, nil, nil, nil, err
@@ -748,7 +745,7 @@ func validateFixtureAskState(
 // ask, those writes are flushed inside the same transaction (ledger.FlushImport) before planning
 // the source lifecycle state through asks.Recorded + Ledger.PlanSettle + asks.Settled.Queue,
 // appending any earlier answer history and recording real artifact_reviews through
-// queueApprovalReviews. Its historical events are never sent by the outbox. Event-log relays
+// queueReviewsOn. Its historical events are never sent by the outbox. Event-log relays
 // still read them. No artifact version is written.
 func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixtureAskWrite) (model.Ask, error) {
 	ctx = store.WithHistoricalEvents(ctx)
@@ -852,7 +849,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 	}
 	scope := refs.AskScopeOf(ask, deref(issueSpec))
 
-	if _, err := s.queueNewAsk(ctx, tx, ledger, ask, &ask.CreatedAt, scope, true, nil); err != nil {
+	if _, err := s.queueNewAsk(ctx, tx, ledger, ask, &ask.CreatedAt, scope, nil); err != nil {
 		return model.Ask{}, err
 	}
 
@@ -870,10 +867,10 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 			histAsk.State = asks.StateAnswered
 			copied := prior
 			histAsk.Answer = &copied
-			histActor := model.Actor{Kind: "user", ID: prior.User, Act: prior.Act}
-			if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
+			histActor := docs.ImportedAnswerActor(prior)
+			if _, err := s.queueLoggedEvent(ledger, target.event(
 				"ask.answered", histActor, model.NewAskEventPayload(histAsk, model.ReferenceChanges{}, scope),
-			)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
+			), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
 				return model.Ask{}, err
 			}
 		}
@@ -885,23 +882,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		}
 		ask = decided
 
-		decisionChanges, err := s.queueAskParts(ctx, ledger, ask, nil, change.At, false, model.ReferenceChanges{})
-		if err != nil {
-			return model.Ask{}, err
-		}
-		eventType := "ask.answered"
-		if fixture.State == asks.StateResolved {
-			eventType = "ask.resolved"
-		}
-		if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
-			eventType, change.Who, model.NewAskEventPayload(ask, decisionChanges, scope),
-		)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
-			return model.Ask{}, err
-		}
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueCaused(b, held, graphstore.LatestEvent)
-			return nil
-		}); err != nil {
+		if err := docs.FinishImportedAsk(documentCtx, tx, ask, change, scope, &held); err != nil {
 			return model.Ask{}, err
 		}
 
@@ -915,9 +896,9 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 						Version:          rev.Version,
 						RequestedVersion: rev.Version,
 					}
-					if _, _, err := s.queueApprovalReviews(
-						documentCtx, tx, ledger, docArtifact, nil, docEntry, rev.State, rev.Actor, rev.Reason, new(ask.ID),
-						&rev.At, true,
+					if _, _, err := s.queueReviewsOn(
+						documentCtx, tx, ledger, []model.AskApprovalDocument{docEntry}, docArtifact, rev.State, rev.Actor, rev.Reason, new(ask.ID),
+						&rev.At,
 					); err != nil {
 						return model.Ask{}, err
 					}
@@ -927,10 +908,9 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 				if err != nil {
 					return model.Ask{}, err
 				}
-				lead := ask.Approval.Documents[0]
-				if _, _, err := s.queueApprovalReviews(
-					documentCtx, tx, ledger, leadApprovalArtifact, ask.Approval, lead, reviewState, change.Who, reason, new(ask.ID),
-					&fixture.Answer.At, true,
+				if _, _, err := s.queueReviewsOn(
+					documentCtx, tx, ledger, ask.Approval.Documents, leadApprovalArtifact, reviewState, change.Who, reason, new(ask.ID),
+					&fixture.Answer.At,
 				); err != nil {
 					return model.Ask{}, err
 				}

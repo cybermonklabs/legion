@@ -164,3 +164,43 @@ func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
 		})
 	}
 }
+
+// Controls: omit the all-NULL document refusal, treat a retained file hash as absent Markdown,
+// or handle a conditional request before refusing bytes that cannot be read.
+func TestOmittedBodyNumberedReadsRefuseBeforeConditionalRead(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"doc", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			input := fixtureArtifact(issue.Key, kind, "absent", "absent", unselectedText(1, 80, importTime(2, 0), fixtureAlice))
+			code := apicode.DocumentBodyAbsent
+			if kind == "file" {
+				input.Versions[0].SHA256 = new(strings.Repeat("a", 64))
+				input.Versions[0].MIME = new("application/octet-stream")
+				code = apicode.FileStoreUnconfigured
+			}
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+			for api, blocks := range map[string]string{"/api/v1": "?blocks=true", "/api/v2": "?include=blocks"} {
+				suffixes := []string{"", "?download=true"}
+				if kind == "doc" {
+					suffixes = append(suffixes, blocks)
+				}
+				for _, suffix := range suffixes {
+					request := newDispatchRequest(t, http.MethodGet, api+"/artifacts/"+input.Artifact.ID+"/versions/1"+suffix, nil, "alice")
+					request.Header.Set("If-None-Match", "*")
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					status, name := codeAnsweredOn(api, code)
+					requireRefused(t, response, status, name)
+					requireHeaders(t, "the absent body read", response.Header(), map[string]string{"ETag": "", "Cache-Control": "", "Content-Disposition": ""})
+				}
+			}
+			var storedHash *string
+			if err := database.Pool.QueryRow(t.Context(), `select sha256 from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&storedHash); err != nil || deref(storedHash) != deref(input.Versions[0].SHA256) {
+				t.Fatalf("absent body hash = %v (%v), want unchanged source metadata", storedHash, err)
+			}
+		})
+	}
+}

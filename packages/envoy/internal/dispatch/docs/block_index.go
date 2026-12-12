@@ -1439,10 +1439,10 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	var published model.Event
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if publishes {
-			if err := s.events.QueueAppend(b, s.importedEvent(ctx, model.Event{
+			if err := s.events.QueueAppend(b, model.Event{
 				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
 				Payload: payload,
-			}), func(event model.Event) { published = event }); err != nil {
+			}, func(event model.Event) { published = event }); err != nil {
 				return err
 			}
 			queueLatePublication(b, artifactID, publicationSeq)

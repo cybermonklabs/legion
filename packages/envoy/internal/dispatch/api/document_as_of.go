@@ -51,8 +51,8 @@ const blockIndexAtTheCutStatement = `
 // versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
 // ("" for a document with no version then) and the document token stored with it (nil for none).
 // Where that version's row has null markdown, content and sha256, it holds no text, not even an
-// empty one, and the read answers as its error the refusal GET …/versions/{number} answers for
-// that version (bytelessVersionRefusal), which the routes that read a document at a cut publish as
+// empty one, and the read keeps its file-store refusal (bytelessVersionRefusal). This also holds
+// for a sparse Markdown row whose numbered read refuses its omitted body. Routes publish this as
 // asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
 // version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
 // sends the statements; each caller names the batch's error.

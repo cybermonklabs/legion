@@ -26,15 +26,6 @@ func fixtureIssueBody(project, title string) fixtureIssueInput {
 	}}
 }
 
-func requireFixtureIssue(t *testing.T, handler http.Handler, path string, input fixtureIssueInput) model.Issue {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create the fixture issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return decodeBody[model.Issue](t, response)
-}
-
 // The rejecting triggers observe the actual first node insertion and the artifact's insert,
 // not a later projection. The primary's source creator/time deliberately differ from the issue's.
 // Control: pass actor/createdAt rather than primaryActor/primaryCreatedAt to ArtifactNode, or
@@ -90,7 +81,7 @@ func TestFixtureIssueCreateSetsPrimaryProvenanceBeforeItsFirstWriteAndImports(t 
 				  for each row execute function test_fixture_primary_row()
 			`)
 			requireNodeBeforeRow(t, database, "issues", graphstore.KindIssue, "key")
-			issue := requireFixtureIssue(t, handler, path, input)
+			issue := requireFixtureItem[model.Issue](t, handler, path, input)
 			if issue.Key != "COPY-1" || issue.Project != "COPY" || issue.PrimaryArtifactID != input.Primary.ID || issue.LastSeq != 1 {
 				t.Fatalf("created issue = %+v, want COPY-1 with mapped primary %s and one creation event", issue, input.Primary.ID)
 			}
@@ -268,7 +259,7 @@ func TestFixtureIssueCreateRefusesInvalidMetadataAndUndeclaredTextWithoutWrites(
 		})
 	}
 	// The same surface succeeds once all metadata and members are valid.
-	requireFixtureIssue(t, handler, fixtureIssuePaths[0], fixtureIssueBody("COPY", "A valid mapped scaffold"))
+	requireFixtureItem[model.Issue](t, handler, fixtureIssuePaths[0], fixtureIssueBody("COPY", "A valid mapped scaffold"))
 }
 
 // Control: remove the preflight collision read: the duplicate title reaches the near-copy gate
@@ -277,7 +268,7 @@ func TestFixtureIssueCreateRefusesACollidingIdentityWithoutChangingItsOwner(t *t
 	t.Parallel()
 	handler, database, _ := fixtureImportServer(t)
 	createReferenceAPIProject(t, handler, "TEST")
-	existing := requireFixtureIssue(t, handler, fixtureIssuePaths[0], fixtureIssueBody("TEST", "The occupied empty primary"))
+	existing := requireFixtureItem[model.Issue](t, handler, fixtureIssuePaths[0], fixtureIssueBody("TEST", "The occupied empty primary"))
 	original := readDocument(t, handler, existing.PrimaryArtifactID)
 	for _, path := range fixtureIssuePaths {
 		input := fixtureIssueBody("TEST", existing.Title)

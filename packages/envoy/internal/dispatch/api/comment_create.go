@@ -982,16 +982,18 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
 	// Only a pinned session is stored on a mention, its attempt and comment_mentions; an
 	// unanswered mention stays unpinned there, and the sender resolves it after the response.
-	mentions := make([]model.Mention, 0, len(resolvedMentions))
-	for _, resolved := range resolvedMentions {
-		mentions = append(mentions, model.Mention{
-			Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
-		})
-	}
+	var mentions []model.Mention
 	if fixture != nil {
 		mentions = make([]model.Mention, 0, len(mentionTargets))
 		for _, target := range mentionTargets {
 			mentions = append(mentions, model.Mention{Target: target, Delivery: delivery})
+		}
+	} else {
+		mentions = make([]model.Mention, 0, len(resolvedMentions))
+		for _, resolved := range resolvedMentions {
+			mentions = append(mentions, model.Mention{
+				Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
+			})
 		}
 	}
 	defer tx.Rollback(r.Context())
@@ -1014,20 +1016,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if fixture != nil && (deref(threadTarget.ReplyTo) != deref(fixture.ReplyTo) || deref(threadTarget.AskID) != deref(fixture.AskID)) {
-		writeError(w, r, apicode.ArtifactInput, "the comment's source dependencies do not describe the copied thread")
+	if err := fixture.validateThread(r.Context(), tx, threadTarget); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
-	}
-	if fixture != nil && fixture.HandedBack {
-		var approval bool
-		if err := tx.QueryRow(r.Context(), `select kind = 'approval' from asks where id = $1::uuid`, fixture.AskID).Scan(&approval); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !approval {
-			writeError(w, r, apicode.ArtifactInput, "comment.handed_back requires a reply in its approval ask's own thread")
-			return
-		}
 	}
 	if input.Turn != nil {
 		if threadTarget.AskID == nil {
@@ -1108,14 +1099,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The ask must exist before its thread reply. Record the source hand-back only after this
-	// reply's queued insert, in this same transaction, so neither side of the foreign key is
-	// fabricated or temporarily committed without the other.
-	if fixture != nil && fixture.HandedBack {
-		if err := queueExec(ledger, `update asks set handed_back_reply_id = $2::uuid where id = $1::uuid`, fixture.AskID, comment.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := fixture.queueHandBack(ledger, comment.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// Ordinary comment routes recover their live comment and owed mentions. Fixture hooks keep
 	// their own receipt through the generic keyed transport, as the artifact import does.
@@ -1189,21 +1175,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			}
 		}
 	}
-	if fixture != nil {
-		for _, mention := range mentions {
-			if err := queueCommentMention(ledger, comment.ID, mention); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+	for _, mention := range mentions {
+		if err := queueCommentMention(ledger, comment.ID, mention); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
 	claims := make([]time.Time, len(resolvedMentions))
 	for index, mention := range resolvedMentions {
-		if err := queueCommentMention(ledger, comment.ID, mentions[index]); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		resolveError := (*string)(nil)
 		if mention.ResolveError != "" {
 			resolveError = &mention.ResolveError

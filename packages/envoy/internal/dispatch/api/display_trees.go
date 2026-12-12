@@ -829,7 +829,7 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 //
 // The reader is the request's own, the one that copies a stored text's tree from the table and
 // stores what the table did not hold, because a label is a stored text and no cut of one: it is
-// the whole label of an option the ask held when it was answered (selectedOptions), and an
+// the whole label of an option the ask held when it was answered (asks.SelectedOptions), and an
 // option's label is a text the table keeps a tree of - stored by the API's write of the ask
 // (texttrees.AskWrittenTexts, at its creation and at each edit) and by the background fill of
 // every ask's row (texttreefill). So the read copies the bytes the option's own tree was read

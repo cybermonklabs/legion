@@ -6,6 +6,7 @@ go_library(
         "followers.go",
         "invalid.go",
         "node_answer.go",
+        "selection.go",
         "settle.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",

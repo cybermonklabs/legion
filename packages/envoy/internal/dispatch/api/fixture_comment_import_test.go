@@ -636,26 +636,9 @@ func TestFixtureCommentImportRetainsHistoryWithoutMentionDelivery(t *testing.T) 
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comment_deliveries where comment_id = $1::uuid`, input.Comment.ID).Scan(&attempts); err != nil || attempts != 0 || len(sends()) != 0 {
 		t.Fatalf("historical mention attempts=%d (%v), sends=%v, want none", attempts, err, sends())
 	}
-	if owed := fixtureOwedEvents(t, database, input.Comment.ID); len(owed) != 0 {
-		t.Fatalf("historical comment events remain dispatchable: %v", owed)
-	}
+	requireFixtureEventsPublished(t, database, input.Comment.ID, 1)
 	if actor := latestEventActor(t, database, issue.Key, "comment.created"); !actor.SameAs(input.Comment.Author) {
 		t.Fatalf("mapped creation event actor = %+v, want source author %+v", actor, input.Comment.Author)
-	}
-}
-
-// Control: leak the historical branch into ordinary comment creation. The normal default-steer
-// sender must still create and settle its attempt.
-func TestFixtureCommentImportLeavesOrdinaryMentionDeliveryUnchanged(t *testing.T) {
-	t.Parallel()
-	listener, sends := partyListener(t)
-	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	issue := createInteractionIssue(t, handler, "COPY", "Ordinary mention control", "A spec.\n")
-	ordinary := createThreadComment(t, handler, issue.Key, map[string]any{"body": "[@Planner](dispatch://agent/s1) please read this ordinary comment."}, "alice")
-	ordinaryAttempts := settledCommentDeliveries(t, database, ordinary.ID)
-	if len(ordinaryAttempts) != 1 || ordinaryAttempts[0].State != "sent" || ordinaryAttempts[0].Delivery != "steer" || len(sends()) != 1 {
-		t.Fatalf("ordinary creation delivery changed: comment %+v attempts %+v sends %v", ordinary, ordinaryAttempts, sends())
 	}
 }
 
@@ -769,5 +752,36 @@ func TestFixtureCommentImportRefusesAMarkIDAnchorOnAnUnselectedDocumentBody(t *t
 				t.Fatalf("the refused mark-id anchor changed facts from %v to %v", before, after)
 			}
 		})
+	}
+}
+
+// Control: update handed_back_reply_id before the comment row, omit
+// that update, or allow the marker on a non-ask/plain issue comment. Both rows must roll back.
+func TestFixtureHandedBackReplyRequiresItsApprovalThreadAndRollsBackAtomically(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	plain := fixtureCommentBody(issue.Key, "This is not an approval reply.")
+	plain.Comment.HandedBack = true
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], plain, http.StatusBadRequest, apicode.ArtifactInput)
+	ask := fixtureAskBody(issue.Key, "Approve the source spec?")
+	ask.Ask.Kind = "approval"
+	ask.Ask.Approval = &fixtureAskApproval{Documents: []model.AskApprovalDocument{{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1, RequestedVersion: 1}}}
+	requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], ask)
+	reply := fixtureCommentBody(issue.Key, "The reply this source hand-back answered.")
+	reply.Comment.AskID, reply.Comment.HandedBack = &ask.Ask.SourceID, true
+	reply.Comment.CreatedAt = ask.Ask.CreatedAt.Add(time.Second)
+	reply.IDs = append(reply.IDs, ask.IDs...)
+	seedExec(t, database, "fail the fixture hand-back after inserting its reply", `
+		create function test_fixture_handback_failure() returns trigger language plpgsql as $$
+		begin raise exception 'fixture hand-back rollback control'; end $$;
+		create trigger test_fixture_handback_failure before update of handed_back_reply_id on asks
+		for each row execute function test_fixture_handback_failure()`)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], reply, http.StatusInternalServerError, apicode.InternalError)
+	seedExec(t, database, "remove this test's hand-back failure", `drop trigger test_fixture_handback_failure on asks`)
+	receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], reply)
+	var handedBack, thread string
+	if err := database.Pool.QueryRow(t.Context(), `select a.handed_back_reply_id::text, c.ask_id::text from asks a join comments c on c.id = a.handed_back_reply_id where a.id = $1::uuid`, ask.Ask.ID).Scan(&handedBack, &thread); err != nil || handedBack != receipt.ID || thread != ask.Ask.ID {
+		t.Fatalf("hand-back=%s thread=%s (%v), want reply %s in ask %s", handedBack, thread, err, receipt.ID, ask.Ask.ID)
 	}
 }

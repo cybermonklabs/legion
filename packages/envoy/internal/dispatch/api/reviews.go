@@ -576,7 +576,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID, nil, false)
+	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -622,22 +622,27 @@ func (s *server) queueApprovalReviews(
 	actor model.Actor,
 	reason *string,
 	askID *string,
-	createdAt *time.Time,
-	skipPublication bool,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	var documents []model.AskApprovalDocument
-	var err error
-	if createdAt != nil {
-		documents = []model.AskApprovalDocument{document}
-		if request != nil {
-			documents = slices.Clone(request.Documents)
-		}
-	} else {
-		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
-		if err != nil {
-			return nil, nil, err
-		}
+	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+	if err != nil {
+		return nil, nil, err
 	}
+	return s.queueReviewsOn(ctx, tx, ledger, documents, artifact, state, actor, reason, askID, nil)
+}
+
+// queueReviewsOn records reviews of the supplied documents at createdAt, or the database clock.
+func (s *server) queueReviewsOn(
+	ctx context.Context,
+	tx pgx.Tx,
+	ledger *docs.Ledger,
+	documents []model.AskApprovalDocument,
+	artifact model.Artifact,
+	state string,
+	actor model.Actor,
+	reason *string,
+	askID *string,
+	createdAt *time.Time,
+) (*model.ArtifactReview, []*model.Event, error) {
 	named := new(model.ArtifactReview)
 	appended := make([]*model.Event, 0, len(documents))
 	for _, document := range documents {
@@ -654,7 +659,7 @@ func (s *server) queueApprovalReviews(
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
-				actor, reason, askID, createdAt, skipPublication, func(written model.ArtifactReview, event model.Event) {
+				actor, reason, askID, createdAt, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
 		}); err != nil {
@@ -1445,7 +1450,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return ledger.QueueReview(b, s.deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
-			actor, nil, nil, nil, false, func(written model.ArtifactReview, event model.Event) {
+			actor, nil, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {

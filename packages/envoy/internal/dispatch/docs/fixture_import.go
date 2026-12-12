@@ -38,12 +38,10 @@ import (
 // server-owned ask state derived from the imported rows and copy sources. Every selected version's
 // row stores the derived source text itself, unchanged by that live preparation or settlement.
 //
-// The ask blocks of that text keep the asks the map gives them. An ask the source answered or
-// resolved is stored, with its answer, before the text is written (preImportBlockAsks), so the
-// text's readings stand in an answered ask and the text carries the state settlement would write
-// on its block; an open one is opened under its chosen id by the settlement the import runs once
-// it commits (SettleImported). The latest version is written at the head the
-// text's write leaves, so that settlement versions nothing.
+// Every ask block is stored under its chosen id inside the import transaction, with its source
+// author and creation time. Answered and resolved asks receive their source decisions before the
+// text is written (preImportBlockAsks), so the text carries the state settlement would write.
+// The latest version is written at the head the text's write leaves, so settlement versions nothing.
 
 // ImportRefusal is a fixture import refused for what its request holds, before any of it is
 // committed: a source whose bytes are not its fixed digest, versions out of order, a creation time
@@ -91,20 +89,11 @@ type ImportedVersion struct {
 	SourceSHA256   string
 }
 
-// ImportedIdentity is one entry of the source-to-copy map: a comment, ask, message or result the
-// source's text may cite, by its source id, and the id its copy takes.
-type ImportedIdentity struct {
-	Kind   string
-	Source string
-	Target string
-}
-
 // ImportedBlockAsk is the ask an ask block of the imported text has: the block's id, the ask's
 // chosen id, and its state as the source holds it, with the answer or resolution that decided it.
-// An open ask is opened by the import's settlement at its source CreatedAt, using Author when
-// supplied and otherwise the seed's author (the latest version's first author, or the artifact's
-// creator where it lists none). An answered or resolved ask is stored before the text
-// (preImportBlockAsks) in the name of its Author, with its source decision actor and time.
+// Every ask is stored before the text, at its source CreatedAt, using Author when supplied and
+// otherwise the seed's author (the latest version's first author, or the artifact's creator where
+// it lists none). Answered and resolved asks also keep their source decision actor and time.
 type ImportedBlockAsk struct {
 	BlockID    string
 	CreatedAt  time.Time
@@ -196,23 +185,21 @@ func (s *Service) RequireTestHooks() error {
 
 type blockAskIDsKey struct{}
 
-// importedEvent settles the outbox at insertion for historical fixture events. The event log
-// remains readable by live relays; published_at controls the outbox, not those readers.
-func (s *Service) importedEvent(ctx context.Context, event model.Event) model.Event {
-	if s.hooks != nil && store.HistoricalEventsOf(ctx) {
-		event.SkipPublication = true
-	}
-	return event
-}
-
 // chosenBlockAsk is the source provenance allocated for a fixture block's settlement.
 // Ordinary settlements mint their own identities and take the database clock.
-func (s *Service) chosenBlockAsk(ctx context.Context, artifactID, blockID string) ImportedBlockAsk {
+func (s *Service) chosenBlockAsk(ctx context.Context, artifactID, blockID string, blockActor model.Actor) (string, model.Actor, *time.Time) {
 	if s.hooks == nil {
-		return ImportedBlockAsk{}
+		return "", blockActor, nil
 	}
 	ids, _ := ctx.Value(blockAskIDsKey{}).(map[string]map[string]ImportedBlockAsk)
-	return ids[artifactID][blockID]
+	chosen, found := ids[artifactID][blockID]
+	if !found {
+		return "", blockActor, nil
+	}
+	if chosen.Author.ID != "" {
+		blockActor = chosen.Author
+	}
+	return chosen.ID, blockActor, &chosen.CreatedAt
 }
 
 type importedTextKey struct{}
@@ -305,8 +292,8 @@ func (l *Ledger) flushImport(ctx context.Context) error {
 // source and the map (deriveImportedMarkdown) and held to its recorded size. The ask blocks of a
 // selected latest text are read by the server's parser; each requires its chosen ask or a copy
 // source. The artifact row exists before copy recognition, but every write stays in the owner's
-// transaction until validation succeeds: the artifact/scaffold; the answered and resolved asks
-// (preImportBlockAsks); the latest text, once if selected (seedImportedBody); every version, in
+// transaction until validation succeeds: the artifact/scaffold; every block ask, with its source
+// decision where present (preImportBlockAsks); the latest text, once if selected (seedImportedBody); every version, in
 // ascending number, the latest at the head the text's write leaves (importedVersionInsert); the
 // latest text's task count and index; and the event that records the copy, artifact.created, or a
 // primary's artifact.version, with what the document's node write and its index stated under it.
@@ -317,7 +304,6 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	if s.hooks == nil {
 		return FixtureImported{}, ErrTestHooksOff
 	}
-	ctx = store.WithHistoricalEvents(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return FixtureImported{}, errUnjoined
@@ -385,28 +371,28 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	if err != nil {
 		return FixtureImported{}, err
 	}
-	decided := make([]ImportedBlockAsk, 0, len(request.BlockAsks))
-	for _, entry := range request.BlockAsks {
-		if entry.State != asks.StateOpen {
-			decided = append(decided, entry)
+	seedActor := request.Artifact.CreatedBy
+	if len(latest.Authors) > 0 {
+		seedActor = latest.Authors[0]
+	}
+	blockAsks := request.BlockAsks
+	for index := range blockAsks {
+		if blockAsks[index].Author.ID == "" {
+			blockAsks[index].Author = seedActor
 		}
 	}
 	writing := &importedText{}
-	if len(decided) > 0 {
+	if len(blockAsks) > 0 {
 		var settled []model.Ask
-		if settled, err = s.preImportBlockAsks(ctx, tx, ledger, artifact.ID, owner, decided, blocks); err != nil {
+		if settled, err = s.preImportBlockAsks(ctx, tx, ledger, artifact.ID, owner, blockAsks, blocks); err != nil {
 			return FixtureImported{}, err
 		}
 		for _, ask := range settled {
 			read.rows[*ask.BlockID] = ask
 		}
-		for _, entry := range decided {
+		for _, entry := range blockAsks {
 			imported.PreImportedAsks = append(imported.PreImportedAsks, entry.ID)
 		}
-	}
-	seedActor := request.Artifact.CreatedBy
-	if len(latest.Authors) > 0 {
-		seedActor = latest.Authors[0]
 	}
 	if seeds {
 		prepared, err := importedAskRendering(ctx, tx, seeded, read)
@@ -445,6 +431,11 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 			if isText {
 				stamp = ledger.RenderStampOf(artifact.ID, markdown)
 			}
+		}
+		// A sparse Markdown row keeps its type, so numbered reads can distinguish its absent
+		// body from an untyped row or a document's file-era version.
+		if request.Artifact.Kind == "doc" && !isText && version.SourceContent == nil && version.SHA256 == nil && version.MIME == nil {
+			version.MIME = new("text/markdown")
 		}
 		row, step, err := importedVersionInsert(artifact.ID, version, markdown, isText, cursor, stamp, last && isText)
 		if err != nil {
@@ -528,6 +519,9 @@ func verifyImportedSources(kind string, versions []ImportedVersion) error {
 			return importRefusal("version %d follows version %d: versions are imported in ascending number from 1", version.Number, previous)
 		}
 		previous = version.Number
+		if kind == "doc" && version.SourceMarkdown == nil && version.SourceContent == nil && version.SHA256 != nil && version.MIME == nil {
+			return importRefusal("version %d names sha256 but no mime: an unselected Markdown version keeps no file hash", version.Number)
+		}
 		switch {
 		case version.SourceMarkdown != nil && version.SourceContent != nil:
 			return importRefusal("version %d names both Markdown and bytes: a version stores one body", version.Number)
@@ -738,16 +732,8 @@ func importedAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner 
 			return renderedTree{}, nil, blockAsks{}, importRefusal("the ask of block %q, %s, is named twice", entry.BlockID, entry.ID)
 		}
 		if entry.Answer != nil {
-			selected := make(map[string]bool, len(entry.Answer.Selected))
-			for _, label := range entry.Answer.Selected {
-				found := false
-				for _, option := range block.options {
-					found = found || option.Label == label
-				}
-				if selected[label] || !found || !block.multiple && len(entry.Answer.Selected) > 1 {
-					return renderedTree{}, nil, blockAsks{}, importRefusal("the answer of block %q must select unique options of that block", entry.BlockID)
-				}
-				selected[label] = true
+			if err := asks.ValidateSelection(block.options, block.multiple, entry.Answer.Selected); err != nil {
+				return renderedTree{}, nil, blockAsks{}, importRefusal("the answer of block %q: %v", entry.BlockID, err)
 			}
 		}
 		named[entry.BlockID], ids[entry.ID] = true, true
@@ -845,14 +831,11 @@ func primaryScaffold(ctx context.Context, tx pgx.Tx, row NewArtifact) (model.Art
 	return artifact, nil
 }
 
-// preImportBlockAsks stores each answered or resolved ask of decided, before the imported text is
-// written, so the text's readings stand in an answered ask and settlement finds each ask's block
-// already holding its ask: the ask's row and node under its chosen id with its block's own wording
-// (createAskBlock, from blocks, the server's parse of the text), its references and parts, and its
-// ask.opened; then its answer or resolution through the one writer of an ask's answer state
-// (planSettle), its parts again and its ask.answered or ask.resolved. Each step is written in the
-// transaction before the next reads it (flushImport). It returns the settled rows so
-// importedAskRendering can prepare their kept attributes explicitly before seeding.
+// preImportBlockAsks stores every imported block ask before the text is written, so ordinary
+// settlement finds no import-originated ask left to open. Each ask's node, row, author follow,
+// references, parts and ask.opened are written under its chosen identity and source clock.
+// Answered and resolved asks then receive their source decision through the ordinary state writer.
+// Each step is flushed inside the import transaction before the next reads it.
 func (s *Service) preImportBlockAsks(ctx context.Context, tx pgx.Tx, ledger *Ledger, artifactID string, owner artifactOwner, decided []ImportedBlockAsk, blocks map[string]askBlock) ([]model.Ask, error) {
 	if err := ledger.flushImport(ctx); err != nil {
 		return nil, err
@@ -864,7 +847,7 @@ func (s *Service) preImportBlockAsks(ctx context.Context, tx pgx.Tx, ledger *Led
 	if err := ledger.flushImport(ctx); err != nil {
 		return nil, err
 	}
-	settled, err := s.decideImportedAsks(ctx, tx, artifactID, owner, decided, opened)
+	settled, err := s.decideImportedAsks(ctx, tx, artifactID, decided, opened)
 	if err != nil {
 		return nil, err
 	}
@@ -874,7 +857,7 @@ func (s *Service) preImportBlockAsks(ctx context.Context, tx pgx.Tx, ledger *Led
 	return settled, nil
 }
 
-// openImportedAsks opens each ask of decided as settlement opens a new block's ask, under its
+// openImportedAsks opens each imported ask as settlement opens a new block's ask, under its
 // chosen id: its node, its row and its author's follow (createAskBlock), its question's
 // references and its parts, and its ask.opened, which causes the node's facts and the follow's.
 func (s *Service) openImportedAsks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, decided []ImportedBlockAsk, blocks map[string]askBlock) ([]model.Ask, error) {
@@ -882,7 +865,7 @@ func (s *Service) openImportedAsks(ctx context.Context, tx pgx.Tx, artifactID st
 	caused := make(map[int][]*graphstore.Uncaused, len(decided))
 	opened := make([]model.Ask, 0, len(decided))
 	for _, entry := range decided {
-		ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, blocks[entry.BlockID], entry.Author, entry.ID, entry.CreatedAt)
+		ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, blocks[entry.BlockID], entry.Author, entry.ID, &entry.CreatedAt)
 		if err != nil {
 			return nil, err
 		}
@@ -913,35 +896,26 @@ func (s *Service) openImportedAsks(ctx context.Context, tx pgx.Tx, artifactID st
 // dated at the source decision time and in the name of its recorded actor; its
 // parts as the decision leaves them; and its ask.answered or ask.resolved, which causes what the
 // decision stated on its node.
-func (s *Service) decideImportedAsks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, decided []ImportedBlockAsk, opened []model.Ask) ([]model.Ask, error) {
-	held := make([]graphstore.Uncaused, len(decided))
-	events := make([]model.Event, 0, len(decided))
-	caused := make(map[int][]*graphstore.Uncaused, len(decided))
-	settled := make([]model.Ask, len(decided))
-	for index, entry := range decided {
+func (s *Service) decideImportedAsks(ctx context.Context, tx pgx.Tx, artifactID string, entries []ImportedBlockAsk, opened []model.Ask) ([]model.Ask, error) {
+	settled := make([]model.Ask, len(entries))
+	for index, entry := range entries {
 		ask := opened[index]
-		ask, change, err := DecideImportedAsk(ctx, tx, ask, entry.State, entry.Answer, entry.Resolution, &held[index])
+		if entry.State == asks.StateOpen {
+			settled[index] = ask
+			continue
+		}
+		var held graphstore.Uncaused
+		ask, change, err := DecideImportedAsk(ctx, tx, ask, entry.State, entry.Answer, entry.Resolution, &held)
 		if err != nil {
 			return nil, fmt.Errorf("decide imported ask %s: %w", ask.ID, err)
 		}
 		recordAskBlock(ctx, tx, artifactID, ask)
-		changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins),
-			ask, change.At, false, model.ReferenceChanges{})
-		if err != nil {
-			return nil, fmt.Errorf("index the parts of imported ask %s: %w", ask.ID, err)
+		if err := FinishImportedAsk(ctx, tx, ask, change, artifactID, &held); err != nil {
+			return nil, err
 		}
-		if err := write(ctx, tx, parts); err != nil {
-			return nil, fmt.Errorf("index the parts of imported ask %s: %w", ask.ID, err)
-		}
-		eventType := "ask.answered"
-		if entry.State == asks.StateResolved {
-			eventType = "ask.resolved"
-		}
-		caused[len(events)] = []*graphstore.Uncaused{&held[index]}
-		events = append(events, documentAskEvent(owner, artifactID, eventType, change.Who, model.NewAskEventPayload(ask, changes, artifactID)))
 		settled[index] = ask
 	}
-	return settled, (&settlement{service: s, tx: tx, room: artifactID}).appendEvents(ctx, events, caused)
+	return settled, nil
 }
 
 // DecideImportedAsk is the shared historical decision writer for standalone and block asks.
@@ -958,7 +932,7 @@ func DecideImportedAsk(ctx context.Context, tx pgx.Tx, ask model.Ask, state stri
 	case state == asks.StateResolved && resolution != nil:
 		change.Who, change.At = resolution.Actor, resolution.At
 	case answer != nil:
-		change.Who, change.At = model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}, answer.At
+		change.Who, change.At = ImportedAnswerActor(*answer), answer.At
 	default:
 		return model.Ask{}, change, importRefusal("ask %s names no source decision", ask.ID)
 	}
@@ -973,10 +947,41 @@ func DecideImportedAsk(ctx context.Context, tx pgx.Tx, ask model.Ask, state stri
 	return ask, change, nil
 }
 
+// ImportedAnswerActor preserves the source answer's person and delegated act attribution.
+func ImportedAnswerActor(answer model.AskAnswer) model.Actor {
+	return model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}
+}
+
+// FinishImportedAsk indexes the decided ask's parts and records its decision event and node cause.
+// Both standalone and document-block imports queue this after DecideImportedAsk.
+func FinishImportedAsk(ctx context.Context, tx pgx.Tx, ask model.Ask, change asks.Change, scope string, held *graphstore.Uncaused) error {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || ledger.service == nil || ledger.service.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s := ledger.service
+	changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins),
+		ask, change.At, false, model.ReferenceChanges{})
+	if err != nil {
+		return fmt.Errorf("index the parts of imported ask %s: %w", ask.ID, err)
+	}
+	if err := write(ctx, tx, parts); err != nil {
+		return err
+	}
+	eventType := "ask.answered"
+	if ask.State == asks.StateResolved {
+		eventType = "ask.resolved"
+	}
+	event := model.Event{IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Type: eventType, Actor: change.Who,
+		Payload: model.NewAskEventPayload(ask, changes, scope)}
+	return (&settlement{service: s, tx: tx, room: scope}).appendEvents(ctx, []model.Event{event},
+		map[int][]*graphstore.Uncaused{0: {held}})
+}
+
 // importedVersionInsert is an imported version's row as its insert leaves it, and the step that
-// inserts it: its number, authors, name, summary, type, size, file hash and creation time as the
-// source recorded them; markdown, the derived text, where isText, and the source's bytes where it
-// holds them, else NULL; and cursor, the head of the document's stored history it was written
+// inserts it: its metadata as the source recorded it, with text/markdown supplied for an omitted
+// Markdown body whose source names no MIME type; markdown, the derived text, where isText, and
+// the source's bytes where it holds them, else NULL; and cursor, the head of the document's stored history it was written
 // against, which the latest version takes from the import's own write of its text and every
 // earlier one leaves at 0. A stamped row, the latest selected Markdown version, records the render
 // stamp of the text its import wrote, read in its insert as every version write reads it

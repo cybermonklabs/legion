@@ -68,7 +68,7 @@ func validateFixtureTime(field string, at time.Time) error {
 }
 
 // readFixtureSource checks the common source/digest shape. DeriveFixtureItemBody verifies the
-// bytes once, before it parses references; fields preflighted together use verifyFixtureSource.
+// bytes once, before it parses references.
 func readFixtureSource(field string, source *string, digest string) error {
 	if source == nil || !isSHA256Hex(digest) {
 		return errorf(apicode.ArtifactInput, "%s names its source bytes and fixed SHA-256 digest (64 hex digits)", field)
@@ -76,26 +76,16 @@ func readFixtureSource(field string, source *string, digest string) error {
 	return nil
 }
 
-func verifyFixtureSource(field string, source *string, digest string) error {
-	if err := readFixtureSource(field, source, digest); err != nil {
-		return err
-	}
-	if got := itemblocks.BodySHA256(*source); got != digest {
-		return errorf(apicode.ArtifactInput, "%s source SHA-256 is %s, not %s", field, got, digest)
-	}
-	return nil
-}
-
 // preassignedMap holds canonical entries for completion and a parsed map for every derivation.
 type preassignedMap struct {
-	identities []docs.ImportedIdentity
+	identities []fixtureImportIdentity
 	targets    map[string]string
 	allocated  []string
 }
 
 func readPreassignedMap(entries []fixtureImportIdentity) (preassignedMap, error) {
 	preassigned := preassignedMap{
-		identities: make([]docs.ImportedIdentity, 0, len(entries)),
+		identities: make([]fixtureImportIdentity, 0, len(entries)),
 		targets:    make(map[string]string, len(entries)),
 		allocated:  make([]string, 0, len(entries)),
 	}
@@ -121,7 +111,7 @@ func readPreassignedMap(entries []fixtureImportIdentity) (preassignedMap, error)
 		}
 		preassigned.targets[key], copies[copied] = copied, true
 		preassigned.allocated = append(preassigned.allocated, copied)
-		preassigned.identities = append(preassigned.identities, docs.ImportedIdentity{Kind: entry.Kind, Source: source, Target: copied})
+		preassigned.identities = append(preassigned.identities, fixtureImportIdentity{Kind: entry.Kind, Source: source, Target: copied})
 	}
 	slices.Sort(preassigned.allocated)
 	return preassigned, nil

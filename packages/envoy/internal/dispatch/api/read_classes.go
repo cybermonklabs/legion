@@ -245,7 +245,7 @@ const documentRetiredText = "A retired document answers as any other, with " + c
 	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
 
 // asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
-const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
+const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash keeps its file-store refusal: " +
 	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
 
 // asOfBlocksAtACut is what both block routes answer at a cut.

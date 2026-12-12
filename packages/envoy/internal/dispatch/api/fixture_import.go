@@ -27,9 +27,8 @@ import (
 // mounted only with Deps.TestHooksEnabled, which copies one artifact of another Dispatch into this
 // one for a test runtime that reads truthful copies (docs.Service.ImportFixture says what it
 // writes). It answers 404 TEST_HOOKS_OFF where the document service carries no test hooks. It
-// writes only what one transaction under the owner's lock writes, then settles the document on
-// the request's own goroutine, so the open asks of its ask blocks take the ids the request
-// allocated (docs.Service.SettleImported), and answers its receipt.
+// writes every imported block ask inside the owner's transaction, then settles the document on
+// the request's own goroutine and answers its receipt (docs.Service.SettleImported).
 
 // fixtureImportPattern is the import hook's /api/v1 pattern and fixtureImportRoute that route: with
 // the handoff write and the two markdown round trips, a JSON route whose body limit is its own
@@ -88,11 +87,6 @@ func (s *server) fixtureItemOwner(r *http.Request, issue, artifact *string, noun
 	default:
 		return owner{}, errorf(apicode.ArtifactInput, "%s import names exactly one owner: issue or artifact", noun)
 	}
-}
-
-func fixtureEvent(event model.Event) model.Event {
-	event.SkipPublication = true
-	return event
 }
 
 // fixtureImportInput is the body of POST /api/v1/artifacts/_test/import: the owner, an issue's key
@@ -364,8 +358,19 @@ func refuseTakenFixtureArtifact(ctx context.Context, tx pgx.Tx, target artifactT
 // hold (docs.Service.ImportFixture).
 func (input fixtureImportInput) request(target artifactTarget, project string, origins text.Origins) (docs.FixtureImport, error) {
 	artifact := input.Artifact
-	item, err := readFixtureItem("artifact", artifact.SourceID, artifact.ID, artifact.CreatedBy, artifact.CreatedAt, nil, nil)
+	sourceID, err := importedUUID("artifact.source_id", artifact.SourceID)
 	if err != nil {
+		return docs.FixtureImport{}, err
+	}
+	id, err := importedUUID("artifact.id", artifact.ID)
+	if err != nil {
+		return docs.FixtureImport{}, err
+	}
+	author, err := validateFixtureActor("artifact.created_by", artifact.CreatedBy)
+	if err != nil {
+		return docs.FixtureImport{}, err
+	}
+	if err := validateFixtureTime("artifact.created_at", artifact.CreatedAt); err != nil {
 		return docs.FixtureImport{}, err
 	}
 	switch artifact.Kind {
@@ -377,7 +382,7 @@ func (input fixtureImportInput) request(target artifactTarget, project string, o
 		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "artifact.slug %q is no slug the server writes: [a-z0-9]+(-[a-z0-9]+)*", artifact.Slug)
 	}
 	if artifact.Name == "" {
-		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "artifact names its name, created_by and created_at")
+		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "artifact.name is required")
 	}
 	if artifact.Primary && (target.IssueKey == nil || artifact.Kind != "doc") {
 		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "a primary is an issue's document")
@@ -388,8 +393,8 @@ func (input fixtureImportInput) request(target artifactTarget, project string, o
 	}
 	row := docs.NewArtifact{
 		IssueKey: target.IssueKey, Project: &project, RefPrefix: target.refPrefix(), Slug: artifact.Slug,
-		Name: artifact.Name, Kind: artifact.Kind, Role: role, CreatedBy: item.Author,
-		ID: item.ID, CreatedAt: item.CreatedAt,
+		Name: artifact.Name, Kind: artifact.Kind, Role: role, CreatedBy: author,
+		ID: id, CreatedAt: artifact.CreatedAt.UTC(),
 	}
 	versions := make([]docs.ImportedVersion, 0, len(input.Versions))
 	for _, version := range input.Versions {
@@ -413,7 +418,7 @@ func (input fixtureImportInput) request(target artifactTarget, project string, o
 		blockAsks = append(blockAsks, imported)
 		unresolved = append(unresolved, kept...)
 	}
-	return docs.FixtureImport{SourceID: item.SourceID, Artifact: row, Primary: artifact.Primary, Versions: versions, IDs: preassigned.targets, BlockAsks: blockAsks, Unresolved: unresolved}, nil
+	return docs.FixtureImport{SourceID: sourceID, Artifact: row, Primary: artifact.Primary, Versions: versions, IDs: preassigned.targets, BlockAsks: blockAsks, Unresolved: unresolved}, nil
 }
 
 // imported is the version as the document service takes it: its authors never null, its file hash
@@ -468,11 +473,6 @@ func (ask fixtureImportBlockAsk) imported(identities map[string]string, origins 
 	if err := validateFixtureTime("block_asks.created_at", ask.CreatedAt); err != nil {
 		return docs.ImportedBlockAsk{}, nil, err
 	}
-	switch ask.State {
-	case asks.StateOpen, asks.StateAnswered, asks.StateResolved:
-	default:
-		return docs.ImportedBlockAsk{}, nil, errorf(apicode.ArtifactInput, "the ask of block %q is %q; an ask is open, answered or resolved", ask.BlockID, ask.State)
-	}
 	author := ask.Author
 	if ask.State != asks.StateOpen && (author.Kind == "" || author.ID == "") {
 		return docs.ImportedBlockAsk{}, nil, errorf(apicode.ArtifactInput, "the %s ask of block %q names its author, in whose name it is stored", ask.State, ask.BlockID)
@@ -486,7 +486,7 @@ func (ask fixtureImportBlockAsk) imported(identities map[string]string, origins 
 	// The document parser checks selections against the block's own options. The shared state
 	// reader verifies every answer/reason byte, actor and timestamp before deriving text.
 	answer, _, resolution, unresolved, err := validateFixtureAskState(
-		"question", ask.State, nil, true, ask.CreatedAt, ask.Answer, nil, ask.Resolution, identities, origins,
+		"question", ask.State, ask.CreatedAt, ask.Answer, nil, ask.Resolution, identities, origins,
 	)
 	if err != nil {
 		return docs.ImportedBlockAsk{}, nil, err

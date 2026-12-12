@@ -35,11 +35,20 @@ func (s *server) createFixtureIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	item, err := readFixtureItem("primary", input.Primary.ID, input.Primary.ID, input.Primary.CreatedBy, input.Primary.CreatedAt, nil, nil)
+	id, err := importedUUID("primary.id", input.Primary.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	input.Primary.ID, input.Primary.CreatedBy, input.Primary.CreatedAt = item.ID, item.Author, item.CreatedAt
+	author, err := validateFixtureActor("primary.created_by", input.Primary.CreatedBy)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := validateFixtureTime("primary.created_at", input.Primary.CreatedAt); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	input.Primary.ID, input.Primary.CreatedBy, input.Primary.CreatedAt = id, author, input.Primary.CreatedAt.UTC()
 	s.createIssueFrom(w, r, createIssueInput{Project: input.Project, Title: input.Title, Actor: input.Actor}, &input.Primary)
 }
