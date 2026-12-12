@@ -237,10 +237,8 @@ class TableMenu {
     this.button.addEventListener("click", this.open);
     this.gutters = new ControlGutters(view, box, this.button, () => this.update());
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
-    // A freeze or a thaw dispatches no transaction: the open menu draws it at once.
-    this.unhearFreezes = hearFreezes(view, () => {
-      if (this.opened?.menu.isOpen) this.update();
-    });
+    // A freeze or thaw dispatches no transaction to reposition the control or refresh its choices.
+    this.unhearFreezes = hearFreezes(view, () => this.update());
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
       this.choices.set(item, {
         label,

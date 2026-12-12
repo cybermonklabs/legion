@@ -372,7 +372,7 @@ test("B13: while frozen every item is disabled with its reason, and a thaw enabl
   );
 });
 
-test("B14: a frozen menu uses the shown header, and a sideways table keeps its control at its visible edge", async () => {
+test("B14: the closed control and open menu follow freeze and thaw, and sideways scrolling keeps the control visible", async () => {
   let frames: readonly EditorTableFrame[] = [];
   await withMarksEditor(
     TABLE_DOCUMENT,
@@ -403,6 +403,23 @@ test("B14: a frozen menu uses the shown header, and a sideways table keeps its c
       firstCell.style.paddingLeft = "12px";
       Object.defineProperty(firstCell, "clientLeft", { value: 1 });
       Object.defineProperty(button, "offsetWidth", { configurable: true, value: 28 });
+      view.dispatch(view.state.tr);
+      const closedState = view.state;
+      expect(button.style.top, "the closed control starts beside the caret's body row").toBe(
+        "82px"
+      );
+      frozen = true;
+      frame.setActive(true);
+      expect(view.state, "freezing dispatches no selection or document transaction").toBe(
+        closedState
+      );
+      expect(button.style.top, "the closed control moves to the shown header").toBe("35px");
+      frozen = false;
+      frame.setActive(false);
+      expect(view.state, "thawing dispatches no selection or document transaction").toBe(
+        closedState
+      );
+      expect(button.style.top, "the closed control returns to the caret's row").toBe("82px");
       expect(key(view, "/", true)).toBe(true);
       expect(button.style.top).toBe("82px");
       expect(menu(view)?.style.top).toBe("101px");

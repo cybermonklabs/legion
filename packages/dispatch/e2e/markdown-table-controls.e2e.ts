@@ -2315,13 +2315,20 @@ test("the table menu's control covers no words of a short row or a header, at re
   // A sort, a search and a filter each freeze the wide table: no table moves, and while it is
   // sorted the control stands at its shown header, clear of the header's words.
   const ready = bodyCell(wide, 3, 0);
+  const recommendation = wide.locator("th").first();
   await placeCaret(page, "after", "Ready", ready);
   await frame.getByRole("button", { name: "Sort by Mixed" }).click();
   await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  await expect(page.getByRole("menu", { exact: true, name: "Edit table" })).toHaveCount(0);
+  await bringToView(recommendation, "rest");
+  await expect
+    .poll(() => controlBesideRow(recommendation), {
+      message: "sorted, with no selection change: the closed control follows the shown header",
+    })
+    .toEqual(CONTROL_CLEAR);
   expect(await tablesPlace(page), "sorted").toEqual(rest);
   // The press took the focus to the sort control; the editor takes it back.
   await documentEditor(page).focus();
-  const recommendation = wide.locator("th").first();
   await placeCaret(page, "after", "Ready", ready);
   await bringToView(recommendation, "rest");
   await expect.soft
@@ -2332,6 +2339,12 @@ test("the table menu's control covers no words of a short row or a header, at re
   await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
   await frame.getByRole("button", { exact: true, name: "Clear" }).click();
   await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+  await bringToView(ready, "rest");
+  await expect
+    .poll(() => controlBesideRow(ready), {
+      message: "cleared, with no selection change: the closed control returns to the caret's row",
+    })
+    .toEqual(CONTROL_CLEAR);
   await frame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
   await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
   expect((await tablesPlace(page)).frames, "searched").toEqual(rest.frames);
