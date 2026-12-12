@@ -101,7 +101,7 @@ func TestTheEvaluatorScrapesAtTheProductionIntervals(t *testing.T) {
 			{Program: programListener, InstanceID: "machine-0-b", Address: "127.0.0.1:18082"},
 			{Program: programListener, InstanceID: "machine-1-a", Address: "127.0.0.1:18081", Started: true},
 			{Program: programDispatch, InstanceID: "dispatch-a", Address: "127.0.0.1:18090", Started: true},
-			{Program: scrapeProbe, InstanceID: "probe-a", Address: "127.0.0.1:18095", Started: true},
+			{Program: programProbe, InstanceID: "probe-a", Address: "127.0.0.1:18095", Started: true},
 		}})
 		evaluation, ruleFiles, jobs := readConfig(t, e)
 		if evaluation != "30s" {
@@ -167,7 +167,7 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 	}
 	targets := []ScrapeTarget{
 		{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true},
-		{Program: scrapeProbe, InstanceID: "probe-a", Address: "127.0.0.1:18095", Started: true},
+		{Program: programProbe, InstanceID: "probe-a", Address: "127.0.0.1:18095", Started: true},
 	}
 
 	t.Run("with no override the render is the committed one", func(t *testing.T) {
@@ -541,7 +541,7 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 			{Program: programDispatch, InstanceID: "dispatch-a", Address: metricsServer(t, dispatch), Started: true},
 		}
 		if probe != nil {
-			targets = append(targets, ScrapeTarget{Program: scrapeProbe, InstanceID: "probe-a", Address: metricsServer(t, probe), Started: true})
+			targets = append(targets, ScrapeTarget{Program: programProbe, InstanceID: "probe-a", Address: metricsServer(t, probe), Started: true})
 		}
 		e := testEvaluator(t, EvaluatorConfig{Targets: targets})
 		if err := e.readMetricsAtStart(t.Context()); err != nil {
@@ -606,7 +606,7 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 
 	t.Run("a run with no probe runs none of the probe's rules", func(t *testing.T) {
 		t.Parallel()
-		notRun := map[string]string{"envoy_probe_delivery_overdue": scrapeProbe, "envoy_probe_stopped": scrapeProbe}
+		notRun := map[string]string{"envoy_probe_delivery_overdue": programProbe, "envoy_probe_stopped": programProbe}
 		// The run's programs decide it before any /metrics is read.
 		unread := testEvaluator(t, EvaluatorConfig{Targets: []ScrapeTarget{{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true}}})
 		for _, r := range unread.Record().Rules {
@@ -842,7 +842,7 @@ func TestTheEvaluatorOfALoadRunLandsInItsRecord(t *testing.T) {
 		alerts = append(alerts, r.Alert)
 		want, program := ruleServed, ""
 		if !slices.Contains(listenerRules, r.Alert) {
-			want, program = ruleNotRun, scrapeProbe
+			want, program = ruleNotRun, programProbe
 		}
 		if r.Status != want || r.Program != program {
 			t.Errorf("rule %s is %s for the program %q; want %s for %q", r.Alert, r.Status, r.Program, want, program)

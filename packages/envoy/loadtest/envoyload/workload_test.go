@@ -34,7 +34,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -42,7 +44,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testexec"
 )
+
+// TestMain runs the package's tests through cmdtest, which makes the directory the probe's binary
+// is built into (probeTestBinary) and removes it once the tests end.
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 type workloadTestRig struct {
 	mu            sync.Mutex
@@ -55,6 +62,9 @@ type workloadTestRig struct {
 	probes        atomic.Int64
 	frames        atomic.Int64
 	webhooks      atomic.Int64
+	// metricsReads is each GET /metrics the stubs answered: the route probe's and the rule
+	// evaluator's, never a readiness wait's.
+	metricsReads atomic.Int64
 	// secretFile, which mu guards, is where the listener's program writes the run's webhook
 	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
 	secretFile string
@@ -133,6 +143,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			http.NotFound(w, req)
 		case "/metrics":
 			r.probes.Add(1)
+			r.metricsReads.Add(1)
 			r.mu.Lock()
 			body := r.metrics
 			if r.countAtSend {
@@ -499,14 +510,14 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			var builds, fetches atomic.Int64
 			builder := func(_ context.Context, _ BuildSpec, out string) error {
 				builds.Add(1)
-				return os.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nprintf 'stderr complete\\n' >&2\nexec sleep 60\n"), 0o755)
+				return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nprintf 'stderr complete\\n' >&2\nexec sleep 60\n"), 0o755)
 			}
 			fetcher := func(_ context.Context, _, _, out string) error {
 				fetches.Add(1)
 				if failBuild {
 					return errors.New("injected image fetch failure")
 				}
-				return os.WriteFile(out, []byte("unused built Dispatch"), 0o755)
+				return testexec.WriteFile(out, []byte("unused built Dispatch"), 0o755)
 			}
 			ports := workloadTestPorts(t)
 			fixtureRead := capturedStepReader(t)
@@ -1096,10 +1107,10 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 	r.options = WorkloadRuntimeOptions{
 		Servers: []WorkloadServer{{Name: "nats-0", ClientPort: ports[0], MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3]}},
 		Fetch: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("unused built Dispatch"), 0o755)
+			return testexec.WriteFile(out, []byte("unused built Dispatch"), 0o755)
 		},
 		Build: func(_ context.Context, _ BuildSpec, out string) error {
-			return os.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
+			return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
 		},
 		ReadyTimeout: 5 * time.Second, SampleInterval: 100 * time.Millisecond, NATSController: nodes,
 		ReadStep: func(ctx context.Context, node StepServer, path string) ([]byte, error) {
@@ -1241,7 +1252,8 @@ func noteIndex(notes []string, from int, entry string) int {
 // A run with audit reads readiness and each server's quiet point before any program starts, reads
 // /varz again at the end of each step, and only after every program has ended drains, asks
 // the system account's VARZ and takes the marker; the record holds the audit and marks each step
-// as including the audit advisories.
+// as including the audit advisories. Its options add no setup hook, so it runs the registered ones
+// alone.
 func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1321,6 +1333,640 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	var events map[string][]map[string]any
 	if err := json.Unmarshal(end.Events, &events); err != nil || len(events["run_end_stop"]) != 1 {
 		t.Errorf("the events are %s (%v), want run_end_stop once", end.Events, err)
+	}
+	// A run its options add no setup hook to runs the registered ones alone: none on side A's own
+	// tree, so its record has no setup key; each that another side registers at init, by its name.
+	hooks, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := run.store.ReadObject(ctx, resultsObject, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	setup, ok := record["setup"]
+	if len(hooks) == 0 && (ok || end.Setup != nil) {
+		t.Errorf("results.json holds setup %s, want no setup key", setup)
+	}
+	if len(hooks) > 0 {
+		var entries []SetupRecord
+		if err := json.Unmarshal(setup, &entries); err != nil || len(entries) != len(hooks) {
+			t.Fatalf("results.json holds setup %s (%v), want one entry for each of the %d registered hooks", setup, err, len(hooks))
+		}
+		for i, hook := range hooks {
+			if entries[i].Name != hook.Name {
+				t.Errorf("setup entry %d is %s, want the registered hook %s", i, entries[i].Name, hook.Name)
+			}
+		}
+	}
+}
+
+// setupTestSubject is the subject on which the setup tests' hook stores its message, one the
+// notification stream carries (notifications.load.>).
+const setupTestSubject = "notifications.load.setup"
+
+// setupTestHook is what the setup tests' hook saw: how often it ran, the run file's seed, the
+// /metrics reads (the route probe's and the rule evaluator's) and the session registrations the
+// stubs had taken when it started, and the stream sequence of the message it stored.
+type setupTestHook struct {
+	runs, metricsReads, subscribes int
+	seed                           int64
+	seq                            uint64
+}
+
+// plant is a setup hook named plant that notes in seen what had happened when it started, stores
+// one message on the notification stream through the harness's own JetStream, adds that message's
+// sequence as its evidence and returns fail.
+func (seen *setupTestHook) plant(run *workloadTestRun, fail error) NamedSetupHook {
+	return NamedSetupHook{Name: "plant", Hook: func(ctx context.Context, s *SetupContext) error {
+		seen.runs++
+		seen.seed, seen.metricsReads, seen.subscribes = s.Run.Seed, int(run.rig.metricsReads.Load()), len(run.rig.sessionSubscribes())
+		ack, err := s.JetStream.Publish(ctx, setupTestSubject, []byte(`{"planted":true}`))
+		if err != nil {
+			return err
+		}
+		seen.seq = ack.Sequence
+		s.AddEvidence("planted", ack.Sequence)
+		return fail
+	}}
+}
+
+// setupTestStream is the subject of each message the notification stream of run holds, by its
+// stream sequence.
+func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
+	t.Helper()
+	info, err := run.rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := map[uint64]string{}
+	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
+		message, err := run.rig.js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatalf("stream sequence %d: %v", seq, err)
+		}
+		subjects[seq] = message.Subject
+	}
+	return subjects
+}
+
+// setupTestRecord is the one entry of end's setup section, named plant, with its one evidence entry
+// of kind planted holding seq, between its start and its end.
+func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
+	t.Helper()
+	var setup []SetupRecord
+	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != 1 || setup[0].Name != "plant" {
+		t.Fatalf("the setup section is %s (%v), want plant's entry alone", end.Setup, err)
+	}
+	record := setup[0]
+	if len(record.Evidence) != 1 || record.Evidence[0].Kind != "planted" || record.Evidence[0].Detail != strconv.FormatUint(seq, 10) {
+		t.Fatalf("plant's evidence is %+v, want its message's sequence %d", record.Evidence, seq)
+	}
+	if at := record.Evidence[0].At; at.Before(record.StartedAt) || record.EndedAt.Before(at) {
+		t.Errorf("plant ran from %v to %v and added its evidence at %v, want the evidence within its run", record.StartedAt, record.EndedAt, at)
+	}
+	return record
+}
+
+// A setup hook the run's runtime options add runs once, with the run file, after every program is
+// ready and before the route probe, the rule evaluator's /metrics reads and every session: the
+// message it stores through the harness's own JetStream is the notification stream's first, below
+// each message the run's sessions caused, and the record's setup section holds the hook's name,
+// times and evidence and keeps the schema. A hook whose error ends the run is named in the run's
+// workload failure and in its setup entry, and no session starts: the record has no phase and no
+// step, the stubs took no registration and relayed no frame, and the stream holds the hook's
+// message alone.
+func TestASetupHookRunsOnceBeforeAnythingElseTheRunStores(t *testing.T) {
+	t.Parallel()
+	t.Run("its message is the stream's first", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, nil)
+		var seen setupTestHook
+		run.options.SetupHooks = []NamedSetupHook{seen.plant(run, nil)}
+		end := run.run(ctx, t, "setup-hook")
+		if end.Status != StatusComplete || len(end.Failures) != 0 {
+			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+		}
+		if seen.runs != 1 || seen.seed != run.effective.Run.Seed {
+			t.Fatalf("plant ran %d times and saw seed %d, want once with the run file's %d", seen.runs, seen.seed, run.effective.Run.Seed)
+		}
+		if seen.metricsReads != 0 || seen.subscribes != 0 || run.rig.metricsReads.Load() == 0 || len(run.rig.sessionSubscribes()) == 0 {
+			t.Errorf("plant saw %d /metrics reads and %d registrations, and the run made %d and %d; want none before plant and some after", seen.metricsReads, seen.subscribes, run.rig.metricsReads.Load(), len(run.rig.sessionSubscribes()))
+		}
+		stream := setupTestStream(t, run)
+		if stream[seen.seq] != setupTestSubject {
+			t.Fatalf("the stream holds %q at plant's sequence %d, want plant's message", stream[seen.seq], seen.seq)
+		}
+		sessions := 0
+		for seq, subject := range stream {
+			if seq == seen.seq {
+				continue
+			}
+			if seq < seen.seq {
+				t.Errorf("the stream stored %s at %d, before plant's message at %d", subject, seq, seen.seq)
+			}
+			if strings.HasPrefix(subject, "notifications.agent."+scheduleSessionPrefix) {
+				sessions++
+			}
+		}
+		if sessions == 0 {
+			t.Errorf("the stream holds no message to a session of the run: %v", stream)
+		}
+		if record := setupTestRecord(t, end, seen.seq); record.Error != nil {
+			t.Errorf("plant's entry holds the error %q, want null", *record.Error)
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+	t.Run("its error ends the run before any session", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, nil)
+		var seen setupTestHook
+		run.options.SetupHooks = []NamedSetupHook{seen.plant(run, errors.New("plant refused"))}
+		end := run.run(ctx, t, "setup-hook-refused")
+		named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool {
+			return f.Kind == "workload" && strings.Contains(f.Detail, "setup hook plant: plant refused")
+		})
+		if end.Status != StatusIncomplete || end.LoadOffered || !named || seen.runs != 1 {
+			t.Fatalf("status %s, load offered %t, failures %s, plant ran %d times; want incomplete with no load, the failure naming plant, which ran once", end.Status, end.LoadOffered, workloadRaw(end.Failures), seen.runs)
+		}
+		if record := setupTestRecord(t, end, seen.seq); record.Error == nil || *record.Error != "plant refused" {
+			t.Errorf("plant's entry holds the error %v, want plant refused", record.Error)
+		}
+		var phases, steps []json.RawMessage
+		if err := errors.Join(json.Unmarshal(end.Phases, &phases), json.Unmarshal(end.Steps, &steps)); err != nil || len(phases) != 0 || len(steps) != 0 {
+			t.Errorf("phases %s and steps %s (%v), want none", end.Phases, end.Steps, err)
+		}
+		if subscribes, frames, reads := len(run.rig.sessionSubscribes()), run.rig.frames.Load(), run.rig.metricsReads.Load(); subscribes != 0 || frames != 0 || reads != 0 {
+			t.Errorf("the stubs took %d registrations, relayed %d frames and answered %d /metrics reads, want none", subscribes, frames, reads)
+		}
+		if stream := setupTestStream(t, run); len(stream) != 1 || stream[seen.seq] != setupTestSubject {
+			t.Errorf("the stream holds %v, want plant's message alone at %d", stream, seen.seq)
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+}
+
+// A setup hook the runtime options add with no name or no function, or with a name another hook of
+// the run has, is refused before the run starts, naming why; a registration with no name or no
+// function panics and registers nothing.
+func TestASetupHookWithNoNameOrATakenNameIsRefused(t *testing.T) {
+	t.Parallel()
+	hook := func(context.Context, *SetupContext) error { return nil }
+	for _, row := range []struct {
+		name  string
+		hooks []NamedSetupHook
+		want  string
+	}{
+		{"no name", []NamedSetupHook{{Hook: hook}}, "no name or no function"},
+		{"no function", []NamedSetupHook{{Name: "plant"}}, "no name or no function"},
+		{"a taken name", []NamedSetupHook{{Name: "plant", Hook: hook}, {Name: "plant", Hook: hook}}, "two setup hooks are named plant"},
+	} {
+		ctx := WithWorkloadRuntimeOptions(context.Background(), WorkloadRuntimeOptions{SetupHooks: row.hooks})
+		_, err := buildLoadWorkload(ctx, &ObserverContext{Run: &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore}},
+			Recorder: testRecorder(newMemoryStore(), "setup-refused", "pod-1", time.Now().UTC(), ExecutorLoad), WorkDir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: the workload was built (%v), want a refusal naming %q", row.name, err, row.want)
+		}
+	}
+	registered := func() int {
+		setupHooks.RLock()
+		defer setupHooks.RUnlock()
+		return len(setupHooks.hooks)
+	}
+	before := registered()
+	for name, register := range map[string]func(){
+		"no name":     func() { RegisterSetupHook("", hook) },
+		"no function": func() { RegisterSetupHook("refused", nil) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a registration with %s did not panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+	if after := registered(); after != before {
+		t.Errorf("the registry holds %d setup hooks after the refused registrations, want %d", after, before)
+	}
+}
+
+// probeTestBinary is the probe built from this checkout's cmd/envoy-probe with tags, once per test
+// process (cmdtest.BuildCommand).
+func probeTestBinary(t *testing.T, tags []string) string {
+	t.Helper()
+	var flags []string
+	if len(tags) > 0 {
+		flags = []string{"-tags", strings.Join(tags, ",")}
+	}
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-probe", Dir: filepath.Join("..", ".."), Target: "./cmd/envoy-probe", Flags: flags})
+}
+
+// probeTestLines are the JSON objects of the probe's standard output (cmd/envoy-probe/README.md,
+// "Standard output") in data, each with its event; data's other lines, its log's, are not.
+func probeTestLines(data []byte) []map[string]any {
+	var lines []map[string]any
+	for line := range strings.Lines(string(data)) {
+		var object map[string]any
+		if json.Unmarshal([]byte(line), &object) == nil && object["event"] != nil {
+			lines = append(lines, object)
+		}
+	}
+	return lines
+}
+
+// probeTestLine is the first of lines with event whose fields hold each of want, nil where none
+// does.
+func probeTestLine(lines []map[string]any, event string, want map[string]any) map[string]any {
+	for _, line := range lines {
+		if line["event"] != event {
+			continue
+		}
+		matches := true
+		for key, value := range want {
+			matches = matches && line[key] == value
+		}
+		if matches {
+			return line
+		}
+	}
+	return nil
+}
+
+// probeTestGet is the status GET path answers at address, 0 where address is empty or nothing
+// answers. Its transport is its own, so no other test's server close reaches it.
+func probeTestGet(ctx context.Context, address, path string) int {
+	if address == "" {
+		return 0
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		return 0
+	}
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return 0
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	return response.StatusCode
+}
+
+// probeTestControl is what the probe test's bracket hook did through the run's probe control at its
+// event, and what each call answered: the first generation, its ready line read from its spool and
+// the status its control address answered (0 for a build with no control); StartNext while it ran;
+// Kill, and whether a generation ran after it; StartNext again, with the status the started
+// generation's /metrics and control address answered; StartNext once no generation was left; and
+// the generations the control reported at the end.
+type probeTestControl struct {
+	ran                                int
+	nilProbe                           bool
+	first, killed, next                ProbeGeneration
+	firstReady                         map[string]any
+	firstClock, nextMetrics, nextClock int
+	busy, killErr, nextErr, noneLeft   error
+	runsAfterKill                      bool
+	generations                        []ProbeGeneration
+}
+
+// act is the hook's calls through p, the run's probe control, reading each spool through store.
+func (c *probeTestControl) act(ctx context.Context, store ObjectReader, p ProbeControl) {
+	c.ran++
+	if p == nil {
+		c.nilProbe = true
+		return
+	}
+	first, ok := p.Current()
+	if !ok {
+		return
+	}
+	c.first = first
+	// The probe writes its ready line once both its sessions registered and its role's claim
+	// landed at the stub listener, after it dialed the run's NATS and subscribed its session's
+	// relay subject.
+	for c.firstReady == nil && ctx.Err() == nil {
+		data, _ := first.Spool.Snapshot(ctx, store)
+		if c.firstReady = probeTestLine(probeTestLines(data), "ready", nil); c.firstReady == nil {
+			_ = workloadSleep(ctx, 20*time.Millisecond)
+		}
+	}
+	c.firstClock = probeTestGet(ctx, first.ControlAddress, "/test/clock")
+	_, c.busy = p.StartNext(ctx)
+	c.killed, c.killErr = p.Kill(ctx)
+	_, c.runsAfterKill = p.Current()
+	c.next, c.nextErr = p.StartNext(ctx)
+	c.nextMetrics = probeTestGet(ctx, c.next.MetricsAddress, "/metrics")
+	c.nextClock = probeTestGet(ctx, c.next.ControlAddress, "/test/clock")
+	_, c.noneLeft = p.StartNext(ctx)
+	c.generations = p.Generations()
+}
+
+// A run that names the probe starts a real probe, built from cmd/envoy-probe, after the setup
+// hooks and the route probe, which asks it nothing, and before the rule evaluator, which reads its
+// /metrics at its start; it is ready once its /metrics answers 200. Its environment holds each
+// setting that names a resource of the run, with which it dials the run's NATS as its session's
+// user and registers at the stub listener with the run's bearer, its build's timing, its control
+// address in the observation build alone, whose control server answers there, and nothing else
+// but the harness's own environment. Through the run's EventContext.Probe a bracket hook reads the
+// generation's spool, kills it with SIGKILL, which the record keeps, and starts the next
+// generation, ready on its own address; the control refuses a start while a generation runs and
+// once none is left. The record holds each generation's entry of programs, its process lines,
+// resources and process output, and keeps the schema.
+func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testing.T) {
+	t.Parallel()
+	// The rows run one after the other, so the two builds of the probe, one for each set of tags,
+	// never run at once.
+	for _, row := range []struct {
+		name string
+		tags []string
+	}{{"the normal build", nil}, {"the observation build", []string{observationBuildTag}}} {
+		t.Run(row.name, func(t *testing.T) {
+			binary := probeTestBinary(t, row.tags)
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "register", Phase: "steady", At: 200 * time.Millisecond, Params: map[string]any{"sessions": 1}}})
+			ports := workloadTestPorts(t)
+			probeProgram := RunProgram{Program: programProbe, Generations: []RunGeneration{
+				{InstanceID: "probe-a", Address: fmt.Sprintf("127.0.0.1:%d", ports[0]), InboxPrefix: "_INBOX.probe-a", NATSUser: "probe-a"},
+				{InstanceID: "probe-b", Address: fmt.Sprintf("127.0.0.1:%d", ports[1]), InboxPrefix: "_INBOX.probe-b", NATSUser: "probe-b"},
+			}}
+			run.effective.Run.Programs = append(run.effective.Run.Programs, probeProgram)
+			run.effective.Builds = append(run.effective.Builds, BuildSpec{Program: programProbe, Commit: testHarnessCommit, Tags: row.tags,
+				Settings: map[string]string{probe.IntervalSetting: "1h", probe.ReceiptBoundSetting: "2h"}})
+			stub := run.options.Build
+			run.options.Build = func(ctx context.Context, spec BuildSpec, out string) error {
+				if spec.Program != programProbe {
+					return stub(ctx, spec, out)
+				}
+				// A link to the probe cmdtest built writes no program file; the build's digest
+				// (fileSHA256) and the start (exec) follow it to the binary.
+				return os.Symlink(binary, out)
+			}
+			var commands struct {
+				sync.Mutex
+				started []*exec.Cmd
+			}
+			run.options.Command = func(_ context.Context, name string, args ...string) *exec.Cmd {
+				cmd := exec.Command(name, args...)
+				commands.Lock()
+				commands.started = append(commands.started, cmd)
+				commands.Unlock()
+				return cmd
+			}
+			startedOf := func(program string) []*exec.Cmd {
+				commands.Lock()
+				defer commands.Unlock()
+				return slices.DeleteFunc(slices.Clone(commands.started), func(cmd *exec.Cmd) bool { return filepath.Base(cmd.Path) != program })
+			}
+			probesAtSetup := -1
+			run.options.SetupHooks = []NamedSetupHook{{Name: "probe-order", Hook: func(context.Context, *SetupContext) error {
+				probesAtSetup = len(startedOf(programProbe))
+				return nil
+			}}}
+			var control probeTestControl
+			run.options.EventBracketHooks = []EventBracketHook{func(ctx context.Context, e *EventContext, event ScheduledEvent, maker func(context.Context) (EventRecord, error)) (EventRecord, error) {
+				record, err := maker(ctx)
+				if event.Name == "register" {
+					control.act(ctx, run.store, e.Probe)
+				}
+				return record, err
+			}}
+			end := run.run(ctx, t, "probe-"+strings.ReplaceAll(row.name, " ", "-"))
+			if end.Status != StatusComplete || len(end.Failures) != 0 {
+				t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+			}
+
+			// The control at the hook's event.
+			if control.ran != 1 || control.nilProbe || len(control.generations) != 2 {
+				t.Fatalf("the hook ran %d times, saw a nil probe %t and %d generations, want once with the probe and its two generations", control.ran, control.nilProbe, len(control.generations))
+			}
+			observed := len(row.tags) > 0
+			for i, g := range control.generations {
+				generation := probeProgram.Generations[i]
+				if g.InstanceID != generation.InstanceID || g.MetricsAddress != generation.Address || g.SessionID != "probe-"+generation.InstanceID ||
+					g.SenderID != "probe-"+generation.InstanceID+"-sender" || g.Role != "LOAD.probe" || g.Spool == nil || g.StartedAt.IsZero() {
+					t.Errorf("generation %d is %+v, want %s's identities, spool and start", i, g, generation.InstanceID)
+				}
+				if (g.ControlAddress != "") != observed || (observed && !loopbackAddress(g.ControlAddress)) {
+					t.Errorf("generation %s's control address is %q, want a loopback address only in the observation build", g.InstanceID, g.ControlAddress)
+				}
+				if _, port, _ := net.SplitHostPort(g.ControlAddress); observed && port == "0" {
+					t.Errorf("generation %s's recorded control address %s has port 0, want the port its control server bound", g.InstanceID, g.ControlAddress)
+				}
+			}
+			first, next := control.generations[0], control.generations[1]
+			if control.firstReady == nil || control.firstReady["session"] != first.SessionID || control.firstReady["sender"] != first.SenderID || control.firstReady["role"] != first.Role {
+				t.Errorf("probe-a's ready line in its spool is %v, want its sessions and role", control.firstReady)
+			}
+			if control.busy == nil || !strings.Contains(control.busy.Error(), "probe generation probe-a still runs") {
+				t.Errorf("StartNext while probe-a ran answered %v, want a refusal naming it", control.busy)
+			}
+			if control.killErr != nil || control.killed.InstanceID != "probe-a" || control.killed.EndedAt == nil || control.runsAfterKill || first.EndedAt == nil {
+				t.Errorf("Kill answered %+v, %v, and a generation ran after it: %t; want probe-a ended", control.killed, control.killErr, control.runsAfterKill)
+			}
+			if control.nextErr != nil || control.next.InstanceID != "probe-b" || control.nextMetrics != http.StatusOK || next.EndedAt != nil ||
+				(first.EndedAt != nil && next.StartedAt.Before(*first.EndedAt)) {
+				t.Errorf("StartNext answered %+v, %v, its /metrics %d; want probe-b started after probe-a ended, running and ready on its address", control.next, control.nextErr, control.nextMetrics)
+			}
+			wantClock := 0
+			if observed {
+				wantClock = http.StatusOK
+			}
+			if control.firstClock != wantClock || control.nextClock != wantClock {
+				t.Errorf("the control addresses answered GET /test/clock %d and %d, want %d", control.firstClock, control.nextClock, wantClock)
+			}
+			if control.noneLeft == nil || !strings.Contains(control.noneLeft.Error(), "no probe generation is left to start") {
+				t.Errorf("StartNext with no generation left answered %v, want a refusal naming that", control.noneLeft)
+			}
+
+			// Each generation's environment.
+			probes, listeners := startedOf(programProbe), startedOf(programListener)
+			if len(probes) != 2 || len(listeners) == 0 {
+				t.Fatalf("the run started %d probes and %d listeners, want 2 and some", len(probes), len(listeners))
+			}
+			envOf := func(cmd *exec.Cmd) map[string]string {
+				env := map[string]string{}
+				for _, entry := range cmd.Env {
+					key, value, _ := strings.Cut(entry, "=")
+					env[key] = value
+				}
+				return env
+			}
+			listenerEnv, workDir := envOf(listeners[0]), listeners[0].Dir
+			listenerNATS, err := url.Parse(listenerEnv["NATS_URLS"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret, _ := listenerNATS.User.Password()
+			token := filepath.Join(workDir, "probe-bearer")
+			if info, err := os.Stat(token); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("the probe's token file %s: %v, want mode 0600", token, err)
+			}
+			if bearer, err := os.ReadFile(token); err != nil || string(bearer) != listenerEnv["ENVOY_API_TOKEN"] || len(bearer) == 0 {
+				t.Errorf("the probe's token file holds %q (%v), want the bearer the listeners admit", bearer, err)
+			}
+			for i, cmd := range probes {
+				g, generation, env := control.generations[i], probeProgram.Generations[i], envOf(cmd)
+				want := map[string]string{
+					probe.ListenerURLSetting:  "http://" + run.effective.Run.Programs[0].Generations[0].Address,
+					probe.NATSURLsSetting:     (&url.URL{Scheme: "nats", Host: listenerNATS.Host, User: url.UserPassword(generation.NATSUser, secret)}).String(),
+					probe.MetricsAddrSetting:  generation.Address,
+					probe.TokenFileSetting:    token,
+					probe.SessionSetting:      g.SessionID,
+					probe.SenderSetting:       g.SenderID,
+					probe.RoleSetting:         g.Role,
+					probe.IntervalSetting:     "1h",
+					probe.ReceiptBoundSetting: "2h",
+					"HOME":                    filepath.Join(workDir, "home-"+generation.InstanceID),
+				}
+				if observed {
+					// The probe binds a free port and names it (probeControlAddress).
+					want[probe.ControlAddrSetting] = "127.0.0.1:0"
+				}
+				for key, value := range want {
+					if got, ok := env[key]; !ok || got != value {
+						t.Errorf("%s's environment holds %s=%q, want %q", generation.InstanceID, key, got, value)
+					}
+				}
+				for key, value := range env {
+					if inherited, ok := os.LookupEnv(key); want[key] == "" && (!ok || inherited != value) {
+						t.Errorf("%s's environment holds %s=%q, which is neither a setting the run gives the probe nor the harness's own", generation.InstanceID, key, value)
+					}
+				}
+				if _, set := env[probe.ControlAddrSetting]; set != observed {
+					t.Errorf("%s's environment sets %s: %t, want it set in the observation build alone", generation.InstanceID, probe.ControlAddrSetting, set)
+				}
+			}
+
+			// The record: the order of the starts, each generation's entry, its lines and output.
+			var setup []SetupRecord
+			var routes, programs []map[string]any
+			var processes []R3Process
+			var evaluator EvaluatorRecord
+			if err := errors.Join(json.Unmarshal(end.Setup, &setup), json.Unmarshal(end.Routes, &routes), json.Unmarshal(end.Programs, &programs),
+				json.Unmarshal(end.Processes, &processes), json.Unmarshal(end.Evaluator, &evaluator)); err != nil {
+				t.Fatal(err)
+			}
+			programs = slices.DeleteFunc(programs, func(p map[string]any) bool { return p["program"] != programProbe })
+			if len(programs) != 2 {
+				t.Fatalf("the record's programs hold %d probe generations, want 2: %v", len(programs), programs)
+			}
+			for i, entry := range programs {
+				g, generation := control.generations[i], probeProgram.Generations[i]
+				var controlAddress any
+				if observed {
+					controlAddress = g.ControlAddress
+				}
+				for key, value := range map[string]any{
+					"instance_id": generation.InstanceID, "address": generation.Address, "inbox_prefix": generation.InboxPrefix,
+					"nats_user": generation.NATSUser, "build": programProbe, "measured": true, "mode": nil, "machine_id": nil, "edge": false,
+					"account": AccountENVOY, "session_id": g.SessionID, "sender_id": g.SenderID, "role": g.Role,
+					"control_address": controlAddress, "pid": float64(g.Spool.PID()),
+				} {
+					if entry[key] != value {
+						t.Errorf("%s's entry of programs holds %s %v, want %v", generation.InstanceID, key, entry[key], value)
+					}
+				}
+				if names, _ := entry["connection_names"].([]any); !slices.Equal(names, []any{"envoy-probe"}) {
+					t.Errorf("%s's connection names are %v, want the probe's own, envoy-probe", generation.InstanceID, entry["connection_names"])
+				}
+				if (entry["ended_at"] == nil) != (i == 1) {
+					t.Errorf("%s's ended_at is %v, want probe-a's kill and none for probe-b, which ran to the run's end", generation.InstanceID, entry["ended_at"])
+				}
+			}
+			probeStarted, err := time.Parse(time.RFC3339Nano, programs[0]["started_at"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probesAtSetup != 0 || len(setup) != 1 || setup[0].EndedAt.After(probeStarted) {
+				t.Errorf("the setup hook saw %d probes started and ended at %v, probe-a started at %v; want the probe started after it", probesAtSetup, setup, probeStarted)
+			}
+			if len(routes) == 0 || slices.ContainsFunc(routes, func(r map[string]any) bool { return r["build"] == programProbe }) {
+				t.Errorf("the route probe asked %v, want the listeners' routes and none of the probe", routes)
+			}
+			reads := slices.DeleteFunc(slices.Clone(evaluator.MetricsAtStart), func(m MetricsAtStart) bool { return m.Program != programProbe })
+			if len(reads) != 1 || reads[0].InstanceID != "probe-a" || reads[0].Status != http.StatusOK || reads[0].ReadAt.Before(probeStarted) {
+				t.Errorf("the evaluator read the probe's /metrics at its start as %+v, want probe-a's once it started, answered 200", reads)
+			}
+			outputs := map[string]ProcessOutput{}
+			for _, output := range end.ProcessOutput {
+				outputs[output.InstanceID] = output
+			}
+			if prometheus := outputs[evaluatorInstanceID]; prometheus.StartedAt.Before(outputs["probe-a"].StartedAt) {
+				t.Errorf("the evaluator's Prometheus started at %v, before probe-a at %v", prometheus.StartedAt, outputs["probe-a"].StartedAt)
+			}
+			if a := outputs["probe-a"].WaitResult; a == nil || a.Signal == nil || *a.Signal != "killed" {
+				t.Errorf("probe-a's process output ends %s, want its SIGKILL", workloadRaw(a))
+			}
+			if b := outputs["probe-b"].WaitResult; b == nil || !b.Succeeded() {
+				t.Errorf("probe-b's process output ends %s, want its exit 0 at the run's SIGTERM", workloadRaw(b))
+			}
+			for _, id := range []string{"probe-a", "probe-b"} {
+				if problems := outputs[id].Problems(); len(problems) > 0 {
+					t.Errorf("%s's process output is incomplete: %v", id, problems)
+				}
+				if !slices.ContainsFunc(processes, func(p R3Process) bool { return p.Name == id && p.Kind == "program" }) {
+					t.Errorf("the record's processes %v hold no program %s", processes, id)
+				}
+			}
+			stdout, err := ReconstructStream(ctx, run.store, outputs["probe-a"].Streams[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := probeTestLines(stdout)
+			if probeTestLine(lines, "listening", map[string]any{"server": "metrics", "addr": first.MetricsAddress}) == nil ||
+				(observed && probeTestLine(lines, "listening", map[string]any{"server": "control", "addr": first.ControlAddress}) == nil) {
+				t.Errorf("probe-a's stdout %v names no server it listens on at its addresses", lines)
+			}
+			var parts []string
+			for _, part := range end.EventParts {
+				parts = append(parts, part.Object)
+			}
+			schema := resultsSchema(t, "#/$defs/event_part_line")
+			order := map[string]int{}
+			for i, line := range timingTestLines(t, run.store, parts) {
+				var value map[string]any
+				_ = json.Unmarshal(line.Value, &value)
+				key := line.Kind
+				if line.Kind == "process_start" || line.Kind == "process_end" {
+					key += " " + fmt.Sprint(value["instance_id"])
+				}
+				if _, seen := order[key]; !seen {
+					order[key] = i
+				}
+				if line.Kind != "process_end" {
+					continue
+				}
+				if err := eventPartLineSchemaError(schema, line); err != nil {
+					t.Errorf("the process_end line violates event_part_line: %v", err)
+				}
+				wait, _ := value["wait"].(map[string]any)
+				if value["instance_id"] != "probe-a" || value["signal"] != "SIGKILL" || wait["signal"] != "killed" || wait["stdout_eof"] != true || wait["stderr_eof"] != true {
+					t.Errorf("the process_end line is %s, want probe-a's SIGKILL with its Wait result and both EOFs", line.Value)
+				}
+			}
+			for _, pair := range [][2]string{
+				{"route_probe", "process_start probe-a"}, {"process_start probe-a", "process_end probe-a"}, {"process_end probe-a", "process_start probe-b"},
+			} {
+				before, ok := order[pair[0]]
+				after, ok2 := order[pair[1]]
+				if !ok || !ok2 || before > after {
+					t.Errorf("the event parts hold %s at %d and %s at %d (%t, %t), want both, in that order", pair[0], before, pair[1], after, ok, ok2)
+				}
+			}
+			requireStoredRecordSchema(t, run.store, resultsObject)
+		})
 	}
 }
 
@@ -1481,7 +2127,7 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	run.rig.mu.Unlock()
 	run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
 		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$ENVOY_GITHUB_WEBHOOK_SECRET\" > '%[1]s.'\"$ENVOY_INSTANCE_ID\"\nmv '%[1]s.'\"$ENVOY_INSTANCE_ID\" '%[1]s'\nexec sleep 60\n", secretFile)
-		return os.WriteFile(out, []byte(script), 0o755)
+		return testexec.WriteFile(out, []byte(script), 0o755)
 	}
 	schedule := run.options.Schedule
 	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {

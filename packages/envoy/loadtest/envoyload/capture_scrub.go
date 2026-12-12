@@ -310,16 +310,40 @@ type credentialRule struct {
 	group int
 }
 
+// The parts the setting rules of credentialRules share, so that no two of them drift apart.
+// upperSettingName is the name of an upper-case setting named as a credential, with what joins it
+// to its value. settingValue is each form of a setting's value: double-quoted, in escaped quotes
+// (\"...\", as a JSON string holds a quoted value), single-quoted, or bare up to a delimiter.
+// settingValueInJSONString is each form but the double-quoted one, for a setting whose name starts
+// a JSON string, where a quote ends the string.
+const (
+	upperSettingName = `[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*`
+	// A double-quoted value starts with none of ",", ":", "]" and "}": inside a JSON string, a
+	// quote followed by one of them is the string's own end and what comes after it, so an empty
+	// setting there keeps its quote. An empty "" is still a value.
+	doubleQuotedSettingValue = `"(?:(?:[^"\\\r\n,:\]}]|\\.)(?:[^"\\\r\n]|\\.)*)?"`
+	settingValueInJSONString = `\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|'[^'\r\n]*'|[^\s,;}\])"'\\]+`
+	settingValue             = doubleQuotedSettingValue + `|` + settingValueInJSONString
+)
+
 // credentialRules are the credential forms the scrub removes, in the order it applies them: a
 // header rule removes a whole "Bearer <token>" value before the bearer rule could. A bare `token`
 // name is no rule of its own: the listener's relay names reply tokens so, and the captures join on
-// them; the token shapes below find the tokens a bearer of one uses. No unquoted value takes a
-// backslash, so a header or a setting inside a JSON string (a Job's script, say) loses its value
-// and keeps the escape after it, and the JSON still parses.
+// them; the token shapes below find the tokens a bearer of one uses. An environment setting whose
+// name is upper-case letters, digits and underscores ending in _TOKEN, _SECRET, _PASSWORD or _KEY
+// loses its value wherever its name starts a token; the rule is case-sensitive, so a lower-case
+// field such as dedupe_key keeps its value. Inside a JSON string (an environment array, a Job's
+// script) a quote ends the string, so a double-quoted value starts with nothing that follows a
+// string's end (doubleQuotedSettingValue): an empty value there keeps the quote and the entry
+// after it. A value in escaped quotes there loses the quotes with it. No unquoted value takes a
+// backslash, so a header or a setting inside a JSON string loses its value and keeps the escape
+// after it, and the JSON still parses.
 var credentialRules = []credentialRule{
 	{"a JSON field named as a credential", regexp.MustCompile(`(?i)"(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|id_token|client_secret|secret|private_key|api_key|apikey|jwt|sig|authorization|proxy-authorization|cookie|set-cookie)"\s*:\s*"((?:[^"\\]|\\.)*)"`), 1},
 	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), 1},
-	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|client_secret|secret)[ \t]*[:=][ \t]*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[^\s,;}\])"'\\]+)`), 1},
+	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|client_secret|secret)[ \t]*[:=][ \t]*(` + settingValue + `)`), 1},
+	{"an upper-case setting's value", regexp.MustCompile(`(?:^|[\s{,;(])` + upperSettingName + `(` + settingValue + `)`), 1},
+	{"an upper-case setting's value in a JSON string", regexp.MustCompile(`"` + upperSettingName + `(` + settingValueInJSONString + `)`), 1},
 	{"a flag's value", regexp.MustCompile(`(?i)(?:^|\s)--?(?:password|passwd|pass|auth-token|access-token|client-secret|secret|token)(?:=|[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\\]+)`), 1},
 	{"a URL's user info", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@"'<>\\]+)@`), 1},
 	{"a credential query parameter", regexp.MustCompile(`(?i)[?&](?:password|auth_token|access_token|refresh_token|id_token|client_secret|api_key|key|token)=([^\s&#"'\\]+)`), 1},

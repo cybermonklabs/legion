@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const runTestDigest = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -452,7 +455,7 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 					workDir: t.TempDir(),
 					bound:   20 * time.Second,
 					fetch: func(_ context.Context, program, _, out string) error {
-						return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+						return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 					},
 					workload: func(context.Context, *ObserverContext) (LoadWorkload, error) {
 						return shutdownWorkload{open: row.open}, nil
@@ -625,6 +628,192 @@ func TestTheRunFileRefusesAnUnknownDriver(t *testing.T) {
 			if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), "driver") {
 				t.Errorf("the render of driver %q: %v, want a refusal", row.driver, err)
 			}
+		}
+	}
+}
+
+// A run file of variant unrelayed_plant, the never-relayed plant control, passes the driver's and
+// the render's checks for h-v-events, whose manifest holds events.unrelayed-population for that
+// variant alone, and its record keeps the variant. The same file is refused, naming the check,
+// where a check whose manifest has no clause of the variant stands beside h-v-events or in its
+// place; an unknown variant is refused with the four variants named.
+func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T) {
+	t.Parallel()
+	plantRun := func(checks string) string {
+		return strings.Replace(runTestLoadRun, "checks: [h-v-job]\n", "checks: "+checks+"\nvariant: "+VariantUnrelayedPlant+"\n", 1)
+	}
+	plant := plantRun("[h-v-events]")
+	eff, err := ValidateRunFile(runTestFile(t, plant), nil)
+	if err != nil {
+		t.Fatalf("a run of variant %s for h-v-events: %v", VariantUnrelayedPlant, err)
+	}
+	meta, err := eff.Meta("loadtest/envoyload/runs/controls/unrelayed-plant.yaml", []byte(plant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.Run.Variant != VariantUnrelayedPlant || meta.Variant != VariantUnrelayedPlant || meta.Effective["variant"] != VariantUnrelayedPlant {
+		t.Errorf("the run's variant %q, the record's %q and its effective run's %v; want %s in each", eff.Run.Variant, meta.Variant, meta.Effective["variant"], VariantUnrelayedPlant)
+	}
+	if _, err := RenderJobManifest(jobTestOptions(plant)); err != nil {
+		t.Errorf("the render of a run of variant %s for h-v-events: %v", VariantUnrelayedPlant, err)
+	}
+
+	for _, row := range []struct {
+		checks  string
+		refused string
+	}{
+		{"[h-v-events, h-v-memory]", "h-v-memory"},
+		{"[h-v-job]", "h-v-job"},
+	} {
+		text := plantRun(row.checks)
+		want := fmt.Sprintf("variant %s is refused for check %q", VariantUnrelayedPlant, row.refused)
+		switch _, err := ValidateRunFile(runTestFile(t, text), nil); {
+		case err == nil || !strings.Contains(err.Error(), want):
+			t.Errorf("checks %s: %v, want a refusal naming %s", row.checks, err, row.refused)
+		case strings.Contains(err.Error(), `check "h-v-events"`):
+			t.Errorf("checks %s: %v, which names h-v-events, whose manifest names the variant", row.checks, err)
+		}
+		if _, err := RenderJobManifest(jobTestOptions(text)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the render of checks %s: %v, want a refusal naming %s", row.checks, err, row.refused)
+		}
+	}
+
+	unknown := runTestFile(t, runTestLoadRun)
+	unknown.Variant = "no_such_variant"
+	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, invalid_build, pre_counter_baseline or unrelayed_plant`) {
+		t.Errorf("an unknown variant: %v, want a refusal naming the four variants", err)
+	}
+}
+
+// runTestProbeRun is a run whose probe, the observation build, sends through its one listener: two
+// probe generations, the second for the probe's control to start (ProbeControl.StartNext).
+const runTestProbeRun = `checks: [h-v-job]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+dispatch: off
+builds:
+  - program: listener
+    digest: ` + runTestDigest + `
+    before_counters: true
+  - program: probe
+    commit: 0123456789abcdef0123456789abcdef01234567
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_PROBE_INTERVAL: 15s
+      ENVOY_PROBE_RECEIPT_BOUND: 60s
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: probe
+    generations:
+      - instance_id: probe-a
+        address: 127.0.0.1:19100
+        inbox_prefix: _INBOX.probe-a
+        nats_user: probe-a
+      - instance_id: probe-b
+        address: 127.0.0.1:19101
+        inbox_prefix: _INBOX.probe-b
+        nats_user: probe-b
+session_assignment:
+  - machine_id: machine-0
+    share: 1
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0}
+    duration: 10m
+settle:
+  bound: 2m
+`
+
+// A run file names the probe as a program with its generations and a build of it, which the run
+// file's parser and the render accept; the build's settings are the probe's timing alone. A probe
+// build that sets a setting naming a resource of the run is refused naming it, and so is a probe
+// with no listener to send through, a second probe, a probe with no build, a probe generation
+// whose instance id cannot name its sessions, a listener's field on the probe, and a program the
+// driver does not start, named beside the three it starts.
+func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
+	t.Parallel()
+	eff, err := ValidateRunFile(runTestFile(t, runTestProbeRun), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds := slices.IndexFunc(eff.Builds, func(b BuildSpec) bool { return b.Program == programProbe })
+	if builds < 0 || eff.Builds[builds].Commit != "0123456789abcdef0123456789abcdef01234567" || !slices.Equal(eff.Builds[builds].Tags, []string{observationBuildTag}) ||
+		!reflect.DeepEqual(eff.Builds[builds].Settings, map[string]string{"ENVOY_PROBE_INTERVAL": "15s", "ENVOY_PROBE_RECEIPT_BOUND": "60s"}) {
+		t.Errorf("builds %+v, want the probe's observation build with its timing", eff.Builds)
+	}
+	programs := slices.IndexFunc(eff.Run.Programs, func(p RunProgram) bool { return p.Program == programProbe })
+	if programs < 0 || len(eff.Run.Programs[programs].Generations) != 2 || eff.Run.Programs[programs].Generations[1].Address != "127.0.0.1:19101" {
+		t.Errorf("programs %+v, want the probe with its two generations", eff.Run.Programs)
+	}
+	if _, err := RenderJobManifest(jobTestOptions(runTestProbeRun)); err != nil {
+		t.Errorf("the render of a run with a probe: %v", err)
+	}
+
+	probeAt := func(rf *RunFile) *RunProgram { return &rf.Programs[1] }
+	probeBuild := func(rf *RunFile) *RunBuild { return &rf.Builds[1] }
+	// refusal is a change to the probe's run file and what the refusal of the changed file names.
+	type refusal struct {
+		name, want string
+		mutate     func(*RunFile)
+	}
+	rows := []refusal{
+		{"a setting of the probe's own that is no duration", `setting ENVOY_PROBE_INTERVAL="fast" is no positive duration`, func(rf *RunFile) {
+			probeBuild(rf).Settings["ENVOY_PROBE_INTERVAL"] = "fast"
+		}},
+		{"a setting that is not the probe's", "setting ENVOY_EXAMPLE is no timing setting of the probe", func(rf *RunFile) {
+			probeBuild(rf).Settings["ENVOY_EXAMPLE"] = "on"
+		}},
+		{"a probe with only an edge listener", "program probe needs a listener that is not the edge's", func(rf *RunFile) {
+			rf.Programs[0].Edge = true
+		}},
+		{"a probe with no listener", "program probe needs a listener that is not the edge's", func(rf *RunFile) {
+			rf.Programs, rf.Builds, rf.Sessions = rf.Programs[1:], rf.Builds[1:], nil
+		}},
+		{"a second probe", "a run starts one probe, and another entry of programs runs it", func(rf *RunFile) {
+			rf.Programs = append(rf.Programs, RunProgram{Program: programProbe, Generations: []RunGeneration{
+				{InstanceID: "probe-c", Address: "127.0.0.1:19102", InboxPrefix: "_INBOX.probe-c", NATSUser: "probe-c"},
+			}})
+		}},
+		{"a probe with no build", "program probe has no build", func(rf *RunFile) {
+			rf.Builds = rf.Builds[:1]
+		}},
+		{"a probe instance id that names no session", `instance_id "probe.a" names the probe's sessions probe-probe.a and probe-probe.a-sender, and a session id holds no "."`, func(rf *RunFile) {
+			probeAt(rf).Generations[0].InstanceID = "probe.a"
+		}},
+		{"a machine id on the probe", "machine_id, mode and edge are refused: the probe has one mode and no machine id", func(rf *RunFile) {
+			probeAt(rf).MachineID = "machine-9"
+		}},
+		{"a probe generation sharing the listener's address", `address "127.0.0.1:18080" is a duplicate`, func(rf *RunFile) {
+			probeAt(rf).Generations[1].Address = "127.0.0.1:18080"
+		}},
+		{"an unknown program", `program "relay" is not one the driver starts (listener, dispatch, probe)`, func(rf *RunFile) {
+			probeAt(rf).Program = "relay"
+		}},
+	}
+	// Each setting of the probe that names a resource of the run, which the driver sets.
+	for _, setting := range []string{
+		probe.ListenerURLSetting, probe.NATSURLsSetting, probe.MetricsAddrSetting, probe.ControlAddrSetting,
+		probe.TokenFileSetting, probe.SessionSetting, probe.SenderSetting, probe.RoleSetting,
+	} {
+		rows = append(rows, refusal{"the resource setting " + setting, "builds[1] (probe): setting " + setting + " names a resource of the run, which the driver sets", func(rf *RunFile) {
+			probeBuild(rf).Settings[setting] = "127.0.0.1:1"
+		}})
+	}
+	for _, row := range rows {
+		rf := runTestFile(t, runTestProbeRun)
+		row.mutate(rf)
+		if _, err := ValidateRunFile(rf, nil); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", row.name, err, row.want)
 		}
 	}
 }
@@ -1126,7 +1315,7 @@ func newPreparationRun(t *testing.T, run string, deadline time.Time, hold string
 			if err := step(ctx, "build "+program); err != nil {
 				return err
 			}
-			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+			return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 		},
 		external: func(ctx context.Context, _ []BuildResult) (ExternalTestConfig, error) {
 			if err := step(ctx, "setup"); err != nil {
@@ -1207,7 +1396,7 @@ func TestALoadAttemptPastItsWorkDeadlineStartsNoWork(t *testing.T) {
 		workDir: t.TempDir(),
 		fetch: func(_ context.Context, program, _, out string) error {
 			started = append(started, "build "+program)
-			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+			return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 		},
 		workload: func(context.Context, *ObserverContext) (LoadWorkload, error) {
 			started = append(started, "workload")

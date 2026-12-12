@@ -112,14 +112,14 @@ func (s *Store) readFloor(ctx context.Context) (FloorRead, error) {
 }
 
 // CommitFloor writes next as the floor checkpoint at at's revision, with a nonce of its own:
-// kvchunk.Write, whose chunks land first and whose head is a compare-and-set
-// (bus.KeyValue.Update) at that revision, revision 0 included, never a Create. Once the head has
-// landed it deletes the chunks of the checkpoint at read, which only a read that decoded it names
-// (FloorRead.layout). A refused head (kvchunk.Written.Stored false) answers the leader's read; any
-// other failure is read back by the commit's nonce (ResolveFloor), since a head sent may land. It
-// never writes again over a newer revision itself: a holder that finds another owner in Current
-// stops. A read of another bucket incarnation is refused unsent, as is a read of a later format's
-// checkpoint (ErrUnsupportedVersion) and a proposal this format cannot hold (ErrInvalid).
+// kvchunk.Write, whose chunks land first and whose head is a compare-and-set sent under ctx
+// (bus.KeyValue.UpdateWithin) at that revision, revision 0 included, never a Create. Once the
+// head has landed it deletes the chunks of the checkpoint at read, which only a read that decoded
+// it names (FloorRead.layout). A refused head (kvchunk.Written.Stored false) answers the leader's
+// read; any other failure is read back by the commit's nonce (ResolveFloor), since a head sent may
+// land. It never writes again over a newer revision itself: a holder that finds another owner in
+// Current stops. A read of another bucket incarnation is refused unsent, as is a read of a later
+// format's checkpoint (ErrUnsupportedVersion) and a proposal this format cannot hold (ErrInvalid).
 func (s *Store) CommitFloor(ctx context.Context, at FloorRead, next FloorProposal) (FloorCommit, error) {
 	if s == nil {
 		return FloorCommit{}, ErrNotOpen
@@ -142,8 +142,8 @@ func (s *Store) CommitFloor(ctx context.Context, at FloorRead, next FloorProposa
 	if err != nil {
 		return FloorCommit{}, err
 	}
-	written, err := kvchunk.Write(ctx, kv, FloorKey, record, nil, at.layout, func(head []byte) (uint64, error) {
-		return kv.Update(FloorKey, head, at.Revision)
+	written, err := kvchunk.Write(ctx, kv, FloorKey, record, nil, at.layout, func(ctx context.Context, head []byte) (uint64, error) {
+		return kv.UpdateWithin(ctx, FloorKey, head, at.Revision)
 	}, s.now, s.logger(), floorRecordName, nil)
 	switch {
 	case err == nil && written.Stored:

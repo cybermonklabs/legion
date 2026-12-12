@@ -137,6 +137,7 @@ var observationBarrierNames = []string{
 	barrierRelayAfterExitBeforeDone,
 	barrierAPIAttemptRecorded,
 	barrierAPIAnswerBeforeAccounting,
+	barrierAPIAnswerAccounted,
 	barrierAPIRawRefusalBeforeAccounting,
 	barrierAPICutCopied,
 	barrierAPIStartupComplete,

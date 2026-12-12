@@ -18,6 +18,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const testHarnessCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -349,7 +350,7 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 	ctx := context.Background()
 	binDir := t.TempDir()
 	binary := filepath.Join(binDir, "tool")
-	if err := os.WriteFile(binary, []byte("binary bytes"), 0o755); err != nil {
+	if err := testexec.WriteFile(binary, []byte("binary bytes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	spec := func(mode, script string) ExternalTestSpec {
@@ -598,19 +599,33 @@ func loadTestSections(t *testing.T) LoadSections {
 
 func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{StatusComplete, StatusIncomplete, StatusCutShort} {
-		t.Run(status, func(t *testing.T) {
+	for _, row := range []struct {
+		status, variant string
+		checks          []string
+	}{
+		{StatusComplete, VariantNormal, []string{"h-v-job"}},
+		{StatusIncomplete, VariantNormal, []string{"h-v-job"}},
+		{StatusCutShort, VariantNormal, []string{"h-v-job"}},
+		// The never-relayed plant control, a run of the one check whose manifest names its variant.
+		{StatusComplete, VariantUnrelayedPlant, []string{"h-v-events"}},
+	} {
+		name := row.status + "-" + row.variant
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := newMemoryStore()
-			rec := startedRecorder(t, store, "nullable-"+status, "pod-1", time.Now().UTC(), ExecutorLoad)
+			rec := testRecorder(store, "nullable-"+name, "pod-1", time.Now().UTC(), ExecutorLoad)
+			rec.Run.Checks, rec.Run.Variant = row.checks, row.variant
+			if _, err := rec.WriteStarted(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			sections := loadTestSections(t)
-			cfg := FinalizeConfig{Load: &sections, CutShort: status == StatusCutShort}
-			if status == StatusIncomplete {
+			cfg := FinalizeConfig{Load: &sections, CutShort: row.status == StatusCutShort}
+			if row.status == StatusIncomplete {
 				cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
 			}
 			end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
-			if err != nil || end.Status != status {
-				t.Fatalf("status=%s error=%v, want %s", end.Status, err, status)
+			if err != nil || end.Status != row.status || end.Run.Variant != row.variant {
+				t.Fatalf("status=%s variant=%s error=%v, want %s of variant %s", end.Status, end.Run.Variant, err, row.status, row.variant)
 			}
 			requireStoredRecordSchema(t, store, startedObject)
 			requireStoredRecordSchema(t, store, resultsObject)

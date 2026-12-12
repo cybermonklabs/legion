@@ -25,12 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The package's tests build the listener and the probe (cmdtest.BuildCommand) and start NATS
-// servers of their own (testnats).
-func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
-}
-
 // stallingClock is the real clock whose next timer, once a row asks, runs for the row's stall in
 // place of its own span: the pacer's wait between two of its cycles held, as a harness the machine
 // stopped holds it.

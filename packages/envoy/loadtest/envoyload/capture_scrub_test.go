@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -308,13 +309,18 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 
 // TestTheCaptureScrubberRemovesCredentials: each form a capture can carry a credential in loses
 // the credential and keeps its name and the text around it, so a reader still finds the header,
-// the field or the flag; a byte-exact wire capture that holds one is refused, since removing it
-// would break the frame's byte count.
+// the field, the setting or the flag; a byte-exact wire capture that holds one is refused, since
+// removing it would break the frame's byte count. An environment setting named as a credential
+// loses its value in a command trace, a manifest line and a process's environment array, and in
+// escaped quotes inside a JSON string, whose JSON still parses; an empty value inside a JSON string
+// keeps the quote after it, and a bare `token` and a lower-case `*_key` field keep their values.
 func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
+	t.Parallel()
 	// Fake credentials, each found in no output.
 	const bearer, cookie, jsonPass, access, urlPass, confPass, flagPass, queryPass = "bearer-fake-6d1e", "cookie-fake-2c7b", "json-pass-4b8c",
 		"access-fake-1e5d", "url-pass-9a3f", "conf-pass-7f2a", "flag-pass-3c9e", "query-fake-5a8b"
-	credentials := []string{bearer, cookie, jsonPass, access, urlPass, confPass, flagPass, queryPass}
+	const envoyToken, agentToken, apiToken = "envoy-token-fake-4d2a", "agent-token-fake-8b1c", "api-token-fake-2e9f"
+	credentials := []string{bearer, cookie, jsonPass, access, urlPass, confPass, flagPass, queryPass, envoyToken, agentToken, apiToken}
 	rules := scrubRulesOf(t, "bucket acme-results-bucket\n")
 	in := writeCaptureTree(t, map[string]string{
 		"storage/request.txt": "> POST /upload/storage/v1/b/acme-results-bucket/o HTTP/1.1\r\n" +
@@ -327,6 +333,12 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			"      {user: capture-accepted, password: " + confPass + ", permissions: {publish: {allow: [\"$JS.API.>\"]}}}\n" +
 			"    ]\n  }\n}\n",
 		"audit/sys-varz.command": "nats --server nats://127.0.0.1:14220 --user capture-sys --password " + flagPass + " request '$SYS.REQ.SERVER.NDXZ4.VARZ' ''\n",
+		// An environment setting named as a credential, as a command trace, a manifest line and a
+		// process's record hold it.
+		"taps/server-0/commands.trace": "+ 2026-12-12T07:06:10.782093123Z env ENVOY_TOKEN=" + envoyToken + " /work/bin/envoy listen\n",
+		"manifest.jsonl":               `{"path":"processes/listener-0/process.json","command":"env DISPATCH_AGENT_TOKEN=` + agentToken + ` /work/bin/dispatch serve","exit":0}` + "\n",
+		"processes/listener-0/process.json": `{"argv":["/work/bin/envoy","listen"],` +
+			`"env":["NATS_URLS=nats://127.0.0.1:14220","ENVOY_API_TOKEN=` + apiToken + `","ENVOY_TOKEN_FILE=/run/envoy/token"]}`,
 	})
 	out := filepath.Join(t.TempDir(), "captured")
 	m, err := scrubTree(in, out, rules)
@@ -378,7 +390,26 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 	if cmd := readScrubbed(t, out, "audit/sys-varz.command"); !strings.Contains(cmd, "--user capture-sys --password <removed> request '$SYS.REQ.SERVER.NDXZ4.VARZ'") {
 		t.Errorf("the scrubbed command is:\n%s", cmd)
 	}
-	wantRemoved := map[string]int{"storage/request.txt": 2, "manager/job.json": 4, "nats/server-0/nats.conf": 1, "audit/sys-varz.command": 1}
+	if trace := readScrubbed(t, out, "taps/server-0/commands.trace"); !strings.Contains(trace, " env ENVOY_TOKEN=<removed> /work/bin/envoy listen\n") {
+		t.Errorf("the scrubbed command trace is:\n%s", trace)
+	}
+	var line struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(readScrubbed(t, out, "manifest.jsonl")), &line); err != nil || line.Command != "env DISPATCH_AGENT_TOKEN=<removed> /work/bin/dispatch serve" {
+		t.Errorf("the scrubbed manifest line's command is %q (%v), want the token's value removed", line.Command, err)
+	}
+	var process struct {
+		Env []string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(readScrubbed(t, out, "processes/listener-0/process.json")), &process); err != nil {
+		t.Fatalf("the scrubbed process record is no JSON: %v", err)
+	}
+	if want := []string{"NATS_URLS=nats://127.0.0.1:14220", "ENVOY_API_TOKEN=<removed>", "ENVOY_TOKEN_FILE=/run/envoy/token"}; !slices.Equal(process.Env, want) {
+		t.Errorf("the process's environment is %q, want %q", process.Env, want)
+	}
+	wantRemoved := map[string]int{"storage/request.txt": 2, "manager/job.json": 4, "nats/server-0/nats.conf": 1, "audit/sys-varz.command": 1,
+		"taps/server-0/commands.trace": 1, "manifest.jsonl": 1, "processes/listener-0/process.json": 1}
 	for _, f := range m.Files {
 		if f.CredentialsRemoved != wantRemoved[f.Path] {
 			t.Errorf("%s: %d credentials removed, want %d", f.Path, f.CredentialsRemoved, wantRemoved[f.Path])
@@ -395,6 +426,62 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 		})
 		refused := requireRefused(t, in, rules, bearer)
 		requireFindingAt(t, refused, "taps/server-0/api-copies.wire", 2)
+	})
+
+	t.Run("a setting named as a credential loses its value, and no other name does", func(t *testing.T) {
+		t.Parallel()
+		// NAME=value and NAME: value for each of the four endings, with each shape of value. A literal
+		// NAME_TOKEN=value is written in two parts, so the repository's leak check, which refuses that
+		// form at a push, does not take the fake value for a credential.
+		for _, row := range []struct{ in, want string }{
+			{"ENVOY_TOKEN=" + "token-fake-1a2b\n", "ENVOY_TOKEN=<removed>\n"},
+			{"ENVOY_API_TOKEN: token-fake-1a2b\n", "ENVOY_API_TOKEN: <removed>\n"},
+			{"export WEBHOOK_SECRET='value fake 3c4d'\n", "export WEBHOOK_SECRET=<removed>\n"},
+			{"{WEBHOOK_SECRET: value-fake-3c4d, user: capture}\n", "{WEBHOOK_SECRET: <removed>, user: capture}\n"},
+			{`DB_PASSWORD="value fake 5e6f"` + "\n", "DB_PASSWORD=<removed>\n"},
+			{"DB_PASSWORD: value-fake-5e6f\n", "DB_PASSWORD: <removed>\n"},
+			{"+ 2026-12-12T07:06:10.782093123Z env SIGNING_KEY=key-fake-7a8b /work/bin/envoy listen\n", "+ 2026-12-12T07:06:10.782093123Z env SIGNING_KEY=<removed> /work/bin/envoy listen\n"},
+			{"SIGNING_KEY: key-fake-7a8b\n", "SIGNING_KEY: <removed>\n"},
+			// Inside a JSON string the value ends at the escape, which stays.
+			{`{"script":"ENVOY_TOKEN=` + `token-fake-1a2b\nexec envoy"}`, `{"script":"ENVOY_TOKEN=<removed>\nexec envoy"}`},
+			// An environment array's entry loses its value and keeps the entry after it.
+			{`["ENVOY_TOKEN=` + `token-fake-1a2b","NATS_URLS=nats://127.0.0.1:14220"]`, `["ENVOY_TOKEN=<removed>","NATS_URLS=nats://127.0.0.1:14220"]`},
+			// A value in escaped quotes inside a JSON string loses the quotes with it, after a space
+			// and at the string's start, for an upper-case and a lower-case name.
+			{`{"script":"export DB_PASSWORD=\"x y\" && run"}`, `{"script":"export DB_PASSWORD=<removed> && run"}`},
+			{`{"script":"ENVOY_TOKEN=\"token fake 1a2b\" exec envoy"}`, `{"script":"ENVOY_TOKEN=<removed> exec envoy"}`},
+			{`{"script":"export password=\"pass fake 9e0f\" && run"}`, `{"script":"export password=<removed> && run"}`},
+		} {
+			got, n := removeCredentials([]byte(row.in))
+			if string(got) != row.want || n != 1 {
+				t.Errorf("%q scrubs to %q with %d removed, want %q with 1", row.in, got, n, row.want)
+			}
+			if json.Valid([]byte(row.in)) && !json.Valid(got) {
+				t.Errorf("%q is JSON, and its scrub %q is not", row.in, got)
+			}
+			// A value already removed stays as it is.
+			if again, n := removeCredentials(got); string(again) != string(got) || n != 0 {
+				t.Errorf("%q scrubs again to %q with %d removed, want it unchanged", got, again, n)
+			}
+		}
+		// A relay's reply token, a lower-case field, a setting that names a file and an empty value
+		// inside a JSON string, an environment array's or a command's, whose closing quote and the
+		// next string's opening one are no value, keep their values.
+		for _, in := range []string{
+			"token=relay-reply-9c0d\n",
+			`{"token":"relay-reply-9c0d"}` + "\n",
+			"dedupe_key: delivery-1\n",
+			"ENVOY_TOKEN_FILE=/run/envoy/token\n",
+			`["ENVOY_TOKEN=","NATS_URLS=nats://127.0.0.1:14220"]`,
+			`["env A_TOKEN=","B=1"]`,
+			`{"command":"env A_TOKEN=","exit":0}`,
+			`["sh","-c","export password= ","run"]`,
+			`{"command":"env password=","exit":0}`,
+		} {
+			if got, n := removeCredentials([]byte(in)); string(got) != in || n != 0 {
+				t.Errorf("%q scrubs to %q with %d removed, want it unchanged", in, got, n)
+			}
+		}
 	})
 }
 

@@ -1465,6 +1465,14 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 			return n, n == 2
 		})
 	}
+	// The forced order of the first window's outcomes, as J1's: the durable probe counts its answer
+	// before this lifetime's first opening cut and its outcome in the first window.
+	probe := rig.holdProbeAnswer(t)
+	t.Cleanup(func() {
+		if probe != nil {
+			listener.Control.Release(t, probe.hold.ID)
+		}
+	})
 	denials := len(r.server.PermissionViolations())
 	row("W2 accepted and denied API sets", liveAPICounts(
 		liveSDK("STREAM.INFO", "none", 2),
@@ -1472,6 +1480,9 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 		liveOperation("stream_subjects", "success", "none", 2),
 		liveOperation("durable", "returned_error", "none", 2),
 	), func() {
+		released := probe
+		probe = nil
+		rig.releaseProbeAnswer(t, released)
 		seq := listener.Control.Seq(t)
 		for range 2 {
 			if got := rig.call(t, "restricted", "legacy_stream_info", bus.Stream, "", false); got.Error != "" {
@@ -1488,6 +1499,9 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 			return e.Barrier == listenertest.BarrierAPIOperationSettled && e.API != nil && e.API.Caller == "durable" && e.API.Outcome == "returned_error"
 		})
 	})
+	if carried := rig.background.carriedIn["O durable api success none"]; carried < 1 {
+		t.Fatalf("W2 carried in %d outcomes of the durable probe whose answer the hold kept before its opening, want at least 1", carried)
+	}
 	denials = len(r.server.PermissionViolations())
 	row("W2 denied stream publishes are no API request", map[string]uint64{"O stored_publish publish returned_error none": 2}, func() {
 		for range 2 {
@@ -1506,6 +1520,7 @@ func (r *trafficRig) deniedSets(t *testing.T) {
 		}
 		violations("two native NEXT permission violations", denials)
 	})
+	rig.endLifetime(t, "W2 the denied listener's lifetime end")
 	listener.Stopped(t)
 }
 
@@ -2663,9 +2678,18 @@ func (r *trafficRig) outboxFullStream(t *testing.T) {
 	requireChange(t, "outbox publishes after ten answered refusals", before, awaitChange(t, "post-exhaustion outbox accounting", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
 }
 
+// localNoSend holds each message route to both sides of the producer's entry for an envelope past
+// the server's max payload. The route's early size check (refuseTooLargeToPublish) refuses an
+// envelope already past it, with nothing sent, before the producer enters its publish: pre-publish
+// validation, which counts no logical publish. An envelope of exactly the limit passes that check;
+// the sender stamp then adds the source session to it, and the send's own payload check refuses it
+// after the producer entered its publish: a definite local no-send, which counts one logical
+// publish with no record and no retry. Each answer names the size it was refused by, so each row
+// holds the refusal it meant.
 func (r *trafficRig) localNoSend(t *testing.T) {
 	// Not parallel: both routes share a deliberately small native payload limit.
-	_, uri := testnats.StartConfig(t, "max_payload: 8192", []string{"-js"}, true)
+	const maxPayload = 8192
+	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d", maxPayload), []string{"-js"}, true)
 	const prefix = "_INBOX_traffic_local_no_send"
 	recorder := testnats.RecordJSAPI(t, uri, prefix)
 	listener := r.start(t, trafficListener{machine: "traffic-local-no-send", url: uri, prefix: prefix})
@@ -2674,13 +2698,18 @@ func (r *trafficRig) localNoSend(t *testing.T) {
 	target, topic := r.name("ses_traffic_local_"), r.name("notifications.team.traffic-local-")
 	register(t, listener, trafficSession{id: target, plugin: trafficPiNew, topics: []string{topic}})
 	admin := testnats.Connect(t, uri)
+	// The sender registered nothing and holds no role, so its stamp is its session id alone: the
+	// bytes it adds to an envelope are the sender field written after trace_id.
+	const sender = "ses_traffic_local_sender"
+	stamp, err := json.Marshal(contracts.EnvelopeSender{SessionID: sender})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := len(`,"sender":`) + len(stamp)
 	for _, kind := range []string{"send", "publish"} {
 		producer, path, subject := bus.ProducerListenerSend, "/v1/messages/send", contracts.LegacyAgentSubject(target)
-		fields := map[string]any{"target_session": target, "message": strings.Repeat("m", 64<<10), "source": "agent", "source_session": "ses_traffic_local_sender", "idempotency_key": id.New()}
 		if kind == "publish" {
 			producer, path, subject = bus.ProducerListenerPublish, "/v1/messages/publish", topic
-			delete(fields, "target_session")
-			fields["topic"] = topic
 		}
 		wire, err := admin.SubscribeSync(subject)
 		if err != nil {
@@ -2690,25 +2719,78 @@ func (r *trafficRig) localNoSend(t *testing.T) {
 		if err := admin.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before := trafficSamples(listener.Metrics(t))
-		local.measured(t, "definite local no-send "+kind, []trafficProgram{listenerProgram(listener, kind, prefix)}, func() {
-			status, answer := listener.Call(t, http.MethodPost, path, string(body))
-			if status != http.StatusRequestEntityTooLarge {
-				t.Fatalf("native local max-payload %s=%d: %s", kind, status, answer)
+		// refused sends message on the route, which must answer 413 with nothing on the wire, and
+		// returns the series before it and the envelope size the answer names against the limit.
+		refused := func(what, message string) (map[string]float64, int) {
+			t.Helper()
+			fields := map[string]any{"target_session": target, "message": message, "source": "agent", "source_session": sender, "idempotency_key": id.New()}
+			if kind == "publish" {
+				delete(fields, "target_session")
+				fields["topic"] = topic
 			}
-		})
-		if err := admin.Flush(); err != nil {
-			t.Fatal(err)
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := trafficSamples(listener.Metrics(t))
+			var answer string
+			local.measured(t, what, []trafficProgram{listenerProgram(listener, kind, prefix)}, func() {
+				status, answered := listener.Call(t, http.MethodPost, path, string(body))
+				if status != http.StatusRequestEntityTooLarge {
+					t.Fatalf("%s=%d: %s", what, status, answered)
+				}
+				answer = answered
+			})
+			if err := admin.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if pending, _, err := wire.Pending(); err != nil || pending != 0 {
+				t.Fatalf("%s reached NATS %d times (%v), want 0", what, pending, err)
+			}
+			size, limit := namedEnvelopeSize(t, what, answer)
+			if limit != maxPayload {
+				t.Fatalf("%s: the answer names a max payload of %d bytes, want %d: %s", what, limit, maxPayload, answer)
+			}
+			return before, size
 		}
-		if pending, _, err := wire.Pending(); err != nil || pending != 0 {
-			t.Fatalf("definite local no-send reached NATS %d times (%v), want 0", pending, err)
+
+		early := "pre-publish size refusal " + kind
+		oversized := strings.Repeat("m", 64<<10)
+		before, size := refused(early, oversized)
+		if size <= maxPayload {
+			t.Fatalf("%s: refused an envelope of %d bytes, within the max payload of %d", early, size, maxPayload)
 		}
-		requireChange(t, "producer-entered local no-send "+kind, before, trafficSamples(listener.Metrics(t)), trafficPublished, published(producer, bus.TransportJetStream, 1, 0, 0))
+		requireChange(t, early, before, trafficSamples(listener.Metrics(t)), trafficPublished, published(producer, bus.TransportJetStream, 0, 0, 0))
+
+		// Every field of the envelope but the message keeps its length from one request to the
+		// next: 32-hex ids and idempotency keys, a 13-digit issued_at, and a payload summary of the
+		// message's first 159 runes and an ellipsis. So the message of the next request makes the
+		// envelope the route weighs exactly the max payload, which the early check lets through.
+		entered := "producer-entered local no-send " + kind
+		before, size = refused(entered, strings.Repeat("m", maxPayload-(size-len(oversized))))
+		if want := maxPayload + stamped; size != want {
+			t.Fatalf("%s: refused an envelope of %d bytes, want %d: the max payload and the %d bytes of the sender stamp", entered, size, want, stamped)
+		}
+		requireChange(t, entered, before, trafficSamples(listener.Metrics(t)), trafficPublished, published(producer, bus.TransportJetStream, 1, 0, 0))
 	}
+}
+
+// namedEnvelopeSize reads, from a 413 answer's error, the envelope size and the server's max
+// payload a refusal of an envelope past that limit names (internal/bus's envelopeTooLarge).
+func namedEnvelopeSize(t *testing.T, what, answer string) (size, maxPayload int) {
+	t.Helper()
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal([]byte(answer), &refusal); err != nil {
+		t.Fatalf("%s: the answer does not decode: %v: %s", what, err, answer)
+	}
+	_, named, found := strings.Cut(refusal.Error, "an envelope of ")
+	if !found {
+		t.Fatalf("%s: the answer names no envelope size: %s", what, answer)
+	}
+	if _, err := fmt.Sscanf(named, "%d bytes against the server's max payload of %d bytes", &size, &maxPayload); err != nil {
+		t.Fatalf("%s: the answer names no envelope size against the max payload (%v): %s", what, err, answer)
+	}
+	return size, maxPayload
 }
 
 func (r *trafficRig) keepBoundaries(t *testing.T) {

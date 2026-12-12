@@ -680,10 +680,7 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
-	// and before its closed-connection retry waits for a connection (resend true).
-	// Nothing outside a test sets it.
-	beforeStoredSend func(resend bool)
+	beforeStoredSend  func(resend bool)
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.
@@ -799,6 +796,10 @@ type Client struct {
 	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
 	// at the end of its own wait. It is atomic, apart from c.mu, since a send takes it with one load.
 	refusal atomic.Pointer[chan struct{}]
+	// streamNamesRefusalLogged records that this client has logged the server's refusal of
+	// $JS.API.STREAM.NAMES when classifying a write no stream took (streamAssigned), so one client
+	// logs a missing grant at most once.
+	streamNamesRefusalLogged atomic.Bool
 	// installing is the connection install ensures the stream on before it becomes Conn, whose
 	// refusals are recorded as Conn's are (recordPublishDenial); nil outside that ensure. c.mu
 	// guards it.
@@ -870,9 +871,13 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// maxPayload is the last observed server limit for diagnostics only. Envelope size checks
-	// read the connection's advertised limit within their publish bound instead. Reading the
-	// diagnostic must not wait for a write.
+	// maxPayload is the last server limit the client observed, read with no lock: for diagnostics,
+	// and as the prefilter of the early envelope check (TooLargeToPublish), which reads nothing
+	// more for a message within it, or for any message while it is 0. It can lag a reconnect or
+	// an INFO update, so it refuses nothing itself: a message past it is refused only on an
+	// answered read of the connection's advertised limit (advertisedMaxPayload), as the size check
+	// before each send refuses only on its own (checkEnvelopePayload). Reading the cached limit
+	// must not wait for a write.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -1720,7 +1725,7 @@ func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
 	if !connected {
 		return
 	}
-	// Report the state first. Sampling diagnostics can wait for a socket write.
+	// Report the state first. Sampling the payload limit can wait for a socket write.
 	maxPayload := nc.MaxPayload()
 	c.connFlagMu.Lock()
 	defer c.connFlagMu.Unlock()
@@ -3595,17 +3600,28 @@ func envelopeTooLarge(size int, maxPayload int64) error {
 		ErrTooLarge, size, maxPayload)
 }
 
-// checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
-// can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
-// so only an answered read of the connection's advertised limit can refuse anything. readWithin
-// bounds that read even when nats.go holds its lock, and lets a free lock answer an ended ctx.
-// A missing connection, unanswered read or unknown limit leaves the send's errors intact.
-func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+// advertisedMaxPayload reads the max payload conn's server advertised, through readWithin under
+// ctx, and reports whether that read answered with a limit above 0. It reports false for a nil
+// conn, a read that did not answer and a limit of 0 or less. It is the one read of the live limit,
+// and only its answer may refuse a message (checkEnvelopePayload, TooLargeToPublish): the cached
+// limit (Client.maxPayload) can lag a reconnect or an INFO update.
+func advertisedMaxPayload(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
-		return nil
+		return 0, false
 	}
 	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
-	if !answered || maxPayload <= 0 {
+	return maxPayload, answered && maxPayload > 0
+}
+
+// checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
+// can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
+// so only an answered read of the connection's advertised limit can refuse anything
+// (advertisedMaxPayload). readWithin bounds that read even when nats.go holds its lock, and lets
+// a free lock answer an ended ctx. A missing connection, unanswered read or unknown limit leaves
+// the send's errors intact.
+func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+	maxPayload, known := advertisedMaxPayload(ctx, conn)
+	if !known {
 		return nil
 	}
 	size := envelopeSize(msg)
@@ -3622,6 +3638,60 @@ func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) e
 func envelopeSize(msg *nats.Msg) int {
 	// NATS counts the encoded headers and data, but neither address, against MaxPayload.
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
+}
+
+// TooLargeToPublish returns ErrTooLarge when the message a publish of item on its own topic sends
+// is past both the cached limit and the server's max payload, and nil when it fits either or the
+// server's limit cannot be read. That message is the envelope as the publish encodes it, with the
+// Nats-Msg-Id header a stored publish carries where the envelope earns one (publishJetStream),
+// measured as envelopeSize measures a send, so the refusal names the size the send's own check
+// names. It sends nothing.
+//
+// The last limit the client observed (maxPayload) is a prefilter read with no lock: while no limit
+// is known, or when the message fits that limit, the check reads nothing more and returns nil.
+// That cache can lag a reconnect or an INFO update, so a message past it is refused only when an
+// answered read of the advertised limit of the connection the client is connected over
+// (ConnectedConn, advertisedMaxPayload) finds it past that limit, which the refusal names. The read
+// takes nats.go's connection lock, bounded under ctx by readWithin: once ctx has ended, readWithin
+// still waits up to its floor, ConnLockWait, so a free lock answers an expired deadline, and a
+// reconnect or a write that holds the lock past that leaves the read unanswered. A stale cache, an
+// unanswered read or a client with no connected connection refuses nothing; the check before each
+// send (checkEnvelopePayload) still refuses whatever this lets through.
+//
+// The envelope is counted rather than kept. A caller may add fields before it publishes (the
+// listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the
+// publish fits.
+func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope) error {
+	cached := c.maxPayload.Load()
+	if cached <= 0 {
+		return nil
+	}
+	var encoded byteCount
+	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
+		// The publish's own encoding names the failure of an envelope that does not encode.
+		return nil
+	}
+	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
+	size := int(encoded) - 1
+	if contracts.DedupeKeyNamesTheUpstreamEvent(item) && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(item.DedupeKey, item.Topic)}}})
+	}
+	if int64(size) <= cached {
+		return nil
+	}
+	maxPayload, known := advertisedMaxPayload(ctx, c.ConnectedConn())
+	if !known || int64(size) <= maxPayload {
+		return nil
+	}
+	return envelopeTooLarge(size, maxPayload)
+}
+
+// byteCount is an io.Writer that counts the bytes written to it and keeps none of them.
+type byteCount int64
+
+func (n *byteCount) Write(p []byte) (int, error) {
+	*n += byteCount(len(p))
+	return len(p), nil
 }
 
 // publishBound bounds each publish that goes through publishStoredEnvelope, publishStoredRaw or
@@ -3879,12 +3949,12 @@ func (c *Client) PublishStoredAsBy(ctx context.Context, caller JetStreamCaller, 
 // A ctx that has already ended never puts the message on the wire here, and that protection is
 // the dependency's rather than this repository's: js.Publish under nats.Context is a request, and
 // nats.go's requestWithContext returns ctx.Err() before it sends anything (nats.go v1.55.0,
-// context.go), on the first attempt, on each of its no-responders retries and on the reconnect
-// retry below alike. That read comes after ensureConnWithContext has returned, so it also refuses
-// a ctx cancelled as a reconnect wait ends. So the core path's own check (publishConfirmed's read
-// of ctx) has no counterpart here, and it is not redundant with this one: a change that stopped
-// passing nats.Context(ctx), or a nats.go that stopped checking first, would reopen the case on
-// this path silently.
+// context.go), on each send (sendStored makes each one a single request, nats.RetryAttempts(0))
+// and on the reconnect retry below alike. That read comes after ensureConnWithContext has
+// returned, so it also refuses a ctx cancelled as a reconnect wait ends. So the core path's own
+// check (publishConfirmed's read of ctx) has no counterpart here, and it is not redundant with
+// this one: a change that stopped passing nats.Context(ctx), or a nats.go that stopped checking
+// first, would reopen the case on this path silently.
 // TestAPublishWithAnEndedContextSendsNothing pins it, so either change fails that test instead of
 // reaching the wire. What a context that ends during the acknowledgement wait leaves is a message
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
@@ -3947,7 +4017,21 @@ func unacknowledged(err error, mayHold bool) error {
 // connection had closed under it, and names a refusal as the ErrPublishDenied, ErrTooLarge,
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
-// among the options, so the acknowledgement wait ends with that bound.
+// among the options, so the acknowledgement wait ends with that bound. A send no stream takes
+// (nats.ErrNoStreamResponse) is sent again while the notification stream is there, its subjects
+// capture subject, and ctx lasts (sentAgainWhileNoStream, streamWillNotTake), as a stream whose
+// leader has just taken the lead answers until the stream subscribes to its subjects. A stream
+// whose subjects do not capture subject, as a hub move's quiesce narrows a role's kept lane, cannot
+// take it, so it is sent once. On a stream-not-found answer to STREAM.INFO, which a lagging member
+// holding the assignment can also give before building its local copy, streamWillNotTake reads the
+// meta leader's $JS.API.STREAM.NAMES filtered by subject within the same run's read limit, reading
+// the server's refusal as it arrives (refusedBy): if the stream is listed, the publish keeps being
+// sent again; if it is absent, or the names read is refused, unanswered, or errors, it falls back
+// to stop after one send. A publish no stream took fails with that answer, which stored nothing.
+// Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is the bus
+// loop's, which stops before a send once ctx has ended: nats.go's own loop sends again with a ctx
+// that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618), which would
+// read below as a send that may have stored the message.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3958,18 +4042,21 @@ func unacknowledged(err error, mayHold bool) error {
 // refusal of another send leaves this one waiting. The send a refusal answered first ends with ctx,
 // which its options carry and which every caller cancels as it returns, so its goroutine outlives
 // the call only until nats.go reads that end; what it answers then is dropped. A refusal recorded
-// only after the send's own error came back is read then (the record's read after the error). The
-// goroutine costs about a microsecond against the round trip to the server every send makes.
-// The send itself runs through Bounded on the context the options carry (requestContext), so its
-// answer comes at that context's end even when nats.go still needs its connection lock to remove
-// the request's reply entry, and a send whose context ended before it began is not sent.
+// only after the send's own error came back is read then (the record's read after the error), from
+// the moment the first of the sends that led to that error began, since each of them was to
+// subject. The goroutine costs about a microsecond against the round trip to the server every send
+// makes. The send itself runs through Bounded on the context the options carry (requestContext),
+// so its answer comes at that context's end even when nats.go still needs its connection lock to
+// remove the request's reply entry, and a send whose context ended before it began is not sent.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
 // that of the reconnect before the resend, since the first send may have stored the message. A
 // denied publish never wraps it. The resend's acknowledgement is Resent, since its Duplicate may
-// name the copy the first send stored.
+// name the copy the first send stored. The resend after a reconnect starts under the loop's own
+// rule (nearEnd), read once the reconnect is done: not once ctx is canceled or within
+// noStreamMargin of its deadline, when the call fails with the first send's answer instead.
 //
 // It is the one boundary of a stored publish's operation in the client's bank: what it returns,
 // whichever of its callers sent it, is one operation of caller, kind publish. caller is
@@ -3985,8 +4072,19 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		err  error
 	}
 	publishCtx := requestContext(options)
+	once := append(slices.Clip(options), nats.RetryAttempts(0))
 	resent := false
+	// pending is whether the last send's evidence is still to be reported to ctx's publish
+	// observer, which takes each native send's evidence once (PublishObserver). A send no stream
+	// took is reported when the send after it starts (sentAgain); any other send is reported at the
+	// first report below that reads its answer. So the first send, reported before the reconnect,
+	// is not reported again when the resend does not start (nearEnd).
+	pending := false
 	observe := func(ack *nats.PubAck, sendErr error, live bool) {
+		if !pending {
+			return
+		}
+		pending = false
 		if observer, observation := storedObservation(ctx, msg.Subject, TransportJetStream); observer != nil {
 			observation.Err, observation.Refused = sendErr, serverPublishRefusal(sendErr)
 			observation.Sent = ack != nil || observation.Refused || live && sendUnanswered(sendErr)
@@ -3997,13 +4095,13 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 			observer(observation)
 		}
 	}
-	// send makes one send and returns the moment it began, the message nats.go sent, and the first
-	// of its own answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
-	// The message is the send's own copy once nats.go has returned from the send (Bounded answered),
-	// with the headers nats.go wrote into it, so a refusal names what nats.go weighed (refused). It
-	// is nil when the refusal answered first or Bounded gave up on the send, since nats.go can still
-	// be writing into the copy then: such a send's error is the denial or ctx's, never the
-	// nats.ErrMaxPayload that refused reads the message for.
+	// send makes one send, one request, and returns the moment it began, the message nats.go sent,
+	// and the first of its own answer and the server's refusal of it (deniedPublish), which is an
+	// ErrPublishDenied. The message is the send's own copy once nats.go has returned from the send
+	// (Bounded answered), with the headers nats.go wrote into it, so a refusal names what nats.go
+	// weighed (refused). It is nil when the refusal answered first or Bounded gave up on the send,
+	// since nats.go can still be writing into the copy then: such a send's error is the denial or
+	// ctx's, never the nats.ErrMaxPayload that refused reads the message for.
 	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		if !resent && c.beforeStoredSend != nil {
@@ -4017,7 +4115,7 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		answered := make(chan answer, 1)
 		go func() {
 			ack, returned, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
-				return js.PublishMsg(out, options...)
+				return js.PublishMsg(out, once...)
 			})
 			got := answer{ack: ack, err: err}
 			if returned {
@@ -4037,8 +4135,45 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 			}
 		}
 	}
-	live := ctx.Err() == nil
-	sentAt, sent, ack, err := send()
+	willNotTake := func(ctx context.Context) bool {
+		return streamWillNotTake(ctx, msg.Subject, c,
+			func() (*nats.StreamInfo, error) {
+				return c.JS().StreamInfo(Stream, nats.Context(ctx))
+			},
+			func(readCtx context.Context) (bool, error) {
+				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					if err != nil {
+						return false, err
+					}
+					return name == Stream, nil
+				})
+			},
+		)
+	}
+	// live is whether ctx was live as the last send was made, read just before it.
+	live := false
+	// sentAgain is send, sent again while no stream takes the publish (sentAgainWhileNoStream), with
+	// the moment its first send began and the message of its last send, whose answer it returns.
+	// Each send it makes again first reports the one before it, which no stream took (observe).
+	sentAgain := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
+		var first time.Time
+		var last *nats.Msg
+		var lastErr error
+		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
+			observe(nil, lastErr, live)
+			live = ctx.Err() == nil
+			sentAt, sent, ack, err := send()
+			pending = true
+			if first.IsZero() {
+				first = sentAt
+			}
+			last, lastErr = sent, err
+			return ack, err
+		}, willNotTake)
+		return first, last, ack, err
+	}
+	sentAt, sent, ack, err := sentAgain()
 	if errors.Is(err, ErrPublishDenied) {
 		observe(ack, err, live)
 		return StoredAck{}, err
@@ -4052,14 +4187,15 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		if err := c.ensureConnWithContext(ctx); err != nil {
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
-		resent = true
-		live = ctx.Err() == nil
-		sentAt, sent, ack, err = send()
-		if errors.Is(err, ErrPublishDenied) {
-			observe(ack, err, live)
-			return StoredAck{}, err
+		if !nearEnd(ctx) {
+			resent = true
+			sentAt, sent, ack, err = sentAgain()
+			if errors.Is(err, ErrPublishDenied) {
+				observe(ack, err, live)
+				return StoredAck{}, err
+			}
+			mayHold = mayHold || live && sendUnanswered(err)
 		}
-		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {

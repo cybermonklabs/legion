@@ -35,6 +35,7 @@ go_library(
         "kv_stored_keys.go",
         "marker_gate.go",
         "nats.go",
+        "no_stream.go",
         "publish_transport.go",
         "publishes.go",
         "reach.go",
@@ -63,6 +64,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/clock",
@@ -144,6 +146,7 @@ go_test(
         "forced_order_mode_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
+        "giveup_census_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
@@ -161,9 +164,11 @@ go_test(
         "kv_catchup_test.go",
         "kv_create_test.go",
         "kv_delete_at_read_test.go",
+        "kv_delete_within_test.go",
         "kv_denied_test.go",
         "kv_key_test.go",
         "kv_leader_read_test.go",
+        "kv_legacy_no_stream_test.go",
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
@@ -171,6 +176,8 @@ go_test(
         "kv_unanswered_test.go",
         "kv_value_size_test.go",
         "kv_watch_refusal_test.go",
+        "kv_within_no_stream_test.go",
+        "kv_within_test.go",
         "legacy_subjects_test.go",
         "legion_wake_topic_test.go",
         "listener_names_test.go",
@@ -183,6 +190,10 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "nkey_refusal_test.go",
+        "no_stream_bucket_listed_test.go",
+        "no_stream_lagging_test.go",
+        "no_stream_stored_listed_test.go",
+        "no_stream_test.go",
         "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
@@ -215,6 +226,7 @@ go_test(
         "request_lost_test.go",
         "request_not_stored_test.go",
         "request_refused_send_test.go",
+        "request_state_table_test.go",
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
@@ -285,7 +297,12 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
+        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":bus"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [

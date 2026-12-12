@@ -74,7 +74,7 @@ func (b *bindingReplies) take(t *testing.T, name, subject string) json.RawMessag
 	if !*captureFixtures {
 		return nil
 	}
-	reply, err := b.conn.RequestWithContext(forgedWait(t), subject, nil)
+	reply, err := b.conn.RequestWithContext(rowWait(t), subject, nil)
 	if err != nil {
 		t.Fatalf("capture %s from %s: %v", name, subject, err)
 	}
@@ -121,7 +121,7 @@ func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 // its own on another connection: the read a start's LastSeq is held to.
 func lastSeqRead(t *testing.T, owner *Client) uint64 {
 	t.Helper()
-	info, err := owner.JS().StreamInfo(Stream, nats.Context(forgedWait(t)))
+	info, err := owner.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
 	}
@@ -509,14 +509,14 @@ func captureDurableBinding(t *testing.T, owner *Client, capture *bindingReplies)
 		DeliverSubject: deliver,
 		DeliverPolicy:  nats.DeliverNewPolicy,
 		AckPolicy:      nats.AckExplicitPolicy,
-	}, nats.Context(forgedWait(t))); err != nil {
+	}, nats.Context(rowWait(t))); err != nil {
 		t.Fatalf("create the push durable %s: %v", durable, err)
 	}
 	sub, err := conn.SubscribeSync(deliver)
 	if err != nil {
 		t.Fatalf("subscribe the deliver subject of %s: %v", durable, err)
 	}
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the subscription of %s: %v", durable, err)
 	}
 	// The server marks the durable bound once it sees interest on its deliver subject, which it
@@ -537,7 +537,7 @@ func captureDurableBinding(t *testing.T, owner *Client, capture *bindingReplies)
 	if err := sub.Unsubscribe(); err != nil {
 		t.Fatalf("unsubscribe the deliver subject of %s: %v", durable, err)
 	}
-	if err := owner.JS().DeleteConsumer(Stream, durable, nats.Context(forgedWait(t))); err != nil {
+	if err := owner.JS().DeleteConsumer(Stream, durable, nats.Context(rowWait(t))); err != nil {
 		t.Fatalf("delete the push durable %s: %v", durable, err)
 	}
 	capture.take(t, replyDeletedDurable, consumerAPI("INFO", durable))

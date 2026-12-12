@@ -13,7 +13,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -126,10 +128,12 @@ func awaitNativeArrival(t *testing.T, what string, arrived <-chan struct{}) {
 	}
 }
 
-// wrap is the hold over kv, for WithSessionBucketWrap.
-func (kv *nativeHold) wrap(legacy natsgo.KeyValue) natsgo.KeyValue {
-	kv.KeyValue = legacy
-	return kv
+// wrap is the hold over handle, for WithSessionBucketWrap: over its legacy handle, and as its
+// jetstream twin (nativeHoldJS) over the jetstream handle the registry's writes and deletes under
+// their caller's context go through (watchHandleFor).
+func (kv *nativeHold) wrap(handle bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = handle.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, handle.WatchHandle()), handle.Streams())
 }
 
 // take reports whether this call of key is the one the hold holds, disarming it.
@@ -156,6 +160,44 @@ func (kv *nativeHold) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	<-kv.release
 	err := kv.KeyValue.Delete(key, opts...)
 	kv.answered <- err
+	return err
+}
+
+func (kv *nativeHold) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &nativeHoldJS{KeyValue: inner, kv: kv}
+}
+
+// nativeHoldJS is nativeHold's jetstream twin, which the registry's native calls reach: a
+// registration's write (bus.KeyValue.UpdateWithin) and a stop's or a reap's delete
+// (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead). It holds the same call over the
+// hold's own state. The held call stands for one already on the wire when its caller stops waiting,
+// so it is sent under a context its caller's end does not end (context.WithoutCancel), as the
+// legacy call, which takes no context, went on; its answer is reported as the legacy handle names
+// it (bustest.LegacyNamed), so bus.IsCASConflict reads a lost reap.
+type nativeHoldJS struct {
+	jetstream.KeyValue
+	kv *nativeHold
+}
+
+func (j *nativeHoldJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if !j.kv.take(key, false) {
+		return j.KeyValue.Update(ctx, key, value, last)
+	}
+	close(j.kv.arrived)
+	<-j.kv.release
+	revision, err := bustest.LegacyNamed(j.KeyValue.Update(context.WithoutCancel(ctx), key, value, last))
+	j.kv.answered <- err
+	return revision, err
+}
+
+func (j *nativeHoldJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if !j.kv.take(key, true) {
+		return j.KeyValue.Delete(ctx, key, opts...)
+	}
+	close(j.kv.arrived)
+	<-j.kv.release
+	_, err := bustest.LegacyNamed(0, j.KeyValue.Delete(context.WithoutCancel(ctx), key, opts...))
+	j.kv.answered <- err
 	return err
 }
 

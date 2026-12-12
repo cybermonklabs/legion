@@ -177,13 +177,14 @@ func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 }
 
 // useKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches through
-// the handle's own jetstream one, so the store writes through kv from here on. The replaced watcher
-// is stopped first.
+// the handle's own jetstream one, so the store writes through kv from here on. A write the store
+// sends under its caller's context goes through the jetstream handle, so kv's jetstream twin is
+// installed there when kv has one (watchHandleFor). The replaced watcher is stopped first.
 func useKV(t testing.TB, s *Store, kv natsgo.KeyValue) {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), ciCache{s})
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), ciCache{s})
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -610,6 +611,29 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 	if got, want := Key(owner, "example-repo", number, sha), "example-org.example-repo.pr42."+sha; got != want {
 		t.Fatalf("Key = %s, want %s", got, want)
+	}
+}
+
+// The marks' repository spellings use Key's lossless segments but compare letter case aside.
+// A dotted name stays separate from the name with an underscore, and each match keeps the case
+// actually stored so a caller can read the bucket under that spelling.
+func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	var spellings KeySpellings
+	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
+		spellings.add(Key("Example-Org", repo, "42", "abc"))
+	}
+	found := map[string]bool{}
+	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
+		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
+			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
+		}
+		found[owner+"/"+repo] = true
+	}
+	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
+		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
+	}
+	for range spellings.Of("another-org", ".github..v2.") {
+		t.Fatal("the spellings of another owner matched")
 	}
 }
 

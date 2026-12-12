@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,6 +36,41 @@ func (kv *lifecycleFailures) Delete(key string, opts ...natsgo.DeleteOpt) error 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+// wrap is the failures over handle, for WithSessionBucketWrap: over its legacy handle, and as its
+// jetstream twin (lifecycleFailuresJS) over the jetstream handle the registry's writes and deletes
+// under their caller's context go through (watchHandleFor).
+func (kv *lifecycleFailures) wrap(handle bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = handle.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, handle.WatchHandle()), handle.Streams())
+}
+
+func (kv *lifecycleFailures) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &lifecycleFailuresJS{KeyValue: inner, kv: kv}
+}
+
+// lifecycleFailuresJS is lifecycleFailures' jetstream twin, which the registry's native calls
+// reach: a registration's write (bus.KeyValue.UpdateWithin) and a stop's or a reap's delete
+// (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead). It fails the same calls with the
+// same error under the wrapper's own switches.
+type lifecycleFailuresJS struct {
+	jetstream.KeyValue
+	kv *lifecycleFailures
+}
+
+func (j *lifecycleFailuresJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if j.kv.writes.Load() {
+		return 0, natsgo.ErrTimeout
+	}
+	return j.KeyValue.Update(ctx, key, value, last)
+}
+
+func (j *lifecycleFailuresJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if j.kv.deletes.Load() {
+		return natsgo.ErrTimeout
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
 // Native errors, lost compares and maintenance writes are not registration changes. Valid
 // server-written values are removed without counting an end, as invalid values are.
 func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) {
@@ -43,7 +80,7 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 		met := metrics.New()
 		faults := &lifecycleFailures{}
 		now := &clock{}
-		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(func(kv natsgo.KeyValue) natsgo.KeyValue { faults.KeyValue = kv; return faults }))
+		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(faults.wrap))
 		const key = "ses_native_error"
 		faults.writes.Store(true)
 		if _, err := reg.PutWithin(testwait.Context(t), key, lifecycleEntry("one")); err == nil {

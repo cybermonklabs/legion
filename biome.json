@@ -13,6 +13,7 @@
       "!!packages/contracts/fixtures/approval-readers",
       "!!packages/contracts/fixtures/classification",
       "!!packages/contracts/fixtures/daemon-api",
+      "!!packages/contracts/fixtures/daemon-notice",
       "!!packages/contracts/fixtures/dispatch-results",
       "!!packages/contracts/fixtures/hash-gate",
       "!!packages/contracts/fixtures/historical-tree",
@@ -84,8 +85,24 @@
       "!packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json",
       "!packages/envoy/internal/dispatch/api/testdata/broker-refusals.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
+      "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/infra/aws/testdata/legacy/**",
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/loadtest/envoyload/testdata/generator-corpus/**",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record-last-20-out.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record-timestamps-moved.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-manifest.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-active.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-edge.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-inactive.json",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-unknown.json",
+      "!packages/envoy/internal/webhook/testdata/slack-app-mention.json",
+      "!packages/envoy/internal/webhook/testdata/slack-app-rate-limited.json",
+      "!packages/envoy/internal/webhook/testdata/slack-empty-event-id.json",
+      "!packages/envoy/internal/webhook/testdata/slack-event-callback.json",
+      "!packages/envoy/internal/webhook/testdata/slack-url-verification.json"
     ]
   },
   "linter": {

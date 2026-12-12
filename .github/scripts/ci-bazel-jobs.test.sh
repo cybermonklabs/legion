@@ -7,9 +7,9 @@
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
 #                              every change, or selected by an output of changes).
-#                              A graph-backed selected job has a unit: BAZEL_UNIT and
-#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
-#                              as `bazel/bazel-select.sh units` reads them.
+#                              A graph-backed selected job has a configured population in
+#                              .github/ci/configurations.json (read through
+#                              bazel_patterns.configured_units).
 #                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
@@ -29,6 +29,9 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input, not a step's.
+#                              No _steps target but envoy-go-build's holds every workflow file
+#                              (//:github_workflows), so a change to one called workflow starts
+#                              only the jobs it defines or that call it.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -75,8 +78,8 @@
 #                              its -test.run; each test of the plugin-pack file is in the
 #                              plugin-pack part; and each test only a plain build runs (a
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
-#                              package a race unit runs is run by a plain unit, the units read
-#                              through `bazel/bazel-select.sh units`.
+#                              package a race unit runs is run by a plain unit, the populations read
+#                              from .github/ci/configurations.json.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -228,11 +231,11 @@ def ci_native():
 
 @cache
 def _ci_units_raw():
-    """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
+    """The catalog's inventory projection, or its read failure."""
     try:
-        return bazel_patterns.read_units(), None
-    except bazel_patterns.UnitsFailed as error:
-        return {}, f"bazel/bazel-select.sh units fails: {error.reason}"
+        return bazel_patterns.configured_units("."), None
+    except bazel_patterns.ConfigurationsFailed as error:
+        return {}, str(error)
 
 def ci_units():
     units, error = _ci_units_raw()
@@ -562,7 +565,7 @@ def every_job_has_a_class():
     for name in modelled:
         units = units_by_job.get(name) or {}
         if missing_execution_unit(name, units, native):
-            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no configuration in .github/ci/configurations.json names {name}")
             continue
         if not units:
             continue
@@ -657,6 +660,16 @@ def every_step_file_declared():
         for path, reason in sorted(step_files(name).items()):
             if path not in held:
                 problems.append(f"{name}: {path} is no source file of {target} ({reason})")
+    # A workflow file is a step file of the jobs it defines or that call it. A _steps target that
+    # holds every workflow file (//:github_workflows) makes a change to any one called workflow
+    # start that job whole; envoy-go-build's steps read every workflow, and no other job's do.
+    whole, error = query("attr(name, '_steps$', rdeps(//.github/ci/jobs:all, //:github_workflows))")
+    if whole is None:
+        problems.append(f"the query of the _steps targets that hold every workflow file fails: {error}")
+        return
+    for label in sorted(set(whole) - {"//.github/ci/jobs:envoy-go-build_steps"}):
+        problems.append(f"{label} holds every workflow file (//:github_workflows), so a change to any "
+                        "called workflow starts its job whole: declare the workflow files its steps read")
 
 
 @cache
@@ -800,7 +813,7 @@ def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
-        problems.append("bazel/bazel-select.sh units names no unit")
+        problems.append(".github/ci/configurations.json names no configured population")
         return
     unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
     if unheld is None:

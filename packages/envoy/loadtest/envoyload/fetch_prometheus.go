@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/programfile"
 )
 
 // The evaluator's Prometheus is the release the `promtool` row of .github/ci-tools.yaml pins
@@ -208,19 +211,17 @@ func extractMember(r io.Reader, member, dest string) error {
 	}
 }
 
-// writeExecutable writes r to dest, mode 0755, through a temporary file beside it.
+// writeExecutable writes r to dest, mode 0755, through a file of a new hidden name beside it that
+// it renames into place. programfile.Write writes that file, since the evaluator starts the binary
+// while other goroutines of its process start commands; r reads the archive spooled to local disk.
 func writeExecutable(r io.Reader, dest string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".prometheus-binary-*")
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(tmp, r)
-	err = errors.Join(copyErr, tmp.Chmod(0o755), tmp.Close())
+	tmp := filepath.Join(filepath.Dir(dest), ".prometheus-binary-"+rand.Text())
+	err := programfile.Write(tmp, os.O_EXCL, 0o755, r)
 	if err == nil {
-		err = os.Rename(tmp.Name(), dest)
+		err = os.Rename(tmp, dest)
 	}
 	if err != nil {
-		_ = os.Remove(tmp.Name())
+		_ = os.Remove(tmp)
 	}
 	return err
 }
