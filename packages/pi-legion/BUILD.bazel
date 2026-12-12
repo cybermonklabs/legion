@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -247,6 +248,25 @@ filegroup(
 exports_files(
     [".changie.yaml"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Job lint, its step "Check the Go daemon's formatting" (.github/workflows/ci-job-lint.yaml), for
+# the skill-scenario rig's standalone Go files, which belong to no module (daemon-pane.go and its
+# testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one in
+# packages/envoy, and label-features.go with go run): gofmt -l over the files the step names,
+# scripts/skill-scenarios/*.go and testdata/daemon-pane_test.go, failing when it lists one
+# (.github/scripts/gofmt-check.sh). In the sandbox, where the directory holds those files alone, so
+# gofmt's walk of it reads exactly them; //:go_work holds go.work's Go version, which is the
+# gofmt's on PATH.
+# keep
+harness_test(
+    name = "gofmt_skill_scenarios",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = ["packages/pi-legion/scripts/skill-scenarios"],
+    data = glob(["scripts/skill-scenarios/*.go"]) + [
+        "scripts/skill-scenarios/testdata/daemon-pane_test.go",
+        "//:go_work",
+    ],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
