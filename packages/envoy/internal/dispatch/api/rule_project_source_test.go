@@ -542,14 +542,9 @@ func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 			return true
 		})
 	}
-	// At this head these are package-level SQL variables, not functions. R4 permits
-	// priority_members.inherited reads only under fast-path viewers who see every row of
-	// priority_members: storedListing (issueAdvancesTermsStored, issueAdvancesFilterTermsStored)
-	// and fast-path stored-fields priorities reads (priorityStoredFieldTerms, priorityStoredOriginTerms;
-	// off-fast-path readPriorities sends priorityReadProjectsQuery/prioritySummaryProjectsQuery without
-	// inherited). Mark that field's provenance inside these four values alone; never exempt a whole
-	// caller or a copied column.
-	for _, name := range []string{"issueAdvancesTermsStored", "issueAdvancesFilterTermsStored", "priorityStoredFieldTerms", "priorityStoredOriginTerms"} {
+	// Provenance stays on the reviewed listing fragments so a shared caller cannot
+	// exempt another request-role read of inherited.
+	for _, name := range []string{"issueAdvancesTermsStored", "issueAdvancesFilterTermsStored"} {
 		key := "api." + name
 		value, held := graph.constants[key]
 		if !held {
