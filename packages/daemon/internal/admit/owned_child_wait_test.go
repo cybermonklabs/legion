@@ -180,10 +180,10 @@ func owKept(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, at phase.Pha
 // TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren go on from, on a pool of its own
 // and an admission whose engine runs rule (owAdmission): spParent waiting on its open child, holding
 // the start of a's implementing (owSeedWaiting), and its architect's version 2 taken (owAddedTasks),
-// with the joins of b and c ended (owJoinsEnd). It fails unless the issue stands in implementing,
-// where b and c put it, with a's wait unchanged, b and c each started once and a never, and spParent
-// holds the slot the rule gives an issue in implementing, counted once. It answers the pool, the
-// admission and a's wait as seeded.
+// with the joins of b and c ended (owJoinsEnd).
+// Its post-setup observations (aggregate and wait, starts, slots) each run as their own subtest,
+// so a failure of one leaves the others reached and reported.
+// It answers the pool, the admission and a's wait as seeded.
 func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, record.ChildrenWait) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -195,18 +195,24 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 	// outbox's task_branch row ends before the step's start goes out.
 	owJoinsEnd(t, pool, admission, "b", "c")
 
-	got := issue(t, pool, spParent)
-	if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
-		t.Fatalf("%s after version 2 = phase %s holding %+v, want implementing, where b and c put it, a's wait unchanged: %+v",
-			spParent, got.Phase, got.ChildrenWait, wait)
-	}
-	if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 {
-		t.Fatalf("the implementer's starts of each task of %s = %v, want one of b and one of c, and none of a, whose start the wait holds",
-			spParent, starts)
-	}
-	if held, want := owSlots(t, pool), owKept(t, pool, rule, phase.Implementing); held != want {
-		t.Fatalf("the slots %s holds in implementing under %q = %d, want %d, the rule's, counted once", spParent, rule.Name, held, want)
-	}
+	t.Run("admitted-aggregate", func(t *testing.T) {
+		got := issue(t, pool, spParent)
+		if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
+			t.Fatalf("%s after version 2 = phase %s holding %+v, want implementing, where b and c put it, a's wait unchanged: %+v",
+				spParent, got.Phase, got.ChildrenWait, wait)
+		}
+	})
+	t.Run("admitted-starts", func(t *testing.T) {
+		if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 {
+			t.Fatalf("the implementer's starts of each task of %s = %v, want one of b and one of c, and none of a, whose start the wait holds",
+				spParent, starts)
+		}
+	})
+	t.Run("admitted-slots", func(t *testing.T) {
+		if held, want := owSlots(t, pool), owKept(t, pool, rule, phase.Implementing); held != want {
+			t.Fatalf("the slots %s holds in implementing under %q = %d, want %d, the rule's, counted once", spParent, rule.Name, held, want)
+		}
+	})
 	return pool, admission, wait
 }
 
