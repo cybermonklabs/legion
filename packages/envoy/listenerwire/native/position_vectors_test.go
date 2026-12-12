@@ -46,7 +46,7 @@ func TestPositionVectors(t *testing.T) {
 	readVectors(t, "position", &vectors)
 	atLeast(t, "legacy positions", len(vectors.Legacy), 2)
 	atLeast(t, "native positions", len(vectors.Native), 4)
-	atLeast(t, "position refusals", len(vectors.Refused), 19)
+	atLeast(t, "position refusals", len(vectors.Refused), 24)
 	for _, row := range vectors.Legacy {
 		p, err := native.DecodeLegacyPosition([]byte(row.Value))
 		if err != nil {

@@ -1,4 +1,5 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isWholeNumber, readNativeJson } from "./envoy-native-text";
 
 /**
  * The canonical answer the role service gives a role receipt, and its decoder. The Go twin is in
@@ -68,21 +69,20 @@ export function encodeRoleReceiptAnswer(answer: RoleReceiptAnswer): string {
 }
 
 function wholeNumber(value: unknown): bigint | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? BigInt(value)
-    : undefined;
+  return isWholeNumber(value, JSON_SEQUENCE_MAX) ? BigInt(value) : undefined;
 }
 
 /**
  * The answer `text` holds, or undefined for one the library must not act on: not a JSON object,
  * another protocol, an unknown outcome, a missing or malformed field, a field of another outcome,
  * a success whose position is below its receipt, a retry interval of 0, or a refusal of another
- * reason. A number is a whole number from 0 to JSON_SEQUENCE_MAX.
+ * reason. A number is a whole number from 0 to JSON_SEQUENCE_MAX, read as `readNativeJson` reads
+ * one.
  */
 export function decodeRoleReceiptAnswer(text: string): RoleReceiptAnswer | undefined {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = readNativeJson(text);
   } catch {
     return undefined;
   }

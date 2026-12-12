@@ -1,4 +1,3 @@
-import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
 import {
   COPY_ID_TAG,
   COVERED_COPY_STATES,
@@ -110,6 +109,8 @@ export function renderEnvoyNativeFramesGo(): string {
 
 package native
 
+import "regexp"
+
 ${constBlock("// The domain tags of the native digests (digest.go, gap.go).", [
   ["PublicationDigestTag", PUBLICATION_DIGEST_TAG],
   ["CopyIDTag", COPY_ID_TAG],
@@ -207,12 +208,8 @@ ${constBlock("// The words of a role receipt answer (receipt.go).", [
   ...words("ReceiptOutcome", ROLE_RECEIPT_OUTCOMES),
   ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
 ])}
-// projectKeyPattern is PROJECT_KEY_PATTERN of src/dispatch-tools-constants.ts, the form of an
-// Envoy-Origin-Project that names a project.
-const projectKeyPattern = ${goRawString(PROJECT_KEY_PATTERN.source)}
-
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
-// source stream identity.
-const streamIDPattern = ${goRawString(STREAM_ID_PATTERN.source)}
+// source stream identity (ValidStreamID).
+var streamIDPattern = regexp.MustCompile(${goRawString(STREAM_ID_PATTERN.source)})
 `;
 }

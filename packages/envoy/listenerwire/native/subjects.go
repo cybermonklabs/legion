@@ -14,12 +14,8 @@ import (
 // project-less direct message keeps today's name, contracts.AgentSubject(contracts.NoProject, sid),
 // so no builder for it is added here.
 
-var (
-	// contextIDPattern is a context id: lowercase hexadecimal SHA-256 (ContextID).
-	contextIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	// catchupVerbPattern is a catch-up verb: one lowercase word.
-	catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
-)
+// catchupVerbPattern is a catch-up verb: one lowercase word.
+var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
 // legionTokenAlphabet is every character a Legion project token holds.
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -39,9 +35,9 @@ func ValidSessionID(sid string) bool {
 	return len(sid) <= SessionIDMaxBytes && ValidSubjectToken(sid)
 }
 
-// ValidContextID reports whether ctx is a context id: 64 lowercase hexadecimal characters.
+// ValidContextID reports whether ctx is a context id: lowercase hexadecimal SHA-256 (ContextID).
 func ValidContextID(ctx string) bool {
-	return contextIDPattern.MatchString(ctx)
+	return isDigestHex(ctx)
 }
 
 // validLegionToken reports whether token is a Legion project token: lowercase letters and digits.
@@ -73,8 +69,8 @@ func underContext(prefix, sid, ctx string) (string, error) {
 
 // bounded refuses a subject past the bus's longest.
 func bounded(subject string) (string, error) {
-	if len(subject) > maxSubjectBytes {
-		return "", fmt.Errorf("native: a subject of %d bytes, past %d", len(subject), maxSubjectBytes)
+	if len(subject) > SubjectMaxBytes {
+		return "", fmt.Errorf("native: a subject of %d bytes, past %d", len(subject), SubjectMaxBytes)
 	}
 	return subject, nil
 }

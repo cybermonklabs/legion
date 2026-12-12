@@ -4,25 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
-)
-
-// The native subjects the copy headers name. The subject builders own them; these private copies
-// keep this file's checks standing on their own.
-const (
-	sessionMailboxPrefix = "notifications.envoy.mailbox.session."
-	roleMailboxPrefix    = "notifications.envoy.mailbox.role."
-	mailboxFencePrefix   = "notifications.envoy.mailbox.fence."
-)
-
-var (
-	projectKey = regexp.MustCompile(projectKeyPattern)
-	streamID   = regexp.MustCompile(streamIDPattern)
 )
 
 // HeaderField is one header line: a name and one value.
@@ -113,54 +97,41 @@ var (
 )
 
 // FormatNatsTimeStamp is t as NATS writes Nats-Time-Stamp on a republish: time.RFC3339Nano in
-// UTC, so the fraction drops its trailing zeros and is left out when it is zero. The time is from
-// the Unix epoch to the largest a signed 64-bit nanosecond count holds, as a stream stores it.
+// UTC (canonicalTime), so the fraction drops its trailing zeros and is left out when it is zero.
+// The time is from the Unix epoch to the largest a signed 64-bit nanosecond count holds, as a
+// stream stores it.
 func FormatNatsTimeStamp(t time.Time) (string, error) {
 	if t.Before(epoch) || t.After(latestStore) {
 		return "", fmt.Errorf("native: %s is no stored time", t)
 	}
-	return t.UTC().Format(time.RFC3339Nano), nil
+	return canonicalTime(t), nil
 }
 
 // ParseNatsTimeStamp is the time a Nats-Time-Stamp names, and false for any text
 // FormatNatsTimeStamp does not write.
 func ParseNatsTimeStamp(value string) (time.Time, bool) {
-	t, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil || t.Before(epoch) || t.After(latestStore) || t.UTC().Format(time.RFC3339Nano) != value {
+	t, err := parseCanonicalTime(value)
+	if err != nil || t.Before(epoch) || t.After(latestStore) {
 		return time.Time{}, false
 	}
-	return t.UTC(), true
+	return t, true
 }
 
 // ValidStreamID reports whether value is a mailbox or source stream identity: 1 to
 // StreamIDMaxBytes letters, digits, '.', '_' or '-', none of which a header value or a JSON
 // string escapes.
 func ValidStreamID(value string) bool {
-	return streamID.MatchString(value)
-}
-
-// validSubjectToken reports whether t is one subject token: UTF-8 with no '.', '*' or '>', no
-// character unicode.IsSpace reports and no control character.
-func validSubjectToken(t string) bool {
-	if t == "" || !utf8.ValidString(t) {
-		return false
-	}
-	for _, r := range t {
-		if r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
+	return streamIDPattern.MatchString(value)
 }
 
 // validOriginSubject reports whether value is an Envoy-Origin-Subject: a subject of at most
-// SubjectMaxBytes bytes whose every token validSubjectToken takes.
+// SubjectMaxBytes bytes whose every token ValidSubjectToken takes.
 func validOriginSubject(value string) bool {
 	if value == "" || len(value) > SubjectMaxBytes {
 		return false
 	}
 	for token := range strings.SplitSeq(value, ".") {
-		if !validSubjectToken(token) {
+		if !ValidSubjectToken(token) {
 			return false
 		}
 	}
@@ -170,30 +141,25 @@ func validOriginSubject(value string) bool {
 // validOriginProject reports whether value is an Envoy-Origin-Project: empty for a source of no
 // project, else a project key.
 func validOriginProject(value string) bool {
-	return value == "" || projectKey.MatchString(value)
+	return value == "" || projectKeyPattern.MatchString(value)
 }
 
 // mailboxKindOf is the mailbox kind of a mailbox subject, and "" for any other subject: a session
-// mailbox notifications.envoy.mailbox.session.<sid>.<ctx> or a role mailbox
-// notifications.envoy.mailbox.role.<project>.<role>, at most SubjectMaxBytes bytes.
+// context's mailbox (parseSessionMailbox) or a role mailbox
+// notifications.envoy.mailbox.role.<project>.<role> of at most SubjectMaxBytes bytes.
 func mailboxKindOf(subject string) string {
-	if len(subject) > SubjectMaxBytes {
+	if _, _, ok := parseSessionMailbox(subject); ok {
+		return MailboxKindSession
+	}
+	rest, found := strings.CutPrefix(subject, RoleMailboxPrefix)
+	if !found || len(subject) > SubjectMaxBytes {
 		return ""
 	}
-	var kind, rest string
-	switch {
-	case strings.HasPrefix(subject, sessionMailboxPrefix):
-		kind, rest = MailboxKindSession, subject[len(sessionMailboxPrefix):]
-	case strings.HasPrefix(subject, roleMailboxPrefix):
-		kind, rest = MailboxKindRole, subject[len(roleMailboxPrefix):]
-	default:
+	project, role, ok := strings.Cut(rest, ".")
+	if !ok || !ValidSubjectToken(project) || !ValidSubjectToken(role) {
 		return ""
 	}
-	first, second, ok := strings.Cut(rest, ".")
-	if !ok || !validSubjectToken(first) || !validSubjectToken(second) {
-		return ""
-	}
-	return kind
+	return MailboxKindRole
 }
 
 // FanoutCopy is a fan-out session copy: the source as fan-out read it, and where the copy goes.
@@ -265,7 +231,7 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 		return nil, errors.New("native: the source stream id is no stream id")
 	case in.SourceSeq < 1:
 		return nil, errors.New("native: a source is stored at a sequence above 0")
-	case in.Nonce != "" && !isRequestID(in.Nonce):
+	case in.Nonce != "" && !isRandomID(in.Nonce):
 		return nil, errors.New("native: a retry nonce is 32 lowercase hex characters")
 	}
 	digest, err := ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
@@ -284,7 +250,7 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 		{HeaderNatsTTL, FanoutCopyTTL},
 		{HeaderNatsMsgID, msgID},
 		{HeaderNatsExpectedLastSubjectSequence, FormatSequence(in.FenceSeq)},
-		{HeaderNatsExpectedLastSubjectSequenceSubject, mailboxFencePrefix + FormatSequence(in.FencePartition)},
+		{HeaderNatsExpectedLastSubjectSequenceSubject, MailboxFenceSubject(in.FencePartition)},
 		{HeaderPublicationDigest, digest.String()},
 		{HeaderOriginSubject, in.SourceSubject},
 		{HeaderOriginProject, in.OriginProject},
@@ -322,10 +288,4 @@ func BuildRoleCopyHeader(in RoleCopy) (Headers, error) {
 		{HeaderMailboxStreamID, in.MailboxStreamID},
 		{HeaderRolePredecessor, predecessor},
 	}, nil
-}
-
-// isRequestID reports whether value is 128 random bits as 32 lowercase hexadecimal characters:
-// a catch-up request id or a retry nonce.
-func isRequestID(value string) bool {
-	return isLowerHex(value, 32)
 }

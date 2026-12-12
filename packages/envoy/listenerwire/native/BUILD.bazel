@@ -12,6 +12,7 @@ go_library(
         "frames_generated.go",
         "gap.go",
         "header.go",
+        "json.go",
         "position.go",
         "presence.go",
         "receipt.go",

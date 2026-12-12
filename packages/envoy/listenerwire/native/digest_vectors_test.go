@@ -3,28 +3,10 @@
 package native_test
 
 import (
-	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-// readDeliveryVectors decodes packages/contracts/fixtures/envoy-native/<name>, which the
-// TypeScript twins run too (src/envoy-native-*.test.ts): one set of vectors, so a case added for
-// either language is run by both and the two implementations cannot drift apart. A vector's
-// sequences are decimal strings, since a JSON number holds no 64-bit sequence exactly in
-// TypeScript.
-func readDeliveryVectors(t *testing.T, name string, into any) {
-	t.Helper()
-	raw, err := os.ReadFile("../../../contracts/fixtures/envoy-native/" + name)
-	if err != nil {
-		t.Fatalf("read %s: %v", name, err)
-	}
-	if err := json.Unmarshal(raw, into); err != nil {
-		t.Fatalf("decode %s: %v", name, err)
-	}
-}
 
 type digestVectors struct {
 	PublicationDigests []struct {
@@ -88,7 +70,7 @@ func headerMap(pairs [][2]string) map[string][]string {
 // keep apart, the Envoy-Publication-Digest header's decode and the copy ids.
 func TestPublicationDigestVectors(t *testing.T) {
 	var vectors digestVectors
-	readDeliveryVectors(t, "digest.json", &vectors)
+	readVectors(t, "digest", &vectors)
 	if len(vectors.PublicationDigests) < 10 || len(vectors.EqualConcatenations) < 2 || len(vectors.PublicationDigestHeaders) < 8 || len(vectors.CopyIDs) < 4 {
 		t.Fatalf("digest.json holds fewer vectors than it did when this was written: %d digests, %d groups, %d headers, %d copy ids",
 			len(vectors.PublicationDigests), len(vectors.EqualConcatenations), len(vectors.PublicationDigestHeaders), len(vectors.CopyIDs))

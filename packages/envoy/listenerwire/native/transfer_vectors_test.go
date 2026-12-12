@@ -66,14 +66,16 @@ func TestTransferVectors(t *testing.T) {
 			TransferID *string `json:"transfer_id"`
 		} `json:"reasons"`
 		Registration struct {
-			From  string `json:"from"`
-			Value string `json:"value"`
+			From    string          `json:"from"`
+			Value   string          `json:"value"`
+			Refused []refusedVector `json:"refused"`
 		} `json:"registration"`
 	}
 	readVectors(t, "transfer", &vectors)
 	atLeast(t, "transfers", len(vectors.Valid), 7)
-	atLeast(t, "transfer refusals", len(vectors.Refused), 36)
+	atLeast(t, "transfer refusals", len(vectors.Refused), 40)
 	atLeast(t, "transition reasons", len(vectors.Reasons), 7)
+	atLeast(t, "registration refusals", len(vectors.Registration.Refused), 3)
 	states := map[native.TransferState]native.Transfer{}
 	for _, row := range vectors.Valid {
 		transfer, err := native.DecodeTransfer([]byte(row.Value))
@@ -131,6 +133,11 @@ func TestTransferVectors(t *testing.T) {
 	}
 	if decoded, err := native.DecodeTransferRegistration([]byte(vectors.Registration.Value)); err != nil || !reflect.DeepEqual(decoded, registration) {
 		t.Errorf("DecodeTransferRegistration = %+v, %v; want %+v", decoded, err, registration)
+	}
+	for _, row := range vectors.Registration.Refused {
+		if registration, err := native.DecodeTransferRegistration([]byte(row.Value)); err == nil {
+			t.Errorf("%s: DecodeTransferRegistration = %+v, want a refusal", row.Name, registration)
+		}
 	}
 	for state, transfer := range states {
 		if state != native.TransferOpen {

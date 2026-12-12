@@ -1,4 +1,4 @@
-import { isWellFormedText } from "./envoy-native-subjects";
+import { isWellFormedText } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /** The first member of the array a context id hashes, which names the rule and its version. */

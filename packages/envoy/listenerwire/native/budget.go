@@ -72,42 +72,6 @@ type StoredReadPage struct {
 	BoundEnded bool
 }
 
-const lowerHex = "0123456789abcdef"
-
-// appendJSONString appends s as ECMAScript's JSON.stringify writes a string: '"' and '\' escaped,
-// the short escapes for backspace, form feed, line feed, carriage return and tab, every other byte
-// below 0x20 as \u00xx, and nothing else escaped, so at most six bytes stand for one byte of s.
-// encoding/json escapes more ('<', '>', '&', U+2028 and U+2029), so it is not used.
-func appendJSONString(out []byte, s string) ([]byte, error) {
-	if !utf8.ValidString(s) {
-		return nil, errors.New("native: a JSON string is not valid UTF-8")
-	}
-	out = append(out, '"')
-	for i := range len(s) {
-		switch c := s[i]; c {
-		case '"', '\\':
-			out = append(out, '\\', c)
-		case '\b':
-			out = append(out, '\\', 'b')
-		case '\f':
-			out = append(out, '\\', 'f')
-		case '\n':
-			out = append(out, '\\', 'n')
-		case '\r':
-			out = append(out, '\\', 'r')
-		case '\t':
-			out = append(out, '\\', 't')
-		default:
-			if c < 0x20 {
-				out = append(out, '\\', 'u', '0', '0', lowerHex[c>>4], lowerHex[c&0xf])
-			} else {
-				out = append(out, c)
-			}
-		}
-	}
-	return append(out, '"'), nil
-}
-
 func appendJSONSequence(out []byte, seq uint64) ([]byte, error) {
 	if seq > JSONSequenceMax {
 		return nil, fmt.Errorf("native: %d is above the largest sequence a JSON body carries", seq)
@@ -116,6 +80,9 @@ func appendJSONSequence(out []byte, seq uint64) ([]byte, error) {
 }
 
 func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
+	if !utf8.ValidString(item.Subject) {
+		return nil, errors.New("native: a stored-read item's subject is not valid UTF-8")
+	}
 	stamp, err := FormatNatsTimeStamp(item.StoredAt)
 	if err != nil {
 		return nil, err
@@ -125,9 +92,7 @@ func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
 		return nil, err
 	}
 	out = append(out, `,"subject":`...)
-	if out, err = appendJSONString(out, item.Subject); err != nil {
-		return nil, err
-	}
+	out = appendJSONString(out, item.Subject)
 	out = append(out, `,"stored_at":"`...)
 	out = append(out, stamp...)
 	out = append(out, `","envelope":"`...)
@@ -147,11 +112,9 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 	if len(page.Messages) > StoredReadPageMaxItems {
 		return nil, fmt.Errorf("native: a page holds at most %d messages", StoredReadPageMaxItems)
 	}
-	out, err := appendJSONString([]byte(`{"stream_id":`), page.StreamID)
-	if err != nil {
-		return nil, err
-	}
+	out := appendJSONString([]byte(`{"stream_id":`), page.StreamID)
 	out = append(out, `,"messages":[`...)
+	var err error
 	for i, item := range page.Messages {
 		if i > 0 {
 			out = append(out, ',')
@@ -172,9 +135,7 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 			return nil, fmt.Errorf("native: %q is no catch-up gap kind", page.Gap.Kind)
 		}
 		out = append(out, `{"kind":`...)
-		if out, err = appendJSONString(out, page.Gap.Kind); err != nil {
-			return nil, err
-		}
+		out = appendJSONString(out, page.Gap.Kind)
 		out = append(out, `,"first_seq":`...)
 		if out, err = appendJSONSequence(out, page.Gap.FirstSeq); err != nil {
 			return nil, err

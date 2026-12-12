@@ -48,6 +48,10 @@ func maximalPresence() native.Presence {
 	}
 }
 
+// longestStreamID is a stream identity at StreamIDMaxBytes, whose characters JSON writes as they
+// are.
+var longestStreamID = strings.Repeat("s", native.StreamIDMaxBytes)
+
 func maximalPosition() native.NativePosition {
 	ctx := strings.Repeat("f", 64)
 	mailbox, err := native.SessionMailboxSubject(wide(native.SessionIDMaxBytes), ctx)
@@ -55,17 +59,17 @@ func maximalPosition() native.NativePosition {
 		panic(err)
 	}
 	return native.NativePosition{
-		MailboxStreamID: wide(64),
+		MailboxStreamID: longestStreamID,
 		MailboxSubject:  mailbox,
-		MailboxSeq:      native.SequenceMax,
-		RegistrationSeq: native.SequenceMax,
-		ReadSeq:         native.SequenceMax,
-		SourceStreamID:  wide(64),
-		SourceSeq:       native.SequenceMax,
-		AccountedSeq:    native.SequenceMax,
+		MailboxSeq:      native.JSONSequenceMax,
+		RegistrationSeq: native.JSONSequenceMax,
+		ReadSeq:         native.JSONSequenceMax,
+		SourceStreamID:  longestStreamID,
+		SourceSeq:       native.JSONSequenceMax,
+		AccountedSeq:    native.JSONSequenceMax,
 		AccountedAt:     time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC),
 		Outcome:         native.OutcomeTransfer,
-		Repeats:         native.SequenceMax,
+		Repeats:         native.JSONSequenceMax,
 	}
 }
 
@@ -88,7 +92,7 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	if len(position) != native.PositionMaxBytes {
 		t.Errorf("the maximal native position encodes to %d bytes, want PositionMaxBytes = %d", len(position), native.PositionMaxBytes)
 	}
-	legacy, err := native.EncodeLegacyPosition(native.LegacyPosition{SourceStreamID: wide(64), SourceSeq: native.SequenceMax})
+	legacy, err := native.EncodeLegacyPosition(native.LegacyPosition{SourceStreamID: longestStreamID, SourceSeq: native.JSONSequenceMax})
 	if err != nil || len(legacy) >= native.PositionMaxBytes {
 		t.Errorf("the maximal legacy position encodes to %d bytes, %v; want fewer than PositionMaxBytes", len(legacy), err)
 	}
@@ -112,7 +116,7 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	over := maximalPosition()
 	over.Repeats++
 	if raw, err := native.EncodeNativePosition(over); err == nil {
-		t.Errorf("EncodeNativePosition with repeats past SequenceMax = %d bytes, want a refusal", len(raw))
+		t.Errorf("EncodeNativePosition with repeats past JSONSequenceMax = %d bytes, want a refusal", len(raw))
 	}
 }
 

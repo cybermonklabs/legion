@@ -3,7 +3,7 @@
   "fanout_copy_header_max_bytes": 4715,
   "role_copy_header_max_bytes": 4496,
   "republish_header_growth_bytes": 4206,
-  "service_frame_header_max_bytes": 12653,
+  "service_frame_header_max_bytes": 8874,
   "jetstream_header_max_bytes": 65535,
   "stored_read_page_metadata_max_bytes": 224,
   "header_blocks": [
@@ -100,7 +100,7 @@
       "source_limit": 1,
       "mailbox_max_msg_size": 4716,
       "republished_frame_max_bytes": 8922,
-      "service_frame_max_bytes": 12654,
+      "service_frame_max_bytes": 8875,
       "stored_read_item_max_bytes": 24292,
       "stored_read_page_budget_bytes": 24516
     },
@@ -108,7 +108,7 @@
       "source_limit": 1024,
       "mailbox_max_msg_size": 5739,
       "republished_frame_max_bytes": 9945,
-      "service_frame_max_bytes": 13677,
+      "service_frame_max_bytes": 9898,
       "stored_read_item_max_bytes": 25656,
       "stored_read_page_budget_bytes": 25880
     },
@@ -116,7 +116,7 @@
       "source_limit": 65536,
       "mailbox_max_msg_size": 70251,
       "republished_frame_max_bytes": 74457,
-      "service_frame_max_bytes": 78189,
+      "service_frame_max_bytes": 74410,
       "stored_read_item_max_bytes": 111672,
       "stored_read_page_budget_bytes": 111896
     },
@@ -124,7 +124,7 @@
       "source_limit": 1048576,
       "mailbox_max_msg_size": 1053291,
       "republished_frame_max_bytes": 1057497,
-      "service_frame_max_bytes": 1061229,
+      "service_frame_max_bytes": 1057450,
       "stored_read_item_max_bytes": 1422392,
       "stored_read_page_budget_bytes": 1422616
     },
@@ -132,7 +132,7 @@
       "source_limit": 8388608,
       "mailbox_max_msg_size": 8393323,
       "republished_frame_max_bytes": 8397529,
-      "service_frame_max_bytes": 8401261,
+      "service_frame_max_bytes": 8397482,
       "stored_read_item_max_bytes": 11209100,
       "stored_read_page_budget_bytes": 11209324
     }

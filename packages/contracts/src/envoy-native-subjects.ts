@@ -1,5 +1,6 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import { CONTROL_CHARACTER, isDigestHex, isWellFormedText } from "./envoy-native-text";
 import { goBlankPattern } from "./go-blank";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
@@ -67,21 +68,8 @@ export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
  */
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
-/** A context id: lowercase hexadecimal SHA-256 (`contextId`). */
-const CONTEXT_ID = /^[0-9a-f]{64}$/;
 /** A catch-up verb: one lowercase word. */
 const CATCHUP_VERB = /^[a-z][a-z0-9_-]*$/;
-/** The control characters Go's `unicode.IsControl` reports, the category Cc: C0, DEL and C1. */
-const CONTROL_CHARACTER = /^\p{Cc}$/u;
-
-/** Whether `text` holds no lone surrogate, so that it has a UTF-8 encoding at all. */
-export function isWellFormedText(text: string): boolean {
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code >= 0xd800 && code <= 0xdfff) return false;
-  }
-  return true;
-}
 
 /**
  * Whether `token` is one NATS subject token that names nothing but itself: non-empty, well-formed
@@ -104,9 +92,21 @@ export function isEnvoySessionId(sid: string): boolean {
   return isSubjectToken(sid) && utf8Bytes(sid) <= ENVOY_SESSION_ID_MAX_BYTES;
 }
 
-/** Whether `ctx` is a context id: 64 lowercase hexadecimal characters. */
+/** Whether `ctx` is a context id: lowercase hexadecimal SHA-256 (`contextId`). */
 export function isContextId(ctx: string): boolean {
-  return CONTEXT_ID.test(ctx);
+  return isDigestHex(ctx);
+}
+
+/** The session and context a session context's mailbox subject names (`sessionMailboxSubject`),
+ *  or undefined for any other subject. */
+export function parseSessionMailboxSubject(
+  subject: string
+): { readonly sid: string; readonly ctx: string } | undefined {
+  if (!subject.startsWith(ENVOY_SESSION_MAILBOX_PREFIX)) return undefined;
+  const [sid = "", ctx = "", ...extra] = subject
+    .slice(ENVOY_SESSION_MAILBOX_PREFIX.length)
+    .split(".");
+  return extra.length === 0 && isEnvoySessionId(sid) && isContextId(ctx) ? { sid, ctx } : undefined;
 }
 
 /** The project a Legion project token names, as the `notifications.legion.>` row of

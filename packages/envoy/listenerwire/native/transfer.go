@@ -106,7 +106,7 @@ func TransferKey(sid string) (string, error) {
 
 // TransitionReason is the reason of the Cipher transition a move appends for transferID.
 func TransitionReason(transferID string) (string, error) {
-	if !transferIDPattern.MatchString(transferID) {
+	if !isRandomID(transferID) {
 		return "", fmt.Errorf("native: %q is not a transfer id", transferID)
 	}
 	return TransferReasonPrefix + transferID, nil
@@ -116,7 +116,7 @@ func TransitionReason(transferID string) (string, error) {
 // any other form, which names no transfer.
 func ParseTransitionReason(reason string) (string, bool) {
 	transferID, found := strings.CutPrefix(reason, TransferReasonPrefix)
-	if !found || !transferIDPattern.MatchString(transferID) {
+	if !found || !isRandomID(transferID) {
 		return "", false
 	}
 	return transferID, true
@@ -214,16 +214,16 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 		required = append(required, "role_cut")
 	}
 	r.keys(required, optional...)
-	t.TransferID = r.matching("transfer_id", transferIDPattern, 32, "a transfer id")
+	t.TransferID = r.matching("transfer_id", isRandomID, "a transfer id")
 	t.SessionID = r.session("session_id")
 	t.SourceStreamID = r.streamIdentity("source_stream_id")
-	t.TargetProfile = r.matching("target_profile", visibleASCII, TransferTargetProfileMaxBytes, "a profile name")
-	t.TargetProfileVersion = r.matching("target_profile_version", visibleASCII, TransferTargetProfileVersionMaxBytes, "a profile version")
+	t.TargetProfile = r.visibleText("target_profile", TransferTargetProfileMaxBytes, "a profile name")
+	t.TargetProfileVersion = r.visibleText("target_profile_version", TransferTargetProfileVersionMaxBytes, "a profile version")
 	if committed(t.State) {
 		t.Commit = decodeTransferCommit(r)
 	}
 	if opened(t.State) {
-		t.RoleCut = r.matching("role_cut", visibleASCII, TransferRoleCutMaxBytes, "a role-side cut's identity")
+		t.RoleCut = r.visibleText("role_cut", TransferRoleCutMaxBytes, "a role-side cut's identity")
 	}
 	if err := r.failed(); err != nil {
 		return Transfer{}, err
@@ -232,7 +232,7 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 }
 
 func decodeTransferCommit(r *recordReader) *TransferCommit {
-	c := &TransferCommit{Start: r.integer("start", SequenceMax)}
+	c := &TransferCommit{Start: r.integer("start", JSONSequenceMax)}
 	floorUnknown := r.boolean("floor_unknown")
 	if r.failed() == nil && floorUnknown != r.has("floor_unknown_reason") {
 		r.fail("floor_unknown and floor_unknown_reason come together")
@@ -245,8 +245,8 @@ func decodeTransferCommit(r *recordReader) *TransferCommit {
 		transition := r.object("transition", r.fields["transition"])
 		transition.keys([]string{"place", "digest", "committed_at"})
 		c.Transition = TransitionIdentity{
-			Place:       transition.integer("place", SequenceMax),
-			Digest:      transition.matching("digest", digestPattern, 64, "a digest of 64 lowercase hexadecimal characters"),
+			Place:       transition.integer("place", JSONSequenceMax),
+			Digest:      transition.matching("digest", isDigestHex, "a digest of 64 lowercase hexadecimal characters"),
 			CommittedAt: transition.time("committed_at"),
 		}
 	}
@@ -257,7 +257,7 @@ func decodeTransferCommit(r *recordReader) *TransferCommit {
 // notifications. of at most the bus's longest, whose tokens are non-empty, with '*' and '>' only as
 // whole tokens and '>' only last, and with no white space or control character.
 func validFollowedSubject(subject string) bool {
-	if !strings.HasPrefix(subject, "notifications.") || len(subject) > maxSubjectBytes || !utf8.ValidString(subject) {
+	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
 		return false
 	}
 	if strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
@@ -294,7 +294,7 @@ func decodeFollowed(r *recordReader, start uint64) []FollowedSubject {
 			item.fail("subject %s is followed twice", f.Subject)
 		}
 		seen[f.Subject] = true
-		if f.After = item.integer("after", SequenceMax); r.failed() == nil && f.After < start {
+		if f.After = item.integer("after", JSONSequenceMax); r.failed() == nil && f.After < start {
 			item.fail("its eligibility interval begins before the start %d", start)
 		}
 		followed = append(followed, f)
@@ -308,8 +308,8 @@ func DecodeTransferRegistration(raw []byte) (TransferRegistration, error) {
 	r := readRecord("transfer registration", raw, TransferValueMaxBytes)
 	r.keys([]string{"transfer_id", "start", "floor_unknown", "followed"})
 	reg := TransferRegistration{
-		TransferID:   r.matching("transfer_id", transferIDPattern, 32, "a transfer id"),
-		Start:        r.integer("start", SequenceMax),
+		TransferID:   r.matching("transfer_id", isRandomID, "a transfer id"),
+		Start:        r.integer("start", JSONSequenceMax),
 		FloorUnknown: r.boolean("floor_unknown"),
 	}
 	reg.Followed = decodeFollowed(r, reg.Start)

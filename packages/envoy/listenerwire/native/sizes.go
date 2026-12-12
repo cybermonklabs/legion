@@ -19,10 +19,11 @@ import (
 const PresenceMaxBytes = 20801
 
 // PositionMaxBytes is the encoded maximum of a native position (EncodeNativePosition), above the
-// legacy position's: both stream identities at their 64 bytes, each byte one JSON writes as two,
-// the mailbox subject of a session id at SessionIDMaxBytes of such bytes, every sequence and count
-// at SequenceMax, an accounted_at with nine fractional digits, and the longest outcome.
-const PositionMaxBytes = 1197
+// legacy position's: both stream identities at StreamIDMaxBytes, whose characters JSON writes as
+// they are, the mailbox subject of a session id at SessionIDMaxBytes of bytes JSON writes as two,
+// every sequence and count at JSONSequenceMax, an accounted_at with nine fractional digits, and
+// the longest outcome.
+const PositionMaxBytes = 1069
 
 // TransferMaxBytes is the encoded maximum of a transfer value (EncodeTransfer):
 // TransferValueMaxBytes, whose derivation is in packages/contracts' ENVOY_TRANSFER_VALUE_MAX_BYTES.

@@ -95,7 +95,7 @@ func TestPresenceVectors(t *testing.T) {
 	}
 	readVectors(t, "presence", &vectors)
 	atLeast(t, "presences", len(vectors.Valid), 4)
-	atLeast(t, "presence refusals", len(vectors.Refused), 18)
+	atLeast(t, "presence refusals", len(vectors.Refused), 22)
 	keys := map[string]string{}
 	for _, row := range vectors.Valid {
 		p, err := native.DecodePresence([]byte(row.Value))

@@ -87,13 +87,12 @@ const (
 const ContextDomain = "envoy-context-v1"
 
 // The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), the longest subject
-// (SUBJECT_MAX_BYTES), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment
-// writes as _ (SUBJECT_SEGMENT_REPLACED).
+// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
+// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
+// (SUBJECT_SEGMENT_REPLACED).
 const (
 	legionTopicPrefix      = "notifications.legion."
 	noProject              = "_"
-	maxSubjectBytes        = 4032
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 

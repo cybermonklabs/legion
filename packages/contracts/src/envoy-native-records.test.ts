@@ -51,20 +51,21 @@ const transfer = vectors<{
   valid: Valid[];
   refused: Refused[];
   reasons: { reason: string; transfer_id: string | null }[];
-  registration: { from: string; value: string };
+  registration: { from: string; value: string; refused: Refused[] };
 }>("transfer");
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
-  expect(presence.refused.length).toBeGreaterThanOrEqual(18);
+  expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
   expect(position.native.length).toBeGreaterThanOrEqual(4);
-  expect(position.refused.length).toBeGreaterThanOrEqual(19);
+  expect(position.refused.length).toBeGreaterThanOrEqual(24);
   expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
-  expect(transfer.refused.length).toBeGreaterThanOrEqual(36);
+  expect(transfer.refused.length).toBeGreaterThanOrEqual(40);
   expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
+  expect(transfer.registration.refused.length).toBeGreaterThanOrEqual(3);
 });
 
 test("each presence decodes to its record under its key, and a missing instance id stays missing", () => {
@@ -135,10 +136,13 @@ test("the registration that activates an open transfer copies its id, start, flo
     .map((row) => decodeEnvoyTransfer(row.value))
     .find((decoded): decoded is EnvoyTransferOpen => decoded.state === transfer.registration.from);
   if (open === undefined) throw new Error(`no ${transfer.registration.from} transfer vector`);
-  expect(decodeEnvoyTransferRegistration(JSON.parse(transfer.registration.value))).toEqual({
+  expect(decodeEnvoyTransferRegistration(transfer.registration.value)).toEqual({
     transfer_id: open.transfer_id,
     start: open.start,
     floor_unknown: open.floor_unknown,
     followed: open.followed,
   });
+  for (const row of transfer.registration.refused) {
+    expect(() => decodeEnvoyTransferRegistration(row.value), row.name).toThrow();
+  }
 });

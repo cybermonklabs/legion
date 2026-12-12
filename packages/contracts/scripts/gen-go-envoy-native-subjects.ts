@@ -28,20 +28,16 @@ import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
 } from "../src/envoy-native-subjects";
-import {
-  LEGION_NOTICE_TOPIC_PREFIX,
-  NO_PROJECT,
-  SUBJECT_MAX_BYTES,
-  SUBJECT_SEGMENT_REPLACED,
-} from "../src/subject";
+import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
 
 // gen-go's output packages/envoy/listenerwire/native/subjects_generated.go: the words of the
 // native subjects, the agent-input family, the origin refusal and the context id, from
 // src/envoy-native-subjects.ts and src/envoy-native-context.ts, which the hand-written builders of
 // the native package use. The native package imports the standard library alone, so the few
 // words of other modules its builders need (the Legion lane's prefix, the project-less token, the
-// subject bound, the project key pattern and the characters a subject segment writes as `_`) are
-// written here as unexported names, from the same sources.
+// project key pattern and the characters a subject segment writes as `_`) are written here as
+// unexported names, from the same sources. The longest subject, SubjectMaxBytes, is
+// gen-go-envoy-native-frames.ts's.
 
 /** Go's spelling of a snake_case word: each part capitalised. */
 function goWord(word: string): string {
@@ -139,13 +135,12 @@ ${goConstants("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
 const ContextDomain = ${JSON.stringify(ENVOY_CONTEXT_DOMAIN)}
 
 // The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), the longest subject
-// (SUBJECT_MAX_BYTES), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment
-// writes as _ (SUBJECT_SEGMENT_REPLACED).
+// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
+// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
+// (SUBJECT_SEGMENT_REPLACED).
 const (
 	legionTopicPrefix      = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
 	noProject              = ${JSON.stringify(NO_PROJECT)}
-	maxSubjectBytes        = ${SUBJECT_MAX_BYTES}
 	subjectSegmentReplaced = ${replaced}
 )
 

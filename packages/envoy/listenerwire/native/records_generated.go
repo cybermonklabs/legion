@@ -49,10 +49,6 @@ const (
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = "envoy-transfer:"
 
-// SequenceMax is the largest stream sequence or count a record holds: the largest integer a
-// TypeScript reader holds exactly. Generated from ENVOY_SEQUENCE_MAX.
-const SequenceMax = 9007199254740991
-
 // The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
 // each comes from.
 const (

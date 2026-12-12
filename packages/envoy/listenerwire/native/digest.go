@@ -103,10 +103,17 @@ func ParsePublicationDigest(value string) (PublicationDigest, error) {
 	return d, nil
 }
 
-// isDigestHex reports whether value is 64 lowercase hexadecimal characters, the form of every
-// native digest and copy id.
+// isDigestHex reports whether value is a SHA-256 digest as 64 lowercase hexadecimal characters:
+// the form of every native digest, copy id and context id, and of a Cipher transition's link
+// digest.
 func isDigestHex(value string) bool {
 	return isLowerHex(value, 64)
+}
+
+// isRandomID reports whether value is 128 random bits as 32 lowercase hexadecimal characters: a
+// catch-up request id, a retry nonce or a transfer id.
+func isRandomID(value string) bool {
+	return isLowerHex(value, 32)
 }
 
 // isLowerHex reports whether value is exactly length lowercase hexadecimal characters.

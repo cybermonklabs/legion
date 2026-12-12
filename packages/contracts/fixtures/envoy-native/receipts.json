@@ -144,6 +144,36 @@
       "name": "not JSON",
       "answer": "success 40",
       "refused": true
+    },
+    {
+      "name": "a protocol written 1.0",
+      "answer": "{\"protocol\":1.0,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a receipt sequence written 30.0",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30.0,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a position written 4e1",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":4e1}",
+      "refused": true
+    },
+    {
+      "name": "a receipt sequence written -0",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":-0,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a position written as null",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":null}",
+      "refused": true
+    },
+    {
+      "name": "an answer holding an escaped lone surrogate in a field it does not read",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30,\"note\":\"\\ud800\"}",
+      "refused": true
     }
   ]
 }

@@ -20,7 +20,7 @@ const fixture = JSON.parse(
 };
 
 test("the shared receipt fixture holds its rows", () => {
-  expect(fixture.answers.length).toBeGreaterThanOrEqual(21);
+  expect(fixture.answers.length).toBeGreaterThanOrEqual(27);
 });
 
 describe("decodeRoleReceiptAnswer", () => {

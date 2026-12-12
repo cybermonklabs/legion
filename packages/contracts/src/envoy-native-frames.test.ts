@@ -87,7 +87,7 @@ const frames = read<{
     digest?: string;
     refused?: true;
   })[];
-  catchup_gaps: { name: string; gap: unknown; decoded?: unknown; refused?: true }[];
+  catchup_gaps: { name: string; gap: string; decoded?: unknown; refused?: true }[];
   service_frame_header_max_bytes: number;
 }>("frames.json");
 
@@ -188,7 +188,7 @@ const least = {
   gap_digests: 5,
   range_digests: 8,
   current_history: 9,
-  catchup_gaps: 12,
+  catchup_gaps: 17,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {

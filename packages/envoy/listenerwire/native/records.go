@@ -19,19 +19,8 @@ import (
 // the ones its record names, a missing field and a value past its bound are refused, and each
 // name is matched exactly, where encoding/json would match one in any case.
 
-var (
-	// visibleASCII is a stream identity, a profile's name and version and a role-side cut's
-	// identity: visible ASCII alone.
-	visibleASCII = regexp.MustCompile(`^[\x21-\x7e]+$`)
-	// transferIDPattern is a transfer id: 128 bits as 32 lowercase hexadecimal characters.
-	transferIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	// digestPattern is a SHA-256 digest as 64 lowercase hexadecimal characters.
-	digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
-
-// streamIdentityMaxBytes is the longest stream identity. The frame codec defines the shared bound;
-// this copy stands until both meet in one file.
-const streamIdentityMaxBytes = 64
+// visibleASCII is a profile's name and version and a role-side cut's identity: visible ASCII alone.
+var visibleASCII = regexp.MustCompile(`^[\x21-\x7e]+$`)
 
 // recordReader reads one record's fields. The first refusal of the record or of any object nested
 // in it is kept in *err, which they share, so that a decoder reads every field in one pass and
@@ -42,16 +31,16 @@ type recordReader struct {
 	err    *error
 }
 
-// readRecord reads raw as one JSON object of UTF-8 text, of at most maxBytes bytes when maxBytes is
-// above 0.
+// readRecord reads raw as one JSON object of text checkJSONText takes, of at most maxBytes bytes
+// when maxBytes is above 0.
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 	r := &recordReader{what: what, err: new(error)}
 	if maxBytes > 0 && len(raw) > maxBytes {
 		r.fail("an encoding of %d bytes, past %d", len(raw), maxBytes)
 		return r
 	}
-	if !utf8.Valid(raw) {
-		r.fail("not UTF-8")
+	if err := checkJSONText(raw); err != nil {
+		r.fail("%v", err)
 		return r
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -107,12 +96,13 @@ func (r *recordReader) has(key string) bool {
 	return ok
 }
 
-// decode reads key into v, refusing a value of another JSON type.
+// decode reads key into v, refusing a value of another JSON type and null, which encoding/json
+// leaves as v's zero value.
 func (r *recordReader) decode(key string, v any, what string) bool {
 	if r.failed() != nil {
 		return false
 	}
-	if err := json.Unmarshal(r.fields[key], v); err != nil {
+	if isJSONNull(r.fields[key]) || json.Unmarshal(r.fields[key], v) != nil {
 		r.fail("%s is not %s", key, what)
 		return false
 	}
@@ -145,31 +135,39 @@ func (r *recordReader) text(key string, max int, nonEmpty bool) string {
 	return value
 }
 
-// matching reads a string field of at most max bytes that pattern matches.
-func (r *recordReader) matching(key string, pattern *regexp.Regexp, max int, what string) string {
+// matching reads a string field that valid takes.
+func (r *recordReader) matching(key string, valid func(string) bool, what string) string {
 	var value string
-	if r.decode(key, &value, what) && (len(value) > max || !pattern.MatchString(value)) {
+	if r.decode(key, &value, what) && !valid(value) {
+		r.fail("%s is not %s", key, what)
+	}
+	return value
+}
+
+// visibleText reads a string field of visible ASCII alone, of at most max bytes.
+func (r *recordReader) visibleText(key string, max int, what string) string {
+	var value string
+	if r.decode(key, &value, what) && (len(value) > max || !visibleASCII.MatchString(value)) {
 		r.fail("%s is not %s", key, what)
 	}
 	return value
 }
 
 func (r *recordReader) streamIdentity(key string) string {
-	return r.matching(key, visibleASCII, streamIdentityMaxBytes, "a stream identity")
+	return r.matching(key, ValidStreamID, "a stream identity")
 }
 
 func (r *recordReader) session(key string) string {
-	var value string
-	if r.decode(key, &value, "a session id") && !ValidSessionID(value) {
-		r.fail("%s is not a session id", key)
-	}
-	return value
+	return r.matching(key, ValidSessionID, "a session id")
 }
 
-// integer reads a whole number from 0 to max.
+// integer reads a whole number from 0 to max (wholeNumber).
 func (r *recordReader) integer(key string, max uint64) uint64 {
-	var value uint64
-	if r.decode(key, &value, fmt.Sprintf("a whole number from 0 to %d", max)) && value > max {
+	if r.failed() != nil {
+		return 0
+	}
+	value, ok := wholeNumber(r.fields[key], max)
+	if !ok {
 		r.fail("%s is not a whole number from 0 to %d", key, max)
 	}
 	return value

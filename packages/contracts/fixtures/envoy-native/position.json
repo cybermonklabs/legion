@@ -204,6 +204,31 @@
       "kind": "legacy",
       "name": "a legacy position of protocol 2",
       "value": "{\"protocol\":2,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1187}"
+    },
+    {
+      "kind": "native",
+      "name": "a mailbox sequence written 41.0",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41.0,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a read sequence written 3.9e1",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":3.9e1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a repeats count written -0",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":-0}"
+    },
+    {
+      "kind": "native",
+      "name": "a mailbox subject holding an escaped lone surrogate",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\ud800.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "legacy",
+      "name": "a legacy source sequence written 1.187e3",
+      "value": "{\"protocol\":1,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1.187e3}"
     }
   ]
 }

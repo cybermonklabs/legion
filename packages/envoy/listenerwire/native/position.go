@@ -119,7 +119,7 @@ func DecodeLegacyPosition(raw []byte) (LegacyPosition, error) {
 	r.protocol(PositionProtocol)
 	p := LegacyPosition{
 		SourceStreamID: r.streamIdentity("source_stream_id"),
-		SourceSeq:      r.integer("source_seq", SequenceMax),
+		SourceSeq:      r.integer("source_seq", JSONSequenceMax),
 	}
 	if err := r.failed(); err != nil {
 		return LegacyPosition{}, err
@@ -157,7 +157,7 @@ func EncodeNativePosition(p NativePosition) ([]byte, error) {
 
 // DecodeNativePosition reads a native context's position the bucket stores. It refuses an
 // unknown protocol version or outcome, a missing or unknown field, a mailbox subject that is no
-// session context's, a sequence past SequenceMax, a time that is not canonical, and an
+// session context's, a sequence past JSONSequenceMax, a time that is not canonical, and an
 // accounted_seq above 0 with no accounted_at.
 func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	r := readRecord("native position", raw, 0)
@@ -165,13 +165,13 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	r.protocol(PositionProtocol)
 	p := NativePosition{
 		MailboxStreamID: r.streamIdentity("mailbox_stream_id"),
-		MailboxSeq:      r.integer("mailbox_seq", SequenceMax),
-		RegistrationSeq: r.integer("registration_seq", SequenceMax),
-		ReadSeq:         r.integer("read_seq", SequenceMax),
+		MailboxSeq:      r.integer("mailbox_seq", JSONSequenceMax),
+		RegistrationSeq: r.integer("registration_seq", JSONSequenceMax),
+		ReadSeq:         r.integer("read_seq", JSONSequenceMax),
 		SourceStreamID:  r.streamIdentity("source_stream_id"),
-		SourceSeq:       r.integer("source_seq", SequenceMax),
-		AccountedSeq:    r.integer("accounted_seq", SequenceMax),
-		Repeats:         r.integer("repeats", SequenceMax),
+		SourceSeq:       r.integer("source_seq", JSONSequenceMax),
+		AccountedSeq:    r.integer("accounted_seq", JSONSequenceMax),
+		Repeats:         r.integer("repeats", JSONSequenceMax),
 	}
 	if r.decode("mailbox_subject", &p.MailboxSubject, "a string") {
 		if _, _, ok := parseSessionMailbox(p.MailboxSubject); !ok {

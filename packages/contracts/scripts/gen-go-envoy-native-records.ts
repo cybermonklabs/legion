@@ -5,7 +5,6 @@ import {
   ENVOY_PRESENCE_LIMITS,
   ENVOY_PRESENCE_MISSING_INSTANCE,
   ENVOY_PRESENCE_PROTOCOL,
-  ENVOY_SEQUENCE_MAX,
   ENVOY_TRANSFER_LIMITS,
   ENVOY_TRANSFER_PROTOCOL,
   ENVOY_TRANSFER_REASON_PREFIX,
@@ -93,10 +92,6 @@ ${ENVOY_TRANSFER_STATES.map((state) => `\tTransfer${goWord(state)} TransferState
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = ${JSON.stringify(ENVOY_TRANSFER_REASON_PREFIX)}
-
-// SequenceMax is the largest stream sequence or count a record holds: the largest integer a
-// TypeScript reader holds exactly. Generated from ENVOY_SEQUENCE_MAX.
-const SequenceMax = ${ENVOY_SEQUENCE_MAX}
 
 // The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
 // each comes from.

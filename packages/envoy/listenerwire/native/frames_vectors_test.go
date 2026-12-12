@@ -79,8 +79,8 @@ type frameVectors struct {
 		Refused    bool   `json:"refused"`
 	} `json:"current_history"`
 	CatchupGaps []struct {
-		Name    string          `json:"name"`
-		Gap     json.RawMessage `json:"gap"`
+		Name    string `json:"name"`
+		Gap     string `json:"gap"`
 		Decoded *struct {
 			Kind     string `json:"kind"`
 			FirstSeq uint64 `json:"first_seq,string"`
@@ -143,8 +143,8 @@ func optionalSeq(t *testing.T, value *string) *uint64 {
 // catch-up answer's gap kinds. Each output is byte-equal to the TypeScript twin's.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
-	readDeliveryVectors(t, "frames.json", &vectors)
-	if len(vectors.Builds) < 16 || len(vectors.Decodes) < 68 || len(vectors.CatchupGaps) < 12 {
+	readVectors(t, "frames", &vectors)
+	if len(vectors.Builds) < 16 || len(vectors.Decodes) < 68 || len(vectors.CatchupGaps) < 17 {
 		t.Fatalf("frames.json holds fewer vectors than it did when this was written: %d builds, %d decodes, %d catch-up gaps",
 			len(vectors.Builds), len(vectors.Decodes), len(vectors.CatchupGaps))
 	}
@@ -222,7 +222,7 @@ func TestFrameVectors(t *testing.T) {
 
 	for _, vector := range vectors.CatchupGaps {
 		t.Run("catch-up gap: "+vector.Name, func(t *testing.T) {
-			gap, err := native.DecodeCatchupGap(vector.Gap)
+			gap, err := native.DecodeCatchupGap([]byte(vector.Gap))
 			switch {
 			case vector.Refused:
 				if err == nil {
@@ -252,7 +252,7 @@ func TestFrameVectors(t *testing.T) {
 // past a recovered stream's tail.
 func TestGapDigestVectors(t *testing.T) {
 	var vectors frameVectors
-	readDeliveryVectors(t, "frames.json", &vectors)
+	readVectors(t, "frames", &vectors)
 	if len(vectors.GapDigests) < 5 || len(vectors.RangeDigests) < 8 || len(vectors.CurrentHistory) < 9 {
 		t.Fatalf("frames.json holds fewer gap vectors than it did when this was written")
 	}
@@ -312,7 +312,7 @@ func TestGapDigestVectors(t *testing.T) {
 		}
 	}
 	var publications digestVectors
-	readDeliveryVectors(t, "digest.json", &publications)
+	readVectors(t, "digest", &publications)
 	seen := map[string]bool{}
 	for _, digest := range all {
 		if seen[digest] {

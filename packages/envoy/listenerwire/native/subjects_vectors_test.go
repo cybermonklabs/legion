@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// readVectors reads packages/contracts/fixtures/envoy-native/<name>.json into v.
+// readVectors reads packages/contracts/fixtures/envoy-native/<name>.json into v: the vectors the
+// TypeScript twins run too (src/envoy-native-*.test.ts), so a case added for either language is run
+// by both and the two cannot drift apart.
 func readVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "envoy-native", name+".json"))

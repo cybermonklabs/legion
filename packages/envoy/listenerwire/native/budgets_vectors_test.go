@@ -124,9 +124,9 @@ func headersOf(pairs [][2]string) native.Headers {
 // committed values, every header block under JetStream's header limit.
 func TestCopyHeaderBound(t *testing.T) {
 	var digests digestVectors
-	readDeliveryVectors(t, "digest.json", &digests)
+	readVectors(t, "digest", &digests)
 	var vectors budgetVectors
-	readDeliveryVectors(t, "budgets.json", &vectors)
+	readVectors(t, "budgets", &vectors)
 	if len(digests.CopyHeaders) < 4 || len(vectors.HeaderBlocks) < 5 || len(vectors.Stages) < 5 || len(vectors.Pages) < 3 || len(vectors.Takes) < 5 {
 		t.Fatalf("the vectors hold fewer cases than they did when this was written")
 	}

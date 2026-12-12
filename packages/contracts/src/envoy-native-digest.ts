@@ -1,3 +1,4 @@
+import { isDigestHex, isWellFormedText } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -36,11 +37,6 @@ export const SEQUENCE_MAX = 2n ** 64n - 1n;
 export const COVERED_COPY_STATES = ["present", "deleted", "lost"] as const;
 export type CoveredCopyState = (typeof COVERED_COPY_STATES)[number];
 
-const DIGEST_HEX = /^[0-9a-f]{64}$/;
-// A lone surrogate has no UTF-8 encoding: an encoder would write U+FFFD for it, a different text
-// than the caller named, so a text holding one is refused rather than hashed.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
 type DigestInput =
   | { readonly text: string }
   | { readonly seq: bigint }
@@ -60,9 +56,11 @@ function u64(value: bigint): Uint8Array {
 
 // The UTF-8 bytes of text, written code point by code point rather than by TextEncoder: Bun 1.3's
 // encoder writes a non-ASCII Latin-1 character of a long string as one byte (utf8Bytes in
-// dispatch-text-rules.ts), and a digest over those bytes would differ from Go's.
+// dispatch-text-rules.ts), and a digest over those bytes would differ from Go's. A lone surrogate
+// has no UTF-8 encoding: an encoder would write U+FFFD for it, a different text than the caller
+// named, so a text holding one is refused rather than hashed.
 function textBytes(text: string): Uint8Array {
-  if (LONE_SURROGATE.test(text)) {
+  if (!isWellFormedText(text)) {
     throw new TypeError("a digest input holds a lone surrogate, which has no UTF-8 encoding");
   }
   const bytes: number[] = [];
@@ -128,7 +126,7 @@ export function publicationDigest(
 /** Whether `value` is an `Envoy-Publication-Digest` header value: exactly 64 lowercase
  *  hexadecimal characters. */
 export function isPublicationDigestHeader(value: string): boolean {
-  return DIGEST_HEX.test(value);
+  return isDigestHex(value);
 }
 
 /** The digest an `Envoy-Publication-Digest` header carries, refusing every value that is not 64

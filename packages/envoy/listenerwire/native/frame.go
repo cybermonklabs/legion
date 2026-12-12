@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -204,9 +203,11 @@ func (r *frameReader) requiredSequence(name string) (uint64, error) {
 	return seq, nil
 }
 
+// parseRoleRequest reads Envoy-Frame-Request of a role frame: a role lease's holder, which is a
+// session (ValidSessionID), and its epoch pair.
 func parseRoleRequest(value string) (*RoleFrameRequest, bool) {
 	parts := strings.Split(value, ".")
-	if len(parts) != 3 || !validSubjectToken(parts[0]) || len(parts[0]) > SubjectMaxBytes {
+	if len(parts) != 3 || !ValidSessionID(parts[0]) {
 		return nil, false
 	}
 	generation, ok := ParseSequence(parts[1])
@@ -445,7 +446,7 @@ func (r *frameReader) frame() (Frame, error) {
 	}
 	switch f.Kind {
 	case FrameKindCatchup:
-		if f.CatchupRequestID, err = r.requiredValue(HeaderFrameRequest, isRequestID); err != nil {
+		if f.CatchupRequestID, err = r.requiredValue(HeaderFrameRequest, isRandomID); err != nil {
 			return f, err
 		}
 	case FrameKindRole:
@@ -578,37 +579,27 @@ type CatchupGap struct {
 	FirstSeq uint64 `json:"first_seq"`
 }
 
-// DecodeCatchupGap reads a catch-up answer's gap from its JSON: nil for null, else {kind,
-// first_seq} with a kind of catchupGapKinds and a first sequence from 1 to JSONSequenceMax.
+// DecodeCatchupGap reads a catch-up answer's gap from its JSON, which checkJSONText takes: nil
+// for null, else {kind, first_seq} with a kind of catchupGapKinds and a first sequence from 1 to
+// JSONSequenceMax (wholeNumber).
 func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, fmt.Errorf("native: a catch-up gap is not JSON: %w", err)
+	if err := checkJSONText(raw); err != nil {
+		return nil, fmt.Errorf("native: a catch-up gap: %w", err)
 	}
-	if value == nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("native: a catch-up gap is null or an object: %w", err)
+	}
+	if fields == nil {
 		return nil, nil
 	}
-	fields, ok := value.(map[string]any)
-	if !ok {
-		return nil, errors.New("native: a catch-up gap is null or an object")
+	var kind string
+	if json.Unmarshal(fields["kind"], &kind) != nil || !slices.Contains(catchupGapKinds, kind) {
+		return nil, fmt.Errorf("native: a catch-up gap's kind %s is none of %v", fields["kind"], catchupGapKinds)
 	}
-	kind, ok := fields["kind"].(string)
-	if !ok || !slices.Contains(catchupGapKinds, kind) {
-		return nil, fmt.Errorf("native: a catch-up gap's kind %v is none of %v", fields["kind"], catchupGapKinds)
-	}
-	firstSeq, ok := jsonWholeNumber(fields["first_seq"])
+	firstSeq, ok := wholeNumber(fields["first_seq"], JSONSequenceMax)
 	if !ok || firstSeq < 1 {
-		return nil, fmt.Errorf("native: a catch-up gap's first_seq %v is no sequence from 1", fields["first_seq"])
+		return nil, fmt.Errorf("native: a catch-up gap's first_seq %s is no sequence from 1", fields["first_seq"])
 	}
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
-}
-
-// jsonWholeNumber is a decoded JSON number as a whole number from 0 to JSONSequenceMax, the range
-// a JavaScript number holds exactly, so both languages read the same value.
-func jsonWholeNumber(value any) (uint64, bool) {
-	number, ok := value.(float64)
-	if !ok || number < 0 || number > JSONSequenceMax || number != math.Trunc(number) {
-		return 0, false
-	}
-	return uint64(number), true
 }

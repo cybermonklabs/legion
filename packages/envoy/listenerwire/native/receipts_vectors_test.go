@@ -33,8 +33,8 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 			Refused bool `json:"refused"`
 		} `json:"answers"`
 	}
-	readDeliveryVectors(t, "receipts.json", &vectors)
-	if len(vectors.Answers) < 21 {
+	readVectors(t, "receipts", &vectors)
+	if len(vectors.Answers) < 27 {
 		t.Fatalf("receipts.json holds %d answers, fewer than when this was written", len(vectors.Answers))
 	}
 	for _, vector := range vectors.Answers {

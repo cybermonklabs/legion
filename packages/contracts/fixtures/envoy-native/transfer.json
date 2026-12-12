@@ -361,6 +361,22 @@
     {
       "name": "an unknown field",
       "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"project\":\"INFRA\"}"
+    },
+    {
+      "name": "a start written 1.186e3",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1.186e3,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a transition place written 418.0",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418.0,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a floor_unknown_reason holding an escaped lone surrogate",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":902,\"floor_unknown\":true,\"floor_unknown_reason\":\"\\ud800 no server record supports the legacy consumer's acknowledgement floor\",\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":902},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":902}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject holding an escaped lone surrogate",
+      "value": "{\"protocol\":1,\"state\":\"committed\",\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"target_profile\":\"native\",\"target_profile_version\":\"2026-12-01\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\\udbff\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
     }
   ],
   "reasons": [
@@ -395,6 +411,20 @@
   ],
   "registration": {
     "from": "open",
-    "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+    "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}",
+    "refused": [
+      {
+        "name": "a start written 1186.0",
+        "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186.0,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+      },
+      {
+        "name": "an eligibility interval written 1.186e3",
+        "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1.186e3},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+      },
+      {
+        "name": "a followed subject holding an escaped lone surrogate",
+        "value": "{\"transfer_id\":\"0123456789abcdef0123456789abcdef\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\\ud800\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA-12.>\",\"after\":1186}]}"
+      }
+    ]
   }
 }

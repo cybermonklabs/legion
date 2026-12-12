@@ -72,48 +72,52 @@ func EncodeRoleReceiptAnswer(a RoleReceiptAnswer) ([]byte, error) {
 var errReceiptAnswer = errors.New("native: not a role receipt answer")
 
 // DecodeRoleReceiptAnswer reads a role receipt answer, refusing one the library must not act on:
-// not a JSON object, another protocol, an unknown outcome, a missing or malformed field, a field of
-// another outcome, a success whose position is below its receipt, a retry interval of 0, or a
-// refusal of another reason. A number is a whole number from 0 to JSONSequenceMax.
+// text checkJSONText refuses, not a JSON object, another protocol, an unknown outcome, a missing
+// or malformed field, a field of another outcome, a success whose position is below its receipt,
+// a retry interval of 0, or a refusal of another reason. A number is a whole number from 0 to
+// JSONSequenceMax (wholeNumber).
 func DecodeRoleReceiptAnswer(data []byte) (RoleReceiptAnswer, error) {
-	var fields map[string]any
+	if err := checkJSONText(data); err != nil {
+		return RoleReceiptAnswer{}, fmt.Errorf("%w: %w", errReceiptAnswer, err)
+	}
+	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
 		return RoleReceiptAnswer{}, errReceiptAnswer
 	}
-	if protocol, ok := fields["protocol"].(float64); !ok || protocol != RoleReceiptProtocol {
-		return RoleReceiptAnswer{}, fmt.Errorf("%w: protocol %v", errReceiptAnswer, fields["protocol"])
+	if protocol, ok := wholeNumber(fields["protocol"], JSONSequenceMax); !ok || protocol != RoleReceiptProtocol {
+		return RoleReceiptAnswer{}, fmt.Errorf("%w: protocol %s", errReceiptAnswer, fields["protocol"])
 	}
-	outcome, _ := fields["outcome"].(string)
-	if _, ok := receiptOutcomeFields[outcome]; !ok {
-		return RoleReceiptAnswer{}, fmt.Errorf("%w: outcome %v", errReceiptAnswer, fields["outcome"])
+	var outcome string
+	if json.Unmarshal(fields["outcome"], &outcome) != nil || receiptOutcomeFields[outcome] == "" {
+		return RoleReceiptAnswer{}, fmt.Errorf("%w: outcome %s", errReceiptAnswer, fields["outcome"])
 	}
 	for other, field := range receiptOutcomeFields {
 		if _, ok := fields[field]; ok && other != outcome {
 			return RoleReceiptAnswer{}, fmt.Errorf("%w: %s on a %s answer", errReceiptAnswer, field, outcome)
 		}
 	}
-	receiptSeq, ok := jsonWholeNumber(fields["receipt_seq"])
+	receiptSeq, ok := wholeNumber(fields["receipt_seq"], JSONSequenceMax)
 	if !ok {
-		return RoleReceiptAnswer{}, fmt.Errorf("%w: receipt_seq %v", errReceiptAnswer, fields["receipt_seq"])
+		return RoleReceiptAnswer{}, fmt.Errorf("%w: receipt_seq %s", errReceiptAnswer, fields["receipt_seq"])
 	}
 	answer := RoleReceiptAnswer{Outcome: outcome, ReceiptSeq: receiptSeq}
 	switch outcome {
 	case ReceiptOutcomeSuccess:
-		position, ok := jsonWholeNumber(fields["position"])
+		position, ok := wholeNumber(fields["position"], JSONSequenceMax)
 		if !ok || position < receiptSeq {
-			return RoleReceiptAnswer{}, fmt.Errorf("%w: position %v", errReceiptAnswer, fields["position"])
+			return RoleReceiptAnswer{}, fmt.Errorf("%w: position %s", errReceiptAnswer, fields["position"])
 		}
 		answer.Position = position
 	case ReceiptOutcomeRetry:
-		interval, ok := jsonWholeNumber(fields["retry_after_ms"])
+		interval, ok := wholeNumber(fields["retry_after_ms"], JSONSequenceMax)
 		if !ok || interval < 1 {
-			return RoleReceiptAnswer{}, fmt.Errorf("%w: retry_after_ms %v", errReceiptAnswer, fields["retry_after_ms"])
+			return RoleReceiptAnswer{}, fmt.Errorf("%w: retry_after_ms %s", errReceiptAnswer, fields["retry_after_ms"])
 		}
 		answer.RetryAfterMs = interval
 	case ReceiptOutcomeRefused:
-		reason, _ := fields["reason"].(string)
-		if !slices.Contains(receiptRefusals, reason) {
-			return RoleReceiptAnswer{}, fmt.Errorf("%w: reason %v", errReceiptAnswer, fields["reason"])
+		var reason string
+		if json.Unmarshal(fields["reason"], &reason) != nil || !slices.Contains(receiptRefusals, reason) {
+			return RoleReceiptAnswer{}, fmt.Errorf("%w: reason %s", errReceiptAnswer, fields["reason"])
 		}
 		answer.Reason = reason
 	}

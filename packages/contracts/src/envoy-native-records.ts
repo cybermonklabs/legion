@@ -1,11 +1,17 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
+import { isContextId, isEnvoySessionId, parseSessionMailboxSubject } from "./envoy-native-subjects";
 import {
-  ENVOY_SESSION_MAILBOX_PREFIX,
-  isContextId,
-  isEnvoySessionId,
+  BASE64URL_ALPHABET,
+  base64,
+  CONTROL_CHARACTER,
+  isDigestHex,
+  isRandomId,
   isWellFormedText,
-} from "./envoy-native-subjects";
+  isWholeNumber,
+  readNativeJson,
+} from "./envoy-native-text";
 import { goBlankPattern } from "./go-blank";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -50,10 +56,6 @@ export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
 
 /** The reason of the Cipher transition a move appends: this prefix, then the transfer id. */
 export const ENVOY_TRANSFER_REASON_PREFIX = "envoy-transfer:" as const;
-
-/** The largest stream sequence or count a record holds: 2^53 − 1, the largest integer a
- *  TypeScript reader holds exactly, so no record reads as another number in either language. */
-export const ENVOY_SEQUENCE_MAX = Number.MAX_SAFE_INTEGER;
 
 /**
  * The bound of each presence field, in UTF-8 bytes unless it says otherwise. Each text field also
@@ -109,21 +111,11 @@ export const ENVOY_TRANSFER_LIMITS = {
  */
 export const ENVOY_TRANSFER_VALUE_MAX_BYTES = (1 << 20) - (1 << 10);
 
-/** The longest stream identity, and its alphabet of visible ASCII. The frame codec defines the
- *  shared bound; this copy stands until both meet in one module. */
-const STREAM_IDENTITY_MAX_BYTES = 64;
+/** A profile's name and version and a role-side cut's identity: visible ASCII alone. */
 const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
 const CAPABILITY = /^[a-z][a-z0-9-]*$/;
-const TRANSFER_ID = /^[0-9a-f]{32}$/;
-const DIGEST = /^[0-9a-f]{64}$/;
-/** A control character as Go's `unicode.IsControl` reads one, the category Cc. */
-const CONTROL_CHARACTER = /\p{Cc}/u;
-/** A canonical RFC 3339 time in UTC, as Go's `time.RFC3339Nano` writes one: no fraction, or one of
- *  one to nine digits whose last digit is not 0. */
-const CANONICAL_TIME =
-  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{0,8}[1-9])?Z$/;
-
-const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/** Go's zero time, which a Go record writes for no time at all. */
+const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 
 type Fields = Record<string, unknown>;
 
@@ -139,7 +131,7 @@ class RecordReader {
     }
     let value: unknown;
     try {
-      value = JSON.parse(text);
+      value = readNativeJson(text);
     } catch (error) {
       throw new Error(`${what}: not JSON: ${(error as Error).message}`);
     }
@@ -190,16 +182,19 @@ class RecordReader {
     return value;
   }
 
-  matching(key: string, pattern: RegExp, max: number, what: string): string {
+  matching(key: string, valid: (value: string) => boolean, what: string): string {
     const value = this.fields[key];
-    if (typeof value !== "string" || utf8Bytes(value) > max || !pattern.test(value)) {
-      this.fail(`${key} is not ${what}`);
-    }
+    if (typeof value !== "string" || !valid(value)) this.fail(`${key} is not ${what}`);
     return value;
   }
 
+  /** A field of visible ASCII alone, of at most max bytes. */
+  visibleText(key: string, max: number, what: string): string {
+    return this.matching(key, (value) => value.length <= max && VISIBLE_ASCII.test(value), what);
+  }
+
   streamIdentity(key: string): string {
-    return this.matching(key, VISIBLE_ASCII, STREAM_IDENTITY_MAX_BYTES, "a stream identity");
+    return this.matching(key, isStreamId, "a stream identity");
   }
 
   session(key: string): string {
@@ -210,11 +205,9 @@ class RecordReader {
   }
 
   /** A whole number from 0 to max. */
-  integer(key: string, max = ENVOY_SEQUENCE_MAX): number {
+  integer(key: string, max = JSON_SEQUENCE_MAX): number {
     const value = this.fields[key];
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
-      this.fail(`${key} is not a whole number from 0 to ${max}`);
-    }
+    if (!isWholeNumber(value, max)) this.fail(`${key} is not a whole number from 0 to ${max}`);
     return value;
   }
 
@@ -224,9 +217,14 @@ class RecordReader {
     return value;
   }
 
+  /** A time's canonical text (`parseCanonicalTime`) other than Go's zero time. */
   time(key: string): string {
     const value = this.fields[key];
-    if (typeof value !== "string" || !isCanonicalTime(value)) {
+    if (
+      typeof value !== "string" ||
+      value === GO_ZERO_TIME ||
+      parseCanonicalTime(value) === undefined
+    ) {
       this.fail(`${key} is not a canonical RFC 3339 time in UTC`);
     }
     return value;
@@ -241,37 +239,6 @@ class RecordReader {
   object(key: string): RecordReader {
     return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
-}
-
-/** Whether `value` is a time's canonical text (`CANONICAL_TIME`) naming a real date other than
- *  Go's zero time, which a Go record writes for no time at all. */
-function isCanonicalTime(value: string): boolean {
-  const match = CANONICAL_TIME.exec(value);
-  if (!match || value === "0001-01-01T00:00:00Z") return false;
-  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  if (hour > 23 || minute > 59 || second > 59) return false;
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  return (
-    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
-  );
-}
-
-function base64url(bytes: Uint8Array): string {
-  let encoded = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const word = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    const characters = Math.min(bytes.length - i, 3) + 1;
-    for (let c = 0; c < characters; c++) encoded += BASE64URL[(word >> (18 - 6 * c)) & 63];
-  }
-  return encoded;
 }
 
 function sessionId(sid: string): string {
@@ -321,7 +288,7 @@ export function envoyPresenceKey(sid: string, clientInstanceId: string): string 
   if (clientInstanceId === "") return `${sid}.${ENVOY_PRESENCE_MISSING_INSTANCE}`;
   const reader = new RecordReader("presence key", { client_instance_id: clientInstanceId });
   reader.text("client_instance_id", ENVOY_PRESENCE_LIMITS.client_instance_id);
-  return `${sid}.${base64url(new TextEncoder().encode(clientInstanceId))}`;
+  return `${sid}.${base64(new TextEncoder().encode(clientInstanceId), BASE64URL_ALPHABET, false)}`;
 }
 
 function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
@@ -486,16 +453,7 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
   );
   reader.protocol(ENVOY_POSITION_PROTOCOL);
   const mailbox = reader.fields.mailbox_subject;
-  const [sid = "", ctx = "", ...extra] =
-    typeof mailbox === "string" && mailbox.startsWith(ENVOY_SESSION_MAILBOX_PREFIX)
-      ? mailbox.slice(ENVOY_SESSION_MAILBOX_PREFIX.length).split(".")
-      : [];
-  if (
-    typeof mailbox !== "string" ||
-    extra.length > 0 ||
-    !isEnvoySessionId(sid) ||
-    !isContextId(ctx)
-  ) {
+  if (typeof mailbox !== "string" || parseSessionMailboxSubject(mailbox) === undefined) {
     reader.fail("mailbox_subject is not a session context's mailbox");
   }
   const outcome = reader.fields.outcome;
@@ -588,7 +546,7 @@ export function envoyTransferKey(sid: string): string {
 }
 
 export function envoyTransitionReason(transferId: string): string {
-  if (!TRANSFER_ID.test(transferId)) {
+  if (!isRandomId(transferId)) {
     throw new Error(`not a transfer id: ${JSON.stringify(transferId)}`);
   }
   return `${ENVOY_TRANSFER_REASON_PREFIX}${transferId}`;
@@ -599,7 +557,7 @@ export function envoyTransitionReason(transferId: string): string {
 export function parseEnvoyTransitionReason(reason: string): string | undefined {
   if (!reason.startsWith(ENVOY_TRANSFER_REASON_PREFIX)) return undefined;
   const transferId = reason.slice(ENVOY_TRANSFER_REASON_PREFIX.length);
-  return TRANSFER_ID.test(transferId) ? transferId : undefined;
+  return isRandomId(transferId) ? transferId : undefined;
 }
 
 /** Whether `subject` is a followed subject: a NATS subject under `notifications.`, whose tokens are
@@ -648,8 +606,7 @@ function decodeTransition(reader: RecordReader): EnvoyTransition {
     place: reader.integer("place"),
     digest: reader.matching(
       "digest",
-      DIGEST,
-      64,
+      isDigestHex,
       "a digest of 64 lowercase hexadecimal characters"
     ),
     committed_at: reader.time("committed_at"),
@@ -697,18 +654,12 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
   const limits = ENVOY_TRANSFER_LIMITS;
   const base: EnvoyTransferBase = {
     protocol: ENVOY_TRANSFER_PROTOCOL,
-    transfer_id: reader.matching("transfer_id", TRANSFER_ID, 32, "a transfer id"),
+    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
     session_id: reader.session("session_id"),
     source_stream_id: reader.streamIdentity("source_stream_id"),
-    target_profile: reader.matching(
-      "target_profile",
-      VISIBLE_ASCII,
-      limits.target_profile,
-      "a profile name"
-    ),
-    target_profile_version: reader.matching(
+    target_profile: reader.visibleText("target_profile", limits.target_profile, "a profile name"),
+    target_profile_version: reader.visibleText(
       "target_profile_version",
-      VISIBLE_ASCII,
       limits.target_profile_version,
       "a profile version"
     ),
@@ -739,26 +690,21 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
   return {
     ...commit,
     state: state as "open" | "activated",
-    role_cut: reader.matching(
-      "role_cut",
-      VISIBLE_ASCII,
-      limits.role_cut,
-      "a role-side cut's identity"
-    ),
+    role_cut: reader.visibleText("role_cut", limits.role_cut, "a role-side cut's identity"),
   };
 }
 
-/** Decodes the `transfer` member of a registration record that activated a transfer. */
-export function decodeEnvoyTransferRegistration(value: unknown): EnvoyTransferRegistration {
-  const reader = RecordReader.of("transfer registration", value).keys([
-    "transfer_id",
-    "start",
-    "floor_unknown",
-    "followed",
-  ]);
+/** Decodes the `transfer` member of a registration record that activated a transfer, from its JSON
+ *  text. */
+export function decodeEnvoyTransferRegistration(text: string): EnvoyTransferRegistration {
+  const reader = RecordReader.parse(
+    "transfer registration",
+    text,
+    ENVOY_TRANSFER_VALUE_MAX_BYTES
+  ).keys(["transfer_id", "start", "floor_unknown", "followed"]);
   const start = reader.integer("start");
   return {
-    transfer_id: reader.matching("transfer_id", TRANSFER_ID, 32, "a transfer id"),
+    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
     start,
     floor_unknown: reader.boolean("floor_unknown"),
     followed: decodeFollowed(reader, start),

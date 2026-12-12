@@ -9,6 +9,22 @@ import {
   publicationDigest,
   SEQUENCE_MAX,
 } from "./envoy-native-digest";
+import {
+  ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_SESSION_ID_MAX_BYTES,
+  isEnvoySessionId,
+  isSubjectToken,
+  parseSessionMailboxSubject,
+} from "./envoy-native-subjects";
+import {
+  BASE64_ALPHABET,
+  base64,
+  isRandomId,
+  isWellFormedText,
+  isWholeNumber,
+  readNativeJson,
+} from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -125,24 +141,15 @@ export const JETSTREAM_HEADER_MAX_BYTES = 65535;
  *  JavaScript number holds exactly, so both languages read the same value. */
 export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
 
-// The native subjects these headers name. The subject builders own them; these private copies
-// keep this module's checks standing on their own.
-const SESSION_MAILBOX_PREFIX = "notifications.envoy.mailbox.session.";
-const ROLE_MAILBOX_PREFIX = "notifications.envoy.mailbox.role.";
-const MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence.";
-
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 /** A mailbox or source stream identity: 1 to STREAM_ID_MAX_BYTES letters, digits, `.`, `_` or
  *  `-`, none of which a header value or a JSON string escapes. */
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
-const REQUEST_ID = /^[0-9a-f]{32}$/;
-// One subject token: no `.`, `*` or `>`, nothing Go's unicode.IsSpace reports (go-blank.ts) and
-// no control character.
-const SUBJECT_TOKEN =
-  /^[^.*>\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\p{Cc}]+$/u;
 const HEADER_NAME = /^[!-9;-~]+$/;
-const TIME_STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{0,8}[1-9]))?Z$/;
+/** A time's canonical text: RFC 3339 in UTC as Go's `time.RFC3339Nano` writes it, with no
+ *  fraction or one of one to nine digits whose last is not 0. */
+const CANONICAL_TIME =
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{0,8}[1-9]))?Z$/;
 const DIGITS_U64 = SEQUENCE_MAX.toString().length;
 const NS_PER_SECOND = 1_000_000_000n;
 const INT64_MAX = 2n ** 63n - 1n;
@@ -164,10 +171,6 @@ export function isStreamId(value: string): boolean {
   return STREAM_ID_PATTERN.test(value);
 }
 
-function isSubjectToken(value: string): boolean {
-  return SUBJECT_TOKEN.test(value) && !LONE_SURROGATE.test(value);
-}
-
 /** Whether `value` is an `Envoy-Origin-Project`: empty for a source of no project, else a
  *  project key. */
 function isOriginProject(value: string): boolean {
@@ -175,30 +178,21 @@ function isOriginProject(value: string): boolean {
 }
 
 function isOriginSubject(value: string): boolean {
-  if (value === "" || utf8Bytes(value) > SUBJECT_MAX_BYTES || LONE_SURROGATE.test(value)) {
-    return false;
-  }
-  return value.split(".").every(isSubjectToken);
+  return (
+    value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
+  );
 }
 
-/** The mailbox kind of a mailbox subject, or undefined for any other subject: a session mailbox
- *  `notifications.envoy.mailbox.session.<sid>.<ctx>` or a role mailbox
- *  `notifications.envoy.mailbox.role.<project>.<role>`, at most SUBJECT_MAX_BYTES bytes. */
+/** The mailbox kind of a mailbox subject, or undefined for any other subject: a session context's
+ *  mailbox (`parseSessionMailboxSubject`) or a role mailbox
+ *  `notifications.envoy.mailbox.role.<project>.<role>` of at most SUBJECT_MAX_BYTES bytes. */
 function mailboxKindOf(subject: string): MailboxKind | undefined {
-  if (utf8Bytes(subject) > SUBJECT_MAX_BYTES) return undefined;
-  let kind: MailboxKind;
-  let rest: string;
-  if (subject.startsWith(SESSION_MAILBOX_PREFIX)) {
-    kind = "session";
-    rest = subject.slice(SESSION_MAILBOX_PREFIX.length);
-  } else if (subject.startsWith(ROLE_MAILBOX_PREFIX)) {
-    kind = "role";
-    rest = subject.slice(ROLE_MAILBOX_PREFIX.length);
-  } else {
+  if (parseSessionMailboxSubject(subject) !== undefined) return "session";
+  if (!subject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
     return undefined;
   }
-  const tokens = rest.split(".");
-  return tokens.length === 2 && tokens.every(isSubjectToken) ? kind : undefined;
+  const tokens = subject.slice(ENVOY_ROLE_MAILBOX_PREFIX.length).split(".");
+  return tokens.length === 2 && tokens.every(isSubjectToken) ? "role" : undefined;
 }
 
 /** A sequence's header value: decimal, no sign and no leading zero, at most SEQUENCE_MAX. */
@@ -259,10 +253,14 @@ export function formatNatsTimeStamp(ns: bigint): string {
   return `${text}Z`;
 }
 
-/** The nanoseconds a `Nats-Time-Stamp` names, or undefined for any text `formatNatsTimeStamp`
- *  does not write. */
-export function parseNatsTimeStamp(value: string): bigint | undefined {
-  const match = TIME_STAMP.exec(value);
+/**
+ * The nanoseconds from the Unix epoch, negative before it, that a time's canonical text names:
+ * RFC 3339 in UTC as Go's `time.RFC3339Nano` writes it (CANONICAL_TIME), a real date of the years
+ * 0000 to 9999. Undefined refuses any other text, so every reader reads one text for one time.
+ * A record's times and `Nats-Time-Stamp` are written so.
+ */
+export function parseCanonicalTime(value: string): bigint | undefined {
+  const match = CANONICAL_TIME.exec(value);
   if (match === null) return undefined;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
     number,
@@ -282,9 +280,14 @@ export function parseNatsTimeStamp(value: string): bigint | undefined {
   const fraction = BigInt((match[7] ?? "").padEnd(9, "0"));
   const seconds =
     BigInt(daysFromCivil(year, month, day)) * 86400n + BigInt(hour * 3600 + minute * 60 + second);
-  const ns = seconds * NS_PER_SECOND + fraction;
-  if (ns < 0n || ns > INT64_MAX) return undefined;
-  return ns;
+  return seconds * NS_PER_SECOND + fraction;
+}
+
+/** The nanoseconds a `Nats-Time-Stamp` names, or undefined for any text `formatNatsTimeStamp`
+ *  does not write. */
+export function parseNatsTimeStamp(value: string): bigint | undefined {
+  const ns = parseCanonicalTime(value);
+  return ns !== undefined && ns >= 0n && ns <= INT64_MAX ? ns : undefined;
 }
 
 function headerLineBytes(name: string, valueBytes: number): number {
@@ -331,7 +334,7 @@ export const FANOUT_COPY_HEADER_MAX_BYTES =
   headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
   headerLineBytes(
     NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
-    MAILBOX_FENCE_PREFIX.length + DIGITS_U64
+    ENVOY_MAILBOX_FENCE_PREFIX.length + DIGITS_U64
   ) +
   headerLineBytes(PUBLICATION_DIGEST_HEADER, 64) +
   headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
@@ -383,9 +386,9 @@ export const REPUBLISH_HEADER_GROWTH_BYTES =
   headerLineBytes(NATS_TIME_STAMP_HEADER, "2006-01-02T15:04:05.999999999Z".length) +
   headerLineBytes(NATS_LAST_SEQUENCE_HEADER, DIGITS_U64);
 
-/** The longest role holder a role frame's request names: a session id is one token of a subject,
- *  so it is at most SUBJECT_MAX_BYTES bytes. */
-const ROLE_HOLDER_MAX_BYTES = SUBJECT_MAX_BYTES;
+/** The longest role holder a role frame's request names: a role lease's holder is a session, whose
+ *  id is at most ENVOY_SESSION_ID_MAX_BYTES bytes. */
+const ROLE_HOLDER_MAX_BYTES = ENVOY_SESSION_ID_MAX_BYTES;
 
 function serviceFrameHeaderMax(kind: ServiceFrameKind, copyEnvoyBytes: number): number {
   const request = kind === "catchup" ? 32 : ROLE_HOLDER_MAX_BYTES + 1 + DIGITS_U64 + 1 + DIGITS_U64;
@@ -517,7 +520,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
   if (!isStreamId(input.sourceStreamId))
     throw new TypeError("the source stream id is no stream id");
   if (input.sourceSeq < 1n) throw new RangeError("a source is stored at a sequence above 0");
-  if (input.nonce !== undefined && !REQUEST_ID.test(input.nonce)) {
+  if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
   const digest = publicationDigest(input.sender, input.publicationId, input.sourceSubject);
@@ -531,7 +534,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
     [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.fenceSeq)],
     [
       NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
-      `${MAILBOX_FENCE_PREFIX}${formatSequence(input.fencePartition)}`,
+      `${ENVOY_MAILBOX_FENCE_PREFIX}${formatSequence(input.fencePartition)}`,
     ],
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.sourceSubject],
@@ -709,12 +712,7 @@ function parseRoleRequest(value: string): RoleFrameRequest | undefined {
   const [holder, generation, epoch] = parts as [string, string, string];
   const holderGeneration = parseSequence(generation);
   const holderEpoch = parseSequence(epoch);
-  if (
-    !isSubjectToken(holder) ||
-    utf8Bytes(holder) > ROLE_HOLDER_MAX_BYTES ||
-    holderGeneration === undefined ||
-    holderEpoch === undefined
-  ) {
+  if (!isEnvoySessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
     return undefined;
   }
   return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };
@@ -873,7 +871,7 @@ function decode(headers: NativeHeaders): NativeFrame {
   let catchupRequestId: string | undefined;
   let roleRequest: RoleFrameRequest | undefined;
   if (kind === "catchup") {
-    catchupRequestId = requiredValue(map, FRAME_REQUEST_HEADER, (value) => REQUEST_ID.test(value));
+    catchupRequestId = requiredValue(map, FRAME_REQUEST_HEADER, isRandomId);
   } else if (kind === "role") {
     roleRequest = parseRoleRequest(required(map, FRAME_REQUEST_HEADER));
     if (roleRequest === undefined) refuse("invalid_header", FRAME_REQUEST_HEADER);
@@ -1000,14 +998,16 @@ export interface CatchupGap {
   readonly first_seq: bigint;
 }
 
-function isJsonSequence(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-/** A catch-up answer's `gap`, decoded from its parsed JSON: null for none, else `{kind,
- *  first_seq}` with a kind of CATCHUP_GAP_KINDS and a first sequence from 1 to
- *  JSON_SEQUENCE_MAX. Undefined refuses it. */
-export function decodeCatchupGap(value: unknown): CatchupGap | null | undefined {
+/** A catch-up answer's `gap`, decoded from its JSON text as every native decoder reads it
+ *  (`readNativeJson`): null for none, else `{kind, first_seq}` with a kind of CATCHUP_GAP_KINDS
+ *  and a first sequence from 1 to JSON_SEQUENCE_MAX. Undefined refuses it. */
+export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
+  let value: unknown;
+  try {
+    value = readNativeJson(text);
+  } catch {
+    return undefined;
+  }
   if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) return undefined;
   const kind = "kind" in value ? value.kind : undefined;
@@ -1015,7 +1015,7 @@ export function decodeCatchupGap(value: unknown): CatchupGap | null | undefined 
   if (typeof kind !== "string" || !(CATCHUP_GAP_KINDS as readonly string[]).includes(kind)) {
     return undefined;
   }
-  if (!isJsonSequence(firstSeq) || firstSeq < 1) return undefined;
+  if (!isWholeNumber(firstSeq, JSON_SEQUENCE_MAX) || firstSeq < 1) return undefined;
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
 }
 
@@ -1041,27 +1041,11 @@ export interface StoredReadPage {
   readonly bound_ended: boolean;
 }
 
-const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i] as number;
-    const b = bytes[i + 1];
-    const c = bytes[i + 2];
-    text += BASE64[a >> 2];
-    text += BASE64[((a & 3) << 4) | ((b ?? 0) >> 4)];
-    text += b === undefined ? "=" : BASE64[((b & 15) << 2) | ((c ?? 0) >> 6)];
-    text += c === undefined ? "=" : BASE64[c & 63];
-  }
-  return text;
-}
-
 // A JSON string as ECMAScript's JSON.stringify writes it: `"` and `\` escaped, the short escapes
 // for backspace, form feed, line feed, carriage return and tab, every other code point below
 // U+0020 as \u00xx, and nothing else escaped. At most six bytes stand for one byte of input.
 function jsonString(text: string): string {
-  if (LONE_SURROGATE.test(text)) throw new TypeError("a JSON string holds a lone surrogate");
+  if (!isWellFormedText(text)) throw new TypeError("a JSON string holds a lone surrogate");
   return JSON.stringify(text);
 }
 
@@ -1073,7 +1057,7 @@ function jsonSequence(seq: bigint): string {
 }
 
 function encodeItem(item: StoredReadItem): string {
-  return `{"seq":${jsonSequence(item.seq)},"subject":${jsonString(item.subject)},"stored_at":"${formatNatsTimeStamp(item.stored_at_ns)}","envelope":"${base64(item.envelope)}"}`;
+  return `{"seq":${jsonSequence(item.seq)},"subject":${jsonString(item.subject)},"stored_at":"${formatNatsTimeStamp(item.stored_at_ns)}","envelope":"${base64(item.envelope, BASE64_ALPHABET, true)}"}`;
 }
 
 /**
