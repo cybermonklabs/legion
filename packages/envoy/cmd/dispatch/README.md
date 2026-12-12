@@ -3692,8 +3692,6 @@ Migration `0082_answers_by_person` adds two partial indexes for `GET /api/v1/me/
 one on `events` for user-authored `ask.answered` events, which the route filters to events whose actor is the answer's user, and one on `comments` for user replies on asks.
 Building them takes `SHARE` on `events` and `comments`; it refuses and rewrites no row.
 
-Migration `20261206012053_answer_agreements` creates `answer_agreements`, keyed by `(login, ask_id, answer_at)`. A person's Agree mark names the `ask.answered` event they endorsed (`answer_event_id`); an unmark retains the row with no `agreed_at`. The row records the personal token and session that made the mark, if any. An agent's write over a browser-made mark changes nothing. `GET /api/v1/me/answers` carries the event id, personal-token act and waiting-on person of each answer; `/api/v2/me/answers` keeps its frozen item. The handler and read contracts are documented beside their owner in `internal/dispatch/api/answer_agreements.go`.
-
 Migration `0087_search_vector_bound` creates `search_vector` and replaces the bodies of four search triggers' functions (documents, comments, asks and messages) so that each builds its vector with it ([Search](#search)).
 Replacing a function locks no table, and for every text whose vector fits, which is every row already stored, the new functions build the vector the old ones did, so it re-indexes nothing.
 

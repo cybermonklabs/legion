@@ -31,8 +31,7 @@
 --
 -- Creating the table and its indexes locks only the new relations and takes SHARE ROW EXCLUSIVE
 -- on asks for the foreign key, until the transaction commits. It reads, rewrites and backfills no
--- stored row. The census answers zero, and the previous release neither reads nor writes the new
--- table.
+-- stored row. The previous release neither reads nor writes the new table.
 create table answer_agreements (
     login text not null,
     ask_id uuid not null references asks(id) on delete cascade,
