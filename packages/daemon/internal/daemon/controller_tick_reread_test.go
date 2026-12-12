@@ -560,6 +560,8 @@ func TestAReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		payload := envelope["payload"].(map[string]any)
+		// These historical inputs deliberately omit links unless fields supplies a snapshot.
+		delete(payload, "external_links")
 		for key, value := range fields {
 			payload[key] = value
 		}

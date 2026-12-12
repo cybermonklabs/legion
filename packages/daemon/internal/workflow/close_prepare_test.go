@@ -428,3 +428,126 @@ func TestAnUnprovedCloseKeepsItsCloseAndRecoversOnTheTick(t *testing.T) {
 		t.Fatalf("the tick did not consume its recovered source, or an ordinary fact re-read it: %+v, reads %d", issue, reads)
 	}
 }
+
+func TestADepartureInALingeringTreePreparesItsVerifyingAncestor(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	const grandchild = "LEGION-210"
+	rig.seedChild(grandchild, phase.Implementing, "in_progress")
+	departing := rig.issue(grandchild)
+	departing.Parent = record.ParentOf(waitChild)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.store.PutIssue(t.Context(), tx, departing)
+	})
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	root := rig.issue(waitRoot)
+	until := rig.now.Add(rig.engine.cfg.Linger)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, record.DoneStatus, &until
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.store.PutIssue(t.Context(), tx, root)
+	})
+	reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	mirrorCloseReading(t, rig, reading)
+	var logged testlog.Buffer
+	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	var read []string
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		read = append(read, recorded.Key)
+		if recorded.Phase != phase.Verifying || rig.issue(waitChild).Phase != phase.Verifying {
+			t.Fatal("the departure did not prepare its ancestor before the close")
+		}
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+
+	rig.fact(intake.DispatchIssue{Key: grandchild, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Title: grandchild, Parent: waitChild, Rank: "V", ResolvedRepo: waitRepo, PersonActor: "the-person", LinksKnown: true})
+
+	closed := rig.issue(waitChild)
+	if !slices.Equal(read, []string{waitChild}) || closed.Phase != phase.Done || closed.Status != record.DoneStatus ||
+		closed.LastDispatchSeq != reading.Seq || closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the lingering tree's departure did not prepare and consume its ancestor's reading: reads %v, ancestor %+v", read, closed)
+	}
+	// This rig has no admission observer. Leave parks the phase without recording Dispatch's move.
+	left := rig.issue(grandchild)
+	if left.Phase != phase.Done || left.Status != departing.Status || left.DispatchStatus != departing.DispatchStatus ||
+		left.LastDispatchSeq != departing.LastDispatchSeq {
+		t.Fatalf("the engine-only departure changed more than its phase: before %+v, after %+v", departing, left)
+	}
+	if line := logged.String(); strings.Contains(line, unpreparedCloseLine) {
+		t.Fatalf("the prepared ancestor close logged an unprepared-source Warn: %s", line)
+	}
+}
+
+func TestALingeringChecksCloseConsumesItsSourceWithoutReadingItsAncestor(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	const (
+		member       = "LEGION-210"
+		memberNumber = 44
+		memberHead   = "7777777777777777777777777777777777777777"
+		memberMerge  = waitLaterMerge
+	)
+	seedIssue(t, rig.pool, record.Issue{Key: member, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo,
+		Tree: waitRoot, Project: "LEGION", Title: member, Parent: record.ParentOf(waitChild), Phase: phase.Merging,
+		Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: member, Role: claim.RoleMerger, Claim: "member-merger", HandoffCommit: memberHead})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: waitRepo, Number: memberNumber,
+		Branch: "legion/" + member, Base: "main", HeadSHA: memberHead, Failing: []string{}})
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: memberNumber, MergeSHA: memberMerge, HeadSHA: memberHead,
+		Base: "main", MergedAt: rig.now})
+	rig.stands(member, phase.Verifying, "testing")
+	rig.read(waitChild, answerOf(waitChild, nil, passing("ancestor-after", waitChildMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	before := rig.issue(waitChild)
+	root := rig.issue(waitRoot)
+	until := rig.now.Add(rig.engine.cfg.Linger)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, record.DoneStatus, &until
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return rig.engine.store.PutIssue(t.Context(), tx, root)
+	})
+	reading, events := closeHistory(t, member, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(member)}, nil)
+	reading.Parent = waitChild
+	// Keep the complete issue events under the member's recorded verifying ancestor.
+	for i := range 2 {
+		var event map[string]any
+		if err := json.Unmarshal(events[i], &event); err != nil {
+			t.Fatal(err)
+		}
+		event["payload"].(map[string]any)["parent"] = waitChild
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events[i] = encoded
+	}
+	mirrorCloseReading(t, rig, reading)
+	mirrorCloseReading(t, rig, intake.DispatchIssue{Key: waitChild, Parent: waitRoot, Status: "testing", Seq: reading.Seq})
+	var logged testlog.Buffer
+	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	var read []string
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		read = append(read, recorded.Key)
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+
+	rig.read(member, answerOf(member, nil, passing("member-after", memberMerge)))
+
+	if !slices.Equal(read, []string{member}) {
+		t.Fatalf("the lingering checks close read sources %v, want only %s's", read, member)
+	}
+	closed := rig.issue(member)
+	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq != reading.Seq ||
+		closed.ClosedOnChecksAt == nil || closeReadingOpen(t, rig, member) {
+		t.Fatalf("the lingering checks close did not consume its prepared source: %+v", closed)
+	}
+	ancestor := rig.issue(waitChild)
+	if ancestor.Phase != before.Phase || ancestor.Status != before.Status || ancestor.Generation != before.Generation ||
+		ancestor.DispatchStatus != before.DispatchStatus || ancestor.LastDispatchSeq != before.LastDispatchSeq ||
+		ancestor.ClosedOnChecksAt != nil {
+		t.Fatalf("a lingering checks close changed its ancestor despite having no leave: before %+v, after %+v", before, ancestor)
+	}
+	if line := logged.String(); strings.Contains(line, unpreparedCloseLine) {
+		t.Fatalf("the lingering checks close lost prepared consumption coverage: %s", line)
+	}
+}

@@ -248,7 +248,7 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip, outage 
 			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
 			"actor": map[string]string{"kind": "session", "id": "unrelated-session"}, "notify": true,
 			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z",
-				"labels": []string{"legion"}, "resolved_repo": liveRepo, "changed": []string{"labels"}},
+				"labels": []string{"legion"}, "resolved_repo": liveRepo, "external_links": []any{}, "changed": []string{"labels"}},
 		})
 		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 		if err != nil {

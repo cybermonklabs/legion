@@ -228,7 +228,7 @@ func closeDepartureBoard(t *testing.T) (*workflowRuntime, *eventLogDispatch, *sy
 	rows.listed = append(rows.listed, dispatch.IssueSummary{Key: closeGrandchild, Title: closeGrandchild, Status: "backlog",
 		Parent: record.ParentOf(writeChild), Rank: "D", ResolvedRepo: "acme/widgets", LastSeq: 2})
 	rows.logs[closeGrandchild] = []json.RawMessage{json.RawMessage(fmt.Sprintf(
-		`{"id":2,"issue_key":%q,"project":"CAPTURE","seq":2,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"key":%q,"status":"backlog","title":%q,"parent":%q,"rank":"D","resolved_repo":"acme/widgets","changed":["status"]}}`,
+		`{"id":2,"issue_key":%q,"project":"CAPTURE","seq":2,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"key":%q,"status":"backlog","title":%q,"parent":%q,"rank":"D","resolved_repo":"acme/widgets","external_links":[],"changed":["status"]}}`,
 		closeGrandchild, closeGrandchild, closeGrandchild, writeChild))}
 	return w, rows, logs
 }
@@ -336,5 +336,60 @@ func TestARetryListingFailsOnARefusedReadOfAKeptClosingChildWithoutReadingAgain(
 				t.Fatalf("a refused preparation committed the listing: %+v", child)
 			}
 		})
+	}
+}
+
+func TestARecoveryListingKeepsGoingAfterASelectedCloseSourceProofFails(t *testing.T) {
+	t.Parallel()
+	w, rows, logs := closeDepartureBoard(t)
+	// The partial listing omits the intermediate member, so parents-first cannot order the
+	// departure after its verifying ancestor. Preparation must select that ancestor first.
+	const middle = "CAPTURE-873"
+	intermediate := closedWriteChild()
+	intermediate.Key, intermediate.Title, intermediate.Parent = middle, middle, record.ParentOf(writeChild)
+	putOutboxIssue(t, w.pool, w.records, intermediate)
+	departing := recordOf(t, w.pool, w.records, closeGrandchild)
+	departing.Parent = record.ParentOf(middle)
+	putOutboxIssue(t, w.pool, w.records, departing)
+	rows.listed[3].Parent = record.ParentOf(middle)
+	var event map[string]any
+	if err := json.Unmarshal(rows.logs[closeGrandchild][0], &event); err != nil {
+		t.Fatal(err)
+	}
+	event["payload"].(map[string]any)["parent"] = middle
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.logs[closeGrandchild] = []json.RawMessage{raw}
+	// The movement is readable, but the log cannot prove the complete reading at 3.
+	// Its person's author must survive the separate after-record movement read.
+	rows.logs[writeChild] = []json.RawMessage{liveChildStatusEvent(2, "person", "testing", "status")}
+	history := &countedTodoLog{Client: rows}
+	w.dispatch = history
+
+	_, leftOut, err := w.reconcileListing(t.Context(), rows.listed, nil, false)
+	if err != nil {
+		t.Fatalf("a selected member's proof failure failed the recovery listing: %v", err)
+	}
+
+	if len(leftOut) != 0 || readIssue(t, w.pool, writeTodo) == nil {
+		t.Fatalf("the proof failure omitted issues or stopped the other summaries: left out %v", leftOut)
+	}
+	if got := recordOf(t, w.pool, w.records, closeGrandchild); got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != 2 {
+		t.Fatalf("the other member's departure did not apply: %+v", got)
+	}
+	child := recordOf(t, w.pool, w.records, writeChild)
+	if child.Phase != phase.Done || child.Status != "testing" || child.DispatchStatus != "testing" || child.LastDispatchSeq != 3 ||
+		!record.ChildOpen(tickMirrored(t, w.pool)[writeChild], &child) {
+		t.Fatalf("the unproved reading lost its person's movement or bypassed the parent hold: %+v", child)
+	}
+	failure := fmt.Sprintf("the event log of %s ends at 2, before its reading at 3", writeChild)
+	if lines := loggedMessages(t, logs.String(), unprovedListedCloseSourceLine); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+		lines[0]["issue"] != writeChild || lines[0]["seq"] != float64(3) || lines[0]["recorded"] != float64(1) || lines[0]["error"] != failure {
+		t.Fatalf("the failed prepared proof lacks its issue-named Warn: %v; logs %s", lines, logs.String())
+	}
+	if !slices.Equal(history.keys, []string{closeGrandchild, writeChild, writeChild}) || !slices.Equal(history.afters, []int64{1, 0, 1}) {
+		t.Fatalf("the listing did not fall back from the selected proof to ordinary movement: history %v after %v", history.keys, history.afters)
 	}
 }

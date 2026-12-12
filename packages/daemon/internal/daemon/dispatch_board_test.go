@@ -363,7 +363,7 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	}
 	payload := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
-		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo,
+		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
 	}
 	if len(changed) > 0 {
 		payload["changed"] = changed

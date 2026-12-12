@@ -80,7 +80,7 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 	case "session":
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
 	}
-	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild}
+	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
@@ -615,7 +615,7 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeRoot, "seq": seq, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeRoot)},
 		"payload": map[string]any{"key": writeRoot, "status": "todo", "title": writeRoot, "rank": "A", "labels": []string{dispatch.LegionLabel},
-			"resolved_repo": "acme/widgets", "changed": []string{"status"}, "write_id": writeID}})
+			"resolved_repo": "acme/widgets", "external_links": []any{}, "changed": []string{"status"}, "write_id": writeID}})
 	if err != nil {
 		panic(err)
 	}
@@ -794,7 +794,7 @@ func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage
 	}
 	payload := map[string]any{
 		"key": writeChild, "status": status, "title": writeChild, "parent": writeRoot,
-		"rank": "B", "resolved_repo": "acme/widgets",
+		"rank": "B", "resolved_repo": "acme/widgets", "external_links": []any{},
 	}
 	if changed != "" {
 		payload["changed"] = []string{changed}

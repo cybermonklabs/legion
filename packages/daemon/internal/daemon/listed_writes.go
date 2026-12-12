@@ -46,6 +46,8 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 	return true
 }
 
+const unprovedListedCloseSourceLine = "workflow: the listing's prepared close source proves no newer reading. The listing reads the status change separately"
+
 // listedWrite is the status change the fact of recorded's listing, listed, takes its write id
 // and its author from to admission: the newest status change of the issue's Dispatch event log
 // after the record's sequence and at or below the listing's (intake.NewestStatusChange;
@@ -87,20 +89,29 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // the workflow that source while admission holds the listing's summary, before admission's pass
 // judges the member's parent (workflow.Engine.KeepListedClosedReadings). Events that prove no
 // source give none, with a Warn naming the issue, and the listing goes on with the change alone.
+// A selected close's proof failure also warns and falls through to the ordinary after-record
+// movement read. Dispatch read failures retain their types for listedWriteLeftOut.
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, *intake.ReadingSource, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil, nil
 	}
 	if source, selected, err := workflow.PreparedCloseSource(ctx, recorded.Key); selected {
-		if err != nil {
+		if err == nil {
+			// A from-zero proof can find an already applied status source. It supplies coverage for
+			// the close, not new movement or another match of a marked write.
+			if source != nil && source.Change != nil && recorded.Behind(source.Change.Seq) {
+				return source.Change, nil, nil
+			}
+			return nil, nil, nil
+		}
+		var eventLog *dispatch.EventLogError
+		var transient *dispatch.TransientError
+		var answer *dispatch.Error
+		if errors.As(err, &eventLog) || errors.As(err, &transient) || errors.As(err, &answer) {
 			return nil, nil, err
 		}
-		// A from-zero proof can find an already applied status source. It supplies coverage for
-		// the close, not new movement or another match of a marked write.
-		if source != nil && source.Change != nil && recorded.Behind(source.Change.Seq) {
-			return source.Change, nil, nil
-		}
-		return nil, nil, nil
+		w.log.Warn(unprovedListedCloseSourceLine,
+			"issue", recorded.Key, "seq", listed.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 	}
 	inWorkflow := record.InWorkflow(recorded)
 	if !inWorkflow && listed.Status == recorded.Status {

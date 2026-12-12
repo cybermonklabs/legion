@@ -51,6 +51,8 @@ func closeScopeOf(issue record.Issue) closeScope {
 type preparedClose struct {
 	before record.Issue
 	links  []record.PullRequestLink
+	// A verifying member can close through checks or an explicit Dispatch departure.
+	checks bool
 	source *intake.ReadingSource
 	err    error
 }
@@ -274,7 +276,7 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 	p := newCloseProjection(e)
 	projected := preparedClose{before: issue, source: &source}
 	if prepared, ok := closePreparedFor(ctx, issue.Key); ok {
-		projected.before = prepared.before
+		projected.before, projected.checks = prepared.before, prepared.checks
 	}
 	if err := p.sourceLinks(ctx, tx, projected); err != nil {
 		return false, err

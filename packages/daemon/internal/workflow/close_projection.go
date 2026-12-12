@@ -24,34 +24,34 @@ import (
 // child precedence therefore judge projected facts by the same rules as committed ones.
 type closeProjection struct {
 	record.Store
-	engine      Engine
-	issues      map[string]record.Issue
-	prs         map[PullRequestKey]*record.PullRequest
-	links       map[PullRequestKey]*record.PullRequestLink
-	reads       map[string]*record.CheckRead
-	checks      map[string][]record.ProductionCheck
-	defects     map[string][]record.Defect
-	closed      map[string]record.Issue
-	closedLinks map[string][]record.PullRequestLink
-	affected    map[string]closeScope
-	observed    map[string]intake.IssueStatus
-	actions     []closeAction
-	boot        bool
+	engine   Engine
+	issues   map[string]record.Issue
+	prs      map[PullRequestKey]*record.PullRequest
+	links    map[PullRequestKey]*record.PullRequestLink
+	reads    map[string]*record.CheckRead
+	checks   map[string][]record.ProductionCheck
+	defects  map[string][]record.Defect
+	closed   map[string]preparedClose
+	affected map[string]closeScope
+	observed map[string]intake.IssueStatus
+	actions  []closeAction
+	boot     bool
 }
 
 // A close's observation is consumed before its leave judges the ancestors. The projection
 // suspends that ladder while the outer Reader obtains the source, then resumes it nearest first.
 type closeAction struct {
-	key   string
-	leave bool
+	key    string
+	leave  bool
+	checks bool
 }
 
 func newCloseProjection(e *Engine) *closeProjection {
 	p := &closeProjection{Store: e.store, issues: map[string]record.Issue{},
 		prs: map[PullRequestKey]*record.PullRequest{}, links: map[PullRequestKey]*record.PullRequestLink{},
 		reads: map[string]*record.CheckRead{}, checks: map[string][]record.ProductionCheck{},
-		defects: map[string][]record.Defect{}, closed: map[string]record.Issue{},
-		affected: map[string]closeScope{}, observed: map[string]intake.IssueStatus{}, closedLinks: map[string][]record.PullRequestLink{}}
+		defects: map[string][]record.Defect{}, closed: map[string]preparedClose{},
+		affected: map[string]closeScope{}, observed: map[string]intake.IssueStatus{}}
 	p.engine = Engine{store: p, cfg: e.cfg, log: e.log}
 	return p
 }
@@ -256,10 +256,10 @@ func (p *closeProjection) judge(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || !view.wait.Done() {
 		return err
 	}
-	return p.depart(ctx, tx, *issue, record.DoneStatus)
+	return p.depart(ctx, tx, *issue, record.DoneStatus, true)
 }
 
-func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, checks bool) error {
 	if err := p.affect(ctx, tx, issue); err != nil {
 		return err
 	}
@@ -269,8 +269,7 @@ func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err != nil {
 				return err
 			}
-			p.closedLinks[issue.Key] = links
-			p.closed[issue.Key] = issue
+			p.closed[issue.Key] = preparedClose{before: issue, links: links, checks: checks}
 		}
 	}
 	issue.Phase, issue.Status = phase.Done, status
@@ -285,7 +284,7 @@ func (p *closeProjection) depart(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	p.issues[issue.Key] = issue
-	p.actions = append(p.actions, closeAction{key: issue.Key, leave: true})
+	p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, checks: checks})
 	return nil
 }
 
@@ -301,7 +300,8 @@ func (p *closeProjection) collect(ctx context.Context, tx pgx.Tx, preparation *c
 		byKey[mirror.Key] = mirror
 	}
 	for _, key := range keys {
-		closed := p.closed[key]
+		prepared := p.closed[key]
+		closed := prepared.before
 		closed.Phase, closed.Status = phase.Done, record.DoneStatus
 		mirror := byKey[key]
 		if !record.ClosedMemberReading(closed, mirror.Status, mirror.Seq) {
@@ -310,7 +310,7 @@ func (p *closeProjection) collect(ctx context.Context, tx pgx.Tx, preparation *c
 		if _, selected := preparation.issues[key]; selected {
 			continue
 		}
-		preparation.issues[key] = preparedClose{before: p.closed[key], links: p.closedLinks[key]}
+		preparation.issues[key] = prepared
 	}
 	return nil
 }
@@ -357,11 +357,16 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 			return nil
 		}
 	}
-	if err := p.affect(ctx, tx, *issue); err != nil {
-		return err
+	// Only a new close leaves and judges ancestors, including those under the observed parent.
+	// An already-closed member only records its reading and queues ancestor reads.
+	// takeLinks covers the taker and displaced holders when its link diff changes ownership.
+	if prepared.before.Phase != phase.Done {
+		if err := p.affect(ctx, tx, *issue); err != nil {
+			return err
+		}
 	}
 	if _, selected := p.closed[issue.Key]; !selected && prepared.before.Phase != phase.Done {
-		p.actions = append(p.actions, closeAction{key: issue.Key, leave: true})
+		p.actions = append(p.actions, closeAction{key: issue.Key, leave: true, checks: prepared.checks})
 	}
 	if reading.LinksKnown {
 		if err := p.takeLinks(ctx, tx, *issue, reading.Links); err != nil {
@@ -377,7 +382,10 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 		return err
 	}
 	p.issues[issue.Key] = observed
-	return p.affect(ctx, tx, observed)
+	if prepared.before.Phase != phase.Done {
+		return p.affect(ctx, tx, observed)
+	}
+	return nil
 }
 
 func (p *closeProjection) project(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
@@ -781,7 +789,7 @@ func (p *closeProjection) judgeMerge(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	row, ok := s.walk.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !view.wait.Done()})
 	if ok && row.To == phase.Done {
-		return p.depart(ctx, tx, issue, record.DoneStatus)
+		return p.depart(ctx, tx, issue, record.DoneStatus, false)
 	}
 	if ok && row.To == phase.Verifying {
 		stored, err := storedWaitOf(issue)
@@ -872,7 +880,7 @@ func (p *closeProjection) dispatch(ctx context.Context, tx pgx.Tx, fact intake.D
 		}
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		return p.depart(ctx, tx, *issue, fact.Status)
+		return p.depart(ctx, tx, *issue, fact.Status, false)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		root, err := p.Issue(ctx, tx, issue.Tree)
@@ -1253,9 +1261,12 @@ func (p *closeProjection) nextCloseAction(ctx context.Context, tx pgx.Tx) error 
 	if err != nil || issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return err
 	}
-	lingers, err := record.TreeLingers(ctx, p, tx, issue.Tree)
-	if err != nil || lingers {
-		return err
+	// A checks close in a lingering tree does not leave. Every departure still judges ancestors.
+	if action.checks {
+		lingers, err := record.TreeLingers(ctx, p, tx, issue.Tree)
+		if err != nil || lingers {
+			return err
+		}
 	}
 	members, err := p.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
