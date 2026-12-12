@@ -207,7 +207,9 @@ describe("dispatch config through the CLI", () => {
     );
     const message = result.stdout + result.stderr;
     expect(result.code).toBe(2);
-    expect(message.match(/Use dispatch config set <setting> <value> --project KEY/g)).toHaveLength(1);
+    expect(message.match(/Use dispatch config set <setting> <value> --project KEY/g)).toHaveLength(
+      1
+    );
     expect(message).toContain("1 problem");
     expect(requests).toEqual([]);
   });
