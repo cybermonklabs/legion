@@ -1,0 +1,281 @@
+//go:build natslive
+
+// Fan-out's records: the committed vectors of every one, which packages/contracts'
+// src/envoy-fanout.test.ts runs too, and the encoded maximum of each. None of these needs a server;
+// the file carries the natslive tag because fan-out's checks rely on its tests, and each such test
+// runs in the natslive step.
+
+package listenerwire_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type fanoutVectors struct {
+	Type    string             `json:"type"`
+	Valid   []catchupVectorRow `json:"valid"`
+	Refused []catchupVectorRow `json:"refused"`
+}
+
+func readFanoutVectors(name string) (fanoutVectors, error) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "fanout", name+".json"))
+	if err != nil {
+		return fanoutVectors{}, err
+	}
+	var vectors fanoutVectors
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		return fanoutVectors{}, fmt.Errorf("decode testdata/fanout/%s.json: %w", name, err)
+	}
+	return vectors, nil
+}
+
+// fanoutRoundTrip decodes raw as a T, encodes it and decodes that again, and answers the encoding,
+// refusing when the two decodes differ.
+func fanoutRoundTrip[T listenerwire.FanoutWireType](raw []byte) ([]byte, error) {
+	first, err := listenerwire.DecodeFanout[T](raw)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := listenerwire.EncodeFanout(first)
+	if err != nil {
+		return nil, fmt.Errorf("encode the decoded value: %w", err)
+	}
+	second, err := listenerwire.DecodeFanout[T](encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode the encoding %s: %w", encoded, err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		return nil, fmt.Errorf("decoded %+v, then %+v from its encoding %s", first, second, encoded)
+	}
+	return encoded, nil
+}
+
+// fanoutCodecs is the round trip of each record by its name. A record of AllFanoutWireTypes
+// missing here fails TestEveryFanoutWireTypeRoundTripsItsCommittedVector.
+var fanoutCodecs = map[string]func([]byte) ([]byte, error){
+	"FanoutOwner":          fanoutRoundTrip[listenerwire.FanoutOwner],
+	"FanoutFence":          fanoutRoundTrip[listenerwire.FanoutFence],
+	"FanoutCheckpoint":     fanoutRoundTrip[listenerwire.FanoutCheckpoint],
+	"FanoutContextState":   fanoutRoundTrip[listenerwire.FanoutContextState],
+	"FanoutAuthorityState": fanoutRoundTrip[listenerwire.FanoutAuthorityState],
+	"FanoutLiveness":       fanoutRoundTrip[listenerwire.FanoutLiveness],
+}
+
+// Each fan-out record has its committed vector file, every valid value of it decodes, encodes to
+// its own text, the fields it does not know kept after its own, and decodes again to the same
+// value, and every refused value is refused. This is the first release of these records, so no
+// earlier release's record is read: the vectors are the records of this one.
+func TestEveryFanoutWireTypeRoundTripsItsCommittedVector(t *testing.T) {
+	t.Parallel()
+	if len(listenerwire.AllFanoutWireTypes) == 0 {
+		t.Fatal("UNKNOWN: AllFanoutWireTypes names no type")
+	}
+	for name := range fanoutCodecs {
+		if !slices.Contains(listenerwire.AllFanoutWireTypes, name) {
+			t.Errorf("the round trip of %s names no type of AllFanoutWireTypes", name)
+		}
+	}
+	for _, name := range listenerwire.AllFanoutWireTypes {
+		t.Run(name, func(t *testing.T) {
+			roundTrip, ok := fanoutCodecs[name]
+			if !ok {
+				t.Fatalf("%s has no round trip in fanoutCodecs", name)
+			}
+			vectors, err := readFanoutVectors(name)
+			if err != nil {
+				t.Fatalf("%s has no committed vector: %v", name, err)
+			}
+			if vectors.Type != name || len(vectors.Valid) == 0 || len(vectors.Refused) == 0 {
+				t.Fatalf("testdata/fanout/%s.json names type %q with %d valid and %d refused values; want %s with at least one of each",
+					name, vectors.Type, len(vectors.Valid), len(vectors.Refused), name)
+			}
+			for _, row := range vectors.Valid {
+				encoded, err := roundTrip([]byte(row.Value))
+				if err != nil {
+					t.Errorf("valid %q: %v", row.Name, err)
+				} else if string(encoded) != row.canonical() {
+					t.Errorf("valid %q encodes to\n%s\nwant\n%s", row.Name, encoded, row.canonical())
+				}
+			}
+			for _, row := range vectors.Refused {
+				if encoded, err := roundTrip([]byte(row.Value)); err == nil {
+					t.Errorf("refused %q decodes, and encodes to %s", row.Name, encoded)
+				}
+			}
+		})
+	}
+}
+
+var maximalHolder = strings.Repeat("h", listenerwire.FanoutHolderMaxBytes)
+
+func fanoutEncodedSize[T listenerwire.FanoutWireType](t *testing.T, v T) int {
+	t.Helper()
+	raw, err := listenerwire.EncodeFanout(v)
+	if err != nil {
+		t.Fatalf("EncodeFanout(maximal %T): %v", v, err)
+	}
+	return len(raw)
+}
+
+// requireFanoutRefused fails the test when v encodes: it is one past a bound of its record.
+func requireFanoutRefused[T listenerwire.FanoutWireType](t *testing.T, what string, v T) {
+	t.Helper()
+	if raw, err := listenerwire.EncodeFanout(v); err == nil {
+		t.Errorf("%s encodes to %d bytes, want a refusal", what, len(raw))
+	}
+}
+
+// The owner key's value with every field at its longest, a term and two fence sequences of
+// JSONSequenceMax, a holder of FanoutHolderMaxBytes and the phase acquiring, encodes to exactly
+// FanoutOwnerMaxBytes, and a holder one byte longer is refused.
+func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	owner := listenerwire.FanoutOwner{
+		Term:            maximalSeq,
+		Holder:          maximalHolder,
+		Phase:           listenerwire.FanoutPhaseAcquiring,
+		CopyFenceSeq:    maximalSeq,
+		MailboxFenceSeq: maximalSeq,
+	}
+	if size := fanoutEncodedSize(t, owner); size != listenerwire.FanoutOwnerMaxBytes {
+		t.Errorf("the largest owner encodes to %d bytes, want FanoutOwnerMaxBytes = %d", size, listenerwire.FanoutOwnerMaxBytes)
+	}
+	owner.Holder += "h"
+	requireFanoutRefused(t, "an owner whose holder is one byte past its bound", owner)
+}
+
+// A fence's body with every field at its longest encodes to exactly FanoutFenceMaxBytes.
+func TestTheLargestFanoutFenceEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	fence := listenerwire.FanoutFence{Term: maximalSeq, Holder: maximalHolder, Phase: listenerwire.FanoutPhaseAcquiring, FenceSeq: maximalSeq}
+	if size := fanoutEncodedSize(t, fence); size != listenerwire.FanoutFenceMaxBytes {
+		t.Errorf("the largest fence encodes to %d bytes, want FanoutFenceMaxBytes = %d", size, listenerwire.FanoutFenceMaxBytes)
+	}
+}
+
+// The liveness bucket's value with a holder of FanoutHolderMaxBytes and a term of JSONSequenceMax
+// encodes to exactly FanoutLivenessMaxBytes.
+func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	liveness := listenerwire.FanoutLiveness{Holder: maximalHolder, Term: maximalSeq}
+	if size := fanoutEncodedSize(t, liveness); size != listenerwire.FanoutLivenessMaxBytes {
+		t.Errorf("the largest liveness encodes to %d bytes, want FanoutLivenessMaxBytes = %d", size, listenerwire.FanoutLivenessMaxBytes)
+	}
+}
+
+// The checkpoint with every field at its longest, three stream identities of StreamIDMaxBytes,
+// three sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes
+// as two and FanoutCheckpointNoncesMax nonces, encodes to exactly FanoutCheckpointMaxBytes. One
+// nonce more, and a recovery id one byte longer, are refused.
+func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	nonces := func(n int) []listenerwire.FanoutNonce {
+		out := make([]listenerwire.FanoutNonce, n)
+		for i := range out {
+			out[i] = listenerwire.FanoutNonce{CopyID: fmt.Sprintf("%064x", i), Nonce: fmt.Sprintf("%032x", i)}
+		}
+		return out
+	}
+	checkpoint := listenerwire.FanoutCheckpoint{
+		SourceStreamID:  maximalStreamID,
+		SourceSeq:       maximalSeq,
+		MailboxStreamID: maximalStreamID,
+		RecoveryID:      wideText(listenerwire.FanoutRecoveryIDMaxBytes),
+		RestoredThrough: &maximalSeq,
+		CutStreamID:     maximalStreamID,
+		CutSeq:          &maximalSeq,
+		Nonces:          nonces(listenerwire.FanoutCheckpointNoncesMax),
+	}
+	size := fanoutEncodedSize(t, checkpoint)
+	t.Logf("the largest checkpoint encodes to %d bytes", size)
+	if size != listenerwire.FanoutCheckpointMaxBytes {
+		t.Errorf("the largest checkpoint encodes to %d bytes, want FanoutCheckpointMaxBytes = %d", size, listenerwire.FanoutCheckpointMaxBytes)
+	}
+	overNonces := checkpoint
+	overNonces.Nonces = nonces(listenerwire.FanoutCheckpointNoncesMax + 1)
+	requireFanoutRefused(t, "a checkpoint of one nonce past its bound", overNonces)
+	overRecovery := checkpoint
+	overRecovery.RecoveryID += "r"
+	requireFanoutRefused(t, "a checkpoint whose recovery id is one byte past its bound", overRecovery)
+}
+
+// The context state with FanoutContextTopicsMax followed subjects of CatchupTopicMaxBytes each, every
+// byte past notifications. one JSON writes as two, a record sequence and an absence clock of
+// JSONSequenceMax, the status registered and a presence time with nine fraction digits encodes to
+// exactly FanoutContextStateMaxBytes. One topic more, and a topic one byte longer, are refused. Its
+// topic bounds are the catch-up wire's, which wait on a person's decision.
+func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	state := listenerwire.FanoutContextState{
+		RecordSeq:  maximalSeq,
+		Status:     listenerwire.FanoutContextStatusRegistered,
+		Topics:     maximalTopics(listenerwire.FanoutContextTopicsMax, listenerwire.CatchupTopicMaxBytes),
+		PresenceAt: maximalTime,
+		AbsenceMs:  maximalSeq,
+	}
+	size := fanoutEncodedSize(t, state)
+	t.Logf("the largest context state encodes to %d bytes", size)
+	if size != listenerwire.FanoutContextStateMaxBytes {
+		t.Errorf("the largest context state encodes to %d bytes, want FanoutContextStateMaxBytes = %d", size, listenerwire.FanoutContextStateMaxBytes)
+	}
+	overCount := state
+	overCount.Topics = maximalTopics(listenerwire.FanoutContextTopicsMax+1, listenerwire.CatchupTopicMaxBytes)
+	requireFanoutRefused(t, "a context state of one topic past its bound", overCount)
+	overBytes := state
+	overBytes.Topics = maximalTopics(1, listenerwire.CatchupTopicMaxBytes+1)
+	requireFanoutRefused(t, "a context state whose topic is one byte past its bound", overBytes)
+}
+
+// The authority state is bounded by its encoding rather than by a count of keys: a state whose
+// keys bring it to exactly FanoutAuthorityStateMaxBytes is written and read back, and one key more,
+// or one byte more, is refused by the encoder and by the decoder.
+func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	state := listenerwire.FanoutAuthorityState{
+		Keys:   []listenerwire.FanoutAuthorityKey{},
+		Passes: []listenerwire.FanoutProjectPass{{Project: "P000000000", PassSeq: maximalSeq, PassAt: maximalTime}},
+	}
+	key := func(i int) listenerwire.FanoutAuthorityKey {
+		return listenerwire.FanoutAuthorityKey{Key: fmt.Sprintf("o%07d.r", i), Projects: []string{"P000000000"}}
+	}
+	base := fanoutEncodedSize(t, state)
+	state.Keys = []listenerwire.FanoutAuthorityKey{key(0)}
+	one := fanoutEncodedSize(t, state) - base
+	// Each key after the first adds its encoding and a comma; the room left after the last whole
+	// one is filled by the last key's repository token: '"', each one JSON writes as two, and one
+	// 'x' for an odd byte.
+	count := 1 + (listenerwire.FanoutAuthorityStateMaxBytes-base-one)/(one+1)
+	room := listenerwire.FanoutAuthorityStateMaxBytes - base - one - (count-1)*(one+1)
+	state.Keys = make([]listenerwire.FanoutAuthorityKey, count)
+	for i := range count {
+		state.Keys[i] = key(i)
+	}
+	state.Keys[count-1].Key += wideText(room/2) + strings.Repeat("x", room%2)
+	raw, err := listenerwire.EncodeFanout(state)
+	if err != nil {
+		t.Fatalf("EncodeFanout(the largest authority state): %v", err)
+	}
+	t.Logf("the largest authority state holds %d keys and encodes to %d bytes", count, len(raw))
+	if len(raw) != listenerwire.FanoutAuthorityStateMaxBytes {
+		t.Fatalf("the largest authority state encodes to %d bytes, want FanoutAuthorityStateMaxBytes = %d", len(raw), listenerwire.FanoutAuthorityStateMaxBytes)
+	}
+	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](raw); err != nil {
+		t.Errorf("DecodeFanout(the largest authority state): %v", err)
+	}
+	over := state
+	over.Keys = append(slices.Clone(state.Keys), key(count))
+	requireFanoutRefused(t, "an authority state of one key past its bound", over)
+	longer := strings.Replace(string(raw), `,"passes"`, ` ,"passes"`, 1)
+	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState]([]byte(longer)); err == nil {
+		t.Errorf("an authority state one byte past FanoutAuthorityStateMaxBytes decodes")
+	}
+}

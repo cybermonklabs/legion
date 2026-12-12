@@ -1,0 +1,67 @@
+{
+  "type": "FanoutContextState",
+  "valid": [
+    {
+      "name": "a registered context following two subjects, its session present",
+      "value": "{\"record_seq\":42,\"status\":\"registered\",\"topics\":[\"notifications.github.acme.widget.>\",\"notifications.team.*\"],\"presence_at\":\"2026-12-12T04:00:00.123Z\",\"absence_ms\":0}"
+    },
+    {
+      "name": "a retired context, with no presence read and its clock at 72 hours",
+      "value": "{\"record_seq\":7,\"status\":\"retired\",\"topics\":[],\"absence_ms\":259200000}"
+    },
+    {
+      "name": "topics kept in the record's order, not sorted",
+      "value": "{\"record_seq\":9,\"status\":\"registered\",\"topics\":[\"notifications.z\",\"notifications.a\"],\"absence_ms\":1500}"
+    },
+    {
+      "name": "a context state of a later release, whose field this one does not know is kept",
+      "value": "{\"record_seq\":9,\"status\":\"registered\",\"topics\":[],\"absence_ms\":0,\"rewritten_at\":\"2026-12-12T04:00:00Z\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no absence clock",
+      "value": "{\"record_seq\":42,\"status\":\"registered\",\"topics\":[]}"
+    },
+    {
+      "name": "a record sequence of 0",
+      "value": "{\"record_seq\":0,\"status\":\"registered\",\"topics\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "a status outside the closed list",
+      "value": "{\"record_seq\":1,\"status\":\"unknown\",\"topics\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "a topic named twice",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications.a\",\"notifications.a\"],\"absence_ms\":0}"
+    },
+    {
+      "name": "a topic outside notifications.",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"envoy.live.session.a\"],\"absence_ms\":0}"
+    },
+    {
+      "name": "a topic with > before its last token",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications.>.a\"],\"absence_ms\":0}"
+    },
+    {
+      "name": "a topic with an empty token",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[\"notifications..a\"],\"absence_ms\":0}"
+    },
+    {
+      "name": "a presence time with an offset rather than in UTC",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"2026-12-12T04:00:00+00:00\",\"absence_ms\":0}"
+    },
+    {
+      "name": "a presence time with a trailing zero in its fraction",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"2026-12-12T04:00:00.100Z\",\"absence_ms\":0}"
+    },
+    {
+      "name": "Go's zero time as the presence time",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":[],\"presence_at\":\"0001-01-01T00:00:00Z\",\"absence_ms\":0}"
+    },
+    {
+      "name": "topics that are a string",
+      "value": "{\"record_seq\":1,\"status\":\"registered\",\"topics\":\"notifications.a\",\"absence_ms\":0}"
+    }
+  ]
+}

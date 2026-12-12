@@ -95,6 +95,10 @@ type Store struct {
 	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
 	// readings, and nil for every other row.
 	Limit *ByteLimit
+	// AllowAtomic is whether the row's stream, a bucket's among them, takes atomic batch publishes
+	// (allow_atomic). nats.go v1.55.0's StreamConfig has no such field, so the row states it here
+	// and Config does not render it: a create of the store sends it beside Config.
+	AllowAtomic bool
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.

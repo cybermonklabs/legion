@@ -1,0 +1,349 @@
+package listenerwire
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The decoder and encoder of fan-out's records, by the field tables of fanout_generated.go, which
+// packages/contracts' scripts/gen-go.ts writes from the one declaration in src/envoy-fanout.ts:
+// the twin of that module's decodeFanout and encodeFanout, and both run the vectors under
+// testdata/fanout/. A decoder reads JSON as the catch-up decoders do (UTF-8, no escaped lone
+// surrogate, digits alone for a number, each name matched exactly), refuses a missing or malformed
+// field and a value past its bound, and keeps each field it does not know. The encoder writes each
+// field in table order as ECMAScript's JSON.stringify writes it, then each kept field in ascending
+// order of its name's bytes, and refuses what the decoder refuses.
+
+// FanoutUnknown is each field a fan-out value holds that this release does not know, by its name,
+// as its JSON text with no white space outside its strings, as encoding/json's Compact writes it.
+type FanoutUnknown map[string]string
+
+// fanoutKind is the JSON type and rule of one field (FanoutFieldType in the TypeScript).
+type fanoutKind int
+
+const (
+	fanoutSeq fanoutKind = iota
+	fanoutHolder
+	fanoutStreamID
+	fanoutText
+	fanoutTime
+	fanoutTopic
+	fanoutProject
+	fanoutAuthorityKey
+	fanoutDigest
+	fanoutRandomID
+	fanoutEnum
+	fanoutObject
+	fanoutList
+)
+
+// fanoutField is one field of a shape, or a list's item, which has no name. A maxItems of 0 is no
+// count of the list's own; every list names each item, or each item's by field, once.
+type fanoutField struct {
+	json, goName string
+	kind         fanoutKind
+	min          uint64
+	maxBytes     int
+	list         string
+	shape        string
+	item         *fanoutField
+	minItems     int
+	maxItems     int
+	sorted       bool
+	by           string
+	optional     bool
+}
+
+// fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding, and
+// each group of together is held whole or not at all.
+type fanoutShape struct {
+	maxBytes int
+	together [][]string
+	fields   []fanoutField
+}
+
+// errFanout is every refusal of the fan-out codec.
+var errFanout = errors.New("listenerwire: a fan-out record is refused")
+
+func fanoutFail(what, format string, args ...any) error {
+	return fmt.Errorf("%w: %s: %s", errFanout, what, fmt.Sprintf(format, args...))
+}
+
+// DecodeFanout is the fan-out record of type T that raw holds, each field it does not know kept in
+// Unknown. It refuses text the TypeScript twin refuses: not one JSON object, a missing or malformed
+// field, a value past its bound, some but not all of a group of fields that come together, and an
+// encoding past its type's bound.
+func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
+	var v T
+	name := reflect.TypeOf(v).Name()
+	if maxBytes := fanoutShapes[name].maxBytes; maxBytes > 0 && len(raw) > maxBytes {
+		return v, fanoutFail(name, "an encoding of %d bytes, past %d", len(raw), maxBytes)
+	}
+	if err := checkCatchupJSON(raw); err != nil {
+		return v, fanoutFail(name, "%v", err)
+	}
+	if err := decodeFanoutShape(name, name, raw, reflect.ValueOf(&v).Elem()); err != nil {
+		var zero T
+		return zero, err
+	}
+	return v, nil
+}
+
+// EncodeFanout is the JSON text of v: its fields in table order, each as JSON.stringify writes it,
+// then each field it kept, in ascending order of the bytes of their names. It refuses what
+// DecodeFanout refuses, so DecodeFanout takes back what it writes.
+func EncodeFanout[T FanoutWireType](v T) ([]byte, error) {
+	name := reflect.TypeOf(v).Name()
+	raw, err := appendFanoutShape(nil, name, reflect.ValueOf(v))
+	if err != nil {
+		return nil, fanoutFail(name, "%v", err)
+	}
+	if _, err := DecodeFanout[T](raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// decodeFanoutShape reads raw, an object of shape name, into v, a struct of that type: each field
+// the shape declares by its type, then each group of fields that come together, then each field it
+// does not know into Unknown.
+func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) error {
+	shape := fanoutShapes[name]
+	var members map[string]json.RawMessage
+	if isJSONNull(raw) || json.Unmarshal(raw, &members) != nil {
+		return fanoutFail(what, "not a JSON object")
+	}
+	for _, field := range shape.fields {
+		value, present := members[field.json]
+		if !present {
+			if field.optional {
+				continue
+			}
+			return fanoutFail(what, "missing field %s", field.json)
+		}
+		if err := decodeFanoutValue(what+" "+field.json, field, value, v.FieldByName(field.goName)); err != nil {
+			return err
+		}
+	}
+	for _, group := range shape.together {
+		held := 0
+		for _, name := range group {
+			if _, ok := members[name]; ok {
+				held++
+			}
+		}
+		if held != 0 && held != len(group) {
+			return fanoutFail(what, "holds some of %s", strings.Join(group, ", "))
+		}
+	}
+	var unknown FanoutUnknown
+	for key, value := range members {
+		if slices.ContainsFunc(shape.fields, func(f fanoutField) bool { return f.json == key }) {
+			continue
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, value); err != nil {
+			return fanoutFail(what, "field %s is not JSON", key)
+		}
+		if unknown == nil {
+			unknown = FanoutUnknown{}
+		}
+		unknown[key] = compact.String()
+	}
+	v.FieldByName("Unknown").Set(reflect.ValueOf(unknown))
+	return nil
+}
+
+// decodeFanoutValue reads raw, the value of one field or list item, into out.
+func decodeFanoutValue(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
+	switch field.kind {
+	case fanoutObject:
+		return decodeFanoutShape(what, field.shape, raw, out)
+	case fanoutList:
+		return decodeFanoutList(what, field, raw, out)
+	case fanoutSeq:
+		number, ok := catchupNumber(raw, field.min, native.JSONSequenceMax)
+		if !ok {
+			return fanoutFail(what, "not a whole number from %d to %d", field.min, uint64(native.JSONSequenceMax))
+		}
+		if out.Kind() == reflect.Pointer {
+			out.Set(reflect.ValueOf(&number))
+		} else {
+			out.SetUint(number)
+		}
+		return nil
+	case fanoutTime:
+		text, ok := catchupString(raw)
+		t, canonical := parseCatchupTime(text)
+		if !ok || !canonical {
+			return fanoutFail(what, "not a canonical RFC 3339 time in UTC")
+		}
+		out.Set(reflect.ValueOf(t))
+		return nil
+	}
+	text, ok := catchupString(raw)
+	if !ok {
+		return fanoutFail(what, "not a string")
+	}
+	if rule, valid := validFanoutText(field, text); !valid {
+		return fanoutFail(what, "not %s", rule)
+	}
+	out.SetString(text)
+	return nil
+}
+
+// validFanoutText reports whether text is a value of field's string kind, and names the rule.
+func validFanoutText(field fanoutField, text string) (string, bool) {
+	switch field.kind {
+	case fanoutHolder:
+		return "a holder", fanoutHolderPattern.MatchString(text)
+	case fanoutStreamID:
+		return "a stream identity", native.ValidStreamID(text)
+	case fanoutText:
+		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
+			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)
+	case fanoutTopic:
+		return "a followed subject under notifications.", validCatchupTopic(text)
+	case fanoutProject:
+		return "a project key", catchupProjectKeyPattern.MatchString(text)
+	case fanoutAuthorityKey:
+		owner, repo, two := strings.Cut(text, ".")
+		return "a repository's authority key", two && native.ValidSubjectToken(owner) && native.ValidSubjectToken(repo) &&
+			len(native.AuthorityRecordPrefix)+len(text) <= native.SubjectMaxBytes
+	case fanoutDigest:
+		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
+	case fanoutRandomID:
+		return "128 random bits as 32 lowercase hexadecimal characters", lowerHex(text, 32)
+	case fanoutEnum:
+		words := fanoutClosedLists[field.list]
+		return "one of " + strings.Join(words, ", "), slices.Contains(words, text)
+	}
+	return "a known field kind", false
+}
+
+// decodeFanoutList reads raw, a list of field's items, into out: a count within field's bounds,
+// each item or each item's by field once, and in ascending order of their bytes when sorted.
+func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
+	var items []json.RawMessage
+	if isJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
+		return fanoutFail(what, "not a list")
+	}
+	if len(items) < field.minItems || (field.maxItems > 0 && len(items) > field.maxItems) {
+		return fanoutFail(what, "a list of %d items, not %d to %d", len(items), field.minItems, field.maxItems)
+	}
+	list := reflect.MakeSlice(out.Type(), len(items), len(items))
+	seen := make(map[string]bool, len(items))
+	previous := ""
+	for i, item := range items {
+		element := list.Index(i)
+		if err := decodeFanoutValue(fmt.Sprintf("%s[%d]", what, i), *field.item, item, element); err != nil {
+			return err
+		}
+		key := element
+		if field.by != "" {
+			key = element.FieldByName(fanoutGoName(field.item.shape, field.by))
+		}
+		if seen[key.String()] {
+			return fanoutFail(what, "names an item twice")
+		}
+		if field.sorted && i > 0 && key.String() <= previous {
+			return fanoutFail(what, "not each once in ascending order")
+		}
+		seen[key.String()] = true
+		previous = key.String()
+	}
+	out.Set(list)
+	return nil
+}
+
+// fanoutGoName is the Go name of shape's field named jsonName.
+func fanoutGoName(shape, jsonName string) string {
+	for _, field := range fanoutShapes[shape].fields {
+		if field.json == jsonName {
+			return field.goName
+		}
+	}
+	panic(fmt.Sprintf("listenerwire: fan-out shape %s has no field %s", shape, jsonName))
+}
+
+func appendFanoutShape(dst []byte, name string, v reflect.Value) ([]byte, error) {
+	shape := fanoutShapes[name]
+	dst = append(dst, '{')
+	first := true
+	var err error
+	for _, field := range shape.fields {
+		value := v.FieldByName(field.goName)
+		if field.optional && catchupAbsent(value) {
+			continue
+		}
+		if !first {
+			dst = append(dst, ',')
+		}
+		first = false
+		if dst, err = appendCatchupJSONString(dst, field.json); err != nil {
+			return nil, err
+		}
+		if dst, err = appendFanoutValue(append(dst, ':'), field, value); err != nil {
+			return nil, fmt.Errorf("%s: %w", field.json, err)
+		}
+	}
+	unknown, _ := v.FieldByName("Unknown").Interface().(FanoutUnknown)
+	for _, key := range slices.Sorted(maps.Keys(unknown)) {
+		if slices.ContainsFunc(shape.fields, func(f fanoutField) bool { return f.json == key }) {
+			return nil, fmt.Errorf("a kept field %s that %s declares", key, name)
+		}
+		if !first {
+			dst = append(dst, ',')
+		}
+		first = false
+		if dst, err = appendCatchupJSONString(dst, key); err != nil {
+			return nil, err
+		}
+		dst = append(append(dst, ':'), unknown[key]...)
+	}
+	return append(dst, '}'), nil
+}
+
+func appendFanoutValue(dst []byte, field fanoutField, v reflect.Value) ([]byte, error) {
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil, errors.New("missing value")
+		}
+		v = v.Elem()
+	}
+	switch field.kind {
+	case fanoutSeq:
+		if v.Uint() > native.JSONSequenceMax {
+			return nil, fmt.Errorf("%d is above %d", v.Uint(), uint64(native.JSONSequenceMax))
+		}
+		return strconv.AppendUint(dst, v.Uint(), 10), nil
+	case fanoutTime:
+		return appendCatchupJSONString(dst, canonicalCatchupTime(v.Interface().(time.Time)))
+	case fanoutObject:
+		return appendFanoutShape(dst, field.shape, v)
+	case fanoutList:
+		dst = append(dst, '[')
+		for i := range v.Len() {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			var err error
+			if dst, err = appendFanoutValue(dst, *field.item, v.Index(i)); err != nil {
+				return nil, err
+			}
+		}
+		return append(dst, ']'), nil
+	}
+	return appendCatchupJSONString(dst, v.String())
+}

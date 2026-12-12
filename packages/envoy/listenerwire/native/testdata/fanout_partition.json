@@ -1,0 +1,29 @@
+{
+  "tag": "envoy-fanout-partition-v1",
+  "partitions": [
+    {"session_id": "ses_a", "partitions": 1, "partition": 0},
+    {"session_id": "ses_a", "partitions": 4, "partition": 1},
+    {"session_id": "ses_a", "partitions": 16, "partition": 9},
+    {"session_id": "ses_a", "partitions": 4294967295, "partition": 3133766723},
+    {"session_id": "ses_b", "partitions": 1, "partition": 0},
+    {"session_id": "ses_b", "partitions": 4, "partition": 3},
+    {"session_id": "ses_b", "partitions": 16, "partition": 15},
+    {"session_id": "ses_b", "partitions": 4294967295, "partition": 2490155444},
+    {"session_id": "01a267cd-6058-73d8-a143-ba393460091b", "partitions": 1, "partition": 0},
+    {"session_id": "01a267cd-6058-73d8-a143-ba393460091b", "partitions": 4, "partition": 1},
+    {"session_id": "01a267cd-6058-73d8-a143-ba393460091b", "partitions": 16, "partition": 13},
+    {"session_id": "01a267cd-6058-73d8-a143-ba393460091b", "partitions": 4294967295, "partition": 1635549716},
+    {"session_id": "session-0001", "partitions": 1, "partition": 0},
+    {"session_id": "session-0001", "partitions": 4, "partition": 3},
+    {"session_id": "session-0001", "partitions": 16, "partition": 3},
+    {"session_id": "session-0001", "partitions": 4294967295, "partition": 312073199},
+    {"session_id": "a", "partitions": 1, "partition": 0},
+    {"session_id": "a", "partitions": 4, "partition": 3},
+    {"session_id": "a", "partitions": 16, "partition": 7},
+    {"session_id": "a", "partitions": 4294967295, "partition": 198868338},
+    {"session_id": "Z=/_-9", "partitions": 1, "partition": 0},
+    {"session_id": "Z=/_-9", "partitions": 4, "partition": 3},
+    {"session_id": "Z=/_-9", "partitions": 16, "partition": 11},
+    {"session_id": "Z=/_-9", "partitions": 4294967295, "partition": 453175388}
+  ]
+}

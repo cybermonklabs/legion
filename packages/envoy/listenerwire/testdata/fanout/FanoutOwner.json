@@ -1,0 +1,81 @@
+{
+  "type": "FanoutOwner",
+  "valid": [
+    {
+      "name": "an active owner with both fences installed",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481}"
+    },
+    {
+      "name": "an owner acquiring, before either fence",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"acquiring\",\"copy_fence_seq\":0,\"mailbox_fence_seq\":0}"
+    },
+    {
+      "name": "an owner of a later release, whose fields this one does not know are kept after its own in the order of their names",
+      "value": "{\"term\":2,\"lease\":{\"until\": [1, 2]},\"holder\":\"envoy-fanout-1\",\"phase\":\"active\",\"copy_fence_seq\":7,\"mailbox_fence_seq\":9,\"drain\":true}",
+      "encoded": "{\"term\":2,\"holder\":\"envoy-fanout-1\",\"phase\":\"active\",\"copy_fence_seq\":7,\"mailbox_fence_seq\":9,\"drain\":true,\"lease\":{\"until\":[1,2]}}"
+    },
+    {
+      "name": "white space between the fields and a kept string's own spaces",
+      "value": " { \"term\" : 4 , \"holder\" : \"h\" , \"phase\" : \"active\" , \"copy_fence_seq\" : 1 , \"mailbox_fence_seq\" : 2 , \"note\" : \"a b\" } ",
+      "encoded": "{\"term\":4,\"holder\":\"h\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2,\"note\":\"a b\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no mailbox fence sequence",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120}"
+    },
+    {
+      "name": "a term of 0",
+      "value": "{\"term\":0,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a term written with a fraction",
+      "value": "{\"term\":1.0,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a term written with an exponent",
+      "value": "{\"term\":1e2,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a negative fence sequence",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":-1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a fence sequence past the largest whole number JSON holds exactly",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":9007199254740992,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a phase outside the closed list",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"released\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a holder with a space",
+      "value": "{\"term\":1,\"holder\":\"envoy fanout\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "an empty holder",
+      "value": "{\"term\":1,\"holder\":\"\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a holder that is null",
+      "value": "{\"term\":1,\"holder\":null,\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2}"
+    },
+    {
+      "name": "a kept field holding an escaped lone surrogate",
+      "value": "{\"term\":1,\"holder\":\"h\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2,\"x\":\"\\ud800\"}"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "not JSON",
+      "value": "{\"term\":1,"
+    }
+  ]
+}

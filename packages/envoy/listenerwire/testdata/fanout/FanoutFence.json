@@ -1,0 +1,44 @@
+{
+  "type": "FanoutFence",
+  "valid": [
+    {
+      "name": "an active owner's refresh of its fence, replacing the version at 118",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"active\",\"fence_seq\":118}"
+    },
+    {
+      "name": "the first version of a fence, installed while its owner acquires",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"acquiring\",\"fence_seq\":0}"
+    },
+    {
+      "name": "a fence of a later release, whose field this one does not know is kept",
+      "value": "{\"fence_seq\":5,\"term\":2,\"holder\":\"envoy-fanout-1\",\"phase\":\"active\",\"reason\":\"refresh\"}",
+      "encoded": "{\"term\":2,\"holder\":\"envoy-fanout-1\",\"phase\":\"active\",\"fence_seq\":5,\"reason\":\"refresh\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no fence sequence",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\"}"
+    },
+    {
+      "name": "no holder",
+      "value": "{\"term\":3,\"phase\":\"active\",\"fence_seq\":1}"
+    },
+    {
+      "name": "a term of 0",
+      "value": "{\"term\":0,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"fence_seq\":1}"
+    },
+    {
+      "name": "a phase in upper case",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"ACTIVE\",\"fence_seq\":1}"
+    },
+    {
+      "name": "a fence sequence written as a string",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"fence_seq\":\"1\"}"
+    },
+    {
+      "name": "a holder of 254 bytes",
+      "value": "{\"term\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"phase\":\"active\",\"fence_seq\":1}"
+    }
+  ]
+}

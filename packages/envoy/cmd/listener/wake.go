@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The kinds of wake report, as the daemon's decoder reads them
-// (packages/daemon/internal/intake/decode.go, decodeListenerWake).
+// (packages/daemon/internal/intake/decode.go, decodeListenerWake): the listener's kinds of
+// listenerwire.WakeReportKinds.
 const (
 	// wakeKindRole is a message published to a role topic with no live holder that no daemon took
 	// (handOffToLegion). The Legion daemon resumes the released claim of that role token, if one of
@@ -30,20 +32,20 @@ const (
 	// again while a copy the listener kept on the role's lane has at least twenty minutes of its
 	// keep window left and no live session holds the role, at most once for each role in each
 	// roleWakeInterval across every listener (publishSweptRoleWake).
-	wakeKindRole = "role_message"
+	wakeKindRole = listenerwire.WakeKindRoleMessage
 	// wakeKindAgent is a message sent to the agent subject of a session that has no record, which
 	// no daemon took (handOffToLegion): an Envoy direct message, or a person's answer, comment or
 	// message a Dispatch claim routes to that session.
-	wakeKindAgent = "agent_message"
+	wakeKindAgent = listenerwire.WakeKindAgentMessage
 	// wakeKindFollowed is a message on a topic a gone session follows. The report names the
 	// session and subject, so the daemon can resume its released claim. Its own consumer
 	// delivers the message after it registers again.
-	wakeKindFollowed = "followed_topic"
+	wakeKindFollowed = listenerwire.WakeKindFollowedTopic
 	// wakeKindReady is this listener saying it is alive and reporting, published at its start and
 	// every listenerReadyInterval after it. The daemon releases no pod unless it has read one
 	// within its own window, because without a positive signal "the listener sends no reports"
 	// and "the listener has nothing to report" are the same silence.
-	wakeKindReady = "listener_ready"
+	wakeKindReady = listenerwire.WakeKindListenerReady
 )
 
 // listenerReadyInterval is how often a running listener republishes its liveness report. The
@@ -145,16 +147,12 @@ func publishAckWaitOptions() []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithPublishAcknowledgementClock(publishAckWaitClock{wait: wait})}
 }
 
-// wakeReport is the wire shape of a report on bus.LegionWakeTopic. At is this listener's own
-// clock in epoch milliseconds, matching contracts.Envelope's KeptAt, because the stream's store
-// time is the NATS server's clock and the daemon measures a wake against its own.
-type wakeReport struct {
-	Kind    string `json:"kind"`
-	Role    string `json:"role,omitempty"`
-	Session string `json:"session,omitempty"`
-	Topic   string `json:"topic,omitempty"`
-	At      int64  `json:"at"`
-}
+// wakeReport is the wire shape of a report on bus.LegionWakeTopic: listenerwire.WakeReport, the one
+// shape the Legion daemon decodes and fan-out publishes too. At is this listener's own clock in
+// epoch milliseconds, matching contracts.Envelope's KeptAt, because the stream's store time is the
+// NATS server's clock and the daemon measures a wake against its own. The listener's reports name
+// no Service.
+type wakeReport = listenerwire.WakeReport
 
 // roleWakeInterval is the interval the sweep's repeated wake report of a role is named by
 // (sweptRoleWakeID): every listener that sweeps a role's lane inside one interval publishes the

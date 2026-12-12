@@ -8,6 +8,8 @@ go_library(
         "catchup_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
+        "fanout.go",
+        "fanout_generated.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
     ],
@@ -26,6 +28,7 @@ go_test(
         "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
+        "fanout_live_test.go",
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
@@ -50,15 +53,20 @@ go_test(
 )
 
 # The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
-# read, named in their data: src/envoy-catchup.test.ts runs the catch-up vectors.
+# read, named in their data: src/envoy-catchup.test.ts runs the catch-up vectors and
+# src/envoy-fanout.test.ts the fan-out vectors.
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
         "catchup_generated.go",
         "envelope_generated.go",
+        "fanout_generated.go",
         "legion_project_token_generated.go",
-    ] + glob(["testdata/catchup/*.json"]),
+    ] + glob([
+        "testdata/catchup/*.json",
+        "testdata/fanout/*.json",
+    ]),
     visibility = ["//packages/contracts:__pkg__"],
 )
 

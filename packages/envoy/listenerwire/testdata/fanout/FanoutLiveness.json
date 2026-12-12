@@ -1,0 +1,28 @@
+{
+  "type": "FanoutLiveness",
+  "valid": [
+    {
+      "name": "the owner of term 3",
+      "value": "{\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"term\":3}"
+    },
+    {
+      "name": "a liveness of a later release, whose field this one does not know is kept",
+      "value": "{\"term\":1,\"holder\":\"envoy-fanout-0\",\"partitions\":[0,4]}",
+      "encoded": "{\"holder\":\"envoy-fanout-0\",\"term\":1,\"partitions\":[0,4]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no term",
+      "value": "{\"holder\":\"envoy-fanout-0\"}"
+    },
+    {
+      "name": "a holder with a slash",
+      "value": "{\"holder\":\"envoy/fanout\",\"term\":1}"
+    },
+    {
+      "name": "a term that is a string",
+      "value": "{\"holder\":\"envoy-fanout-0\",\"term\":\"1\"}"
+    }
+  ]
+}

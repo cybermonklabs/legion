@@ -8,6 +8,8 @@ go_library(
         "context.go",
         "digest.go",
         "doc.go",
+        "fanout_marker.go",
+        "fanout_partition.go",
         "frame.go",
         "frames_generated.go",
         "gap.go",
@@ -34,6 +36,7 @@ go_test(
         "budgets_vectors_test.go",
         "context_vectors_test.go",
         "digest_vectors_test.go",
+        "fanout_marker_live_test.go",
         "frames_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
@@ -43,7 +46,8 @@ go_test(
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
+        # keep
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep

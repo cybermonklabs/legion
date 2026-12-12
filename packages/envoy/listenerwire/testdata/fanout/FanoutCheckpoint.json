@@ -1,0 +1,76 @@
+{
+  "type": "FanoutCheckpoint",
+  "valid": [
+    {
+      "name": "a partition that has settled no source yet",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[]}"
+    },
+    {
+      "name": "a partition past a restore, with an agent-input cut and two re-stores in the order of their ids",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":9184,\"mailbox_stream_id\":\"mbx-2026b\",\"recovery_id\":\"restore-2026-12-01T08:00Z\",\"restored_through\":9000,\"cut_stream_id\":\"src-2\",\"cut_seq\":100,\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"},{\"copy_id\":\"9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e\",\"nonce\":\"0123456789abcdef0123456789abcdef\"}]}"
+    },
+    {
+      "name": "a recovery id a person chose, with a quote and a non-ASCII letter",
+      "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":1,\"mailbox_stream_id\":\"mbx-2026b\",\"recovery_id\":\"r\\\"é\",\"restored_through\":0,\"nonces\":[]}"
+    },
+    {
+      "name": "a kept field in a nonce and in the checkpoint",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"tries\":2,\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"}],\"batch\":{\"at\":3}}",
+      "encoded": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"tries\":2}],\"batch\":{\"at\":3}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no nonces",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\"}"
+    },
+    {
+      "name": "no mailbox stream identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"nonces\":[]}"
+    },
+    {
+      "name": "a recovery id without its boundary",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"r1\",\"nonces\":[]}"
+    },
+    {
+      "name": "a boundary without its recovery id",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"restored_through\":4,\"nonces\":[]}"
+    },
+    {
+      "name": "a cut sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"cut_seq\":100,\"nonces\":[]}"
+    },
+    {
+      "name": "an empty recovery id",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"\",\"restored_through\":4,\"nonces\":[]}"
+    },
+    {
+      "name": "a recovery id holding a line feed",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"recovery_id\":\"r\\n1\",\"restored_through\":4,\"nonces\":[]}"
+    },
+    {
+      "name": "a source stream identity holding a space",
+      "value": "{\"source_stream_id\":\"src 1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[]}"
+    },
+    {
+      "name": "two nonces out of the order of their ids",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e\",\"nonce\":\"0123456789abcdef0123456789abcdef\"},{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"}]}"
+    },
+    {
+      "name": "one id with two nonces",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"},{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"0123456789abcdef0123456789abcdef\"}]}"
+    },
+    {
+      "name": "a nonce in upper case",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5F0C9A7E3B2D4C1F8E6A0B9D7C5E3F21\"}]}"
+    },
+    {
+      "name": "a copy id of 63 characters",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e0\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"}]}"
+    },
+    {
+      "name": "nonces that are null",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":null}"
+    }
+  ]
+}

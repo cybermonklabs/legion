@@ -4,6 +4,7 @@ go_library(
     name = "topology",
     srcs = [
         "fixed_infra-8632.go",
+        "fixed_infra-8633.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
@@ -11,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -20,6 +22,7 @@ go_test(
     name = "topology_test",
     srcs = [
         "fixed_infra-8632_test.go",
+        "fixed_infra-8633_test.go",
         "topology_test.go",
     ],
     data = glob(["testdata/**"]),

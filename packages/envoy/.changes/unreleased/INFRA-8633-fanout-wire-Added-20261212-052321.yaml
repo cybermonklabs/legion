@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Fan-out's own records, declared once in `packages/contracts` and generated into
+  `listenerwire`: `FanoutOwner`, `FanoutFence`, `FanoutCheckpoint`, `FanoutContextState`,
+  `FanoutAuthorityState` and `FanoutLiveness`, with `DecodeFanout` and `EncodeFanout`, which keep
+  a field a later release adds, the vectors under `listenerwire/testdata/fanout/` and the encoded
+  maximum of each. `listenerwire.WakeReport` is the one wake report on `notifications.legion.wake`,
+  which the listener now builds its reports from, with the new kind `fanout_ready` and an optional
+  `service`; the listener's payloads are unchanged. `listenerwire/native` gains
+  `BuildFanoutMarkerHeader` and `FanoutMarkerID` for fan-out's registration, rebuild and gap
+  markers, and `FanoutPartition`, a session's partition, with committed vectors. `topology` gains
+  `FanoutStateFixedSettings` and `FanoutLivenessFixedSettings` outside `Declared`, and a store's
+  `AllowAtomic`.
+time: 2026-12-12T05:23:21Z
+custom:
+    Issue: INFRA-8633

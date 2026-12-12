@@ -442,6 +442,7 @@ go_test(
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
         "unsubscribe_filter_loss_test.go",
+        "wake_report_live_test.go",
         "wake_test.go",
         "warning_cache_test.go",
         "webhook_auth_test.go",
