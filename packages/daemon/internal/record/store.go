@@ -2303,9 +2303,13 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // repo compared without case, by issue key. It is one indexed lookup (pull_requests_open_on_base,
 // a partial index of the open rows by the lowered repository and the base, migration
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
-// (PullRequest.SettledHeads).
+// (PullRequest.SettledHeads). It reads across trees, so it refuses under a tree scope
+// (treelock.ProjectReadOfBase) but the one a linked head's push takes for that same branch, whose
+// base push this read is: a pull request it finds of another tree is refused at its write by the
+// write fence, and one a concurrent fact moves onto the base or reopens on it is asked a
+// merge-state read by that fact's own write (workflow's putPullRequest).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfBase(ctx, repo, base); err != nil {
 		return nil, err
 	}
 	if base == "" {
