@@ -7,9 +7,9 @@
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
 #                              every change, or selected by an output of changes).
-#                              A graph-backed selected job has a unit: BAZEL_UNIT and
-#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
-#                              as `bazel/bazel-select.sh units` reads them.
+#                              A graph-backed selected job has a configured population in
+#                              .github/ci/configurations.json (read through
+#                              bazel_patterns.configured_units).
 #                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
@@ -18,10 +18,14 @@
 #                              so; each pattern of a unit matches at least one test target (a
 #                              target, for a unit no step runs with bazel test), but the job's
 #                              own //.github/ci/jobs:<job>_steps, which holds its step files.
-#                              Envoy units select testhooks, except PRODUCTION_UNITS below, which
-#                              must exist and stay untagged. The same rule holds direct Bazel
-#                              commands, host Go test/vet steps, literal step_test Go commands
-#                              in envoy's BUILD.bazel files and the Go commands of each script
+#                              Each Bazel configuration of .github/ci/configurations.json whose
+#                              pattern set (keyed <job>/<unit> by its from) names Envoy targets
+#                              selects testhooks through its flags, the .bazelrc configs they name
+#                              expanded, except PRODUCTION_UNITS below, which must exist and stay
+#                              untagged; HOOK_LAUNCHER_UNITS must exist and select it. The same
+#                              rule holds direct Bazel commands, host Go test/vet steps, literal
+#                              step_test Go commands in envoy's BUILD.bazel files and the Go
+#                              commands of each script
 #                              the targets and workflow steps name: a script with a Go test or vet
 #                              needs an AUDITED_GO_SCRIPTS reading its SHA-256 still matches, and
 #                              each reading's commands meet the rule. Production step targets must exist
@@ -32,12 +36,12 @@
 #                              packages the production run must list.
 #                              Both OpenAPI steps hold their directory and complete script.
 #   envoy-build-tags           The envoy tag rule of every-job-has-a-class alone, without Bazel.
-#                              Inline controls refuse missing tags, tagged production entries,
-#                              stale production and hook-launcher entries, production name drift,
-#                              names absent from the untagged packages, and a required production
-#                              or !testhooks test absent from either list or outside the run's
-#                              packages, incomplete OpenAPI steps, unread or changed scripts
-#                              and untagged readings.
+#                              Inline controls refuse missing tags in a scratch catalog's flags,
+#                              tagged production entries, stale production and hook-launcher
+#                              entries, production name drift, names absent from the untagged
+#                              packages, and a required production or !testhooks test absent from
+#                              either list or outside the run's packages, incomplete OpenAPI
+#                              steps, unread or changed scripts and untagged readings.
 #   every-step-file-declared   For each such job, each local action its steps use, each tracked
 #                              file its run: steps
 #                              run or read (resolving relative paths against the step's
@@ -49,6 +53,9 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input, not a step's.
+#                              No _steps target but envoy-go-build's holds every workflow file
+#                              (//:github_workflows), so a change to one called workflow starts
+#                              only the jobs it defines or that call it.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -95,8 +102,8 @@
 #                              its -test.run; each test of the plugin-pack file is in the
 #                              plugin-pack part; and each test only a plain build runs (a
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
-#                              package a race unit runs is run by a plain unit, the units read
-#                              through `bazel/bazel-select.sh units`.
+#                              package a race unit runs is run by a plain unit, the populations read
+#                              from .github/ci/configurations.json.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -256,11 +263,11 @@ def ci_native():
 
 @cache
 def _ci_units_raw():
-    """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
+    """The catalog's inventory projection, or its read failure."""
     try:
-        return bazel_patterns.read_units(), None
-    except bazel_patterns.UnitsFailed as error:
-        return {}, f"bazel/bazel-select.sh units fails: {error.reason}"
+        return bazel_patterns.configured_units("."), None
+    except bazel_patterns.ConfigurationsFailed as error:
+        return {}, str(error)
 
 def ci_units():
     units, error = _ci_units_raw()
@@ -521,7 +528,7 @@ AUDITED_GO_SCRIPTS = {
         'named test in its own process through go tool test2json from "$module/gcp" with test_args '
         'and "-test.run=^$test$", with no other Go test, vet or compile'),
     ".github/scripts/check-daemon-api-contract.sh": AuditedScript(
-        "d784d8689e33c189020f1eb706119ec4cb198fa58f6ad90252c85c5c83e315f9", (),
+        "5c00f8f8d1bdc363064b68c871666a3950a2168ed67268d905fbb7d670d798bc", (),
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
         "its subprocess calls run git alone"),
     ".github/scripts/go-envoy-race-fill-build.sh": AuditedScript(
@@ -534,7 +541,7 @@ AUDITED_GO_SCRIPTS = {
         "ci-caches.yaml's envoy-race step runs it in packages/envoy; its one go test names testhooks "
         "and runs no test, and its only other command runs the connections sizing program",
         ((".github/workflows/ci-caches.yaml",
-          "6c8a931912d0412cb85bf8d87ec73e0ba97d6915b39508c68fa82bb5f2403193"),)),
+          "56ad7078e2f40248458a03eee1d36195022c7418618b4bd7247e650df7544ca7"),)),
     ".github/scripts/go-envoy-infra-fill-build.sh": AuditedScript(
         "792c39f2973714d37072c2c398a258cb39180f5bff954992fc9519c96f16e0a0",
         (("packages/envoy/infra", "go vet -tags pulumilive,natslive ./..."),
@@ -544,7 +551,7 @@ AUDITED_GO_SCRIPTS = {
         "It vets pulumilive,natslive, then every Darwin flag set go_build_tags.py prints, "
         "and compiles the untagged tests only on RUNNER_ARCH=X64",
         ((".github/workflows/ci-caches.yaml",
-          "6c8a931912d0412cb85bf8d87ec73e0ba97d6915b39508c68fa82bb5f2403193"),)),
+          "56ad7078e2f40248458a03eee1d36195022c7418618b4bd7247e650df7544ca7"),)),
     ".github/scripts/go_build_tags.py": AuditedScript(
         "a95e580c71ab8a73e4ec510db778dee29f3261ab096f18d91099c014beddf225", (),
         'go() runs ["go", *args] with its three callers\' argv alone: env GOROOT, tool dist list and '
@@ -579,7 +586,7 @@ AUDITED_GO_SCRIPTS = {
         "the matches are its docstring: it runs the binary go test -exec or Bazel's --run_under "
         "hands it, and no go"),
     ".github/scripts/go_cpu_record.py": AuditedScript(
-        "6ad8c473f656744f6a9bcd7683e7cb0f1f73a1d7380656c1e19a58c393ea55f5", (),
+        "9bbeffef50a24656ffaf0520adda199ce8cec4f2acbefd7eda058e1e4d95b50d", (),
         "the match is its docstring; its subprocess calls run gh and git alone"),
     ".github/scripts/testcontainers_links.py": AuditedScript(
         "71f7c2bc4ebbe07d380c776cd3e97442d8ea46666103adb2f0520d30429686b7", (),
@@ -590,7 +597,7 @@ AUDITED_GO_SCRIPTS = {
         'the match, "$bun" test, is a line of the fixture workflow it writes for check-workflow-files.sh\'s '
         "rule 10 to read as no bun test; it runs no go"),
     ".github/scripts/ci-workflow-rules.test.sh": AuditedScript(
-        "749f5d5e840e097be3b573241407eb4ba2a5693322314502f292bb481dcea34a", (),
+        "9e971a5675eeab9a80d23bb99bf80134e5b770d9624f74e1cee7fb7cd3023256", (),
         "the matches are lines of the fixture workflows it writes for check-workflow-files.sh's rules "
         "18 and 19 to read, and the messages it expects of them; it runs no go"),
     ".github/actions/setup-bazel/remote-cache.test.sh": AuditedScript(
@@ -598,17 +605,13 @@ AUDITED_GO_SCRIPTS = {
         "its one go test, of testdata/remote-cache_test.go, runs with GOWORK=off on that file alone, "
         "which imports the standard library alone: it builds outside every module, and no module of "
         "this repository holds it"),
-    "bazel/bazel-select.test.sh": AuditedScript(
-        "d171857207aa05ff9ac8e7a5769dbe6b76d4e8ccf36c6c8cd54ac8eb46e60b60", (),
-        "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
-        '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
     "bazel/coverage-list.py": AuditedScript(
-        "6099bd859f4d80e27933fb23cf59a464823128779cecb8d00a28c2f36aa648d9", (),
+        "5ad75df0dbe83edbc2997656a5516e8dd545cb790670c5d6d2d5f7909f296cd0", (),
         "the matches are its docstrings; native_command, its one subprocess call, runs a native "
         "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
         "its commands) and bun run <script> --list, never the step's go test"),
     "bazel/coverage-list.test.sh": AuditedScript(
-        "2fa340ecafef869d62f585ff3a70cf2d0b0f17b9feaf0bf597d8042f2b702974", (),
+        "40d2f87719c8f058eb4001dcb78abbbef30765cfd90905928a536002d24b8f15", (),
         "the matches are the listing lines it expects; its native cases run coverage-list.py with "
         "PATH=$work/native-bin:$PATH, whose go is a stand-in answering env GOROOT, list -e and "
         "test -list, and no other case reaches a go"),
@@ -672,28 +675,33 @@ def envoy_pattern(pattern):
         or pattern in DAEMON_HARNESSES)
 
 
-def envoy_unit_problems(units, production=PRODUCTION_UNITS, hook_launchers=HOOK_LAUNCHER_UNITS):
+def envoy_unit_problems(rows, production=PRODUCTION_UNITS, hook_launchers=HOOK_LAUNCHER_UNITS):
+    """The tag rule over the catalog's pattern sets, each row (job, unit, patterns, pattern set,
+    configuration) as bazel_patterns.pattern_sets yields it, keyed <job>/<unit> by the set's from:
+    a Bazel configuration's flags, with the .bazelrc configs they name, decide whether it selects
+    testhooks. A native configuration runs no Bazel, so it passes no flag."""
     found, seen = [], set()
-    for job, entries in units.items():
-        for unit, entry in entries.items():
-            key = f"{job}/{unit}"
-            envoy = any(envoy_pattern(p) for p in entry["patterns"] if not p.startswith("-"))
-            if not envoy and key not in hook_launchers and key not in production:
-                continue
-            for run in entry["runs"]:
-                for number, step in enumerate(run["steps"], 1):
-                    seen.add(key)
-                    where = (f'{run["workflow"]}: unit {key}, job {run["job"]}, '
-                             f'step "{step.get("name", f"bazel-test step {number}")}"')
-                    tagged = has_testhooks(step["flags"])
-                    if key in production and tagged:
-                        found.append(f"{where}: PRODUCTION_UNITS must not select testhooks")
-                    elif key not in production and not tagged:
-                        found.append(f"{where}: envoy tests, vets and test compiles must select testhooks")
+    for job, unit, patterns, _, configuration in rows:
+        key = f"{job}/{unit}"
+        envoy = any(envoy_pattern(p) for p in patterns if not p.startswith("-"))
+        if configuration["execution"] != "bazel" or (
+                not envoy and key not in hook_launchers and key not in production):
+            continue
+        seen.add(key)
+        executor = configuration["executor"]
+        where = (f'{bazel_patterns.CONFIGURATIONS}: configuration {configuration["name"]}, unit {key}, '
+                 f'run by {executor["workflow"]} job {executor["job"]}')
+        tagged = has_testhooks(configuration["flags"])
+        if key in production and tagged:
+            found.append(f"{where}: PRODUCTION_UNITS must not select testhooks")
+        elif key not in production and not tagged:
+            found.append(f"{where}: envoy tests, vets and test compiles must select testhooks")
     for key in sorted(production - seen):
-        found.append(f"PRODUCTION_UNITS names {key}, but no workflow step runs that unit")
+        found.append(f"PRODUCTION_UNITS names {key}, but no Bazel configuration of "
+                     f"{bazel_patterns.CONFIGURATIONS} runs that unit")
     for key in sorted(hook_launchers - seen):
-        found.append(f"HOOK_LAUNCHER_UNITS names {key}, but no workflow step runs that unit")
+        found.append(f"HOOK_LAUNCHER_UNITS names {key}, but no Bazel configuration of "
+                     f"{bazel_patterns.CONFIGURATIONS} runs that unit")
     return found
 
 
@@ -1092,19 +1100,10 @@ def production_test_problems(steps):
 
 
 def envoy_build_tags():
-    units = copy.deepcopy(ci_units())
-    # Keep the selector's unit reading; add each step's name only for the refusal's location.
-    for job, entries in units.items():
-        for unit, entry in entries.items():
-            for run in entry["runs"]:
-                source = load(run["workflow"])["jobs"][run["job"]]
-                steps = [s for s in source.get("steps", []) if
-                         str(s.get("uses", "")).endswith("/actions/bazel-test")
-                         and str((s.get("with") or {}).get("unit", "")) == unit
-                         and str((s.get("with") or {}).get("list-only", "false")).lower() != "true"]
-                for step, written in zip(run["steps"], steps):
-                    step["name"] = written.get("name") or written.get("id") or written["uses"]
-    problems.extend(envoy_unit_problems(units))
+    try:
+        problems.extend(envoy_unit_problems(bazel_patterns.pattern_sets(".")))
+    except bazel_patterns.ConfigurationsFailed as error:
+        problems.append(str(error))
     steps, script_sources = [], []
     for path in sorted(Path("packages/envoy").rglob("BUILD.bazel")):
         if not path.is_relative_to("packages/envoy/infra"):
@@ -1159,29 +1158,42 @@ def envoy_build_tags():
             if base and base not in test.get("tags", []):
                 problems.append(f'tests/models/manifest.json: {model["id"]}/{test["name"]} lacks {base}')
 
-    # Controls exercise the same refusal, without mutating a workflow or querying Bazel.
-    fixture = {"envoy": {"test": {"patterns": ["//packages/envoy/internal/bus:bus_test"], "runs": [{
-        "workflow": "negative-control.yaml", "job": "envoy", "steps": [{
-            "name": "Run envoy", "flags": ["--config=testhooks"]}]}]}}}
-    if envoy_unit_problems(fixture, frozenset(), frozenset()):
-        problems.append("testhooks control: the tagged envoy unit was refused")
-    fixture["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = []
-    missing = envoy_unit_problems(fixture, frozenset(), frozenset())
-    if not any("negative-control.yaml" in p and "envoy/test" in p and "Run envoy" in p for p in missing):
-        problems.append("testhooks negative control: removing the tag did not name the workflow, unit and step")
-    stale = envoy_unit_problems(fixture, frozenset({"envoy/gone"}), frozenset())
+    # Controls plant each fault in a scratch catalog, read through bazel_patterns.pattern_sets as
+    # the real one is, without mutating the tree or querying Bazel.
+    scratch = out_dir / "envoy-build-tags-catalog"
+
+    def catalog_rows(configuration):
+        path = scratch / bazel_patterns.CONFIGURATIONS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"configurations": [configuration]}))
+        return bazel_patterns.pattern_sets(str(scratch))
+
+    fixture = {"name": "envoy-control", "architecture": "amd64", "execution": "bazel", "command": "test",
+               "flags": ["--config=testhooks"],
+               "executor": {"workflow": "negative-control.yaml", "job": "envoy", "matrix": [{}],
+                            "deadline_minutes": 10, "runner": "ubuntu-24.04"},
+               "pattern_sets": [{"from": "envoy/test", "patterns": ["//packages/envoy/internal/bus:bus_test"]}]}
+    if envoy_unit_problems(catalog_rows(fixture), frozenset(), frozenset()):
+        problems.append("testhooks control: the tagged envoy configuration was refused")
+    fixture["flags"] = []
+    missing = envoy_unit_problems(catalog_rows(fixture), frozenset(), frozenset())
+    if not any(bazel_patterns.CONFIGURATIONS in p and "configuration envoy-control" in p and "unit envoy/test" in p
+               for p in missing):
+        problems.append("testhooks negative control: removing the tag from the catalog's flags did not name "
+                        "the catalog, configuration and unit")
+    stale = envoy_unit_problems(catalog_rows(fixture), frozenset({"envoy/gone"}), frozenset())
     if not any("PRODUCTION_UNITS names envoy/gone" in p for p in stale):
         problems.append("testhooks negative control: a stale production unit was accepted")
-    fixture["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = ["--config=testhooks"]
-    if not envoy_unit_problems(fixture, frozenset({"envoy/test"}), frozenset()):
+    fixture["flags"] = ["--config=testhooks"]
+    if not envoy_unit_problems(catalog_rows(fixture), frozenset({"envoy/test"}), frozenset()):
         problems.append("testhooks negative control: a tagged production unit was accepted")
     if not any("HOOK_LAUNCHER_UNITS names hooks/gone" in p for p in
-               envoy_unit_problems(fixture, frozenset(), frozenset({"hooks/gone"}))):
+               envoy_unit_problems(catalog_rows(fixture), frozenset(), frozenset({"hooks/gone"}))):
         problems.append("testhooks negative control: a stale hook-launcher unit was accepted")
     launcher = copy.deepcopy(fixture)
-    launcher["envoy"]["test"]["patterns"] = ["//docs/site:build"]
-    launcher["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = []
-    if not envoy_unit_problems(launcher, frozenset(), frozenset({"envoy/test"})):
+    launcher["pattern_sets"][0]["patterns"] = ["//docs/site:build"]
+    launcher["flags"] = []
+    if not envoy_unit_problems(catalog_rows(launcher), frozenset(), frozenset({"envoy/test"})):
         problems.append("testhooks negative control: an untagged hook-launcher unit was accepted")
 
     for key, pin in OPENAPI_BAZEL_STEPS.items():
@@ -1678,7 +1690,7 @@ def every_job_has_a_class():
     for name in modelled:
         units = units_by_job.get(name) or {}
         if missing_execution_unit(name, units, native):
-            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no configuration in .github/ci/configurations.json names {name}")
             continue
         if not units:
             continue
@@ -1773,6 +1785,16 @@ def every_step_file_declared():
         for path, reason in sorted(step_files(name).items()):
             if path not in held:
                 problems.append(f"{name}: {path} is no source file of {target} ({reason})")
+    # A workflow file is a step file of the jobs it defines or that call it. A _steps target that
+    # holds every workflow file (//:github_workflows) makes a change to any one called workflow
+    # start that job whole; envoy-go-build's steps read every workflow, and no other job's do.
+    whole, error = query("attr(name, '_steps$', rdeps(//.github/ci/jobs:all, //:github_workflows))")
+    if whole is None:
+        problems.append(f"the query of the _steps targets that hold every workflow file fails: {error}")
+        return
+    for label in sorted(set(whole) - {"//.github/ci/jobs:envoy-go-build_steps"}):
+        problems.append(f"{label} holds every workflow file (//:github_workflows), so a change to any "
+                        "called workflow starts its job whole: declare the workflow files its steps read")
 
 
 @cache
@@ -1916,7 +1938,7 @@ def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
-        problems.append("bazel/bazel-select.sh units names no unit")
+        problems.append(".github/ci/configurations.json names no configured population")
         return
     unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
     if unheld is None:

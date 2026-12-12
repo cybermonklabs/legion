@@ -5,7 +5,7 @@ The `# why:` lines that point here name the sections below that hold the derivat
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
-Every test unit selects `testhooks`, joined with a feature tag where needed, except the production unit below.
+Every test unit selects `testhooks` in its catalog entry's `flags` (`.github/ci/configurations.json`), joined with a feature tag where needed, except the production unit below.
 
 ## What the unit step counts and skips
 
@@ -105,12 +105,12 @@ Beside the Bazel step, the job holds about 2 minutes for setup, the second Postg
 
 ## The production build's untagged tests
 
-`envoy-go/production` runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the production test names.
+`envoy-go/production` (catalog entry `envoy-go-production`, run in the job envoy-go-alone, which a pull request holds back) runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the production test names.
 Keeping those packages in one target makes every selected run include every name, even when only one package's source changed.
 The names cover setting refusals, the production process's hook-path 404s on this job's Postgres, the hook-free route table and public documents, refusal of the test-model header without calling a model, keyed writes, configured settings, document rollback and compaction, the document service's empty commit hook state, the interest registry's empty bucket wrapper state, the version-text cache's empty parse counter state, staged-element refusal, the counts loop and the session registry on in-process NATS.
 The ordinary test units compile the packages with `testhooks`, so they cannot exercise those `!testhooks` bodies.
 
-The following step reads this target's `test.log` from the `bazel-test/envoy-go-production-1/testlogs` directory the action keeps beside its BEP file.
+The following step reads this target's `test.log` from `$RUNNER_TEMP/bazel-test/envoy-go-production-1/testlogs`, where `.github/actions/bazel-test` copies each target's testlogs directory beside its BEP file (`<job>-<unit>-<leg>`, the directory `bazel-shards run --keep` writes `bep.json` into).
 It requires a `pass` event whose `Test` is each whole name the target runs.
 A subtest's name contains `/` and cannot stand in for its parent's pass.
 A missing file, a renamed test, a test moved under `testhooks` or a `-run` matching nothing therefore fails the check.
@@ -154,7 +154,7 @@ Each package runs only the tests its tag adds: `-tags natslive,testhooks ./pkg` 
 the package's untagged tests (those the module's base tag builds), which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both -
-so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, a file under `natslive && testhooks` among them, and no test name is spelled here.
-Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+so `bazel-shards plan` computes the step's `--test_filter` with `configurations.TaggedFilter`
+(the catalog entry's `tag`), which reads the names off the source, a file under
+`natslive && testhooks` among them, and no test name is spelled here.
+An empty or refused list fails planning instead of running a filter that matches every test.

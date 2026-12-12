@@ -21,10 +21,9 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
-   package whose names match it. The units are read through `bazel/bazel-select.sh units`
-   (each sub-job's BAZEL_UNIT[_<n>] and BAZEL_TARGETS[_<n>], and the `.github/actions/bazel-test`
-   step that runs the unit: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
-   a race unit has --config=race in its flags.
+   package whose names match it. The populations are read from .github/ci/configurations.json
+   through bazel_patterns.pattern_sets (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
+   a race configuration has --config=race in its flags.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
@@ -232,21 +231,18 @@ def named(pattern: str, have: set) -> list:
 
 
 def units():
-    """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
-    reads (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or
-    None when that reader fails."""
+    """Every configured pattern set that Bazel tests, with its invocation's flags. A native
+    configuration runs no Bazel test and a build configuration runs no test, so neither is a unit
+    here. A tagged configuration runs only the tests of its tag: the planner computes its
+    --test_filter at plan time (configurations.TaggedFilter), so the marker stands for that filter."""
     try:
-        data = bazel_patterns.read_units()
-    except bazel_patterns.UnitsFailed as error:
-        problems.append(f"bazel/bazel-select.sh units fails: {error.reason}")
+        return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []))
+                for _, _, patterns, _, configuration
+                in bazel_patterns.pattern_sets(REPO_ROOT)
+                if configuration["execution"] == "bazel" and configuration["command"] == "test"]
+    except bazel_patterns.ConfigurationsFailed as error:
+        problems.append(str(error))
         return None
-    return [
-        (entry["patterns"], step["flags"])
-        for job_units in data.values()
-        for entry in job_units.values()
-        for run_entry in entry["runs"]
-        for step in run_entry["steps"]
-    ]
 
 
 def reached(patterns: list, graph: Graph) -> set:
@@ -325,7 +321,7 @@ def main():
         return
     race = [u for u in every if "--config=race" in u[1]]
     if not race:
-        problems.append(f"no step of bazel/bazel-select.sh units runs {BAZEL_TEST_ACTION} with --config=race, so the "
+        problems.append("no configuration in .github/ci/configurations.json runs with --config=race, so the "
                         "rule of the tests only a plain run covers reads no race unit")
     plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
     graph = Graph(rules)

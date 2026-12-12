@@ -35,12 +35,13 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    if: github.event_name != 'pull_request' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: ${{ github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] || fromJSON('[1, 2, 3]') }}
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
     # then the step's own 60 minutes, which is 66 under this limit of 70.
@@ -110,7 +111,7 @@ jobs:
       - name: Race-test the document service
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race -tags=testhooks | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -tags testhooks -timeout 60m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race -tags=testhooks | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -tags testhooks -timeout 60m
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.
