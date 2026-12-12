@@ -49,6 +49,24 @@
 //
 // The Dispatch server uses pmdoc.
 //
+// # Sparse documents
+//
+// An agent edit reads only the top-level blocks it touches. Its sparse document holds a stand-in
+// (StandIn) for each other block, and the block-id census, one streamed pass over the live
+// document (LiveFinder.BlockIDCensus), supplies those blocks' ids to the stamp
+// (EnsureBlockIDsSparse) and to the repeated-id verdict (RepeatedBlockIDSparse). Every block the
+// census names for repair (BlockIDCensus.RepairBlocks) is filled before the stamp. The census
+// keeps a count only for a repeated id, and the stamp marks the blocks it has passed in a bitset
+// rather than building a second table of every id.
+//
+// # Borrowed paths and buffers
+//
+// A positioned walk's path is borrowed for the duration of one visitor call (walk); a visitor
+// that keeps a path copies it. A splice's markdown is the splice's render buffer, taken as a
+// string without a copy: it owns that buffer once the renderer's last use is past
+// (Layout.splice), so a renderer whose buffer backs a string it answered is never pooled and
+// never writes that buffer again.
+//
 // # Line endings in Markdown
 //
 // Stored-text readers treat a lone carriage return as a line feed before tokenization or
