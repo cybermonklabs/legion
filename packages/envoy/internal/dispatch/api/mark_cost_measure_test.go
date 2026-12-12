@@ -91,30 +91,34 @@ func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
 	}
 }
 
-// Each timed cell starts after the rig's insert and ends at COMMIT. The requests run serially,
-// so those statements delimit the timed cells without polling or copying the recorder mid-run.
+// Each timed cell starts after the rig's insert and ends at COMMIT on the same connection. The
+// requests run serially, so those statements delimit the timed cells without polling or copying
+// the recorder mid-run. The recorder holds every connection of the store, and the server's own
+// work can send on another one inside a cell, so a cell reads its own connection's statements
+// alone: another connection's COMMIT neither ends it nor hides a pg_locks read of the commit.
 func countCommitLockReads(t *testing.T, statements []storetest.SentStatement, wantCommits int) int {
 	t.Helper()
 	readsLocks := regexp.MustCompile(`(?i)\bpg_locks\b`)
-	inCommit := false
+	inCommit := map[uint64]bool{}
 	commits, reads := 0, 0
 	for _, statement := range statements {
 		sql := strings.TrimSpace(statement.SQL)
+		open := inCommit[statement.Conn]
 		switch {
 		case strings.HasPrefix(sql, "insert into keyed_rig_writes "):
-			if inCommit {
-				t.Fatal("the recorder saw a second rig insert before COMMIT")
+			if open {
+				t.Fatal("the recorder saw a second rig insert on one connection before its COMMIT")
 			}
-			inCommit = true
-		case inCommit && strings.EqualFold(sql, "commit"):
+			inCommit[statement.Conn] = true
+		case open && strings.EqualFold(sql, "commit"):
 			commits++
-			inCommit = false
-		case inCommit && readsLocks.MatchString(sql):
+			delete(inCommit, statement.Conn)
+		case open && readsLocks.MatchString(sql):
 			reads++
 		}
 	}
-	if inCommit || commits != wantCommits {
-		t.Fatalf("the recorder saw %d timed commits, want %d (unfinished: %v)", commits, wantCommits, inCommit)
+	if len(inCommit) != 0 || commits != wantCommits {
+		t.Fatalf("the recorder saw %d timed commits, want %d (unfinished on %d connections)", commits, wantCommits, len(inCommit))
 	}
 	return reads
 }

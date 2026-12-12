@@ -156,9 +156,27 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 				}
 			}
 			if id == 1 {
+				// The recorder holds every connection of the store. The server's own work (an event
+				// mark, say) can send on another connection while this transaction commits, and can
+				// take this one as soon as the commit gives it back to the pool, so the window keeps
+				// this transaction's connection alone, up to its COMMIT. It starts at from, read after
+				// Begin returned: the transaction has held its connection since its begin, so what the
+				// pool's earlier work sent on it was answered, and recorded, before from.
+				conn, recorded := storetest.SentConn(store.InnerConnForTest(tx))
+				if !recorded {
+					operationErr = errors.New("the recorder does not wrap the transaction's connection")
+					return
+				}
 				from := len(sent.Statements())
 				commitErr = tx.Commit(r.Context())
-				commitSQL = sent.Statements()[from:]
+				commitSQL = slices.DeleteFunc(sent.Statements()[from:], func(statement storetest.SentStatement) bool {
+					return statement.Conn != conn
+				})
+				if end := slices.IndexFunc(commitSQL, func(statement storetest.SentStatement) bool {
+					return strings.EqualFold(statement.SQL, "commit")
+				}); end >= 0 {
+					commitSQL = commitSQL[:end+1]
+				}
 				return
 			}
 			commitErr = tx.Commit(r.Context())
