@@ -602,7 +602,7 @@ type NoticeKind string
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -1259,13 +1259,16 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 	return stated
 }
 
-// CatchUpIssue is one issue of the tree as a catch-up lists it.
+// CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
+// issue's step where it stands at step (Issue.WorkerAt), a role the deployment defines, which the
+// phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
-	Key    string      `json:"key"`
-	Parent string      `json:"parent,omitempty"`
-	Title  string      `json:"title"`
-	Phase  phase.Phase `json:"phase"`
-	Status string      `json:"status"`
+	Key      string      `json:"key"`
+	Parent   string      `json:"parent,omitempty"`
+	Title    string      `json:"title"`
+	Phase    phase.Phase `json:"phase"`
+	StepRole claim.Role  `json:"stepRole,omitempty"`
+	Status   string      `json:"status"`
 }
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
@@ -1394,14 +1397,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // reached, or has not moved (dispatch://INFRA-2614).
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
-// would end that wait: the idle rule keeps the pod because a suspension the operator or the
-// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
-// that hold); or no claim records the pod, no update round is open over it and no pause's hold
-// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
-// pod stands (told once per wait by the start's fence). Its Role is the first waiting role, and
-// its Reason what the controller is told, in words built from structured fields alone. It tells
-// nobody to delete the pod: the pod's disk can hold work a role did not push.
+// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
+// refused for the pod's update round — where something holds back what would end that wait: the
+// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
+// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
+// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
+// deployment's idle release is off or a decline of the pod stands (told once per wait by the
+// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
+// a decline of it or a limit of the project on its update rounds holds that round back (the last
+// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
+// Reason what the controller is told, in words built from structured fields alone. It tells nobody
+// to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -1762,7 +1768,7 @@ type SuperviseRequest struct {
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
 	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the store's PodRecords.WaitsForItsSlot's to say.
+	// the workflow's podBackstopDue's to say, by Issue.HoldsQueued.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -2008,11 +2014,23 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 //     workflow whose tree runs, the claims the boot starts (the daemon's releaseStoppedInRun);
 //   - Store.EnqueueStart, for a start of another claim (by role and named claim) that it takes
 //     out, whatever its generation;
-//   - and admission's repair, for a held start whose phase alone the issue has left, or of
-//     another generation of an issue in the workflow whose tree runs (admit's
-//     finishFencedStarts).
+//   - and admission's repair, for a held start whose phase alone the issue has left (or, at the
+//     phase step, its step: Issue.HoldsQueued), or of another generation of an issue in the
+//     workflow whose tree runs (admit's finishFencedStarts).
 func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
+}
+
+// BringsBack says whether the request is a start that brings a role back and hands it nothing: a
+// start that carries no task, no news, no entry, no production check's look and no wake's mark. It
+// is the start a re-admission's promotion writes for each role of a mid-phase member that has run
+// and is not the phase's own (admit's startMidPhaseMembers): the role comes back and is told
+// nothing. Such a start serves no work of the phase it names, which is the phase the member stood
+// in when it was queued, so it is held to that phase alone (Issue.HoldsStart) and not to the role
+// of the step: at the phase step the role is the running step's, and a role that ran another step
+// of the task is never that.
+func (r SuperviseRequest) BringsBack() bool {
+	return r.Op == "start" && r.Phase != "" && r.Task == "" && !r.News && r.Entry == 0 && r.CheckLook == 0 && r.WakeKind == ""
 }
 
 // LevelResume identifies a resume of an entry the claim has already been given. Its row fences
@@ -2045,24 +2063,21 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 }
 
 // rowClaimOf is the claim an outbox row of issue stands for: named where set, else role's own
-// token (ClaimOrOwn). A named claim of another project is refused.
+// token, by the one rule of a supervise row's claim (claim.ResolveSlot), which refuses a named
+// claim of another project.
 func rowClaimOf(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
-	if named != "" {
-		if p, ok := named.Project(); !ok || p != project {
-			return "", fmt.Errorf("the claim %s an outbox row names is not of the daemon's project %s", named, project)
-		}
-	}
-	return ClaimOrOwn(project, issue, role, named)
+	token, _, err := claim.ResolveSlot(project, issue, role, named)
+	return token, err
 }
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim (ClaimOrOwn) and the one check of
-// its project, the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses
-// a named claim of another project before any executor path acts on it. project is the project's
-// token.
+// (SuperviseClaimNamed). claim.ResolveSlot is the shared resolution and project check, which
+// refuses a named claim of another project before any executor path acts on it. The record
+// cannot know that project at enqueue. project is the project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	return rowClaimOf(project, issue, r.Role, r.Claim)
+	token, _, err := claim.ResolveSlot(project, issue, r.Role, r.Claim)
+	return token, err
 }
 
 // ClaimOrOwn is the claim a row or fact of role on issue that names named stands for: named, else
@@ -3447,11 +3462,11 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // MergeForwardWorker is the worker of issue at the phase at, the role that works it there
 // (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
 // names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
-// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
-// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
-// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
-// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
-// role.
+// forward, a hold or a landed, goes to it
+// (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
+// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
+// mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
+// to the worker of the phase it names, and to no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
 	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)

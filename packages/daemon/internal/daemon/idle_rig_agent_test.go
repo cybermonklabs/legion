@@ -127,7 +127,9 @@ type idleRigAdoption struct {
 // HoldsBeforeEnvoy: a woken Oh My Pi still starting, whose session holds no role yet while the
 // daemon publishes to it. The stand-in otherwise claims its role within a second of its pod's
 // start, far sooner than an Oh My Pi does, and a test that needs the daemon's publish to meet a
-// role its woken session has not claimed yet would be racing it.
+// role its woken session has not claimed yet would be racing it. The rig also holds every process
+// this way, whatever its plan says, while newIdleRigWith starts the listener again
+// (idleRigAgents.holdEnvoy).
 //
 // The rest is what the process answers a project release. Unpushed is
 // what its shim reads of the workspace's unpushed work (`read-unpushed`) when the plan scripts the
@@ -214,6 +216,9 @@ type idleRigAgents struct {
 	// plan is the plan a role with none of its own gets.
 	plan      idleRigPlan
 	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
+	// envoyHeld holds every role process before the Envoy listener, as a plan with
+	// HoldsBeforeEnvoy does, whatever plan the role has (holdEnvoy).
+	envoyHeld bool
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
@@ -244,19 +249,34 @@ func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
 	a.plans[idleRigKey(pod, role)] = plan
 }
 
+// planOf is the plan the rig serves the role process of role in pod: its own plan, else the
+// plan of a role with none, held before the Envoy listener while holdEnvoy holds every process.
 func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if plan, ok := a.plans[idleRigKey(pod, role)]; ok {
-		return plan
+	plan, ok := a.plans[idleRigKey(pod, role)]
+	if !ok {
+		plan = a.plan
 	}
-	return a.plan
+	plan.HoldsBeforeEnvoy = plan.HoldsBeforeEnvoy || a.envoyHeld
+	return plan
 }
 
 func (a *idleRigAgents) setWorkspaces(lookup func(pod string) (idleRigWorkspaceAnswer, bool)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.workspace = lookup
+}
+
+// holdEnvoy holds every role process before the Envoy listener while held is true, on top of
+// each role's own plan, and lets each go on to its own plan's next step once it is false. A
+// process waits before it registers with the listener and claims its role, after it has
+// registered with the daemon (idleRigPlan.HoldsBeforeEnvoy). newIdleRigWith holds them while it
+// starts the listener again, which they would otherwise meet half started.
+func (a *idleRigAgents) holdEnvoy(held bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.envoyHeld = held
 }
 
 // role is what the rig has seen of a role process, empty when it has seen none.

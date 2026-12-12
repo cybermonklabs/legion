@@ -73,7 +73,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
 	implementer := []claim.Role{claim.RoleImplementer}
 	rig := newIdleRigWith(t, idleRigOptions{
-		holdStream: true, wallClock: true, workspaces: true, secondCluster: true,
+		holdAPIPort: true, wallClock: true, workspaces: true, secondCluster: true,
 		// The pod update round over the older daemon's pod opens at a sweep, and a phase entry
 		// raised with no fact is converged at another; each is a minute apart in production.
 		orphanSweep: 2 * time.Second, entrySweep: 2 * time.Second,

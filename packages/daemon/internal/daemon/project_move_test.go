@@ -690,7 +690,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	}
 	running, _ := r.readRelease()
 	// The restart comes before the release's command is drained. The rig holds the API's socket
-	// while no daemon runs (idleRigOptions.holdStream), so the command's next read waits in that
+	// while no daemon runs (idleRigOptions.holdAPIPort), so the command's next read waits in that
 	// socket's queue rather than being refused, and it ends only once the restarted daemon answers
 	// it. Drained first, the daemon would stay down until the command's own wait ran out, and a run
 	// that waited so long found the role processes of the pods the release had not reached no
@@ -791,7 +791,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 // release emptied; and a copy of the boot that starts a stopped claim on a new session.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRigWith(t, idleRigOptions{holdStream: true, wallClock: true, secondCluster: true, aimSecond: true, configure: moveConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{holdAPIPort: true, wallClock: true, secondCluster: true, aimSecond: true, configure: moveConfiguration},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 	)
