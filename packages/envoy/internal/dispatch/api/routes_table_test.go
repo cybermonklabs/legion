@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWholeDurationUnits(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		duration  time.Duration
+		want      int
+		wantPanic bool
+	}{
+		{name: "whole minutes", duration: 2 * time.Minute, want: 2},
+		{name: "fractional minutes", duration: 90 * time.Second, wantPanic: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.wantPanic {
+				defer func() {
+					if recover() == nil {
+						t.Error("wholeDurationUnits did not panic for a fractional unit")
+					}
+				}()
+			}
+			if got := wholeDurationUnits(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
+				t.Errorf("wholeDurationUnits(%s, %s) = %d, want %d", tt.duration, time.Minute, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	t.Parallel()
@@ -36,7 +64,7 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
 	index := decodeBody[routeIndex](t, response)
-	if index.Docs != "skills/dispatch/SKILL.md" {
+	if index.Docs != "skills/using-dispatch/SKILL.md" {
 		t.Fatalf("docs = %q", index.Docs)
 	}
 	if !sort.SliceIsSorted(index.Routes, func(left, right int) bool {
@@ -188,47 +216,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	}
 	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
 	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
-}
-
-// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
-// its /api/v1 path.
-var testHookNames = []string{
-	"POST /api/v1/live/_test/disconnect",
-	"POST /api/v1/live/_test/rotate",
-	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/{id}/_test/outside-schema",
-	"POST /api/v1/artifacts/{id}/_test/newer-content",
-	"POST /api/v1/artifacts/{id}/_test/emptied-task",
-	"POST /api/v1/artifacts/{id}/_test/stored-version",
-	"POST /api/v1/artifacts/{id}/_test/block-cut",
-	"POST /api/v1/agents/{session_id}/stream/_test/publish",
-	"GET /api/v1/artifacts/_test/rooms",
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-	"GET /api/v1/artifacts/{id}/_test/room-counters",
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"POST /api/v1/writes/_test/slow",
-	"POST /api/v1/settings/new-issue/_test",
-	"GET /api/v1/messages/_test/queued",
-	"GET /api/v1/issues/_test/task-progress-worker",
-	"PUT /api/v1/issues/_test/task-progress-worker/pause",
-	"DELETE /api/v1/issues/_test/task-progress-worker/pause",
-}
-
-// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
-// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
-func testHookNamesAt(version apiVersion) []string {
-	names := slices.Clone(testHookNames)
-	if version == apiV1 {
-		return names
-	}
-	for index, name := range names {
-		method, pattern, _ := strings.Cut(name, " ")
-		names[index] = method + " " + testHookV2Pattern(pattern)
-	}
-	return names
 }
 
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
@@ -853,10 +840,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
+// declarations alone with nothing mounted. Two routes are the exceptions.
+// `PATCH /api/v1/comments/{id}` names no scope: an agent's comment has an
 // author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
+// the route holds the caller to that author instead (editComment). `GET
+// /api/v1/issues/{key}/subscribers` names none either: which sessions hear an issue is what any
+// credential that reads the issue's project may read, an agent's among them, so the route holds the
+// caller to that project instead (readsProjectOf).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -877,7 +867,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// A person's own page is no older row either: it reads what one person wrote and what
 		// reached them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/issues/{key}/subscribers",
 		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
@@ -889,6 +878,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
+		// The two by type are those two presses under the Inbox's Type filter, so they are the
+		// person's as those two are.
+		"POST /api/v1/me/inbox/read-by-type",
+		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
 		// Which sessions Dispatch holds a record of is this change's own row: it answers only
 		// what the conversation read above already tells a caller, so it admits the callers

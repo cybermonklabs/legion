@@ -26,6 +26,7 @@ go_binary(
 go_test(
     name = "merge-window-replay_test",
     srcs = [
+        "byte_log_helpers_test.go",
         "commits_test.go",
         "sample_bound_test.go",
     ],
@@ -34,5 +35,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
     ],
 )

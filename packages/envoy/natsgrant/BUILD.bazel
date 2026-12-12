@@ -14,7 +14,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/legiontasks",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -32,6 +32,7 @@ go_test(
         "privatehub_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
+        "stream_names_grant_test.go",
         "task_bucket_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -49,6 +50,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

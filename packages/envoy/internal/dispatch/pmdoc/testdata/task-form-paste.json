@@ -1,5 +1,20 @@
 {
   "schema": "pmdoc/task-form-paste/v1",
+  "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+  "schema_defaults": {
+    "rule": "plan_task size/skills/docs absent -> null; preserve every other attribute, text, mark and node",
+    "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
+    "pull_request": "https://github.com/cybermonklabs/legion/pull/8725",
+    "commit": "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
+    "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
+  },
+  "table_alignments": {
+    "rule": "table_cell/table_header alignment null -> \"none\"; preserve explicit left/center/right and every other field",
+    "implementation": "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
+    "pull_request": "https://github.com/cybermonklabs/legion/pull/8501",
+    "commit": "48cd1b3b8b52de45347581d332d277f31ba66537",
+    "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
+  },
   "fixtures": [
     {
       "name": "task-after-empty-blank-line",
@@ -366,6 +381,10 @@
       ]
     },
     {
+      "name": "task-form-checked-aligned-table",
+      "differences": []
+    },
+    {
       "name": "task-form-checked-bullet-list",
       "differences": []
     },
@@ -426,32 +445,7 @@
     },
     {
       "name": "task-form-checked-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-in-callout",
@@ -1008,32 +1002,7 @@
     },
     {
       "name": "task-form-unchecked-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-upper-bullet-list",
@@ -1096,32 +1065,7 @@
     },
     {
       "name": "task-form-upper-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-heading-box-atx-comment",
@@ -1827,32 +1771,7 @@
     },
     {
       "name": "next-line-checked-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "next-line-unchecked-bullet-list",
@@ -1915,32 +1834,7 @@
     },
     {
       "name": "next-line-unchecked-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "next-line-upper-bullet-list",
@@ -2003,32 +1897,7 @@
     },
     {
       "name": "next-line-upper-table",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.0.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.0.attrs.alignment",
-          "before": null,
-          "after": "left"
-        },
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.2.content.1.content.1.attrs.alignment",
-          "before": null,
-          "after": "left"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "plan-role-outside-task",

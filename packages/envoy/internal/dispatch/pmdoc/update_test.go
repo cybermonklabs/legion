@@ -9,10 +9,11 @@ import (
 )
 
 // Go-authored bytes read back as the tree, and the browser editor loads them as the node it would
-// author the tree as, schema defaults applied, but for the null attributes whose default is not
-// null: a table cell with no alignment holds "none", since that editor gives an absent alignment
-// the default, left, and writes it back when the cell is edited, and a code block with no
-// language and an image with no title hold "", that editor's own default.
+// author the tree as, schema defaults applied, but for the null attributes Go writes as the
+// editor's own default: a table cell with no alignment holds "none", and a code block with no
+// language and an image with no title hold "". Go writes "none" rather than leaving the alignment
+// out because a browser built before "none" was the editor's default reads an absent alignment as
+// "left" and writes it back when the cell is edited.
 func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	t.Parallel()
 	for _, fx := range loadFixtures(t) {
@@ -184,9 +185,11 @@ func hasMark(node *Node, markType string) bool {
 // sync plugin loads it, with a header cell, a body cell and a code block typed into and an image's
 // alt text edited, written back as that plugin writes them, the document reads back with each
 // attribute as written. The plugin writes an edited node back with the attributes the editor
-// holds, schema defaults included: an unaligned column comes back left unless the live document
-// holds "none", and a code block with no language and an image with no title come back holding ""
-// unless the read gives "" back as null.
+// holds, schema defaults included. An edited unaligned column comes back as the live document held
+// it, "none", the editor's default, which Go writes for a cell with no alignment because a browser
+// built before that default reads an absent alignment as "left" and writes it back when the cell
+// is edited. A code block with no language and an image with no title come back holding "" unless
+// the read gives "" back as null.
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
 	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n", counterBlockIDs())

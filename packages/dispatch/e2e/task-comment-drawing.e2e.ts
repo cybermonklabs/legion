@@ -47,6 +47,8 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { createIssue, createProject, patchIssue } from "./api";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { searchPath } from "./search";
+import { resetDatabase } from "./seed";
+import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import {
   excerptKeptRow,
@@ -103,6 +105,7 @@ import {
 import { latestText, seedDocument, storedVersion } from "./task-drawing/seed";
 import {
   attachRowEvidence,
+  type EditorState,
   expectBoxAndBlock,
   expectCommentsShown,
   formOf,
@@ -118,7 +121,7 @@ import {
   htmlOccurrences,
   treeDifferences,
 } from "./task-drawing/trees";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 import { readStored, type StoredState, sameStored, storedForRecord } from "./witness/shadow";
 
@@ -358,6 +361,93 @@ test("task drawing/version-browser-parse: a version drawn from its own Markdown 
         )),
       });
       await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+  await evidence.attach();
+});
+
+/** Drags a selection with the mouse across the first paragraph of the first task `root` draws, as
+ *  a reader selects it, from the task's box into the block after the paragraph. The drag starts
+ *  just past the box, in its end margin, where the paragraph and its comment start: Chromium
+ *  starts no selection from a press on a checkbox. */
+async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
+  const item = root.locator('li[data-item-type="task"]').first();
+  const box = item.locator('input[type="checkbox"]').first();
+  const block = item.locator("h1, h2, h3, h4, h5, h6, blockquote").first();
+  await expect(box, "the task's box is drawn").toBeVisible();
+  await expect(block, "the block after the task's first paragraph is drawn").toBeVisible();
+  await item.scrollIntoViewIfNeeded();
+  const { from, to } = await settledValue(
+    "where the task's box and the block after its first paragraph are drawn",
+    async () => {
+      const [from, to] = await Promise.all([box.boundingBox(), block.boundingBox()]);
+      return { from, to };
+    }
+  );
+  if (from === null || to === null) throw new Error("the task form has no layout");
+  await page.mouse.move(from.x + from.width + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+}
+
+// SLOW(>=2s): four documents written, each opened as its stored version and, its issue closed,
+// read-only, and a selection dragged with the mouse across each form in both.
+test("task drawing/read-access selection: a selection dragged from the task's box into the block after it, in a stored version and in a closed document, covers the comment, whose box draws no mark and no glyph", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await createProject({ key: PROJECT, name: "Drawing" });
+  const evidence = new RowEvidence(testInfo, "task drawing/read-access selection");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const fixture of formFixtures()) {
+      const seeded = await seedDocument(fixture, PROJECT, "published");
+      const mounts = [
+        {
+          mount: "/issues/<key>/artifacts/spec?v=<n>",
+          of: "version",
+          open: () => openVersion(page, seeded.issueKey, seeded.version),
+        },
+        {
+          mount: "/issues/<key>/spec of a closed issue",
+          of: "document",
+          open: async () => {
+            await patchIssue(seeded.issueKey, { status: "done" }, { login: "bob" });
+            return openReadOnlyDocument(page, seeded.issueKey);
+          },
+        },
+      ] as const;
+      for (const { mount, of, open } of mounts) {
+        const what = `${fixture.name} in ${mount}`;
+        const { root } = await open();
+        await dragAcrossTask(page, root);
+        let state: EditorState | undefined;
+        await expect
+          .poll(
+            async () => {
+              state = await settledEditor(page, of);
+              return state.html.map((node) => node.selected);
+            },
+            { message: `${what}: the dragged selection covers the comment's element` }
+          )
+          .toEqual([true]);
+        // A poll whose row has already ended passes without reading, and leaves no state behind.
+        if (state === undefined) throw new Error(`${what}: the editor's state was never read`);
+        expect(
+          state.html.map(({ mark, shown }) => ({ mark, shown })),
+          `${what}: the comment's element draws no mark and no glyph`
+        ).toEqual([{ mark: null, shown: false }]);
+        evidence.add({
+          fixture: fixture.name,
+          html: state.html,
+          mount,
+          selection: state.selection,
+        });
+      }
     }
   } finally {
     await alice.close();
@@ -818,22 +908,20 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
   await evidence.attach();
 });
 
-// SLOW(>=2s): one long ask, the Inbox with its trees taken out and the parse worker's chunk held,
-// its short row read while its parse is owed, and again once the worker answers.
-test("task drawing/pending-source: a preview whose parse is owed holds its exact source with the comment, then draws without it", async ({
+// SLOW(>=2s): separate asks and contexts read a pending preview's exact source and completed
+// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent.
+test("task drawing/source-fallbacks: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(120_000);
-  await pendingSourceRow(browser, testInfo);
-});
-
-// SLOW(>=2s): one ask, and the Inbox loaded with the drawing engine's chunk refused and the tab's
-// recovery reloads spent, so the short row's drawing fails.
-test("task drawing/failed-source: a preview whose drawing module failed to load holds its exact source with the comment", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  await failedSourceRow(browser, testInfo);
+  test.setTimeout(240_000);
+  await test.step("pending fallback: exact source with its comment, then recovery", async () => {
+    await pendingSourceRow(browser, testInfo);
+  });
+  await test.step("failed fallback: exact source with its comment when the module fails", async () => {
+    // Both parts seed the same project key; the failed fallback starts from an empty database.
+    await resetDatabase();
+    await failedSourceRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): a two-comment document written and edited, the command line run three times, the
@@ -865,9 +953,10 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
 });
 
 // SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
-// written and one answered, two callout mentions that wait on a pass of the block-index
-// reconciliation (every 30 s), and the target's Referenced by list, the picker's block rows and
-// the palette's ask hit each read on a page of its own.
+// written and one answered, two callout mentions saved by real writes and each awaited until its
+// edge is listed, which can take a pass of the block-index reconciliation (every 30 s), and the
+// target's Referenced by list, the picker's block rows and the palette's ask hit each read on a
+// page of its own.
 test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
   browser,
 }, testInfo) => {

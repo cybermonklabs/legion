@@ -29,6 +29,7 @@ import {
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
+  WriteBoundError,
   WriteDiscardedError,
 } from "./keyed-write";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
@@ -1696,6 +1697,97 @@ test("a quiet write is never shown refused and is let go after five minutes", as
     expect(await unconfirmed).toBeInstanceOf(SendStoppedError);
     expect(writes.rows()).toEqual([]);
     expect(tab.kept(key)).toBeUndefined();
+  });
+});
+
+// A quiet write whose press sets a bound (`endsAfterMs`) ends there, counted from the press, with
+// the bound's own error: the store holds and keeps nothing of it, the answer to an attempt still
+// out at the bound is not read, and no attempt starts after it. A quiet write pressed beside it
+// with no bound is still out past that bound, as the case above has it.
+test("a quiet write with a bound ends at it, reads no late answer and makes no attempt after it", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const outcomes: string[] = [];
+    writes.onOutcome((outcome) => outcomes.push(`${outcome.write.label}: ${outcome.kind}`));
+    const quiet = (label: string, answer: () => Promise<unknown>, endsAfterMs?: number) =>
+      writes
+        .run({
+          detail: null,
+          endsAfterMs,
+          kind: plainWrite,
+          label,
+          method: "PATCH",
+          presentation: "quiet",
+          write: attemptOf(patch, answer),
+        })
+        .catch((error: unknown) => error);
+    const held = Promise.withResolvers<unknown>();
+    const answeredLate = quiet("answered late", () => held.promise, 20_000);
+    let attempts = 0;
+    const unanswered = quiet(
+      "unanswered",
+      () => {
+        attempts += 1;
+        return Promise.reject(dropped());
+      },
+      20_000
+    );
+    const unbounded = Promise.withResolvers<unknown>();
+    const withoutBound = quiet("unbounded", () => unbounded.promise);
+    await settle();
+    const [lateKey = "", unansweredKey = ""] = writes.rows().map((write) => write.key);
+    expect(tab.kept(lateKey)).toMatchObject({ presentation: "quiet" });
+
+    await tick(19_999);
+    const labels = () => writes.rows().map((write) => write.label);
+    expect(labels()).toEqual(["answered late", "unanswered", "unbounded"]);
+    await tick(1);
+    const ended = await answeredLate;
+    expect(ended).toBeInstanceOf(WriteBoundError);
+    expect((ended as WriteBoundError).boundMs).toBe(20_000);
+    expect(await unanswered).toBeInstanceOf(WriteBoundError);
+    expect(labels()).toEqual(["unbounded"]);
+    expect(tab.kept(lateKey)).toBeUndefined();
+    expect(tab.kept(unansweredKey)).toBeUndefined();
+
+    const tried = attempts;
+    expect(tried).toBeGreaterThan(1);
+    held.resolve({ key: "CORE-1" });
+    await tick(60_000);
+    expect(attempts).toBe(tried);
+    expect(outcomes).toEqual([]);
+    expect(labels()).toEqual(["unbounded"]);
+    unbounded.resolve({ key: "CORE-1" });
+    await withoutBound;
+  });
+});
+
+test("a quiet write's bound includes time waiting for a lapsed session", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    writes.signedIn(undefined);
+    let attempts = 0;
+    const ended = writes
+      .run({
+        detail: null,
+        endsAfterMs: 20_000,
+        kind: plainWrite,
+        label: "Read mark",
+        method: "PATCH",
+        presentation: "quiet",
+        write: () => {
+          attempts += 1;
+          return Promise.resolve({});
+        },
+      })
+      .catch((error: unknown) => error);
+    expect(row(writes)?.status).toBe("queued");
+    await tick(20_000);
+    expect(await ended).toBeInstanceOf(WriteBoundError);
+    expect(writes.rows()).toEqual([]);
+    writes.signedIn("alice");
+    await tick(1_000);
+    expect(attempts).toBe(0);
   });
 });
 

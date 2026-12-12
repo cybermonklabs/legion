@@ -58,6 +58,12 @@ function formWants(): Map<string, FormWant> {
       });
     }
   }
+  wants.set("task-form-checked-aligned-table", {
+    blocks: ["table"],
+    checked: true,
+    path: [0, 0],
+    words: ["abcLEFTCENTERRIGHT"],
+  });
   for (const name of [
     "in-quote",
     "in-callout",

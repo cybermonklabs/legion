@@ -258,6 +258,35 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+const (
+	planTaskMetadataMigration = 20261210181500
+	// The newest migration before this one.
+	releaseBeforePlanTaskMetadata = 20261210003352
+)
+
+// TestThePlanTaskBumpInstallsFromTheStore compares the block schema after migrating the release
+// before with blocks.json. The migration rewrites whole attribute objects, so it must keep the
+// type facts of the release before, ask's waits_on_person among them; schemaDrift reports any it
+// drops.
+func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskMetadataMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20

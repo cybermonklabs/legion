@@ -46,13 +46,9 @@ export function referencedByPanel(page: Page): Locator {
 }
 
 /** Asserts what decided the comment of `mention`'s excerpt in the reads `found`, as the store holds
- *  it at the read, and answers it for the row's evidence. Unindexed, the cut stored on the mention,
- *  stamped with the version that holds the comment alone in its paragraph, while the live text has
- *  words after it: no text proves the cut's whole, so the comment is decided on nothing and keeps
- *  its node (cause `no proven whole text`). Indexed, the callout block's stored cut and the block's
- *  latest recorded text, whose SHA-256 is the one the cut was written with and which starts with
- *  the cut: that text is the live text's callout, with words after the comment, so R6's rule on it
- *  keeps the node, and nothing misses. */
+ *  it at the read, and answers it for the row's evidence. `seedCalloutMention` in `excerpt-seeds.ts`
+ *  explains the saved text, stored cut and proof available for each callout. This read checks the
+ *  unindexed mention's stamped cut or the indexed block's latest recorded text and its SHA-256. */
 export async function expectCalloutProvenance(
   mention: CalloutMention,
   target: ExcerptTarget,
@@ -106,6 +102,9 @@ export async function expectCalloutProvenance(
   const served = `${mention.name}: the block edge serves the block's stored cut`;
   expect(recorded.excerpt, served).toBe(mention.cut);
   expect(recorded.proven, `${mention.name}: the block's recorded text has its SHA-256`).toBe(true);
+  expect(recorded.version, `${mention.name}: the block text is recorded at the saved version`).toBe(
+    mention.version
+  );
   const callout = (await getArtifactBlocks(mention.artifactId)).find(
     ({ id }) => id === mention.calloutId
   );

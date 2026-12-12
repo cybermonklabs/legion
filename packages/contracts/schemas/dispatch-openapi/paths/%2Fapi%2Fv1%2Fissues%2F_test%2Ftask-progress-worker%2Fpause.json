@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Test hook: pause this process's task progress worker, answering its state once it holds at rest, after the round it ran has ended, with no transaction and no owner lock open; 409 PAUSE_ARMED where a pause is asked or held already.",
+    "description": "Test hook: pause this process's task progress worker, answering its state once it holds at rest, after the round it ran has ended, with no transaction and no owner lock open; 409 PAUSE_ARMED where a pause is asked or held already.\n\nThe round the worker ran as the pause was asked may be its boot round. A held worker runs no round, whatever ticks arrive, until the pause ends. The call waits for the worker as long as the request lasts, and a request that ends first withdraws the pause. 404 PAUSE_NOT_ARMED where a resume withdrew this pause before the worker came to rest under it. The hook pauses the worker of the process the call reached alone.",
     "operationId": "putApiV1IssuesTestTaskProgressWorkerPause",
     "parameters": [
       {
@@ -39,7 +39,7 @@
     "x-write-scope": "deployment"
   },
   "delete": {
-    "description": "Test hook: end the pause of this process's task progress worker, which goes back to its wait for its tick and runs no round on the resume's account, answering its state; 404 PAUSE_NOT_ARMED where no pause is asked or held.",
+    "description": "Test hook: end the pause of this process's task progress worker, which goes back to its wait for its tick and runs no round on the resume's account, answering its state; 404 PAUSE_NOT_ARMED where no pause is asked or held.\n\nThe worker's next round is the one the next tick starts, and a pause it had not yet come to rest under is withdrawn. The hook ends the pause of the process the call reached alone.",
     "operationId": "deleteApiV1IssuesTestTaskProgressWorkerPause",
     "parameters": [
       {

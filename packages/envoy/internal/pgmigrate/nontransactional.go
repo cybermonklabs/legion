@@ -134,25 +134,47 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // that an earlier one left so (index_set_state_flags).
 // The session takes PinSession's settings: lock_timeout at l's Timeout, which the statement's own
 // lock_timeout then replaces, the text settings (textSettings), and session_authorization, role
-// and search_path at the values that RESET gives them (resetSettings). It leaves statement_timeout
-// unchanged. A build runs with maintenance_work_mem at IndexBuildMaintenanceWorkMem or the
-// session's own, whichever is larger, and with max_parallel_maintenance_workers at 0
-// (indexBuildMemory), which IndexBuildMaintenanceWorkMem says why. A drop builds nothing and
-// leaves both as the session has them. Each takes its value whatever the session, a connection
-// option or a database default set.
-// Each setting it sets, nine for a build and seven for a drop, is read first and given its value
-// back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
-// before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
-// them, whatever code the statement ran set. The same lock watch diagnoses failures, the
-// leftover's drop's as well as the statement's, reading every watchInterval of l's
-// IndexBuildTimeout, and a timed-out wait of either comes back as a *LockTimeoutError naming that
-// bound, which RetryLockTimeouts finds and tries again within the run's budget: a wait that timed
-// out after IndexBuildLockTimeout has spent more than LockTimeoutRetryBudget, so the next start
-// runs the migration again. signIn has Exec's meaning.
+// and search_path at the values that RESET gives them (resetSettings). A build also runs with
+// indexBuildSettings, each stated with its reason there or at IndexBuildMaintenanceWorkMem; a drop
+// builds nothing and leaves them as the session has them. Each takes its value whatever the session,
+// a connection option or a database default set. Each setting it sets is read first and given its
+// value back on return, under diagnosisCleanupTimeout on l's Clock, or by l's Deadline where set,
+// so a caller that pinned the session before it (PinSession) has the pinned values on return too,
+// lock_timeout at l's Timeout among them, whatever code the statement ran set. The same lock watch
+// observes waits of the leftover's drop and of the statement, reading every watchInterval of l's
+// IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
+// after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
+// within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
+// LockTimeoutRetryBudget, so the next start runs the migration again. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
-func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
+func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil)
+}
+
+// ExecNonTransactionalOutlivingCancel runs migration as ExecNonTransactional does, except that a
+// build's own CREATE INDEX CONCURRENTLY outlives ctx's end.
+//
+// When a context ends during a statement, pgx breaks the statement's read, and a broken read makes
+// it send Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and
+// leaves its index INVALID. Here the build's statement runs on a context that ctx's end does not
+// reach (context.WithoutCancel), so it reads on until Postgres answers, and the caller, which holds
+// the connection, decides what becomes of it (store.Store's search index build leaves it to run
+// past the process's exit). A timed-out wait's diagnosis is deferred until the caller releases its
+// connection and locks (DiagnoseLockTimeout), and can run after ctx ends.
+//
+// Every step before that statement keeps ctx and its cancellation: reading and pinning the
+// session's settings, its lock_timeout and build settings, and the drop of the build's INVALID
+// leftover; so does a drop migration's statement, for which sent is never called. Where ctx has
+// ended once those steps are done, it sends no statement and returns ctx's error, so a stop before
+// the build starts nothing for a caller to leave running. sent is called just before the statement
+// is sent, so it tells the caller the moment from which ctx's end no longer ends the call.
+func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
+}
+
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -170,12 +192,12 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+len(resetSettings)+2)
+	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
 	if !statement.Drop {
-		names = append(names, "maintenance_work_mem", "max_parallel_maintenance_workers")
+		names = append(names, indexBuildSettingNames...)
 	}
 	// The restore below picks session_authorization and role out by name and gives each back as its
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
@@ -186,7 +208,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
 	defer func() {
-		cleanup, cancel := l.clock().WithTimeout(context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+		cleanup, cancel := l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 		defer cancel()
 		// session_authorization and role go back first, each as its own statement and in the order
 		// resetSettings lists them: setting session_authorization ends a SET ROLE, and a single
@@ -213,21 +235,26 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
-	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
-	// caller's values back.
+	// settings are (indexBuildSettings): the deferred restore above gives the caller's values back.
 	bound, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
 	if _, err := conn.Exec(ctx, bound, args...); err != nil {
 		return fmt.Errorf("migration %s: set the statement's lock_timeout: %w", migration.Name, err)
 	}
 	if !statement.Drop {
-		if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
-			return fmt.Errorf("migration %s: set the index build's maintenance_work_mem and workers: %w", migration.Name, err)
+		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
+			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
 		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {
 			return err
 		}
 	}
-	execErr := l.execWatched(ctx, conn, migration, signIn)
+	// A build's own statement alone outlives ctx's end, where the caller asked for it
+	// (ExecNonTransactionalOutlivingCancel); the leftover's drop above and a drop migration's
+	// statement keep ctx's cancellation.
+	if statement.Drop {
+		sent = nil
+	}
+	execErr := l.execWatched(ctx, conn, migration, signIn, sent)
 	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked
 	// here, and LockTimeoutError names its bound as the concurrent drop's.
 	var timedOut *LockTimeoutError
@@ -295,7 +322,7 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	// block. execWatched reports a drop cancelled by lock_timeout as a *LockTimeoutError, which
 	// RetryLockTimeouts finds with errors.As through this wrapping and runs the whole attempt
 	// again.
-	if err := l.execWatched(ctx, conn, drop, signIn); err != nil {
+	if err := l.execWatched(ctx, conn, drop, signIn, nil); err != nil {
 		return fmt.Errorf("drop the INVALID index %s of this migration's own name, left by a build that failed or is still running: %w", qualified, err)
 	}
 	return nil

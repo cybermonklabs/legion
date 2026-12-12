@@ -15,6 +15,7 @@ import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import * as Y from "yjs";
+import { withNullAlignmentsAsNone } from "../../../../../proof-editor/src/table-cell-alignment.ts";
 import {
   pasteDifferences,
   pasteStages,
@@ -31,7 +32,14 @@ import {
   readBlockSchema,
   yjsUpdateOf,
 } from "./engine.ts";
-import { liveFixtures, MAIN, mainReadings, taskFormInputs } from "./task-form-live.ts";
+import {
+  LIVE_ALIGNMENT_POLICY,
+  LIVE_SCHEMA_DEFAULT_POLICY,
+  liveFixtures,
+  MAIN,
+  mainReadings,
+  taskFormInputs,
+} from "./task-form-live.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
 const {
@@ -104,10 +112,8 @@ for (const file of readdirSync(taskFormNear)
 }
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
-// The task form's fixtures as the live editor's own parse reads them, each beside its pm_json
-// (task-form-live.ts), and what each step of a plain-text paste changes in each of those trees
-// (packages/proof-editor/tests/live-paste.ts). The head's editor reads only the fixtures whose
-// reading the head corrects; testdata/task-form-live-main.json holds MAIN's readings of the rest.
+// Record the task form's live trees and each plain-text paste's changes with tests/live-paste.ts.
+// The header of task-form-live.ts states the live policies and raw-capture tie.
 const testdata = join(here, "..", "testdata");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");
@@ -117,10 +123,17 @@ for (const fixture of fixtures) pmJsonOf.set(fixture.name, fixture.pm_json);
 for (const fixture of nearFixtures) {
   if ("pm_json" in fixture) pmJsonOf.set(fixture.name, fixture.pm_json);
 }
+const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
+// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
+// as null (#8725, c45f34c8); the existing alignment rule supplies "none" for null-aligned cells and
+// headers (#8501, 48cd1b3b8). liveFixtures refuses any other difference in this derivation.
+function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
+  return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
+}
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -143,10 +156,18 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
+  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
 const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
-const taskFormPaste = { schema: "pmdoc/task-form-paste/v1", fixtures: pastes };
+const taskFormPaste = {
+  schema: "pmdoc/task-form-paste/v1",
+  main: MAIN,
+  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  table_alignments: LIVE_ALIGNMENT_POLICY,
+  fixtures: pastes,
+};
 const nextTaskFormPaste = `${JSON.stringify(taskFormPaste, null, 2)}\n`;
 
 let spliceBlockNumber = 0;
@@ -637,7 +658,6 @@ try {
   });
 }
 
-const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
 // The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
 // serializer is the one a person's browser runs. It is built as
@@ -677,6 +697,33 @@ function writeWithHeadlessProof(input: string) {
     return { err: String(error) };
   }
 }
+// A `named-markdown` question is the JSON text of `{"name": …, "markdown": …}`: a markdown a Go
+// test wrote, under the name a test of packages/proof-editor finds it by in this file. Its answer
+// is the engine's reading of the markdown, as a `markdown` question's is. namedMarkdown is the
+// markdown such an input holds, or undefined for an input that is not one.
+function namedMarkdown(input: string): string | undefined {
+  let question: unknown;
+  try {
+    question = JSON.parse(input);
+  } catch {
+    return undefined;
+  }
+  if (typeof question !== "object" || question === null || Array.isArray(question)) {
+    return undefined;
+  }
+  const { name, markdown, ...rest } = question as Record<string, unknown>;
+  if (typeof name !== "string" || typeof markdown !== "string" || Object.keys(rest).length > 0) {
+    return undefined;
+  }
+  return markdown;
+}
+function readNamedMarkdown(input: string) {
+  const markdown = namedMarkdown(input);
+  if (markdown === undefined) {
+    throw new Error(`invalid named-markdown question: ${input}`);
+  }
+  return readMarkdown(markdown);
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -685,6 +732,7 @@ const answerers = {
   },
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
+  "named-markdown": { inputs: new Set<string>(), run: readNamedMarkdown },
   serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
   "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
@@ -692,7 +740,8 @@ for (const { kind, input } of questions) {
   if (
     !Object.hasOwn(answerers, kind) ||
     typeof input !== "string" ||
-    (kind === "entity-names" && input !== "")
+    (kind === "entity-names" && input !== "") ||
+    (kind === "named-markdown" && namedMarkdown(input) === undefined)
   ) {
     throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
   }

@@ -30,4 +30,7 @@
 -- on a shared database names the column nowhere — it neither selects it nor inserts it — and the
 -- default fills it for every row such a daemon writes, so rolling the image back costs nothing
 -- but the measure, and the column goes on holding a true time while the older image runs.
+--
+-- It carries no way back: an earlier image names the column nowhere, so rolling the image back
+-- costs nothing but the measure.
 alter table issues add column moved_at timestamptz not null default now();

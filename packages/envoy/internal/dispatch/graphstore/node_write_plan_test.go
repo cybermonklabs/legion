@@ -61,6 +61,17 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
+	// The statistics the plans are read over are the analyze's alone. The template leaves more dead
+	// rows in graph_nodes than autovacuum's vacuum threshold, and each explain below rolls its batch
+	// back into more. A vacuum that ran while a pass's node write had the table grown would record
+	// every page with the live rows alone, too few rows a page for the generic plan to probe
+	// graph_nodes by key rather than scan it once. So autovacuum is off on both tables of this test's
+	// own database before they are analyzed.
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		if _, err := pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatalf("turn autovacuum off on %s: %v", table, err)
+		}
+	}
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
 

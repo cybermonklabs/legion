@@ -146,7 +146,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -103,6 +225,21 @@
+@@ -103,6 +225,38 @@
    margin-top: 0.5em;
  }
  
@@ -165,10 +165,27 @@
 +  vertical-align: top;
 +}
 +
++/*
++ * A hidden form's comment that the selection covers, as a node selection of it or a text
++ * selection over it (./task-form-comment-plugin.ts): a box of zero width shows no selection, and
++ * the next key replaces the comment, so the box draws a mark as wide as a caret over its line, a
++ * 1 px outline on each side, 2 px in all. Only an editable view draws it (ProseMirror writes the
++ * view's `contenteditable` from its `editable` prop): in a view that takes no edit no key replaces
++ * the comment, and a reader's selection there draws nothing for it. An outline changes no layout
++ * and stays drawn in forced colours, where a box shadow is dropped; the box keeps its width and
++ * its text clipped, so no glyph of the comment shows. The mark is `Highlight`, the colour the
++ * browser draws the editor's selected text in, so it reads as a selection rather than as the
++ * caret, which is drawn in the text's colour, and it follows the page's colour scheme, light or
++ * dark, as a selection does.
++ */
++.ProseMirror[contenteditable="true"] .dispatch-task-form-comment-selected {
++  outline: 1px solid Highlight;
++}
++
  span[data-proof="suggestion"][data-kind="insert"] {
    background-color: rgba(34, 197, 94, 0.25);
    border-bottom: 2px solid #22c55e;
-@@ -645,6 +782,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -645,6 +799,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
    padding: 0;
    color: inherit;
  }
@@ -178,7 +195,7 @@
  .proof-code-block {
    margin-bottom: 1em;
  }
-@@ -671,12 +811,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +828,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -191,7 +208,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +852,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +869,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -201,7 +218,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -816,68 +947,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -816,68 +964,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    margin: 2em 0;
  }
  
@@ -270,7 +287,7 @@
  /*
   * @sjawhar/proof-editor additions.
   * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
-@@ -948,3 +1017,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1034,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

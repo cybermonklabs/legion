@@ -305,8 +305,8 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 // than once a check: the block a write lands in can hold the whole document's text, where
 // rendering and parsing it again cost a one-word edit of a mebibyte-long paragraph about ten
 // mebibytes (sjawhar/legion#2519). One write's checks read trees no one changes while they run -
-// every pmdoc edit answers a copy - so a block's read-back stands for as long as the map does,
-// which is the one operation that made it.
+// every pmdoc edit answers a copy, and a replace trims only nodes its splice made -
+// so a cache holds for one accept or an entire edit batch.
 type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
 
 // read is the parser's refusal of block's markdown, and shape what that markdown reads back as
@@ -321,6 +321,7 @@ func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 		return back
 	}
 	back := pmdoc.ReadBackBlock(block)
+	countBlockReadBack()
 	backs[block] = back
 	return back
 }

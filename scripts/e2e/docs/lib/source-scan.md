@@ -34,8 +34,9 @@ Its rows are of three kinds.
 - The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
   It reads, for each, every argument vector of the chain (a `python3` and an `env` first on `PATH` record theirs and exec the real programs), the live `/proc/<pid>/cmdline` of the service and of what it started, and the service's own `/proc/<pid>/environ`.
   The service must hold the password in its environment, and no other of the driver's, and no argument vector may hold it.
+  The service writes its pid last, from the program it then waits in, and execs nothing after it: a pid written before an exec could be read while that exec's environment still reads empty (`untilExecDone`, [`lib/own-group.ts`](./own-group.md#libown-groupts)).
   The same two starts written with `env -i NAME=value` in their arguments (after `start_process`, or after the `--` of `start_held`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
-  The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
+  The rows run on Linux with `bash`, `python3`, `env`, `sleep` and `mkfifo`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan.
   It visits every simple command and assignment in the syntax tree, in functions, branches, loops and substitutions too.
@@ -76,7 +77,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:603-613`, the export at `:610` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
@@ -114,6 +115,10 @@ A new refusal or an exception no longer refused fails the row.
 Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
 The source scan reads scripts in name order.
 Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
+
+The composed command strings used by `shared-review-kind.sh` are named exceptions, not programs the reader follows.
+The namespace entry comes from `lib/role-namespaces.sh`; `agent_bash` replays the actual captured agent environment and `agent_proc_bash` reads process metadata.
+Their listed refusals are no claim that these programs were read or that the agent environment is credential-free.
 
 ### Limits and the real scripts
 

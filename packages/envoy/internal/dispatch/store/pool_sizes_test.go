@@ -2,8 +2,16 @@ package store
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
@@ -54,22 +62,39 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// OpenWithin opens each pool PoolSizes names at the size its budget gives, and the lease pool's
-// callers are still held to LeasePoolSize, the wiring a deployment runs, whatever connections the
-// budget left them.
-func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
+// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the URL's
+// nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
+// holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs, whatever
+// connections the budget left them.
+func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 20
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenWithin(context.Background(), testDatabaseURL(t), MinBudget()-1); err == nil {
-		t.Errorf("OpenWithin a budget of %d, below MinBudget, opened", MinBudget()-1)
+	for _, bad := range []int{0, -1, MinBudget() - 1} {
+		if _, err := Open(context.Background(), "postgres://user@127.0.0.1:1/never-opened", WithPoolBudget(bad)); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
+			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
+		}
 	}
-	database, err := OpenWithin(context.Background(), testDatabaseURL(t), budget)
+	testURL := testDatabaseURL(t)
+	parsed, err := url.Parse(testURL)
 	if err != nil {
-		t.Fatalf("open within a budget of %d: %v", budget, err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
+	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
+	connConfig, err := pgx.ParseConfig(testURL)
+	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
+		t.Fatal("pgx does not parse the test database URL")
+	}
+	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
+	database, err := Open(context.Background(), databaseURL, WithPoolBudget(budget))
+	if err != nil {
+		t.Fatalf("open with budget %d: %v", budget, err)
 	}
 	t.Cleanup(database.Pool.Close)
 	pool := database.Pool
@@ -120,8 +145,224 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 		}
 	}
 
+	for name, cfg := range map[string]*pgxpool.Config{
+		"shared": pool.Config(),
+		"rooms":  rooms.Config(),
+	} {
+		if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
+			t.Errorf("omitted idle option on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
+		}
+	}
+
 	reserveLeaseCallers(t, callers, LeasePoolSize)
 	if err := callers.Complete(); err != nil {
 		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", LeasePoolSize, want.Leases, err)
+	}
+}
+
+// WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
+// health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
+// to the shared pool and every copied separate pool independently of or alongside WithPoolBudget,
+// and observably retires idle connections and opens fresh ones for subsequent queries.
+func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []time.Duration{0, -time.Second} {
+		if _, err := Open(context.Background(), "postgres://user@127.0.0.1:1/never-opened", WithMaxConnIdleTime(invalid)); err == nil || err.Error() != "max connection idle time "+invalid.String()+" (expected a positive Go duration)" {
+			t.Errorf("Open with WithMaxConnIdleTime(%v): %v, want the positive-duration option refusal", invalid, err)
+		}
+	}
+
+	testURL := testDatabaseURL(t)
+	parsed, err := url.Parse(testURL)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
+	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
+	connConfig, err := pgx.ParseConfig(testURL)
+	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
+		t.Fatal("pgx does not parse the test database URL")
+	}
+	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
+	ctx := testwait.Context(t)
+
+	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
+	// pool and copied separate pools.
+	plain, err := Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open with default options: %v", err)
+	}
+	t.Cleanup(plain.Pool.Close)
+	plainRooms, err := plain.Pool.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]*pgxpool.Config{
+		"shared": plain.Pool.Config(),
+		"rooms":  plainRooms.Config(),
+	} {
+		if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
+			t.Errorf("default Open on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
+		}
+	}
+
+	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
+	// across the shared pool and every copied separate pool.
+	const idle15s = 15 * time.Second
+	wantPeriod15s := 3 * time.Second
+	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
+	if err != nil {
+		t.Fatalf("open with idle %v: %v", idle15s, err)
+	}
+	t.Cleanup(withIdle.Pool.Close)
+	if withIdle.Pool.Sizes() != productionPoolSizes || withIdle.Pool.Config().MaxConns != sharedPoolSize {
+		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
+			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, sharedPoolSize)
+	}
+	rooms15, err := withIdle.Pool.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appends15, err := withIdle.Pool.RoomAppends()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases15, err := withIdle.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox15, err := withIdle.Pool.Outbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction15, err := withIdle.Pool.Compaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	textTrees15, err := withIdle.Pool.TextTrees()
+	if err != nil {
+		t.Fatal(err)
+	}
+	horizon15, err := withIdle.Pool.Horizon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	health15, err := withIdle.Pool.healthPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]*pgxpool.Config{
+		"shared":       withIdle.Pool.Config(),
+		"rooms":        rooms15.Config(),
+		"room appends": appends15.Config(),
+		"leases":       leases15.pool.pool.Config(),
+		"outbox":       outbox15.Config(),
+		"compaction":   compaction15.Config(),
+		"text trees":   textTrees15.Config(),
+		"horizon":      horizon15.Config(),
+		"health":       health15.Config(),
+	} {
+		if cfg.MaxConnIdleTime != idle15s || cfg.HealthCheckPeriod != wantPeriod15s {
+			t.Errorf("%s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want %v and %v",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, idle15s, wantPeriod15s)
+		}
+	}
+
+	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
+	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
+	const (
+		budget    = 20
+		shortIdle = 100 * time.Millisecond
+	)
+	wantScaled, err := ScaledPoolSizes(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This store must retire to zero even when the input DSN asks to retain idle connections.
+	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
+		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
+	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))
+	if err != nil {
+		t.Fatalf("open with budget %d and idle %v: %v", budget, shortIdle, err)
+	}
+	t.Cleanup(both.Pool.Close)
+	if both.Pool.Sizes() != wantScaled || both.Pool.Config().MaxConns != wantScaled.Shared {
+		t.Fatalf("budget+idle Sizes=%+v MaxConns=%d, want %+v and %d",
+			both.Pool.Sizes(), both.Pool.Config().MaxConns, wantScaled, wantScaled.Shared)
+	}
+	rooms, err := both.Pool.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox, err := both.Pool.Outbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]*pgxpool.Config{
+		"shared": both.Pool.Config(),
+		"rooms":  rooms.Config(),
+		"outbox": outbox.Config(),
+	} {
+		if cfg.MaxConnIdleTime != shortIdle || cfg.HealthCheckPeriod != time.Second {
+			t.Fatalf("budget+idle %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want %v and 1s",
+				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, shortIdle)
+		}
+	}
+	if rooms.Config().MaxConns != wantScaled.Rooms || outbox.Config().MaxConns != wantScaled.Outbox {
+		t.Fatalf("budget+idle separate MaxConns: rooms=%d outbox=%d, want %d and %d",
+			rooms.Config().MaxConns, outbox.Config().MaxConns, wantScaled.Rooms, wantScaled.Outbox)
+	}
+
+	for name, query := range map[string]func() error{
+		"shared": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
+		"rooms":  func() error { var n int; return rooms.QueryRow(ctx, "select 1").Scan(&n) },
+		"outbox": func() error { var n int; return outbox.QueryRow(ctx, "select 1").Scan(&n) },
+	} {
+		if err := query(); err != nil {
+			t.Fatalf("warm %s pool: %v", name, err)
+		}
+	}
+
+	type retirement struct {
+		sharedTotal, roomsTotal, outboxTotal             int32
+		sharedDestroyed, roomsDestroyed, outboxDestroyed int64
+	}
+	testwait.Until(t, "shared, rooms and outbox pools to retire their idle connections", func() (retirement, bool) {
+		s, r, o := both.Pool.Stat(), rooms.Stat(), outbox.Stat()
+		got := retirement{
+			sharedTotal:     s.TotalConns(),
+			roomsTotal:      r.TotalConns(),
+			outboxTotal:     o.TotalConns(),
+			sharedDestroyed: s.MaxIdleDestroyCount(),
+			roomsDestroyed:  r.MaxIdleDestroyCount(),
+			outboxDestroyed: o.MaxIdleDestroyCount(),
+		}
+		return got, got.sharedTotal == 0 && got.roomsTotal == 0 && got.outboxTotal == 0 &&
+			got.sharedDestroyed >= 1 && got.roomsDestroyed >= 1 && got.outboxDestroyed >= 1
+	})
+
+	sharedAfterRetire := both.Pool.Stat().NewConnsCount()
+	roomsAfterRetire := rooms.Stat().NewConnsCount()
+	outboxAfterRetire := outbox.Stat().NewConnsCount()
+	for name, query := range map[string]func() error{
+		"shared": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
+		"rooms":  func() error { var n int; return rooms.QueryRow(ctx, "select 1").Scan(&n) },
+		"outbox": func() error { var n int; return outbox.QueryRow(ctx, "select 1").Scan(&n) },
+	} {
+		if err := query(); err != nil {
+			t.Fatalf("query %s pool after idle retirement: %v", name, err)
+		}
+	}
+	if both.Pool.Stat().NewConnsCount() <= sharedAfterRetire ||
+		rooms.Stat().NewConnsCount() <= roomsAfterRetire ||
+		outbox.Stat().NewConnsCount() <= outboxAfterRetire {
+		t.Errorf("expected fresh connections after idle retirement: shared %d->%d, rooms %d->%d, outbox %d->%d",
+			sharedAfterRetire, both.Pool.Stat().NewConnsCount(),
+			roomsAfterRetire, rooms.Stat().NewConnsCount(),
+			outboxAfterRetire, outbox.Stat().NewConnsCount())
 	}
 }

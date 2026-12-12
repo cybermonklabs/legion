@@ -13,11 +13,26 @@ import type { DrawingFixture } from "./fixtures";
 import { type FormInput, formInputOf, type HtmlOccurrence } from "./trees";
 
 /** One `html` node of an editor's document, with whether the page draws it where a reader sees
- *  it: whether its element paints a glyph of its text (`paintedReading`). */
+ *  it: whether its element paints a glyph of its text (`paintedReading`), the mark its element
+ *  draws around its box, and whether the page's selection covers that element. */
 export interface DrawnHtml {
   readonly position: number;
   readonly value: string;
   readonly shown: boolean;
+  /** The outline the element draws around its box, or `null` where it draws none. */
+  readonly mark: DrawnMark | null;
+  /** Whether the page's selection, its DOM range, covers the element whole. */
+  readonly selected: boolean;
+}
+
+/** An outline an element draws around its box, as the live editor marks a hidden comment the
+ *  selection covers (`.dispatch-task-form-comment-selected` in `@legion/proof-editor`'s
+ *  `lib.css`): the extent it covers, the element's border box outset on each side by the
+ *  outline's width and offset, and its colour as the page computes it. */
+export interface DrawnMark {
+  readonly width: number;
+  readonly height: number;
+  readonly color: string;
 }
 
 /** An editor's state: its document, its selection as ProseMirror writes it, and each `html` node
@@ -109,6 +124,16 @@ type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; rea
  * visible, but keeps the text of a rendered box that clips it all away; such an element is taken
  * out of a copy of `root`, laid out beside `root` for that one read and removed in the same task,
  * so the page's own elements are never changed.
+ *
+ * An editor's read also gives each `html` node's element the outline it draws around its box
+ * (`DrawnMark`): one whose style is neither `none` nor `hidden`, whose width is above zero and
+ * whose colour is not wholly transparent, where the box it outsets has an area above zero. An
+ * outline on an element that is not visible, or that is or lies inside an element at opacity 0
+ * (`checkVisibility`), counts as no mark: no reader sees it, whatever its own colour. The live
+ * editor draws the mark of a selected hidden comment as an outline, which changes no layout and
+ * leaves the comment's glyphs clipped. It gives each element, too, whether the page's selection
+ * covers it: whether the DOM range the browser selects starts at or before the element and ends
+ * at or after it, as a reader's drag or ProseMirror's own selection leaves it.
  */
 function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
   const paints = (element: Element, look: CSSStyleDeclaration): boolean => {
@@ -133,6 +158,28 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
       return width > 0 && height > 0;
     });
   };
+  const marked = (element: Element, look: CSSStyleDeclaration): DrawnMark | null => {
+    const width = Number.parseFloat(look.outlineWidth);
+    const transparent =
+      look.outlineColor === "transparent" || /^rgba\((?:[^,]+,){3}\s*0\)$/.test(look.outlineColor);
+    if (
+      !element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+      look.outlineStyle === "none" ||
+      look.outlineStyle === "hidden" ||
+      !(width > 0) ||
+      transparent
+    ) {
+      return null;
+    }
+    const box = element.getBoundingClientRect();
+    const outset = width + Number.parseFloat(look.outlineOffset);
+    const mark = {
+      color: look.outlineColor,
+      height: box.height + 2 * outset,
+      width: box.width + 2 * outset,
+    };
+    return mark.width > 0 && mark.height > 0 ? mark : null;
+  };
 
   if (request.read === "editor") {
     type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
@@ -149,14 +196,35 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
         }
       | undefined;
     if (view === undefined) throw new Error(`no editor view is kept on the page as ${request.key}`);
-    const html: { position: number; value: string; shown: boolean }[] = [];
+    const selection = document.getSelection();
+    const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const selects = (element: Element): boolean => {
+      if (range === null) return false;
+      const whole = document.createRange();
+      whole.selectNode(element);
+      return (
+        range.compareBoundaryPoints(Range.START_TO_START, whole) <= 0 &&
+        range.compareBoundaryPoints(Range.END_TO_END, whole) >= 0
+      );
+    };
+    const html: DrawnHtml[] = [];
     view.state.doc.descendants((node, position) => {
       if (node.type.name !== "html") return true;
+      const value = String(node.attrs.value ?? "");
       const dom = view.nodeDOM(position);
       const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
-      const shown =
-        element !== null && element.isConnected && paints(element, getComputedStyle(element));
-      html.push({ position, shown, value: String(node.attrs.value ?? "") });
+      if (element === null || !element.isConnected) {
+        html.push({ mark: null, position, selected: false, shown: false, value });
+        return false;
+      }
+      const look = getComputedStyle(element);
+      html.push({
+        mark: marked(element, look),
+        position,
+        selected: selects(element),
+        shown: paints(element, look),
+        value,
+      });
       return false;
     });
     return {
@@ -232,6 +300,60 @@ export function expectHtmlFollowsPredicate(
   ).toEqual(
     occurrences.map((occurrence) => ({ shown: !occurrence.qualifies, value: occurrence.value }))
   );
+}
+
+/** The widest a selected hidden comment's mark may be and still be the width of a caret: the
+ *  live editor's mark is a 1 px outline on each side of a box of zero width, 2 px in all, and a
+ *  browser draws its caret 1 or 2 px wide. */
+const CARET_MARK_MAX_WIDTH = 3;
+
+/** How an `html` node's element draws its mark: none, one no wider than a caret, or a wider one. */
+function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
+  if (node.mark === null) return "none";
+  return node.mark.width <= CARET_MARK_MAX_WIDTH ? "caret-wide" : "wider";
+}
+
+/** Asserts that each `html` node the editor hides draws a mark the width of a caret, and that the
+ *  page's selection, its DOM range, covers the node's element, exactly while the editor's own
+ *  selection covers the node whole - a node selection of it, or a text or whole-document
+ *  selection across it - as the live editor marks it, and that no other `html` node draws one.
+ *  A node is hidden where the tree's own occurrence at that place is the form's comment
+ *  (`expectHtmlFollowsPredicate`, which also holds that a hidden node paints no glyph). Each
+ *  node is asserted on its own, so a failure names the node, and whether the editor's selection
+ *  covered it. */
+export function expectMarksFollowSelection(
+  state: EditorState,
+  occurrences: readonly HtmlOccurrence[],
+  what: string
+): void {
+  const { anchor, head = anchor, type } = state.selection;
+  // An `html` node is a leaf of size one.
+  const covers = (position: number): boolean => {
+    if (type === "all") return true;
+    if (anchor === undefined || head === undefined) return false;
+    if (type === "node") return anchor === position;
+    return (
+      type === "text" &&
+      Math.min(anchor, head) <= position &&
+      position + 1 <= Math.max(anchor, head)
+    );
+  };
+  for (const [index, node] of state.html.entries()) {
+    const at = `${what}: the html node at ${node.position}`;
+    if (occurrences[index]?.qualifies !== true) {
+      expect(markExtent(node), `${at}, which the editor shows, draws no mark`).toBe("none");
+    } else if (covers(node.position)) {
+      expect(
+        { mark: markExtent(node), selected: node.selected },
+        `${at}, hidden and covered by the editor's selection, draws a mark the width of a caret, and the page's selection covers its element`
+      ).toEqual({ mark: "caret-wide", selected: true });
+    } else {
+      expect(
+        { mark: markExtent(node), selected: node.selected },
+        `${at}, hidden and left by the editor's selection, draws no mark, and the page's selection leaves its element`
+      ).toEqual({ mark: "none", selected: false });
+    }
+  }
 }
 
 /** The words of `root` a person sees, as the browser lays them out, without the text of any

@@ -40,6 +40,9 @@ Each source gets its own project and owner issue.
 Documents use real artifacts and byte-exact `artifact_versions` inserts, the older-build insertion pattern in `document_search_trigger_test.go`, so canonical rendering cannot remove uppercase boxes, normalize CRLF or move a boundary.
 The production triggers index those versions.
 This setup captures a reader of stored source, not what main's current upload writer accepts.
+`ask-question-crlf` alone also restores its authored question bytes in the test's private database after the real route creates the ask, then reads them back and requires all five carriage returns.
+Builds before writes stopped storing new carriage returns could store this shape; a current write cannot create it.
+Every other ask fixture keeps its real write.
 The document-at-cut case inserts its second source after taking the cut and searches at the earlier cut.
 The unknown-ask case uses the existing older-release edit-event fixture and the real `RestoreDecidedWordings` pass before taking its cut.
 

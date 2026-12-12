@@ -43,8 +43,9 @@
 -- issue_releases.turn_start, which the release before never reads, and deletes this migration's
 -- version row, so a roll forward runs this file again. Every daemon that shares the database moves
 -- together, on the way up and on the way back, since these tables hold every project's rows.
--- docs/kubernetes.md, under the heading above, carries the same statements, and internal/store's
--- TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace runs these.
+-- internal/store's TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace runs these.
+-- The grouped transaction and partial-crossing rules are in
+-- docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
 --
 -- create table public.workspace_bundles (issue text primary key, bundle bytea not null, size_bytes bigint not null, at timestamptz not null, head text not null, tips jsonb not null default '[]'::jsonb, bookmarks jsonb not null default '{}'::jsonb, release_id bigint not null check (release_id > 0), attempt_pod_uid text, attempt_at timestamptz, source_pod_uid text not null check (source_pod_uid <> ''), attempt_outcome text, constraint workspace_bundles_attempt_whole check ((attempt_pod_uid is null) = (attempt_at is null)), constraint workspace_bundles_attempt_outcome check (case when attempt_pod_uid is null then attempt_outcome is null else attempt_outcome in ('sent', 'refused_older') end));
 -- drop table public.idle_release_declines;

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // roleKeepWindow is a kept copy's default keep window: how old it may be, counted from the time
@@ -49,7 +50,7 @@ import (
 // a repeat of a dedupe key whose copy is still inside it stores nothing new (storeKeptRoleCopy).
 // At its end the first walk that reads the copy drops it, whether or not any session holds the
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
-const roleKeepWindow = bus.KeptRoleWindow
+const roleKeepWindow = roleholder.KeptRoleWindow
 
 // maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
 // bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).
@@ -905,14 +906,15 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 // keepUnanswered reports whether a keep that failed with err (keepForNextHolder) stored nothing
 // because no JetStream answered its publish (nats.ErrNoStreamResponse, nats.go's answer to a
-// JetStream publish no stream takes, after its retries of the no-responders status): the deployed
+// JetStream publish no stream takes, whose request drew the no-responders status): the deployed
 // stream does not capture the role's kept lane, no read of its subjects made for the keep
 // confirmed that (keptLaneRefusal), and the listener held its NATS connection, or got it back,
-// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream. No send
-// of it went out unanswered (mayHaveStored) and no earlier publish under its message id was in
-// process (earlierAttemptInProcess), so the lane holds nothing of it. A keep with no connection
-// for the whole of that window fails with its wait for a reconnect instead, which this does not
-// report. The two give-up paths that answer a sender, the publish route's (roleSend.noHolder) and
+// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream
+// (bus.Client.PublishStoredAckKeptFor). No send went out unanswered (mayHaveStored) and no earlier
+// publish under its message id was in process (earlierAttemptInProcess), so the lane holds nothing
+// of it. A keep with no connection for the whole window fails while waiting for a reconnect,
+// which this does not report. The two give-up paths that answer a sender, the publish route's
+// (roleSend.noHolder) and
 // a role-marked send's (keepRoleSend), answer it with the bus-unavailable 503 with Retry-After: 1
 // (requestRecord.refuseBusUnavailable) and forgive the wake reported before it
 // (senderCharge.keepFailed), which leaves standing the mark of an earlier forward of the same

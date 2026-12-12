@@ -337,7 +337,10 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // LineFeeds is text with each CR LF and each lone carriage return written as a line feed. Both
 // end a line in CommonMark and in the browser editor, so text a caller writes into a document is
 // converted where it enters (ParseForWrite, ParseInline, and the server's other writes of caller
-// text), and the parser and the renderer see line feeds alone.
+// text), so the parser sees line feeds alone; a carriage return a character reference decodes
+// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape). A reader of
+// stored text reads a lone carriage return as a line feed in place instead (loneCRsAsLineFeeds),
+// which keeps each offset into the text it was given.
 func LineFeeds(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
@@ -346,6 +349,28 @@ func LineFeeds(text string) string {
 }
 
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// loneCRsAsLineFeeds writes each carriage return of source that no line feed follows, a lone one,
+// as a line feed, in place, and reports whether it wrote one. Both are one byte, so every offset
+// into source stands where it stood, and a CR LF stays the two bytes it is. It is where every
+// reader of stored text reads a lone carriage return as the line ending CommonMark, the browser
+// editor and the display read take it for: the document's parse (parseMarkdown), the first
+// decision card (findDecisionCard) and the writer's reading of a line's blocks (blockKinds).
+func loneCRsAsLineFeeds(source []byte) bool {
+	wrote := false
+	for from := 0; ; {
+		index := bytes.IndexByte(source[from:], '\r')
+		if index < 0 {
+			return wrote
+		}
+		at := from + index
+		if at+1 == len(source) || source[at+1] != '\n' {
+			source[at] = '\n'
+			wrote = true
+		}
+		from = at + 1
+	}
+}
 
 func LineFeedAttrs(attrs map[string]any) map[string]any {
 	if attrs == nil {
@@ -406,12 +431,48 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // prefix the server itself wrote ahead of the caller's text (parseTableRows), which holds no
 // U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
 // startsInMarkdown maps each of them back to the byte of markdown it stands at.
+//
+// Every carriage return that no line feed follows, a lone one, is read as a line feed
+// (loneCRsAsLineFeeds) before any parser sees the source, as CommonMark, the browser editor's
+// parser and the display read end a line there, where goldmark reads it as a character of the
+// line. Each is one byte where the line feed is one, so no offset moves, and a CR LF stays the two
+// bytes it is, so an offset past one counts markdown's bytes. Where that reading refuses
+// markdown, it is read once more with its lone carriage returns as goldmark reads them, on the
+// budget as it stood before the first reading, so markdown read before lone carriage returns
+// ended lines - such as `a`, a lone carriage return and `::x`, a leaf directive's line once the
+// return ends `a`'s - is read as it was then rather than refused. A text holding no lone carriage
+// return is read once, as it always was, and markdown both readings refuse answers the line-feed
+// reading's refusal, with what that reading spent of budget.
 func parseMarkdown(
 	reader markdownReader, markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
+) (*Node, error) {
+	replaced := nulAsReplacement(markdown)
+	source := []byte(replaced)
+	if !loneCRsAsLineFeeds(source) {
+		return parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, read)
+	}
+	before := *budget
+	doc, err := parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, read)
+	if err == nil {
+		return doc, nil
+	}
+	spent := *budget
+	*budget = before
+	if legacy, legacyErr := parseMarkdownSource(reader, []byte(replaced), at, readFrontmatter, within, budget, read); legacyErr == nil {
+		return legacy, nil
+	}
+	*budget = spent
+	return nil, err
+}
+
+// parseMarkdownSource is parseMarkdown's one reading of source, markdown with each U+0000 read as
+// U+FFFD and each lone carriage return as parseMarkdown reads it this time.
+func parseMarkdownSource(
+	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
-	source := []byte(nulAsReplacement(markdown))
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0
@@ -759,6 +820,11 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 type BlockReadBack struct {
 	Read  error
 	Shape error
+	// Block is what a block holding a list or a table (holdsDerived) reads back as on its own,
+	// which SettleDerived reads, nil where Read is not nil, where the markdown reads back as other
+	// blocks than the one block, and for every other block, so a cache of read-backs keeps no tree
+	// nothing reads.
+	Block *Node
 }
 
 // ReadBackBlock reads a document-level block's markdown back once and answers both verdicts
@@ -769,20 +835,47 @@ type BlockReadBack struct {
 // back wider wherever a span covers a cell. A block the renderer or the parser refuses has that
 // refusal as both verdicts: its markdown reads back as nothing to compare.
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc := readAlone(block)
-	markdown, err := renderSpanless(doc)
+	doc, back, err := readBlockAlone(block)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := ParseRendering(markdown)
-	if err != nil {
-		refusal := renderedNesting(block, err)
-		return BlockReadBack{Read: refusal, Shape: refusal}
+	var read BlockReadBack
+	if holdsDerived(block) {
+		read.Block = blockReadAlone(block, doc, back)
 	}
 	if reason := readDifference(doc, back, shapeOnly); reason != "" {
-		return BlockReadBack{Shape: readsBackAs(reason)}
+		read.Shape = readsBackAs(reason)
 	}
-	return BlockReadBack{}
+	return read
+}
+
+// readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
+// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
+// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
+// block nests (renderedNesting).
+func readBlockAlone(block *Node) (alone, back *Node, err error) {
+	alone = readAlone(block)
+	markdown, err := renderSpanless(alone)
+	if err != nil {
+		return alone, nil, err
+	}
+	if back, err = ParseRendering(markdown); err != nil {
+		return alone, nil, renderedNesting(block, err)
+	}
+	return alone, back, nil
+}
+
+// blockReadAlone is block as back, what alone (readAlone of block) reads back as, holds it: the
+// block read back in block's place, nil where back holds another number of blocks than alone or
+// another kind of block there.
+func blockReadAlone(block, alone, back *Node) *Node {
+	if len(back.Children) != len(alone.Children) {
+		return nil
+	}
+	if read := back.Children[len(back.Children)-1]; read.Type == block.Type {
+		return read
+	}
+	return nil
 }
 
 type readsBackAs string

@@ -13,12 +13,13 @@ const searchSnippetOriginMissEvent = "dispatch: a search snippet's source could 
 
 // searchOriginLateral selects the whole text behind a snippet and an ask's authored pieces.
 // The scan uses them to trace task-form comments (pmdoc.DisplaySearchSnippetJSON). Two parameters
-// follow the acting credential at seen: seen+1 enables sources only for tree requests, and seen+2
-// is the request's cut, or null at the present (appendSearchOrigins). An ask whose wording is
-// unknown at that cut supplies neither column. Only parameter numbers enter the statement text,
-// so changing these values keeps the same prepared statement.
+// follow the acting credential at seen and the caller's viewer at seen+1: seen+2 enables sources
+// only for tree requests, and seen+3 is the request's cut, or null at the present
+// (appendSearchOrigins). An ask whose wording is unknown at that cut supplies neither column.
+// Only parameter numbers enter the statement text, so changing these values keeps the same
+// prepared statement.
 func searchOriginLateral(seen int) string {
-	sources, cut := searchParam(seen+1)+"::boolean", searchParam(seen+2)+"::timestamptz"
+	sources, cut := searchParam(seen+2)+"::boolean", searchParam(seen+3)+"::timestamptz"
 	return `  left join lateral (select r.id as id) origin_hit on true
   left join lateral (
     select txt.text as text,
@@ -33,7 +34,7 @@ func searchOriginLateral(seen int) string {
 }
 
 // appendSearchOrigins binds whether the caller draws trees and the request's cut, or SQL null
-// for a read of the present. Both follow the statement's acting-credential parameter.
+// for a read of the present. Both follow the statement's acting credential and caller's viewer.
 func appendSearchOrigins(ctx context.Context, arguments []any, trees bool) []any {
 	var cut *time.Time
 	if at, held := asof.CutFrom(ctx); held {

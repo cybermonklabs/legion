@@ -66,9 +66,9 @@
 -- leaves entry_given_generation below the issue's new generation, each of which the stop passes
 -- over, so a rollback that stops at or above 20261111225552_phase_entry clears none of them. Its
 -- clear of a re-admitted tree's member, which keeps its generation, leaves the given task readable
--- beside the emptied entry_task; docs/kubernetes.md's rollback section named below says what that
--- costs. A rollback below 20261111225552_phase_entry clears the three, by that section's statement
--- for it: that migration's way back drops phases.entry, and the roll forward runs it again, which
+-- beside the emptied entry_task. A rollback below 20261111225552_phase_entry clears the three, by
+-- block C of the way back that closes the header of 20261122154643_outbox_kinds_with_the_basis_seeds:
+-- the phase entry's way back drops phases.entry, and the roll forward runs it again, which
 -- puts every role the earlier release handed work at entry 1 again, so a given task of entry 1
 -- from before the rollback would match its row again in the same generation of its issue. A role
 -- the earlier release handed no work stays at entry 0 after the roll forward, so a given task of
@@ -79,13 +79,15 @@
 -- it does not know the phase, and a write of such a row that leaves the phase without clearing the
 -- held-start columns fails the shape check below. It names children_wait_children and
 -- children_waited_at in no statement: its reads leave them out, its inserts leave them null, and
--- its upserts leave them as they are. docs/kubernetes.md's section "Rolling back the release that
--- holds a parent's start while a child of it is open" says how a rollback waits for no parent to
--- stand in the phase, or moves each one out of it to the start this release's return would have
--- given it, clearing the held start and children_waited_at, and what an operator then starts by
--- hand.
+-- its upserts leave them as they are. So a rollback waits for no parent to stand in the phase, or
+-- moves each one out of it to the start this release's return would have given it, clearing the
+-- held start and children_waited_at, by block D of that same way back; docs/kubernetes.md says what
+-- an operator then starts by hand.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back of its own: the way back of
+-- 20261122154643_outbox_kinds_with_the_basis_seeds, the newest migration of its release, undoes it.
 alter table issues drop constraint issues_phase_check;
 alter table issues add constraint issues_phase_check check (phase in (
   'admitted', 'awaiting_person', 'awaiting_children', 'planning', 'implementing', 'testing',

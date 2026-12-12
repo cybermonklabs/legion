@@ -9,13 +9,19 @@
  *  (`settledEditor`), and the head's tree and selection must equal pinned main's, its fixture
  *  block ids kept and only the ids of blocks a step made renamed by order (`comparable`), while
  *  each `html` node is drawn as the predicate reads that very tree on the head and as written on
- *  pinned main. */
+ *  pinned main, and each comment the head hides draws its mark, and the page's selection covers
+ *  its element, exactly while the head's selection covers it (`expectMarksFollowSelection`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { documentEditor } from "../editor";
 import { expect, type Page } from "../test";
-import { type EditorState, expectHtmlFollowsPredicate, settledEditor } from "./surfaces";
+import {
+  type EditorState,
+  expectHtmlFollowsPredicate,
+  expectMarksFollowSelection,
+  settledEditor,
+} from "./surfaces";
 import { comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
 /** Puts ProseMirror's caret at `offset` into the first paragraph of the document's first task,
@@ -79,8 +85,9 @@ export interface StepReading {
 }
 
 /** Reads both pages after `step` and asserts the head's tree and selection are pinned main's, the
- *  head draws each `html` node as the predicate reads its own tree, and pinned main draws every
- *  one. Answers the reading for the row's record. */
+ *  head draws each `html` node as the predicate reads its own tree and marks each one it hides
+ *  exactly while its selection covers it, and pinned main draws every one. Answers the reading
+ *  for the row's record. */
 export async function compareStep(
   step: string,
   head: Page,
@@ -112,7 +119,9 @@ export async function compareStep(
     comparable(both.pinned.doc, fixtureIds)
   );
   expect(both.head.selection, `${step}: selection`).toEqual(both.pinned.selection);
-  expectHtmlFollowsPredicate(both.head, htmlOccurrences(both.head.doc), `${step} on the head`);
+  const occurrences = htmlOccurrences(both.head.doc);
+  expectHtmlFollowsPredicate(both.head, occurrences, `${step} on the head`);
+  expectMarksFollowSelection(both.head, occurrences, `${step} on the head`);
   expect(
     both.pinned.html.map((node) => node.shown),
     `${step}: pinned main draws every html node`

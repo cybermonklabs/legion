@@ -6,11 +6,9 @@
  * families and near misses, literal and escaped boxes, emptied tasks, headings that open with a
  * box, a box after an empty list item and a box at the end of the input) and each file of the near
  * set (`testdata/task-form-near/`). For each, pmdoc's generator records `pm_json`, the headless
- * engine's tree, which Go's reader is held to, and the live-policy tree
- * (`testdata/task-form-live.json`): the same reading under the live editor's soft-break policy, a
- * soft break a hard break drawn as a space (`hardbreak{isInline: true}`), which the generator ties
- * to `pm_json` exactly. A reading this repository has not changed is the tree the live editor of
- * the pinned `main` reads; one it corrects is the head's (gen/task-form-live.ts in pmdoc).
+ * engine's tree, which Go's reader is held to, and the current live-policy tree
+ * (`testdata/task-form-live.json`).
+ * The header of pmdoc/gen/task-form-live.ts states the live policies and raw-capture tie.
  *
  * 1. The live editor's own parse (`parserCtx`, tests/live-paste.ts) reads each fixture as its
  *    live-policy tree, every attribute included, and each block it leaves without an id takes the

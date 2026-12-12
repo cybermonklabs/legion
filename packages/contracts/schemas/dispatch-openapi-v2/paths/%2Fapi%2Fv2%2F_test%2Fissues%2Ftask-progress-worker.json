@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Test hook: what this process's task progress worker has done since it started: {boot_done, pause (running, pausing, paused), rounds, last_round: {number, cause (boot, maintenance), drift_left} or null, maintenance}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "Test hook: what this process's task progress worker has done since it started: {boot_done, pause (running, pausing, paused), rounds, last_round: {number, cause (boot, maintenance), drift_left} or null, maintenance}.\n\nboot_done is whether its boot round has ended, and pause is pausing while a pause is asked and its round has not ended. rounds counts the rounds it has ended, and last_round is the last of them, with what started it and whether it gave up with drift left. maintenance is the period of its maintenance tick, a Go duration (DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE). The hook reads the process the call reached, not every process, and answers 404 TEST_HOOKS_OFF where the document service carries no test hooks. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV2TestIssuesTaskProgressWorker",
     "parameters": [
       {

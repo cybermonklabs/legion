@@ -114,6 +114,9 @@ func taskFormWants() map[string]taskFormWant {
 			wants["task-form-"+state+"-"+block.name] = want
 		}
 	}
+	wants["task-form-checked-aligned-table"] = taskFormWant{
+		path: []int{0, 0}, checked: true, blocks: []string{"table"}, words: []string{"abcLEFTCENTERRIGHT"},
+	}
 	for _, name := range []string{"in-quote", "in-callout", "in-footnote-definition", "ordered-paren", "nested", "second-item", "tab", "spread", "two-blocks", "no-block"} {
 		want := taskFormWant{path: []int{0, 0}, checked: true, blocks: []string{"heading"}, words: []string{"h"}}
 		switch name {

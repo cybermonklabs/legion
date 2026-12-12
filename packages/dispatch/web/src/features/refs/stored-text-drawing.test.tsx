@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
@@ -39,6 +39,8 @@ import { treeHead } from "./tree-fragment";
  * it.
  */
 let parses = 0;
+let engine: MarkdownEngine;
+let countedParse: Mock<MarkdownEngine["parse"]>;
 
 /** One fixture case: the stored text and the readings Go made of it. */
 interface Fixture {
@@ -64,28 +66,34 @@ function withQueries(children: ReactNode): ReactNode {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
-  const engine = loadedEngine();
-  if (engine === undefined) {
+  const loaded = loadedEngine();
+  if (loaded === undefined) {
     throw new Error("the Markdown engine did not load");
   }
-  const own = engine.parse.bind(engine);
-  const counted: { parse: MarkdownEngine["parse"] } = engine;
-  counted.parse = (markdown, softBreaks) => {
-    parses += 1;
-    return own(markdown, softBreaks);
-  };
+  engine = loaded;
 });
 
 beforeEach(() => {
   parses = 0;
+  const own = engine.parse.bind(engine);
+  countedParse = spyOn(engine, "parse").mockImplementation((...args) => {
+    parses += 1;
+    return own(...args);
+  });
   setParseWorkerFactory(() => {
     throw new Error("a stored text was sent to the parse worker");
   });
 });
 
 afterEach(() => {
-  setParseWorkerFactory(undefined);
-  cleanup();
+  try {
+    setParseWorkerFactory(undefined);
+    cleanup();
+  } finally {
+    // Last, and even when a step above throws: the engine outlives this file, and every later
+    // file of the process parses with it.
+    countedParse.mockRestore();
+  }
 });
 
 test("MarkdownBody draws a stored text's tree and parses no markdown for it", () => {

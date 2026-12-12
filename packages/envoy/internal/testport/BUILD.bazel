@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testport",
     srcs = [
+        "claim.go",
+        "claim_linux.go",
+        "claim_other.go",
         "loopback.go",
         "reserve.go",
         "retry.go",
@@ -10,53 +13,4 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/testport",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-go_test(
-    name = "testport_test",
-    srcs = [
-        "loopback_test.go",
-        "parallel_rule_test.go",
-        "retry_test.go",
-        "testport_test.go",
-    ],
-    embed = [":testport"],
-    deps = [
-        "//packages/envoy/testparallel",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:ios": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
 )

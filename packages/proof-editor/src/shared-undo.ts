@@ -576,14 +576,21 @@ export function separateUndoStep(view: EditorView): void {
 /** `separateUndoStep` with the binding's mux held, so that ySync's view update writes nothing to
  *  the shared document. After an Undo or Redo the editor can hold a local repair Yjs has not seen,
  *  such as the cells a table repair appends while ySync applies the step under that mux; written
- *  now, it would be a change no stack holds, and the next Redo would replay over it. Where the
- *  mux is already held, lib0's mutex runs the fallback, the same function, so the step still
- *  closes. */
+ *  now, it would be a change no stack holds, and the next Redo would replay over it. The mux
+ *  keeps the repair out of this step's publish only; how and when a table repair reaches Yjs is
+ *  `./table-repair.ts`'s rule. yUndo's stack-item-popped listener also leaves the popped step's
+ *  selection in the binding after Yjs has finished drawing the Undo/Redo. Clear that consumed
+ *  selection when no transaction is open, since this mux-held publish runs no Yjs cleanup to
+ *  clear it: the next remote edit must save the current selection, not reuse the popped step's.
+ *  Where the mux is already held, lib0's mutex runs the fallback, the same function, so the step
+ *  still closes. */
 function publishStacks(view: EditorView): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   const run = () => separateUndoStep(view);
-  if (binding) binding.mux(run, run);
-  else run();
+  if (binding) {
+    if (binding.doc._transaction === null) binding.beforeTransactionSelection = null;
+    binding.mux(run, run);
+  } else run();
 }
 
 /** Record the action apart from typing on either side in both histories. A move a host's

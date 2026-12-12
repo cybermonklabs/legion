@@ -17,12 +17,12 @@
  *  The hook runs on Dispatch A alone: the round-robin proxy sends every `/_test/` request to both
  *  processes (`e2e/round-robin-proxy.ts`), which would store the version twice, and the pinned
  *  build B has no such hook. So it is called on A's own port with the dashboard's `Host`, through
- *  `processHook` (`e2e/witness/surfaces.ts`). */
+ *  `processHook` or `hookAt` with the fleet's target (`e2e/witness/surfaces.ts`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { createIssue, getArtifactText, getArtifactVersion } from "../api";
-import { processHook } from "../witness/surfaces";
+import { type HookTarget, hookAt, processHook } from "../witness/surfaces";
 import type { DrawingFixture } from "./fixtures";
 
 /** The header that asks Dispatch for the display tree of every stored text it answers with. */
@@ -103,16 +103,19 @@ export async function seedDocument(
   };
 }
 
-/** Store fixture bytes and, where given, the generator's whole Yjs state on Dispatch A alone. */
+/** Stores fixture bytes and the generator's whole Yjs state on Dispatch A's own listener. */
 export async function storeVersion(
   artifactId: string,
   markdown: string,
-  yjsUpdate?: string
+  yjsUpdate?: string,
+  target?: HookTarget
 ): Promise<{ readonly version: { readonly number: number } }> {
   const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
-  const answer = await processHook("a", "POST", path, {
-    body: { markdown, yjs_update_v1_b64: yjsUpdate },
-  });
+  const options = { body: { markdown, yjs_update_v1_b64: yjsUpdate } };
+  const answer =
+    target === undefined
+      ? await processHook("a", "POST", path, options)
+      : await hookAt(target, "POST", path, options);
   const stored = answer.body as { version?: { number?: unknown } } | null;
   if (answer.status !== 200 || typeof stored?.version?.number !== "number") {
     throw new Error(`POST ${path} answered ${answer.status}: ${JSON.stringify(answer.body)}`);

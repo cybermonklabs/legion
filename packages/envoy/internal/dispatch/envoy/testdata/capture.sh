@@ -70,11 +70,12 @@ ready() {
   curl -q -fsS --noproxy '*' --max-time 2 "$1/readyz" >/dev/null 2>&1 && printf 'ready\n'
 }
 
-# natsd and the issuer bind a loopback port chosen by the kernel.
+# natsd listens on its own loopback address; the issuer binds a loopback port.
+# The kernel chooses both ports.
 env -i PATH="$PATH" "$binaries/natsd" -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
 nats_pid=$!
 nats_address=$(await "$nats_pid" "$work/nats.log" 'the NATS client address' reported_address \
-  'Listening for client connections on (?<address>127\.0\.0\.1:[0-9]+)$' "$work/nats.log")
+  'Listening for client connections on (?<address>[^ ]+:[0-9]+)$' "$work/nats.log")
 
 audience=legion-envoy-listener
 dispatch_account=system:serviceaccount:fixture:dispatch

@@ -240,6 +240,23 @@
   vertical-align: top;
 }
 
+/*
+ * A hidden form's comment that the selection covers, as a node selection of it or a text
+ * selection over it (./task-form-comment-plugin.ts): a box of zero width shows no selection, and
+ * the next key replaces the comment, so the box draws a mark as wide as a caret over its line, a
+ * 1 px outline on each side, 2 px in all. Only an editable view draws it (ProseMirror writes the
+ * view's `contenteditable` from its `editable` prop): in a view that takes no edit no key replaces
+ * the comment, and a reader's selection there draws nothing for it. An outline changes no layout
+ * and stays drawn in forced colours, where a box shadow is dropped; the box keeps its width and
+ * its text clipped, so no glyph of the comment shows. The mark is `Highlight`, the colour the
+ * browser draws the editor's selected text in, so it reads as a selection rather than as the
+ * caret, which is drawn in the text's colour, and it follows the page's colour scheme, light or
+ * dark, as a selection does.
+ */
+.ProseMirror[contenteditable="true"] .dispatch-task-form-comment-selected {
+  outline: 1px solid Highlight;
+}
+
 span[data-proof="suggestion"][data-kind="insert"] {
   background-color: rgba(34, 197, 94, 0.25);
   border-bottom: 2px solid #22c55e;

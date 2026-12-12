@@ -10,17 +10,18 @@
 //   - every other request that names an id, `abort` among them, is answered with a refusal naming
 //     the frame type the bridge does not support;
 //   - each user message's `result` ends one step of the turn, and the turn ends (`agent_end`) once
-//     no Envoy delivery waits, with a `prompt_result` behind the `agent_end` of a turn a `prompt`
-//     started, which is what names the prompt that turn ran;
+//     no Envoy delivery waits or a stop is pending, with a `prompt_result` behind the `agent_end`
+//     of a turn a `prompt` started, which is what names the prompt that turn ran;
 //   - a turn Claude Code starts by itself, when a background task it had left running finishes, is
 //     a turn of the daemon's too: the `system` `init` line Claude Code writes at the start of every
-//     turn is `agent_start` when it arrives between turns, and that turn's one `result` is
-//     `agent_end`. Claude Code's background tasks are on under either runtime
-//     (`claudelaunch.Environment`), so a role may leave work running past a turn's end and read
-//     its result in the turn it starts.
+//     turn starts a turn (`agent_start`) between turns only outside startup hold and a command's
+//     init allowance (`systemInit`), and that turn's one `result` is `agent_end`. Claude Code's
+//     background tasks are on under either runtime (`claudelaunch.Environment`), so a role may
+//     leave work running past a turn's end and read its result in the turn it starts.
 //   - a turn the provider failed ends with an error in that `prompt_result`, and a turn that
-//     ended any other way with none (bridge.go's result), which is what tells the daemon the
-//     turn it must send the task again for from the turn it may retire the task on.
+//     ended any other way with none (bridge.go's result). Supervise resends the task only for
+//     an error that can clear, and fails the claim on one that cannot. A turn with no error is
+//     one the daemon may retire the task on.
 //
 // The bridge is transport: the phase-stall machine — a worker whose turn ends with its phase still
 // open is reminded — runs in the pane's `legion` MCP server

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -60,14 +61,26 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 	})
 }
 
-// recordState is the state key's record is read out of (StateSource.Record), read as projectState
-// reads the whole state: in one snapshot of its own (readSnapshot), under the same bound,
-// statement timeout and rollback. The claims are the ones that place caller, read in that
-// snapshot.
-func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod) (State, []supervise.Claim, bool) {
-	return s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-		return s.state.Record(ctx, tx, key, caller)
+// recordState is key's record, and whether the state records key, out of the state one issue's
+// record is read from (StateSource.Record), read as projectState reads the whole state: in one
+// snapshot of its own (readSnapshot), under the same bound, statement timeout and rollback. The
+// claims are the ones that place caller, read in that snapshot. Where named is not empty and key
+// is recorded, that snapshot also reads the completion metadata of the claim named
+// (describeCompletion) into the record answered, a copy, so the source's state carries none.
+func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
+	var issue Issue
+	var recorded bool
+	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		state, claims, err := s.state.Record(ctx, tx, key, caller)
+		if err != nil {
+			return State{}, nil, err
+		}
+		if issue, recorded = state.Issues[key]; recorded && named != "" {
+			err = s.describeCompletion(ctx, tx, &issue, key, named)
+		}
+		return state, claims, err
 	})
+	return issue, recorded, claims, ok
 }
 
 // boundedSnapshot is what read answers in one snapshot of its own (readSnapshot), under the
