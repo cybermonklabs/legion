@@ -93,8 +93,13 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // (holdMeaningStatements, holdKeywordStatements): the statement waits however fast it would
 // run, and the bound is what ends it. Were the bound ever to end one of the `set local`
 // statements it precedes instead, beginSearchScan would fail with that same cancellation, and
-// each caller below reports it the same way, so what these tests assert does not depend on which
-// of the transaction's statements the bound ends.
+// each caller below reports it the same way. A meaning search of the present's bound also runs
+// over its bm25 read (readBM25), which no hold holds, and the same cancellation of that read falls
+// back the same way. So what these tests assert does not depend on which of the transaction's
+// statements the bound ends, but for the two rows of the present that read in the trace of
+// statements that the bound ended the meaning statement itself
+// (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
+// TestASearchWithNoHedgeFallsBackAfterTheBound): those give the bound 2 s, which the read fits in.
 func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
@@ -2005,7 +2010,9 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
 		logged := captureLog(t)
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it
+		// (endSearchStatementsAt says why).
+		endSearchStatementsAt(t, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
