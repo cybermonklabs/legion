@@ -167,6 +167,17 @@
       "jj": true
     },
     {
+      "script": "issue-branch-after-merge.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/issue-branch-after-merge.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself as handoff-records.sh does, its origin is a bare git repository of its own, and it reaches no outside service",
+      "jj": true
+    },
+    {
       "script": "left-session-claims.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -694,6 +705,10 @@
     {
       "script": "review-clone-refs-job.sh",
       "needs": "a pod whose Kubernetes credential may create a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs answers yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl and jq, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the worker image digest (--image, from the Worker Image run's Record digest step), the commit the harness is built at (--harness) and the binaries under test (--build commits or --from-image digests), and the deployment's namespace, compute class, labels and annotations (--namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, half an hour or more with two builds, which fetches the commits from GitHub, and nothing of its own"
+    },
+    {
+      "script": "dispatch-spec-job.sh",
+      "needs": "a pod whose Kubernetes credential may create and delete a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs and auth can-i delete jobs answer yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq, tar and gzip, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the browser CI image digest (--image, the one the alone job of .github/workflows/dispatch-browser.yaml runs), the spec file (--spec packages/dispatch/e2e/<file>.e2e.ts) and the commit it runs at (--commit, with --merge-main or --base <commit>), and the deployment's namespace, compute class, storage class, labels and annotations (--namespace, --node-selector, --storage-class, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, downloads Go and Bun as that tree pins them and runs the spec alone in Chromium, seven minutes for a spec of ten rows, and nothing of its own"
     },
     {
       "script": "role-holders-real-sessions.sh",
