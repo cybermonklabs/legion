@@ -1584,6 +1584,10 @@ func main() {
 	retirementCounts := newRoleRetirementCounts(met)
 	countsLog, stopCountsLog := context.WithCancel(context.Background())
 	startMetricsLog(countsLog, logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, roleRetirementCountsLogInterval)
+	// The session-consumer connection publishes relay frames on bus.DeliverSubject, resume-floor
+	// records on bus.SessionResumeSubject, and JetStream protocol traffic, never on a counted lane.
+	// Keep this option off its shared start.extra and on the three publishing clients below.
+	publishAttempts := bus.WithPublishAttempt(retirementCounts.publishAttempt)
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -1667,7 +1671,7 @@ func main() {
 	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
 	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
 	// so the line is the process's last and the process exits 1 at it.
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, publishAttempts)
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
@@ -2066,7 +2070,7 @@ func main() {
 	roleForwards := deliveryConfig.roleForwards
 
 	// The role lane (startRoleLane), the start's second connect; an edge listener opens none.
-	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
+	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start, publishAttempts)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
 		client.Conn.Close()
@@ -2124,7 +2128,7 @@ func main() {
 	// connection's last error (confirmPublished reads it); every other listener serves none.
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
+		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection(), publishAttempts)
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))

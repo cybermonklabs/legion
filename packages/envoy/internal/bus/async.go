@@ -186,6 +186,7 @@ type window struct {
 }
 
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
+	w.client.reportPublishAttempt(item.Topic)
 	msgID := ""
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
@@ -194,6 +195,7 @@ func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	w.client.reportPublishAttempt(subject)
 	return outcomeOf(w.send(subject, item, msgID))
 }
 
@@ -459,6 +461,7 @@ const requestReplies = 4
 //
 // Its inbox is unsubscribed once the outcome is decided.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
+	w.client.reportPublishAttempt(subject)
 	return outcomeOf(w.request(subject, item, opts))
 }
 

@@ -189,6 +189,9 @@ type Client struct {
 	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
+	// publishAttempt is WithPublishAttempt's callback, nil when the client set none
+	// (reportPublishAttempt).
+	publishAttempt func(subject string)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -675,6 +678,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
+		publishAttempt:              opts.publishAttempt,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,

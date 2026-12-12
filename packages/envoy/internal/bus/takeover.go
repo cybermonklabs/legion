@@ -219,6 +219,7 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 // error. A refusal that wraps no ErrUnacknowledged (preconditionLost) is another writer's record on
 // the subject, and is the error too.
 func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
+	c.reportPublishAttempt(subject)
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
@@ -257,6 +258,7 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 // included (TakeoverRecords' rule of finishedTakeovers). Its stored body names no role and no
 // previous session (takeoverBody).
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
+	c.reportPublishAttempt(subject)
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
@@ -289,6 +291,7 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 // and no pass writes over a finish it read, so no reader after the finish sees the record
 // unfinished again. TakeoverRecords' rule of finishedTakeovers rests on that.
 func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeoverRecord, record TakeoverRecord) (uint64, error) {
+	c.reportPublishAttempt(stored.Subject)
 	if stored.Record.Finished {
 		return 0, fmt.Errorf("%w: %s", ErrTakeoverRecordFinished, stored.Subject)
 	}

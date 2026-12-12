@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -21,6 +22,12 @@ const (
 	// roleTakeoverReadsMetric counts the stored takeover and handover records the takeover lane's
 	// reads reached: a takeover pass's (passRecords) and a successor read's (handoverSuccessors).
 	roleTakeoverReadsMetric = "envoy_role_takeover_reads"
+	// rolePublishAttemptsMetric counts this listener's bus publish attempts on the role lane and on
+	// the takeover lane, by the family of the subject each goes out on (publishAttempt).
+	rolePublishAttemptsMetric = "envoy_role_publish_attempts"
+	// roleExceptionPublishAttemptsMetric counts this listener's bus publish attempts on a role
+	// lane's exception lane, which publishDeliveryException and publishRefusalException make.
+	roleExceptionPublishAttemptsMetric = "envoy_role_exception_publish_attempts"
 )
 
 // roleRetirementCountsLogLine is the message of the line that carries the counts and the
@@ -36,15 +43,18 @@ const roleRetirementCountsLogLine = "listener role retirement counts"
 const roleRetirementCountsLogInterval = time.Minute
 
 // roleRetirementMetrics are the metrics roleRetirementCountsLogLine carries.
-var roleRetirementMetrics = []string{roleLaneArrivalsMetric, roleTakeoverReadsMetric, startTimeMetric}
+var roleRetirementMetrics = []string{roleLaneArrivalsMetric, roleTakeoverReadsMetric, rolePublishAttemptsMetric, roleExceptionPublishAttemptsMetric, startTimeMetric}
 
 // roleRetirementCounts holds the counts. A nil one counts nothing, as a nil metrics.Counter does:
 // every listener test that builds a delivery configuration or deps by hand leaves it unset, and
 // main.go sets the one it registers on each it builds.
 type roleRetirementCounts struct {
-	roleArrivals  atomic.Int64
-	otherArrivals atomic.Int64
-	takeoverReads atomic.Int64
+	roleArrivals             atomic.Int64
+	otherArrivals            atomic.Int64
+	takeoverReads            atomic.Int64
+	rolePublishAttempts      atomic.Int64
+	takeoverPublishAttempts  atomic.Int64
+	exceptionPublishAttempts atomic.Int64
 }
 
 // newRoleRetirementCounts registers every series of the counts on met and returns them. Each is a
@@ -61,6 +71,15 @@ func newRoleRetirementCounts(met *metrics.Registry) *roleRetirementCounts {
 	})
 	met.NewGaugeSetFunc(roleTakeoverReadsMetric, "Stored takeover and handover records this listener's takeover passes and successor reads reached since it started, finished ones answered from its cache and undecodable ones included", func() []metrics.GaugeSample {
 		return []metrics.GaugeSample{{Value: counts.takeoverReads.Load()}}
+	})
+	met.NewGaugeSetFunc(rolePublishAttemptsMetric, "Bus publish attempts this listener made since it started, refused ones included, by the family of the subject each went out on: role for notifications.role.>, takeover for notifications.envoy.takeover.>, handover records included", func() []metrics.GaugeSample {
+		return []metrics.GaugeSample{
+			{Labels: [][2]string{{"family", "role"}}, Value: counts.rolePublishAttempts.Load()},
+			{Labels: [][2]string{{"family", "takeover"}}, Value: counts.takeoverPublishAttempts.Load()},
+		}
+	})
+	met.NewGaugeSetFunc(roleExceptionPublishAttemptsMetric, "Bus publish attempts this listener made since it started on notifications.envoy.exceptions.notifications.role.>, a role lane's delivery or refusal exceptions, refused ones included", func() []metrics.GaugeSample {
+		return []metrics.GaugeSample{{Value: counts.exceptionPublishAttempts.Load()}}
 	})
 	return counts
 }
@@ -83,4 +102,22 @@ func (c *roleRetirementCounts) takeoverRead(records int) {
 		return
 	}
 	c.takeoverReads.Add(int64(records))
+}
+
+// publishAttempt counts one bus publish attempt of the listener's on subject, the subject it goes
+// out on (bus.WithPublishAttempt), not the topic its envelope names: a forward of a role message to
+// its holder's agent subject, or a copy kept on the role's kept lane, is no attempt on the role lane.
+// A subject of no counted family counts nothing.
+func (c *roleRetirementCounts) publishAttempt(subject string) {
+	if c == nil {
+		return
+	}
+	switch {
+	case strings.HasPrefix(subject, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix):
+		c.exceptionPublishAttempts.Add(1)
+	case strings.HasPrefix(subject, contracts.RoleTopicPrefix):
+		c.rolePublishAttempts.Add(1)
+	case strings.HasPrefix(subject, bus.TakeoverSubjectPrefix):
+		c.takeoverPublishAttempts.Add(1)
+	}
 }

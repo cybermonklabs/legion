@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -30,6 +31,17 @@ var roleRetirementZeroSeries = []string{
 	`envoy_role_lane_arrivals{family="other"}`,
 	`envoy_role_lane_arrivals{family="role"}`,
 	"envoy_role_takeover_reads",
+	`envoy_role_publish_attempts{family="role"}`,
+	`envoy_role_publish_attempts{family="takeover"}`,
+	"envoy_role_exception_publish_attempts",
+}
+
+// publishAttemptSeries are the series of the role retirement counts that count publish attempts:
+// the role family's, the takeover family's and the role exception lane's.
+var publishAttemptSeries = []string{
+	`envoy_role_publish_attempts{family="role"}`,
+	`envoy_role_publish_attempts{family="takeover"}`,
+	"envoy_role_exception_publish_attempts",
 }
 
 // A listener's role retirement counts are covered from its start: the first "listener role
@@ -105,10 +117,20 @@ const takeoverCountsSpan = 3500 * time.Millisecond
 // takes R from B naming B as the session it replaces, and B's successors are read: the steps move
 // the count by the records each reached, 1, 2, 4 and 2.
 //
+// Each write of the takeover lane is a publish attempt on its family,
+// envoy_role_publish_attempts{family="takeover"}: a claim's takeover record (publishTakeover), a
+// handover record (publishHandover) and a pass's write of the record it moved (writeTakeoverRecord).
+// A's claim takes R from no one and its pass decodes no record, so it writes nothing; B's claim
+// writes its record and its pass the record's start on A's subject (2); C's claim writes its
+// takeover record and its handover record, and its pass the start of its own record on B's subject,
+// while A's record, read to its end already, and the handover record, whose replaced session B is
+// live, are not written again (3); the successors' read writes nothing. The stream holds one
+// message on R's takeover lane for each counted write, beside the record the row stored itself.
+//
 // The listener's kept-role sweep reads every record at each of its passes (takenRoles), at the
 // instants of its phase (sweepPhase), which the row reads from this host's name as the listener
 // does. So the row starts the listener where no pass falls within takeoverCountsSpan, and fails
-// if it ran past the next pass, whose reads would be in the count.
+// if it ran past the next pass, whose reads and writes would be in the counts.
 func TestEachTakeoverAndHandoverPathIsCounted(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -126,11 +148,17 @@ func TestEachTakeoverAndHandoverPathIsCounted(t *testing.T) {
 	if reads := countedTakeoverReads(t, listener); reads != 0 {
 		t.Fatalf("the listener counted %d takeover reads before any claim, want 0", reads)
 	}
+	awaitTakeoverWrites(t, listener, client, role, 0, "the listener's start")
+	evidence := metricSamples(t, listenerMetrics(t, listener))
 
 	claimRoleThrough(t, listener, role)
 	awaitTakeoverReads(t, listener, 1, "A's claim of R, whose pass reads R's one record, which no read decodes")
+	awaitTakeoverWrites(t, listener, client, role, 0, "A's claim of R, which takes R from no one")
+	evidence = logRetirementEvidence(t, listener, evidence, "A claims the unheld role", http.StatusOK)
 	replaced := claimRoleThrough(t, listener, role)
 	awaitTakeoverReads(t, listener, 3, "B's claim, which takes R from A: its pass reads the record its claim wrote and the one no read decodes")
+	awaitTakeoverWrites(t, listener, client, role, 2, "B's claim, which writes its takeover record, whose pass writes where it starts on A's subject")
+	evidence = logRetirementEvidence(t, listener, evidence, "B takes the role from A", http.StatusOK)
 
 	successor := "ses_role_lane_" + id.New()
 	postListener(t, listener.port, "/v1/interests/subscribe", holderRegistration(successor))
@@ -139,6 +167,8 @@ func TestEachTakeoverAndHandoverPathIsCounted(t *testing.T) {
 		t.Fatalf("C's claim naming B stored %d handover records of B to C, want 1:\n%s", stored, listener.Output.String())
 	}
 	awaitTakeoverReads(t, listener, 7, "C's claim, which takes R from B naming B: its pass reads R's four records, the takeover record and the handover record it wrote among them")
+	awaitTakeoverWrites(t, listener, client, role, 5, "C's claim, which writes its takeover record and its handover record, whose pass writes where its own record starts on B's subject")
+	evidence = logRetirementEvidence(t, listener, evidence, "C takes the role from B and names B as replaced", http.StatusOK)
 
 	status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions/"+replaced+"/successors", "")
 	var answer listenerwire.SessionSuccessors
@@ -148,8 +178,10 @@ func TestEachTakeoverAndHandoverPathIsCounted(t *testing.T) {
 	if reads := countedTakeoverReads(t, listener); reads != 9 {
 		t.Fatalf("the listener counted %d takeover reads once B's successors were answered, want 9: that read lists B's takeover record and its handover record, and C's none", reads)
 	}
+	awaitTakeoverWrites(t, listener, client, role, 5, "the read of B's successors, which writes nothing")
+	logRetirementEvidence(t, listener, evidence, "read B's successors", status)
 	if now := time.Now(); !now.Before(nextSweep) {
-		t.Fatalf("the row read its last count at %s, at or past the listener's kept-role sweep pass at %s, whose reads may be in it: it needs no more than %s from its listener's start",
+		t.Fatalf("the row read its last count at %s, at or past the listener's kept-role sweep pass at %s, whose reads and writes may be in it: it needs no more than %s from its listener's start",
 			now.Format(time.RFC3339), nextSweep.Format(time.RFC3339), takeoverCountsSpan)
 	}
 }
@@ -252,6 +284,234 @@ func TestTheListenerLogsItsLastCountsAtShutdown(t *testing.T) {
 		if line.final != nil {
 			t.Fatalf("line %d, before the last, carries final %v, want no final attribute", line.index, *line.final)
 		}
+	}
+}
+
+// The role lane's delivery refuses a role message it can hand no holder, here one on the lane of a
+// project its Legion role does not work for (roleLaneProjectError), and publishes the message's
+// delivery exception on the role's exception lane (publishDeliveryException): one bus publish
+// attempt there, envoy_role_exception_publish_attempts +1, and none on the role or takeover family.
+// The lane's handler publishes the exception before it takes its next message, so once the
+// listener has logged the malformed bytes sent after the message undecodable, the attempt is in the
+// count. A listener that counted no attempt of this caller would leave the exceptions its role lane
+// raises out of the evidence of the exception lane's use.
+func TestADeliveryExceptionPublishCountsOneAttempt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "retirement-counts-delivery-exception")
+	listener.WaitForOutput(t, `"msg":"role lane subscribed"`)
+	client := connectPublisher(t, uri)
+	role := "ZETA.legion-infra-" + id.New() + "-tester"
+	exceptions := subscribeRoleExceptions(t, client, role)
+	before := metricSamples(t, listenerMetrics(t, listener))
+
+	item := publishRoleMessage(t, client.Conn, role, "a role message on a project its role does not work for")
+	if err := client.Conn.Publish(contracts.RoleTopicPrefix+"retirement-marker-"+id.New(), []byte("no envelope")); err != nil {
+		t.Fatalf("publish the malformed marker: %v", err)
+	}
+	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the role messages: %v", err)
+	}
+	testwait.Until(t, "the listener to log the marker after the refused role message undecodable", func() (int, bool) {
+		undecodable := countRecords(listener, "listener decode failed", func(map[string]any) bool { return true })
+		return undecodable, undecodable > 0
+	})
+	if refused := countRecords(listener, "listener role lane refused a role named under a project it does not work for; no holder is sent it", func(record map[string]any) bool {
+		return record["event_id"] == item.EventID
+	}); refused != 1 {
+		t.Fatalf("the listener logged %d refusals of event %s on %s, want 1:\n%s", refused, item.EventID, item.Topic, listener.Output.String())
+	}
+	if moved := publishAttemptsMoved(t, listener, before); !maps.Equal(moved, oneExceptionAttempt) {
+		t.Fatalf("the role lane's delivery exception moved the publish attempt counts by %v, want %v", moved, oneExceptionAttempt)
+	}
+	requireRoleException(t, exceptions, item, "no_holder")
+	logRetirementEvidence(t, listener, before, "delivery exception on "+exceptions.Subject, 0)
+}
+
+// The publish route answers a role publish that keeps nothing (keep false) to a role no session
+// holds 404, and raises the refusal's exception on the role's exception lane on a goroutine of its
+// own once the 404 is written (publishRefusalException): one bus publish attempt there,
+// envoy_role_exception_publish_attempts +1, and none on the role or takeover family. Nothing the
+// listener answers or logs follows that publish, so the row waits for the count. A core role-lane
+// message raises no such exception (a lane that cannot deliver keeps the message), so the route is
+// this caller's one path to the bus. A listener that counted no attempt of this caller would leave
+// the refusals' exceptions out of the evidence of the exception lane's use.
+func TestARefusalExceptionPublishCountsOneAttempt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "retirement-counts-refusal-exception")
+	listener.waitHealthy(t)
+	role := "retirement-refusal-" + id.New()
+	exceptions := subscribeRoleExceptions(t, connectPublisher(t, uri), role)
+	before := metricSamples(t, listenerMetrics(t, listener))
+
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish", unkeptRolePublish(role))
+	if status != http.StatusNotFound {
+		t.Fatalf("a publish with keep false to role %s, which no session holds: status %d, %s; want 404", role, status, body)
+	}
+	moved := testwait.Until(t, "the refusal exception's publish attempt to be counted", func() (map[string]int64, bool) {
+		moved := publishAttemptsMoved(t, listener, before)
+		return moved, moved["envoy_role_exception_publish_attempts"] > 0
+	})
+	if !maps.Equal(moved, oneExceptionAttempt) {
+		t.Fatalf("the route's refusal exception moved the publish attempt counts by %v, want %v", moved, oneExceptionAttempt)
+	}
+	message, err := exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the refusal's exception on %s: %v", exceptions.Subject, err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(message.Data, &exception); err != nil || exception.Topic != bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+role {
+		t.Fatalf("the exception on %s = %s (%v), want an envelope of that lane", exceptions.Subject, message.Data, err)
+	}
+	logRetirementEvidence(t, listener, before, "refusal exception on "+exceptions.Subject, status)
+}
+
+// A publish the server refuses is an attempt all the same: with the listener's NATS user denied
+// every role's exception lane (testnats.StartNkeyDenied), the refusal exception of a role publish
+// that keeps nothing to a role no session holds is denied, the listener logs the denial
+// (exceptionPublishFailedLine), and envoy_role_exception_publish_attempts still moves by 1. A
+// listener that counted only the publishes the server took would read a lane its grant refuses as
+// unused, while senders still raise exceptions on it.
+func TestARefusedExceptionPublishCountsOneAttempt(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "retirement-counts-refused-exception", "NATS_NKEY_SEED="+seed)
+	listener.waitHealthy(t)
+	role := "retirement-refused-" + id.New()
+	before := metricSamples(t, listenerMetrics(t, listener))
+
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish", unkeptRolePublish(role))
+	if status != http.StatusNotFound {
+		t.Fatalf("a publish with keep false to role %s, which no session holds: status %d, %s; want 404", role, status, body)
+	}
+	failure := testwait.Until(t, "the listener to log the refusal exception's denied publish", func() (string, bool) {
+		var failure string
+		failed := countRecords(listener, exceptionPublishFailedLine, func(record map[string]any) bool {
+			if record["topic"] != contracts.RoleTopicPrefix+role {
+				return false
+			}
+			failure = fmt.Sprint(record["error"])
+			return true
+		})
+		return failure, failed > 0
+	})
+	if !strings.Contains(failure, bus.ErrPublishDenied.Error()) {
+		t.Fatalf("the listener logged the exception's publish failed with %q, want NATS's denial (%q)", failure, bus.ErrPublishDenied)
+	}
+	if moved := publishAttemptsMoved(t, listener, before); !maps.Equal(moved, oneExceptionAttempt) {
+		t.Fatalf("the denied refusal exception moved the publish attempt counts by %v, want %v", moved, oneExceptionAttempt)
+	}
+	t.Logf("denied exception publish: %s", failure)
+	logRetirementEvidence(t, listener, before, "refused exception on "+bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+role, status)
+}
+
+// The publish route's role publish is no attempt on the role lane: the route forwards the message
+// to its holder's agent subject (sendToRole), stored there for the holder's consumer, and no
+// listener publishes on notifications.role.>. So a role publish to a role a live session holds is
+// answered 200 with its forward stored on the holder's agent subject, and moves
+// envoy_role_publish_attempts by 0 in both families and envoy_role_exception_publish_attempts by 0:
+// the count is of the subject a publish goes out on, not of the topic its envelope names. A listener
+// that counted the forward as a role-lane attempt would read the lane as used by every role send.
+func TestARolePublishThroughTheRouteIsNoRoleLaneAttempt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "retirement-counts-role-route")
+	listener.waitHealthy(t)
+	client := connectPublisher(t, uri)
+	role := "retirement-route-" + id.New()
+	holder := claimRoleThrough(t, listener, role)
+	keepRegistered(t, listener, holder)
+	before := metricSamples(t, listenerMetrics(t, listener))
+
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"a role message for its holder"}`)
+	if status != http.StatusOK {
+		t.Fatalf("a publish to role %s, which %s holds: status %d, %s; want 200", role, holder, status, body)
+	}
+	if stored := storedForwards(t, client, contracts.LegacyAgentSubject(holder)); stored != 1 {
+		t.Fatalf("the stream holds %d forwards on %s's agent subject, want the route's 1", stored, holder)
+	}
+	if moved := publishAttemptsMoved(t, listener, before); !maps.Equal(moved, noPublishAttempt) {
+		t.Fatalf("a role publish through the route moved the publish attempt counts by %v, want %v", moved, noPublishAttempt)
+	}
+	logRetirementEvidence(t, listener, before, "role forward stored on "+contracts.LegacyAgentSubject(holder), status)
+}
+
+// oneExceptionAttempt is how far one publish attempt on a role's exception lane moves each series
+// of publishAttemptSeries, and noPublishAttempt how far a call that makes no attempt on any of them
+// does.
+var (
+	oneExceptionAttempt = map[string]int64{
+		`envoy_role_publish_attempts{family="role"}`:     0,
+		`envoy_role_publish_attempts{family="takeover"}`: 0,
+		"envoy_role_exception_publish_attempts":          1,
+	}
+	noPublishAttempt = map[string]int64{
+		`envoy_role_publish_attempts{family="role"}`:     0,
+		`envoy_role_publish_attempts{family="takeover"}`: 0,
+		"envoy_role_exception_publish_attempts":          0,
+	}
+)
+
+// publishAttemptsMoved is how far each series of publishAttemptSeries moved on listener's /metrics
+// since before, samples read from it earlier (metricSamples).
+func publishAttemptsMoved(t *testing.T, listener *listenerProcess, before map[string]string) map[string]int64 {
+	t.Helper()
+	after := metricSamples(t, listenerMetrics(t, listener))
+	moved := make(map[string]int64, len(publishAttemptSeries))
+	for _, series := range publishAttemptSeries {
+		moved[series] = sampleCount(t, after, series) - sampleCount(t, before, series)
+	}
+	return moved
+}
+
+func logRetirementEvidence(t *testing.T, listener *listenerProcess, before map[string]string, scenario string, status int) map[string]string {
+	t.Helper()
+	text := listenerMetrics(t, listener)
+	start, machine := oneStartTimeSample(t, text)
+	after := metricSamples(t, text)
+	t.Logf("scenario=%q binary=%q machine=%q start_time_seconds=%d http_status=%d (0 means core NATS, no HTTP request)", scenario, listener.Cmd.Path, machine, start, status)
+	for _, series := range append(slices.Clone(publishAttemptSeries), "envoy_role_takeover_reads", `envoy_role_lane_arrivals{family="role"}`) {
+		t.Logf("physical counter %s before=%d after=%d", series, sampleCount(t, before, series), sampleCount(t, after, series))
+	}
+	return after
+}
+
+// unkeptRolePublish is the body of a publish to role that asks the route to keep nothing (keep
+// false), which a role no session holds answers 404 with its refusal exception.
+func unkeptRolePublish(role string) string {
+	return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"the sender queues this itself","keep":false}`
+}
+
+// subscribeRoleExceptions subscribes, through client, to role's exception lane, and returns once
+// the server has the subscription.
+func subscribeRoleExceptions(t *testing.T, client *bus.Client, role string) *natsgo.Subscription {
+	t.Helper()
+	exceptions, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
+	if err != nil {
+		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
+	}
+	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception subscription: %v", err)
+	}
+	return exceptions
+}
+
+// requireRoleException fails unless exceptions holds the delivery exception of item for reason.
+func requireRoleException(t *testing.T, exceptions *natsgo.Subscription, item contracts.Envelope, reason string) {
+	t.Helper()
+	message, err := exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the delivery exception of event %s: %v", item.EventID, err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(message.Data, &exception); err != nil {
+		t.Fatalf("decode the exception %s: %v", message.Data, err)
+	}
+	if exception.SourceEventID != item.EventID || exception.PayloadSummary != "delivery exception: "+reason {
+		t.Fatalf("the exception on %s names event %s for %q, want event %s for %q", message.Subject, exception.SourceEventID, exception.PayloadSummary, item.EventID, "delivery exception: "+reason)
 	}
 }
 
@@ -415,6 +675,39 @@ func awaitTakeoverReads(t *testing.T, listener *listenerProcess, want int64, wha
 	})
 	if reads != want {
 		t.Fatalf("the listener counted %d takeover reads after %s, want %d", reads, what, want)
+	}
+}
+
+// awaitTakeoverWrites waits, through the shared wait, until listener has counted at least want
+// publish attempts on the takeover family after the step what, and the stream holds at least one
+// message on role's takeover lane for each beside the record the row stored itself, and fails
+// unless both are exactly that: every attempt counted is a write the stream stored, and every
+// write the stream stored was counted.
+func awaitTakeoverWrites(t *testing.T, listener *listenerProcess, client *bus.Client, role string, want int64, what string) {
+	t.Helper()
+	lane := bus.TakeoverSubjectPrefix + role + ".>"
+	storedWrites := func() int64 {
+		info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane}, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read the takeover lane %s: %v", lane, err)
+		}
+		var total uint64
+		for _, count := range info.State.Subjects {
+			total += count
+		}
+		return int64(total) - 1
+	}
+	type counts struct{ attempts, stored int64 }
+	got := testwait.Until(t, fmt.Sprintf("%d takeover writes counted and stored after %s", want, what), func() (counts, bool) {
+		got := counts{
+			attempts: sampleCount(t, metricSamples(t, listenerMetrics(t, listener)), `envoy_role_publish_attempts{family="takeover"}`),
+			stored:   storedWrites(),
+		}
+		return got, got.attempts >= want && got.stored >= want
+	})
+	if got.attempts != want || got.stored != want {
+		t.Fatalf("after %s the listener counted %d takeover write attempts and the stream holds %d writes on %s, want %d of each",
+			what, got.attempts, got.stored, lane, want)
 	}
 }
 

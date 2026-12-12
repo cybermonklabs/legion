@@ -353,10 +353,12 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 // stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
 // failure that wraps ErrUnacknowledged when the stream may hold the notice.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+	subject := KeptExpiredSubject(notice.Role)
+	c.reportPublishAttempt(subject)
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, jetstream.WithMsgID(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, subject, data, jetstream.WithMsgID(KeptExpiryMsgID(notice.Role, notice.Sequence)))
 	return err
 }

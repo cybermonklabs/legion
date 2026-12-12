@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -293,18 +294,20 @@ type roleLane struct {
 // the lane's connect meets one that has not, so it waits out a refusal of the credential under
 // the start's bound (natsStart.options), which /healthz reports while it lasts and forgets once the
 // lane's connect gets in (natsStart.admitted), before its subscribe and flush. A failure still ends
-// the start, as main ends it, and names the credential only when the connect did not get in.
+// the start, as main ends it, and names the credential only when the connect did not get in. The
+// lane's client takes options after the start's: main's count of its publish attempts
+// (bus.WithPublishAttempt).
 //
 // An edge listener (edge) opens none: its grant subscribes no role lane (natsgrant.Edge), so it
 // takes no share of any project's role messages. A shared listener resolves a role's holder, an
 // edge session's among them, and forwards the message to the holder's agent subject, which the
 // holder's session consumer delivers. Its lane holds the forwards alone.
-func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
+func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart, options ...bus.ConnectOption) (roleLane, error) {
 	if edge != nil {
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
 		return roleLane{forwards: forwards}, nil
 	}
-	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, slices.Concat(start.options(), options)...)
 	if err != nil {
 		return roleLane{}, err
 	}

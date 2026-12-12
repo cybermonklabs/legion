@@ -16,6 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// reportPublishAttempt tells the client's WithPublishAttempt callback, when it set one, of one
+// publish attempt on subject. Each publish entry point calls it first and once; one that only hands
+// its call to another entry point leaves it to that one, so the call is reported once. A nil
+// client reports nothing, so an entry point answers one as it did (PublishTakesJetStream).
+func (c *Client) reportPublishAttempt(subject string) {
+	if c != nil && c.publishAttempt != nil {
+		c.publishAttempt(subject)
+	}
+}
+
 // Publish routes role lanes, their delivery-exception lanes and every notification topic that
 // neither the deployed stream nor this build captures through core NATS (UsesCoreTransport, a
 // topic other than a role lane judged again on a read of the deployed stream's subjects first
@@ -137,12 +147,14 @@ type StoredAck struct {
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	c.reportPublishAttempt(subject)
 	return c.publishStoredAck(ctx, subject, item, msgID, nil)
 }
 
 // PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
 // and the send's dedupe key in the keep headers, without changing the envelope.
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	c.reportPublishAttempt(subject)
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
@@ -502,6 +514,7 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 // sequence wraps ErrUnacknowledged too, not ErrCursorMoved: the first send may have stored it and
 // moved the cursor itself, so the caller reads the cursor back to tell (cursorMoved).
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
+	c.reportPublishAttempt(subject)
 	ack, err := c.publishStoredRaw(ctx, subject, data, jetstream.WithExpectLastSequencePerSubject(expected))
 	if err != nil {
 		return 0, cursorMoved(err)
@@ -532,6 +545,7 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+	c.reportPublishAttempt(subject)
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -631,6 +645,13 @@ func preconditionLost(err error) bool {
 // spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the sender
 // stamp's) share the route's deadline with it.
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
+	c.reportPublishAttempt(subject)
+	return c.publishCore(ctx, subject, item)
+}
+
+// publishCore is PublishCoreContext's publish, for publishAckOn, whose own entry points have
+// reported the attempt already.
+func (c *Client) publishCore(ctx context.Context, subject string, item contracts.Envelope) error {
 	if err := checkSubject(subject); err != nil {
 		return err
 	}
@@ -707,6 +728,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep Keep) (*PendingForward, error) {
+	c.reportPublishAttempt(subject)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
@@ -725,6 +747,7 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 // so a context a fake made, which keeps its deadline to itself, is passed shown one
 // (clock.WithShownDeadline). ctx must stay live until Wait returns.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
+	c.reportPublishAttempt(subject)
 	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
 	if err != nil {
 		return nil, err
