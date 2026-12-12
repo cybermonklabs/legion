@@ -34,8 +34,9 @@ const (
 	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
-	// ScopeSettings permits writing Dispatch settings. A personal token or a Dispatch sign-in holds it
-	// only where its maker named it, as ScopeP0.
+	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
+	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
+	// sign-in can grant it.
 	ScopeSettings = oauthwire.ScopeSettings
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.

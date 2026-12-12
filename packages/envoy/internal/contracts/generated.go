@@ -515,7 +515,6 @@ var DispatchEventTypes = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
-	"settings",
 }
 
 // DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.

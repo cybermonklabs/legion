@@ -1,8 +1,9 @@
 kind: Added
 body: |-
-  `DISPATCH_SCOPES`, `DISPATCH_TOKEN_SCOPES` and `DISPATCH_SIGN_IN_SCOPES` name the `settings`
-  scope, which every Dispatch settings write needs; `DISPATCH_EXPLICIT_ONLY_SCOPES` lists `p0` and
-  `settings`, the scopes a token or sign-in holds only where its maker names them. The OpenAPI
+  `DISPATCH_SCOPES` and `DISPATCH_TOKEN_SCOPES` name the `settings` scope, which every Dispatch
+  settings write needs; `DISPATCH_EXPLICIT_ONLY_SCOPES` lists `p0` and `settings`, the scopes a
+  token holds only where its maker names them. `DISPATCH_SIGN_IN_SCOPES` does not name `settings`
+  yet: readers accept it on a sign-in's token before a later release lets a sign-in grant it. The OpenAPI
   documents carry `x-oauth-alternative` on a route the project's registered controller writes
   without the route's scopes, and an authority rule's `alternative`.
 time: 2026-12-11T21:53:17Z

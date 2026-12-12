@@ -58,7 +58,7 @@ export const CHANGE_SETTINGS: DispatchScopeChoice<"settings"> = {
  *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
-> = { p0: SET_P0, person: ACT_AS_YOU, settings: CHANGE_SETTINGS };
+> = { p0: SET_P0, person: ACT_AS_YOU };
 
 /** The scopes a Dispatch sign-in may ask a person to approve, in contracts' order
  *  (`DISPATCH_SIGN_IN_SCOPES`, the list the broker and the clients read too), as the consent page

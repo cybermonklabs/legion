@@ -73,7 +73,8 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
-	// ScopeSettings permits changing Dispatch settings when explicitly approved.
+	// ScopeSettings permits changing Dispatch settings. Like ScopeIssueCreate, it is read on a
+	// consented token before the sign-in flow can grant it, so it stays out of ConsentableScopes.
 	ScopeSettings = "settings"
 	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
 	// word separate from ConsentableScopes lets resource servers deploy before those writers.

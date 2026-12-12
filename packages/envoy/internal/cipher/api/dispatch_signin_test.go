@@ -290,6 +290,17 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		refusedWithoutLogin(t, rig)
 	})
 
+	// The verifiers read settings on a consented token before any broker grants it at sign-in, so
+	// this broker refuses a sign-in that asks for it.
+	t.Run("a requested settings scope", func(t *testing.T) {
+		rig := ciphertest.NewRig(t)
+		m := newDeviceMachine(t, rig)
+		m.config.Scopes = []string{oauthwire.ScopeDispatch}
+		_, err := m.authorize(m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}), m.thumbprint(t))
+		requestRefused(t, err, "invalid_scope", `SCOPE_NOT_CONSENTABLE: the scope "settings" is not consentable; a Dispatch sign-in may approve only person, p0`)
+		refusedWithoutLogin(t, rig)
+	})
+
 	// D6: a machine login carries no actions member at all, not even the empty list.
 	for name, request := range map[string]func(m *deviceMachine) string{
 		"a machine login asking a scope":             func(m *deviceMachine) string { return m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson}) },

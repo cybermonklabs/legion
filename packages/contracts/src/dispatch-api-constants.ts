@@ -48,17 +48,18 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  `settings` permits writing Dispatch settings.
+ *  `settings` permits writing Dispatch settings. Readers accept it on a Dispatch sign-in's token
+ *  before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies. Readers accept it
  *  before sign-in and token APIs can grant it.
  *  A browser sign-in holds them all. A personal token holds `p0` or `settings` only where its
  *  maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`). A credential holding `approve`
- *  holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0` or
- *  `settings`, where its person ticked it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's
- *  token holds `approve` but creates and approves no credential. The approve-only token calls the
- *  approve list's routes and caller-introspection routes. The broker's proxy spends it and never
- *  gives it to the box. No shared or service-account token holds `p0`. */
+ *  holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where
+ *  its person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and none holds `settings`. A confirmed box
+ *  sign-in's token holds `approve` but creates and approves no credential. The approve-only token
+ *  calls the approve list's routes and caller-introspection routes. The broker's proxy spends it
+ *  and never gives it to the box. No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
 
 /** Scopes a token or sign-in receives only when its maker explicitly selects them. */
@@ -69,19 +70,14 @@ export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
- *  the sign-in act as its person on the routes a person's own credential reaches, `p0`, which
+ *  the sign-in act as its person on the routes a person's own credential reaches, and `p0`, which
  *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
- *  issue, and `settings`, which permits changing settings. The consent page starts `p0` and
- *  `settings` unticked, so the sign-in holds each only where its person ticks it. `approve` is
- *  never among them, since it settles what only the person settles. The broker
- *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this writer
- *  list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers also
- *  retain `issue-create`, so they can deploy before a flow that grants it. */
-export const DISPATCH_SIGN_IN_SCOPES = [
-  "person",
-  "p0",
-  "settings",
-] as const satisfies readonly DispatchScope[];
+ *  issue. The consent page starts `p0` unticked, so the sign-in holds it only where its person
+ *  ticks it. `approve` is never among them, since it settles what only the person settles. The
+ *  broker (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this
+ *  writer list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers
+ *  also retain `issue-create` and `settings`, so they can deploy before a flow that grants them. */
+export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
 /** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings` and
