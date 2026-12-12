@@ -14,6 +14,22 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
+// mathEdges is which code-point edges of a text the writer writes as character references.
+type mathEdges uint8
+
+const (
+	mathReferenceFirst mathEdges = 1 << iota
+	mathReferenceLast
+)
+
+// mathReaders is which readers see a letter at an attention edge, not whitespace or punctuation.
+type mathReaders uint8
+
+const (
+	mathGoldmarkLetter mathReaders = 1 << iota
+	mathMicromarkLetter
+)
+
 type inlineContext struct {
 	// startsLine reports whether the run begins a markdown line of its own, so that a marker at
 	// the start of its text would open a block.
@@ -30,9 +46,9 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
-	// mathFlanks references only attention boundaries in a document holding a formula.
-	// Bits 1 and 2 name each text's first and last code point, in nodes' order.
-	mathFlanks []uint8
+	// mathFlanks is each node's edges, in nodes' order, that a document holding a formula writes
+	// as references beside its attention runs (mathAttentionFlanks).
+	mathFlanks []mathEdges
 }
 
 // setextInline writes a setext heading's inline nodes on a markdown line of their own, each line
@@ -223,11 +239,30 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
 }
 
-// mathAttentionFlanks is the formula-document spelling of attention boundaries. It uses the
-// written marks, as fusesBeforePunctuation does, but propagates a reference through a one-code-point
-// text to the run on its other side. A changed edge can also require a reference outside its mark.
-// Each edge changes at most once; backtracking one boundary per change keeps the walk linear.
-func mathAttentionFlanks(nodes []*Node, escapePipes bool) []uint8 {
+// mathAttentionFlanks is the formula-document spelling of the attention boundaries of one
+// textblock's inline run. A fused run needs equal letter masks in Goldmark and micromark; an
+// unfused mark's edge is referenced on the outside where some reader sees a letter outside and
+// whitespace or punctuation inside. References supply punctuation to both readers, propagating
+// through a one-code-point text and outside its mark.
+//
+// A reference changes only its own edge, so the boundaries fall into components, joined only by an
+// edge a reference can change: a text's own code point that some reader sees as a letter. A
+// text's edge stands beside one boundary, except that a one-code-point text's two ends are one
+// character, beside the boundaries on both its sides. Syntax, whitespace, punctuation and a
+// reference already written never change, and a longer text's two ends are apart, so none of them
+// joins two components. Each component's closure is staged and kept only where every reference it
+// selects names its character (numericReferenceCharacter): a reference that reads back as U+FFFD
+// loses the character, and the component's other references could break a run its raw writing
+// reads. Such a component splits into the components of micromark's letters alone, which the
+// browser reader needs, and each of those keeps micromark's closure where that closure selects no
+// such character either, and the base writer's bytes otherwise. Every other component keeps its
+// own references, whatever order the walk meets them in. The browser's flankFusedRuns makes the
+// same components and the same choices.
+//
+// Each edge changes at most once in a closure, and each boundary takes part in at most two
+// closures, one by both readers' letters and one by micromark's; backtracking one boundary per
+// change keeps the walk linear.
+func mathAttentionFlanks(nodes []*Node, escapePipes bool) []mathEdges {
 	if len(nodes) < 2 {
 		return nil
 	}
@@ -247,74 +282,210 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) []uint8 {
 			marks[index] = writtenMarks(node, escapePipes, true)
 		}
 	}
-	var references []uint8
-	for index := 1; index < len(nodes); {
-		before, after := marks[index-1], marks[index]
-		shared := sharedMarks(before, after)
-		before, after = before[shared:], after[shared:]
-		closes := len(before) > 0 && markDelimiter(before[0]) == '*'
-		opens := len(after) > 0 && markDelimiter(after[0]) == '*'
-		target, last := -1, false
-		if closes && opens || closes && len(after) == 0 || opens && len(before) == 0 {
-			var leftRefs, rightRefs uint8
-			if references != nil {
-				leftRefs, rightRefs = references[index-1], references[index]
-			}
-			leftNeutral, leftKnown := mathAttentionEdge(nodes[index-1], before, true, leftRefs)
-			rightNeutral, rightKnown := mathAttentionEdge(nodes[index], after, false, rightRefs)
-			if leftKnown && rightKnown && leftNeutral != rightNeutral {
-				if !leftNeutral && opens {
-					target, last = index-1, true
-				} else if !rightNeutral && closes {
-					target = index
+	closure := mathAttentionClosure{nodes: nodes, boundaries: make([]mathBoundary, len(nodes))}
+	for index := 1; index < len(nodes); index++ {
+		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index)
+	}
+	both := mathGoldmarkLetter | mathMicromarkLetter
+	kept := false
+	for lo := 1; lo < len(nodes); {
+		hi := closure.extent(lo, len(nodes)-1, both)
+		if closure.run(lo, hi, both) {
+			kept = kept || len(closure.staged) > 0
+		} else {
+			for part := lo; part <= hi; {
+				end := closure.extent(part, hi, mathMicromarkLetter)
+				if closure.run(part, end, mathMicromarkLetter) {
+					kept = kept || len(closure.staged) > 0
 				}
+				part = end + 1
 			}
 		}
-		if target < 0 || nodes[target].Type != "text" {
+		lo = hi + 1
+	}
+	if !kept {
+		return nil
+	}
+	return closure.references
+}
+
+// mathBoundary is the attention boundary between two nodes of a run as mathAttentionFlanks reads
+// it before its own references: whether a run of asterisks there closes or opens a mark, and the
+// readers that see a letter at each written edge (mathAttentionEdge). It is the zero mathBoundary
+// where no such run stands or a side is unknown. Only a text's own code point shows a letter, so
+// an edge that shows one is an edge a reference can change.
+type mathBoundary struct {
+	closes, opens bool
+	left, right   mathReaders
+}
+
+// mathBoundaryAt is the mathBoundary between nodes[index-1] and nodes[index], each written under
+// its marks. A digit referenced right after a formula is already punctuation (mathWrittenDigit).
+func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int) mathBoundary {
+	before, after := marks[index-1], marks[index]
+	shared := sharedMarks(before, after)
+	before, after = before[shared:], after[shared:]
+	closes := len(before) > 0 && markDelimiter(before[0]) == '*'
+	opens := len(after) > 0 && markDelimiter(after[0]) == '*'
+	if closes && opens || closes && len(after) == 0 || opens && len(before) == 0 {
+		left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, mathWrittenDigit(nodes, marks, index-1))
+		right, rightKnown := mathAttentionEdge(nodes[index], after, false, mathWrittenDigit(nodes, marks, index))
+		if leftKnown && rightKnown {
+			return mathBoundary{closes: closes, opens: opens, left: left, right: right}
+		}
+	}
+	return mathBoundary{}
+}
+
+// mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each boundary,
+// the references kept so far, and the edges the closure running now has referenced, staged until
+// it ends.
+type mathAttentionClosure struct {
+	nodes      []*Node
+	boundaries []mathBoundary
+	references []mathEdges
+	staged     []mathStagedEdge
+}
+
+// mathStagedEdge is the side of nodes[index] that a component's closure referenced.
+type mathStagedEdge struct {
+	index int
+	side  mathEdges
+}
+
+// extent is the last boundary, at most limit, of the component by readers' letters that begins
+// at boundary lo: the next boundary joins it while the text between them is one code point that
+// both see as a letter for one of readers, the one edge a reference there changes for both.
+func (c *mathAttentionClosure) extent(lo, limit int, readers mathReaders) int {
+	hi := lo
+	for hi < limit && c.boundaries[hi].right&readers != 0 && c.boundaries[hi+1].left&readers != 0 && mathOneCodePoint(c.nodes[hi].Text) {
+		hi++
+	}
+	return hi
+}
+
+// run references the edges that the boundaries lo through hi, one component, need by readers'
+// letters alone, and reports whether every one names its character. At the first that does not,
+// it clears the references it made and stops: a reference only takes letters away, so the
+// closure selects that edge in whatever order it meets the boundaries.
+func (c *mathAttentionClosure) run(lo, hi int, readers mathReaders) bool {
+	c.staged = c.staged[:0]
+	for index := lo; index <= hi; {
+		target, side := c.pick(index, readers)
+		if target < 0 {
 			index++
 			continue
 		}
-		if references == nil {
-			references = make([]uint8, len(nodes))
+		char := firstRune(c.nodes[target].Text)
+		if side == mathReferenceLast {
+			char = lastRune(c.nodes[target].Text)
 		}
-		if last {
-			references[target] |= 2
-		} else {
-			references[target] |= 1
+		if numericReferenceCharacter(int(char)) != char {
+			for _, edge := range c.staged {
+				c.references[edge.index] &^= edge.side
+			}
+			return false
 		}
-		index = max(1, index-1)
+		if c.references == nil {
+			c.references = make([]mathEdges, len(c.nodes))
+		}
+		c.references[target] |= side
+		c.staged = append(c.staged, mathStagedEdge{target, side})
+		index = max(lo, index-1)
 	}
-	return references
+	return true
 }
 
-// mathAttentionEdge classifies the written edge through a run of asterisks. A different mark
-// supplies its own punctuation; a tilde is unknown because the browser reader lets an asterisk
-// beside it flank both ways. References keep their whole code point when writeInlineText writes them.
-func mathAttentionEdge(node *Node, marks []Mark, last bool, references uint8) (neutral, known bool) {
+// pick is the node and side that the boundary between nodes[index-1] and nodes[index] needs
+// referenced by readers' letters, or -1. A fused run needs the same letters on both sides, and an
+// unfused mark's inner edge needs every letter outside it, so a side that shows a letter the other
+// lacks is referenced, though never inside an unfused mark. A referenced edge shows no letter.
+func (c *mathAttentionClosure) pick(index int, readers mathReaders) (int, mathEdges) {
+	boundary := c.boundaries[index]
+	left, right := boundary.left&readers, boundary.right&readers
+	if left != 0 && c.referenced(index-1, mathReferenceLast) {
+		left = 0
+	}
+	if right != 0 && c.referenced(index, mathReferenceFirst) {
+		right = 0
+	}
+	if boundary.opens && left&^right != 0 {
+		return index - 1, mathReferenceLast
+	}
+	if boundary.closes && right&^left != 0 {
+		return index, mathReferenceFirst
+	}
+	return -1, 0
+}
+
+// referenced reports whether the closure writes side of nodes[index] as a reference: that side,
+// or either side of a one-code-point text.
+func (c *mathAttentionClosure) referenced(index int, side mathEdges) bool {
+	if c.references == nil {
+		return false
+	}
+	edges := c.references[index]
+	return edges&side != 0 || edges != 0 && mathOneCodePoint(c.nodes[index].Text)
+}
+
+// mathOneCodePoint reports whether text is one code point, whose two edges are one character.
+func mathOneCodePoint(text string) bool {
+	return text != "" && utf8.RuneLen(firstRune(text)) == len(text)
+}
+
+// mathWrittenDigit is mathReferenceFirst for a text whose first character writeInlineText writes
+// as a reference right after a formula (escapeContext's afterFormula): an ASCII digit, which the
+// formula's closing `$` would not close before, where the formula's written marks are the text's
+// own, so no mark syntax stands between them. The browser writes that reference before it flanks
+// attention runs (writeDigitsAfterFormulas), so the edge is punctuation to both readers.
+func mathWrittenDigit(nodes []*Node, marks [][]Mark, index int) mathEdges {
+	node := nodes[index]
+	if index == 0 || node.Type != "text" || node.Text == "" || node.Text[0] < '0' || node.Text[0] > '9' || nodes[index-1].Type != "math_inline" {
+		return 0
+	}
+	if shared := sharedMarks(marks[index-1], marks[index]); shared != len(marks[index-1]) || shared != len(marks[index]) {
+		return 0
+	}
+	return mathReferenceFirst
+}
+
+// mathAttentionEdge classifies the written edge through a run of asterisks: the readers that see
+// a letter there, Goldmark judging the rune and micromark one UTF-16 unit, which it classifies as
+// the browser's autolink transform does (transformBoundary). A different mark supplies
+// punctuation; a tilde is unknown because micromark lets an asterisk beside it flank both ways.
+// References and escaped syntax are punctuation to both, never the character they stand for.
+// References keep their whole code point when writeInlineText writes them.
+func mathAttentionEdge(node *Node, marks []Mark, last bool, references mathEdges) (letters mathReaders, known bool) {
 	for _, mark := range marks {
 		switch markDelimiter(mark) {
 		case '*':
 			continue
 		case '~':
-			return false, false
+			return 0, false
 		default:
-			return true, true
+			return 0, true
 		}
 	}
 	if node.Type == "math_inline" {
-		return true, true
+		return 0, true
 	}
 	if node.Type != "text" || node.Text == "" {
-		return false, false
+		return 0, false
 	}
-	char, side := firstRune(node.Text), uint8(1)
+	char, side := firstRune(node.Text), mathReferenceFirst
 	if last {
-		char, side = lastRune(node.Text), 2
+		char, side = lastRune(node.Text), mathReferenceLast
 	}
 	if references&side != 0 || references != 0 && utf8.RuneLen(char) == len(node.Text) {
-		return true, true
+		return 0, true
 	}
-	return flankingNeutral(char), true
+	if !flankingNeutral(char) {
+		letters |= mathGoldmarkLetter
+	}
+	if !transformBoundary(char) {
+		letters |= mathMicromarkLetter
+	}
+	return letters, true
 }
 
 // delimiterRunAfter reports whether the markdown written right after the text nodes[index],
@@ -698,7 +869,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
 				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
 				if first.order == marksAsWritten && context.mathFlanks != nil {
-					flankFirst = flankFirst || context.mathFlanks[index]&1 != 0
+					flankFirst = flankFirst || context.mathFlanks[index]&mathReferenceFirst != 0
 				}
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
@@ -749,7 +920,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text))
 			if spelling.order == marksAsWritten && context.mathFlanks != nil {
-				flankLast = flankLast || context.mathFlanks[index]&2 != 0
+				flankLast = flankLast || context.mathFlanks[index]&mathReferenceLast != 0
 			}
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.

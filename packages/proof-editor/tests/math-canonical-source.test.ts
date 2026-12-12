@@ -420,6 +420,21 @@ test("fused delimiter runs write Go's references and keep both marks", async () 
   }
 });
 
+// Go's shared textblocks with a component of attention boundaries whose closure selects a character
+// no numeric reference names, since that reference reads back as U+FFFD: both writers write Go's
+// bytes, in which each part of that component by micromark's letters alone keeps micromark's
+// closure or the base writer's bytes, and every other component keeps its references. The reader
+// reads them back as the tree, though Goldmark does not, and a second save writes the same bytes.
+test("attention with no lossless reference keeps the base writer's bytes", async () => {
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+  const rows = mathCanonicalData.attention_without_lossless_reference;
+  expect(rows?.length ?? 0).toBeGreaterThan(0);
+  for (const engine of engines) {
+    for (const row of rows) expectWrittenTreeReadsBack(engine, { ...row, reads: row.tree }, reader);
+  }
+});
+
 // A document with no formula keeps the base writer's bytes for a fused delimiter run: that run
 // loses a mark on read-back, but the base defect is not this writer's to change.
 test("a document with no formula writes a fused delimiter run with the base writer's bytes", async () => {

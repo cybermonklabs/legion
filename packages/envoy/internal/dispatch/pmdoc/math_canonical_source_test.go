@@ -1074,24 +1074,25 @@ func mathFootnoteGrammarRows() []mathFootnoteGrammarRow {
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
-	Canonical                   []mathCanonicalRow               `json:"canonical"`
-	DollarMacros                []mathCanonicalRow               `json:"dollar_macros"`
-	Edges                       []mathEdgeRow                    `json:"edges"`
-	DollarsBeforeAFormula       []mathDollarReading              `json:"dollars_before_a_formula"`
-	Boundaries                  []mathBoundaryReading            `json:"boundaries"`
-	LargeCanonical              []mathLargeCanonicalRow          `json:"large_canonical"`
-	TakenDelimiters             []mathTakenDelimiterRow          `json:"taken_delimiters"`
-	LineEndings                 []mathFormulaReading             `json:"line_endings"`
-	NulFormulas                 []mathWrittenTree                `json:"nul_formulas"`
-	TrailingBackslashes         []mathWrittenTree                `json:"trailing_backslashes"`
-	FusedDelimiterRuns          []mathWrittenTree                `json:"fused_delimiter_runs"`
-	NamedTexts                  []mathNamedTextRow               `json:"named_texts"`
-	CellVerbArguments           []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
-	FenceEndings                []mathFenceEndingRow             `json:"fence_endings"`
-	KeptFormulaTexts            []mathKeptFormulaText            `json:"kept_formula_texts"`
-	KeptFormulaSources          []mathFormulaReading             `json:"kept_formula_sources"`
-	FootnoteGrammars            []mathFootnoteGrammarRow         `json:"footnote_grammars"`
-	DisplayLineEndingContainers []mathDisplayLineEndingContainer `json:"display_line_ending_containers"`
+	Canonical                         []mathCanonicalRow               `json:"canonical"`
+	DollarMacros                      []mathCanonicalRow               `json:"dollar_macros"`
+	Edges                             []mathEdgeRow                    `json:"edges"`
+	DollarsBeforeAFormula             []mathDollarReading              `json:"dollars_before_a_formula"`
+	Boundaries                        []mathBoundaryReading            `json:"boundaries"`
+	LargeCanonical                    []mathLargeCanonicalRow          `json:"large_canonical"`
+	TakenDelimiters                   []mathTakenDelimiterRow          `json:"taken_delimiters"`
+	LineEndings                       []mathFormulaReading             `json:"line_endings"`
+	NulFormulas                       []mathWrittenTree                `json:"nul_formulas"`
+	TrailingBackslashes               []mathWrittenTree                `json:"trailing_backslashes"`
+	FusedDelimiterRuns                []mathWrittenTree                `json:"fused_delimiter_runs"`
+	AttentionWithoutLosslessReference []mathBaseAttention              `json:"attention_without_lossless_reference"`
+	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
+	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
+	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
+	KeptFormulaTexts                  []mathKeptFormulaText            `json:"kept_formula_texts"`
+	KeptFormulaSources                []mathFormulaReading             `json:"kept_formula_sources"`
+	FootnoteGrammars                  []mathFootnoteGrammarRow         `json:"footnote_grammars"`
+	DisplayLineEndingContainers       []mathDisplayLineEndingContainer `json:"display_line_ending_containers"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -1119,6 +1120,9 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
 	file.FusedDelimiterRuns = sharedWrittenTrees(mathFusedDelimiterRunRows())
+	for _, row := range mathAttentionWithoutLosslessReferenceRows() {
+		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{row.name, row.tree.toJSON(), row.written})
+	}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1494,28 +1498,51 @@ func mathTrailingBackslashRows() []mathWrittenTreeRow {
 	return []mathWrittenTreeRow{{name: "text ending in a backslash", tree: tree, written: "a\\\\$y$\n", reads: tree}}
 }
 
+func mathAttentionMark(kind string) Mark {
+	switch kind {
+	case "strong":
+		return Mark{Type: kind, Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	case "emphasis":
+		return Mark{Type: kind, Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	default:
+		return Mark{Type: kind}
+	}
+}
+
+func mathAttentionText(value string, kinds ...string) *Node {
+	node := &Node{Type: "text", Text: value}
+	for _, kind := range kinds {
+		node.Marks = append(node.Marks, mathAttentionMark(kind))
+	}
+	sortMarks(node.Marks)
+	return node
+}
+
+const mathAttentionBlockBody = "**a&#97;***&#101;***.** and **word**\n"
+
+// mathAttentionBlockRow keeps a formula in a block separate from the marks it makes the writer flank.
+func mathAttentionBlockRow() mathWrittenTreeRow {
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
+		{Type: "paragraph", Children: []*Node{
+			mathAttentionText("aa", "strong"), mathAttentionText("e", "emphasis"),
+			mathAttentionText(".", "strong"), mathAttentionText(" and "), mathAttentionText("word", "strong"),
+		}},
+	}}
+	return mathWrittenTreeRow{
+		name: "a formula in another block selects only the necessary edges", tree: tree, reads: tree,
+		written: "$x$\n\n" + mathAttentionBlockBody,
+	}
+}
+
 // mathFusedDelimiterRunRows holds complete formula documents whose attention boundaries need
 // references, including propagation through a one-code-point text and out through its other mark
-// boundary. Two letters and the browser reader's tilde-adjacent runs keep their ordinary spelling.
+// boundary. Letter classes must agree on both sides for each reader, even where Goldmark and
+// micromark disagree on an astral symbol, and a digit written as a reference right after a formula
+// is punctuation to both. Two equal masks and the browser reader's tilde-adjacent runs keep their
+// ordinary spelling.
 func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
-	mark := func(kind string) Mark {
-		switch kind {
-		case "strong":
-			return Mark{Type: kind, Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
-		case "emphasis":
-			return Mark{Type: kind, Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
-		default:
-			return Mark{Type: kind}
-		}
-	}
-	text := func(value string, kinds ...string) *Node {
-		node := &Node{Type: "text", Text: value}
-		for _, kind := range kinds {
-			node.Marks = append(node.Marks, mark(kind))
-		}
-		sortMarks(node.Marks)
-		return node
-	}
+	mark, text := mathAttentionMark, mathAttentionText
 	formulaSource := func(source, kind string) *Node {
 		return &Node{Type: "math_inline", Children: mathText(source), Marks: []Mark{mark(kind)}}
 	}
@@ -1534,6 +1561,7 @@ func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
 		{"emphasized formula then strong text", []*Node{formula("emphasis"), text("e", "strong")}, "*$x$***&#101;**\n"},
 		{"strong text then emphasized formula", []*Node{text("e", "strong"), formula("emphasis")}, "**&#101;***$x$*\n"},
 		{"strong formula then emphasized formula", []*Node{formula("strong"), formula("emphasis")}, "**$x$***$x$*\n"},
+		{"a digit referenced after a formula is punctuation beside a fused run", []*Node{formula("strong"), text("1", "strong"), text("a", "emphasis")}, "**$x$&#49;***&#97;*\n"},
 		{"a formula apart from strong text ending in punctuation, emphasized text", apart(text("a.", "strong"), text("e", "emphasis")), "$x$ and **a.***&#101;*\n"},
 		{"a reference propagates left through emphasis", []*Node{text("a", "strong"), text("e", "emphasis"), formula("strong")}, "**&#97;***&#101;***$x$**\n"},
 		{"a reference propagates right through emphasis", []*Node{formula("strong"), text("e", "emphasis"), text("a", "strong")}, "**$x$***&#101;***&#97;**\n"},
@@ -1553,6 +1581,17 @@ func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
 		{"an astral letter is not truncated punctuation before a letter", apart(text("𠀡", "emphasis"), text("a", "strong")), "$x$ and *𠀡***a**\n"},
 		{"an astral letter is not truncated whitespace before a letter", apart(text("𓀀", "emphasis"), text("a", "strong")), "$x$ and *𓀀***a**\n"},
 		{"an astral letter is not truncated whitespace after a letter", apart(text("a", "strong"), text("𓀀", "emphasis")), "$x$ and **a***𓀀*\n"},
+		{"an astral symbol after a strong formula", []*Node{formula("strong"), text("😀", "emphasis")}, "**$x$***&#128512;*\n"},
+		{"an astral symbol before a strong formula", []*Node{text("😀", "emphasis"), formula("strong")}, "*&#128512;***$x$**\n"},
+		{"an astral symbol after an ASCII marked letter needs both references", apart(text("a", "strong"), text("😀", "emphasis")), "$x$ and **&#97;***&#128512;*\n"},
+		{"an astral symbol before an ASCII marked letter needs both references", apart(text("😀", "emphasis"), text("a", "strong")), "$x$ and *&#128512;***&#97;**\n"},
+		{"two astral symbols already agree in each reader", apart(text("😀", "strong"), text("𝄞", "emphasis")), "$x$ and **😀***𝄞*\n"},
+		{"astral punctuation after an ASCII marked letter needs both references", apart(text("a", "strong"), text("𐄀", "emphasis")), "$x$ and **&#97;***&#65792;*\n"},
+		{"a symbol reference propagates through the whole astral character to a symbol", []*Node{formula("strong"), text("😀", "emphasis"), text("𝄞", "strong")}, "**$x$***&#128512;***&#119070;**\n"},
+		{"a symbol reference propagates to the outside following symbol", []*Node{formula("strong"), text("😀", "emphasis"), text("𝄞")}, "**$x$***&#128512;*&#119070;\n"},
+		{"a symbol reference propagates to the outside preceding symbol", []*Node{text("𝄞"), text("😀", "emphasis"), formula("strong")}, "&#119070;*&#128512;***$x$**\n"},
+		{"a raw astral symbol needs only the outside following reference", apart(text("😀", "emphasis"), text("a")), "$x$ and *😀*&#97;\n"},
+		{"a raw astral symbol needs only the outside preceding reference", []*Node{{Type: "math_inline", Children: mathText("x")}, text(" and a"), text("😀", "emphasis")}, "$x$ and &#97;*😀*\n"},
 		{"a tilde before a fused run needs no reference", apart(text("a", "strong"), text("x", "strong", "strike_through"), text("e", "emphasis")), "$x$ and **a~~x~~***e*\n"},
 		{"a tilde after a fused run needs no reference", apart(text("e", "emphasis"), text("x", "strong", "strike_through"), text("a", "strong")), "$x$ and *e***~~x~~a**\n"},
 		{"a reference propagates to the outside following letter", []*Node{formula("strong"), text("e", "emphasis"), text("x")}, "**$x$***&#101;*&#120;\n"},
@@ -1568,14 +1607,7 @@ func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.content}}}
 		rows = append(rows, mathWrittenTreeRow{name: row.name, tree: tree, written: row.written, reads: tree})
 	}
-	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
-		{Type: "paragraph", Children: []*Node{text("aa", "strong"), text("e", "emphasis"), text(".", "strong"), text(" and "), text("word", "strong")}},
-	}}
-	return append(rows, mathWrittenTreeRow{
-		name: "a formula in another block selects only the necessary edges", tree: tree, reads: tree,
-		written: "$x$\n\n**a&#97;***&#101;***.** and **word**\n",
-	})
+	return append(rows, mathAttentionBlockRow())
 }
 
 // A text that ends in a backslash right before a formula is written with that backslash escaped,
@@ -1603,6 +1635,110 @@ func TestMathFusedDelimiterRunsKeepBothMarksAndReadBack(t *testing.T) {
 				t.Run(row.name, func(t *testing.T) {
 					requireWrittenTreeReadsBack(t, row)
 				})
+			}
+		})
+	}
+}
+
+// mathBaseAttentionRow is a tree with a component of attention boundaries whose closure selects a
+// character that no numeric reference names (numericReferenceCharacter), and the exact text both
+// writers write of it: each part of that component by micromark's letters alone keeps micromark's
+// closure where that one names every character and the base writer's bytes otherwise, and each
+// other component keeps its own references. Goldmark reads that component's writing otherwise, so
+// the row holds no tree that Go reads back; the browser reader reads the text as the tree.
+type mathBaseAttentionRow struct {
+	name    string
+	tree    *Node
+	written string
+}
+
+// mathBaseAttention is a mathBaseAttentionRow as the shared file holds it.
+type mathBaseAttention struct {
+	Name    string    `json:"name"`
+	Tree    *jsonNode `json:"tree"`
+	Written string    `json:"written"`
+}
+
+// mathAttentionWithoutLosslessReferenceRows holds a noncharacter and a C0 control right after an
+// emphasized astral symbol, which Goldmark reads as punctuation and micromark as a letter, and a C1
+// control, whitespace to Goldmark and a letter to micromark, past the reference a letter takes
+// beside a fused run. Each is the character the closure would reference. The rest put such a
+// component in a paragraph with others, in both orders, apart by a longer text whose two ends
+// belong to two components: the reference a formula's mark needs and one only Goldmark needs stay
+// beside it, and a component that would lose its character keeps micromark's closure where that
+// one needs no such reference.
+func mathAttentionWithoutLosslessReferenceRows() []mathBaseAttentionRow {
+	text := mathAttentionText
+	apart := func(content ...*Node) *Node {
+		children := append([]*Node{{Type: "math_inline", Children: mathText("x")}, text(" and ")}, content...)
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+	}
+	block := func(content ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: content}}}
+	}
+	formula := func() *Node {
+		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{mathAttentionMark("strong")}}
+	}
+	return []mathBaseAttentionRow{
+		{"a noncharacter after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\uFDD0 end")), "$x$ and *😀*\uFDD0 end\n"},
+		{"a C0 control after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\u0001 end")), "$x$ and *😀*\u0001 end\n"},
+		{"a C1 control past a letter's reference beside a fused run", apart(text("a", "strong"), text("\u0085", "emphasis")), "$x$ and **a***\u0085*\n"},
+		{
+			"a formula's reference stays before a component that would lose its character",
+			block(formula(), text("e", "emphasis"), text(" and "), text("😀", "emphasis"), text("\uFDD0 end")),
+			"**$x$***&#101;* and *😀*\uFDD0 end\n",
+		},
+		{
+			"a formula's reference stays after a component that would lose its character",
+			block(text("😀", "emphasis"), text("\uFDD0 and "), text("e", "emphasis"), formula()),
+			"*😀*\uFDD0 and *&#101;***$x$**\n",
+		},
+		{
+			"a text's first edge keeps its reference though its last would lose its character",
+			block(formula(), text("e", "emphasis"), text("x\uFDD0"), text("😀", "emphasis")),
+			"**$x$***&#101;*&#120;\uFDD0*😀*\n",
+		},
+		{
+			"a text's last edge keeps its reference though its first would lose its character",
+			block(text("😀", "emphasis"), text("\uFDD0x"), text("e", "emphasis"), formula()),
+			"*😀*\uFDD0&#120;*&#101;***$x$**\n",
+		},
+		{
+			"references only Goldmark needs stay before a component that would lose its character",
+			apart(text("a", "strong"), text("😀", "emphasis"), text(" and "), text("😀", "emphasis"), text("\uFDD0 end")),
+			"$x$ and **&#97;***&#128512;* and *😀*\uFDD0 end\n",
+		},
+		{
+			"references only Goldmark needs stay after a component that would lose its character",
+			apart(text("😀", "emphasis"), text("\uFDD0 and "), text("😀", "emphasis"), text("a", "strong")),
+			"$x$ and *😀*\uFDD0 and *&#128512;***&#97;**\n",
+		},
+		{
+			"a component that would lose its character keeps micromark's references",
+			block(formula(), text("e", "emphasis"), text("a"), text("😀", "emphasis"), text("\uFDD0 end")),
+			"**$x$***&#101;*&#97;*😀*\uFDD0 end\n",
+		},
+	}
+}
+
+// A component of attention boundaries whose closure selects a character that no numeric reference
+// names keeps none of that closure's references on both builds: that reference reads back as
+// U+FFFD, and the closure's other references could break a run the raw writing reads. Each of
+// its parts by micromark's letters alone keeps micromark's closure where that one names every
+// character, and the base writer's bytes otherwise, while every other component of its textblock
+// keeps its own references. Goldmark reads such a component's bytes otherwise, so Go holds only
+// its writing to them; the browser editor holds both its writers to the same bytes and its reader
+// to the tree (testdata/math-canonical-source.json).
+func TestMathAttentionWithoutLosslessReferenceKeepsTheBaseWriting(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionWithoutLosslessReferenceRows() {
+				if written, err := Render(row.tree); err != nil || written != row.written {
+					t.Errorf("%s: Render = %q, %v; want %q", row.name, written, err, row.written)
+				}
 			}
 		})
 	}
@@ -2434,8 +2570,7 @@ func TestMathAttentionSpellingUsesTheWholeDocumentInLayoutsAndExchanges(t *testi
 			if build.creating {
 				defer CreateStagedForTest()()
 			}
-			rows := mathFusedDelimiterRunRows()
-			row := rows[len(rows)-1]
+			row := mathAttentionBlockRow()
 			requireWrittenTreeReadsBack(t, row)
 			spliceCase(t, "changed attention block beside a formula", row.tree, map[int]*Node{1: row.tree.Children[1]}, true)
 			plain := replaceBlocks(row.tree, map[int]*Node{0: paragraph("plain")})
@@ -2443,7 +2578,7 @@ func TestMathAttentionSpellingUsesTheWholeDocumentInLayoutsAndExchanges(t *testi
 			spliceCase(t, "last formula before a kept attention block", row.tree, map[int]*Node{0: plain.Children[0]}, false)
 			EnsureBlockIDs(row.tree)
 			exchange, read := roundTripExchange(t, row.name, row.tree)
-			body := strings.SplitN(row.written, "\n\n", 2)[1]
+			body := mathAttentionBlockBody
 			if !strings.Contains(exchange, "\n"+body) {
 				t.Errorf("the exchange lacks the whole-document attention spelling %q:\n%s", body, exchange)
 			}

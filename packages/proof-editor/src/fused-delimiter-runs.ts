@@ -1,9 +1,13 @@
 /**
  * Flanks attention runs in the writer's tree of a document holding a formula, after math's digit
  * pass, never in the live document. Adjacent attention nodes with the same marker fuse their
- * closer and opener into one run. mdast judges those delimiters separately, missing a letter beside
- * punctuation across that run. References supply punctuation, as Go's numericEntity does, and can
- * require a reference at the other end of a one-character text or outside its mark too.
+ * closer and opener into one run. mdast judges those delimiters separately. A fused run needs
+ * matching letter classes on both sides in both Goldmark and micromark. References supply
+ * punctuation to both readers and can require a reference at the other end of a one-character
+ * text or outside its mark too. A component of boundaries whose closure selects a character that
+ * no numeric reference names keeps, in each of its components by micromark's letters alone,
+ * micromark's closure where that one names every character and none otherwise, as Go's
+ * mathAttentionFlanks does; every other component keeps its own references.
  * A tree with no formula keeps the base writer's bytes.
  */
 import type { State } from "mdast-util-to-markdown";
@@ -12,6 +16,12 @@ import {
   unicodePunctuation,
   unicodeWhitespace,
 } from "micromark-util-character";
+
+const referenceFirst = 1;
+const referenceLast = 2;
+
+const goldmarkLetter = 1;
+const micromarkLetter = 2;
 
 interface WriteNode {
   type: string;
@@ -38,6 +48,8 @@ interface Boundary {
   inside: WrittenEdge;
   outside: WrittenEdge;
   fused: boolean;
+  /** The readers whose letters grouped this boundary into its latest component. */
+  grouped?: number;
 }
 
 function marker(node: WriteNode, state: State): string | undefined {
@@ -116,11 +128,40 @@ function runEdge(node: WrittenNode | undefined, runMarker: string, last: boolean
   return last ? node?.last : node?.first;
 }
 
-/** Match micromark's UTF-16 classification, not a truncated astral code point. */
-function isLetter(edge: WrittenEdge): boolean {
-  if (edge.referenced) return false;
+// Goldmark's IsPunctRune and IsSpaceRune classify the whole code point, not a UTF-16 unit.
+const goldmarkNeutral = /[\p{P}\p{S}\p{White_Space}]/u;
+
+/** The mask names each reader that sees a letter rather than whitespace or punctuation. */
+function letterReaders(edge: WrittenEdge): number {
+  if (edge.referenced) return 0;
+  let readers = goldmarkNeutral.test(edge.character) ? 0 : goldmarkLetter;
+  // micromark's classifyCharacter uses one UTF-16 unit, never a truncated code point.
   const code = edge.character.charCodeAt(0);
-  return !(markdownLineEndingOrSpace(code) || unicodeWhitespace(code) || unicodePunctuation(code));
+  if (!(markdownLineEndingOrSpace(code) || unicodeWhitespace(code) || unicodePunctuation(code))) {
+    readers |= micromarkLetter;
+  }
+  return readers;
+}
+
+/**
+ * Whether a numeric reference to `character` reads back as it: Go's numericReferenceCharacter and
+ * micromark's decodeNumericCharacterReference both decode a C0 control other than tab, line feed,
+ * form feed and carriage return, U+007F to U+009F, a surrogate, a noncharacter and a code past
+ * U+10FFFF to U+FFFD. This is that rule, clause for clause.
+ */
+function losslessReference(character: string): boolean {
+  const code = character.codePointAt(0) ?? 0;
+  return !(
+    code < 9 ||
+    code === 11 ||
+    (code > 13 && code < 32) ||
+    (code > 126 && code < 160) ||
+    (code > 55295 && code < 57344) ||
+    (code > 64975 && code < 65008) ||
+    (code & 0xffff) === 0xffff ||
+    (code & 0xffff) === 0xfffe ||
+    code > 0x10ffff
+  );
 }
 
 /** Split each changed text once, so many references in one parent do not shift its array. */
@@ -137,8 +178,8 @@ function writeReferences(node: WriteNode, references: Map<WriteNode, number>): v
     }
     written ??= children.slice(0, index);
     const value = child.value ?? "";
-    const first = ends & 1 ? edgeCharacter(value, false) : undefined;
-    const last = ends & 2 ? edgeCharacter(value, true) : undefined;
+    const first = ends & referenceFirst ? edgeCharacter(value, false) : undefined;
+    const last = ends & referenceLast ? edgeCharacter(value, true) : undefined;
     if (first !== undefined) written.push({ type: "dispatchNumericReference", value: first });
     child.value = value.slice(first?.length ?? 0, last === undefined ? undefined : -last.length);
     if (child.value !== "") written.push(child);
@@ -149,6 +190,13 @@ function writeReferences(node: WriteNode, references: Map<WriteNode, number>): v
 
 export function flankFusedRuns(node: WriteNode, state: State): void {
   const pending: Boundary[] = [];
+  // One component's boundaries, and after them those its closure queues again.
+  const component: Boundary[] = [];
+  // A component whose closure by both readers' letters failed, split by micromark's alone.
+  const whole: Boundary[] = [];
+  // The edges the closure running now has referenced, staged until it ends.
+  const staged: WrittenEdge[] = [];
+  const references = new Map<WriteNode, number>();
   function boundary(
     inside: WrittenEdge | undefined,
     outside: WrittenEdge | undefined,
@@ -162,8 +210,108 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     outside.boundaries.push(pair);
     pending.push(pair);
   }
+  /**
+   * Gathers the component by `readers`' letters that holds `seed`: boundaries joined by an edge a
+   * reference can change, a text's own code point that one of those readers sees as a letter.
+   * Syntax, whitespace, punctuation and a reference already written never change, and only a
+   * one-code-point text's edge stands beside two boundaries, one on each side, so a longer text's
+   * two ends join nothing.
+   */
+  function gather(seed: Boundary, readers: number): void {
+    seed.grouped = readers;
+    component.length = 0;
+    component.push(seed);
+    for (let at = 0; at < component.length; at++) {
+      join(component[at].inside, readers);
+      join(component[at].outside, readers);
+    }
+  }
+  function join(edge: WrittenEdge, readers: number): void {
+    if (edge.text === undefined || (letterReaders(edge) & readers) === 0) return;
+    for (const pair of edge.boundaries ?? []) {
+      if (pair.grouped === readers) continue;
+      pair.grouped = readers;
+      component.push(pair);
+    }
+  }
+  /**
+   * Runs the component's reference closure by `readers`' letters alone and reports whether every
+   * reference it selects names its character. At the first that does not, it clears the
+   * references it made and stops: a reference only takes letters away, so the closure selects
+   * that edge in whatever order it meets the boundaries.
+   */
+  function closeComponent(readers: number): boolean {
+    const size = component.length;
+    staged.length = 0;
+    let lossless = true;
+    for (let index = 0; index < component.length; index++) {
+      const { inside, outside, fused } = component[index];
+      const insideLetters = letterReaders(inside) & readers;
+      const outsideLetters = letterReaders(outside) & readers;
+      let edge: WrittenEdge;
+      if (fused && (insideLetters & ~outsideLetters) !== 0) {
+        edge = inside;
+      } else if ((outsideLetters & ~insideLetters) !== 0) {
+        edge = outside;
+      } else {
+        continue;
+      }
+      if (edge.text === undefined) continue;
+      if (!losslessReference(edge.character)) {
+        for (const selected of staged) selected.referenced = false;
+        lossless = false;
+        break;
+      }
+      edge.referenced = true;
+      staged.push(edge);
+      // Each text edge becomes a reference at most once. Only its dependent boundaries re-enter
+      // the worklist, at most once per endpoint, including the other end of a one-code-point text.
+      for (const pair of edge.boundaries ?? []) component.push(pair);
+    }
+    component.length = size;
+    return lossless;
+  }
+  /** Keeps the references of the closure that ran last. */
+  function keep(): void {
+    for (const { text, last } of staged) {
+      if (text === undefined) continue;
+      const end = last ? referenceLast : referenceFirst;
+      references.set(text, (references.get(text) ?? 0) | end);
+    }
+  }
+  /**
+   * Flanks one unit's boundaries, those pending from `from` on, a component at a time, so the
+   * order of its components decides nothing. Each component's closure is staged and kept only
+   * where every reference it selects names its character: a reference that reads back as U+FFFD
+   * loses the character, and the component's other references could break a run that its raw
+   * writing reads. Such a component splits into the components of micromark's letters alone,
+   * which this reader needs, and each of those keeps micromark's closure where that closure
+   * selects no such character either, and the base writer's bytes otherwise, as Go's
+   * mathAttentionFlanks does.
+   */
+  function flank(from: number): void {
+    const both = goldmarkLetter | micromarkLetter;
+    for (let index = from; index < pending.length; index++) {
+      const seed = pending[index];
+      if (seed.grouped !== undefined) continue;
+      gather(seed, both);
+      if (closeComponent(both)) {
+        keep();
+        continue;
+      }
+      whole.length = 0;
+      for (const pair of component) whole.push(pair);
+      for (const part of whole) {
+        if (part.grouped === micromarkLetter) continue;
+        gather(part, micromarkLetter);
+        if (closeComponent(micromarkLetter)) keep();
+      }
+    }
+    pending.length = from;
+  }
   // Cache each subtree's edges on the way up. Nested marks never cause another descent.
   function collect(node: WriteNode): WrittenNode {
+    const from = pending.length;
     let first: WrittenNode | undefined;
     let previous: WrittenNode | undefined;
     for (const child of node.children ?? []) {
@@ -184,6 +332,16 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       first ??= current;
       previous = current;
     }
+    // A unit is one paragraph's, heading's or table cell's phrasing, through its marks and links:
+    // the inline run Go's mathAttentionFlanks takes. Phrasing outside a textblock is the root's.
+    if (
+      node.type === "paragraph" ||
+      node.type === "heading" ||
+      node.type === "tableCell" ||
+      node.type === "root"
+    ) {
+      flank(from);
+    }
     const runMarker = marker(node, state);
     return runMarker === undefined
       ? literalEdges(node)
@@ -195,19 +353,5 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
         };
   }
   collect(node);
-  const references = new Map<WriteNode, number>();
-  for (let index = 0; index < pending.length; index++) {
-    const { inside, outside, fused } = pending[index];
-    const insideLetter = isLetter(inside);
-    const outsideLetter = isLetter(outside);
-    if (insideLetter === outsideLetter || (!fused && insideLetter)) continue;
-    const edge = insideLetter ? inside : outside;
-    if (edge.text === undefined) continue;
-    edge.referenced = true;
-    references.set(edge.text, (references.get(edge.text) ?? 0) | (edge.last ? 2 : 1));
-    // Each text edge becomes a reference at most once. Only its dependent boundaries re-enter
-    // the worklist, at most once per endpoint, including the other end of a one-code-point text.
-    for (const pair of edge.boundaries ?? []) pending.push(pair);
-  }
   if (references.size > 0) writeReferences(node, references);
 }

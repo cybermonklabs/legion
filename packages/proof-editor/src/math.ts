@@ -1494,11 +1494,12 @@ function holdsWrittenMath(node: MathWriteNode): boolean {
 /**
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
  * (`writeMathBoundaries`), each digit that opens a text right after a formula is given its
- * reference (`writeDigitsAfterFormulas`), and fused attention runs in a document holding a formula
- * are flanked (`flankFusedRuns`), with link and image handlers that add the alt, url and title
- * escapes the boundaries need (`withEscapedSafeBraces`). A writer's options replace an extension's
- * handler of the same type, and both entry points give their writer a `root` handler
- * (`hardBreakHandlers` in ./hard-break-before-html.ts), which composes this one around its own.
+ * reference (`writeDigitsAfterFormulas`), and attention runs in a document holding a formula
+ * are flanked both where marks fuse and at a mark's outer edge (`flankFusedRuns`), with link
+ * and image handlers that add the alt, url and title escapes the boundaries need
+ * (`withEscapedSafeBraces`). A writer's options replace an extension's handler of the same type,
+ * and both entry points give their writer a `root` handler (`hardBreakHandlers` in
+ * ./hard-break-before-html.ts), which composes this one around its own.
  */
 export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) => boolean): Handle {
   return (node, parent, state, info) => {
@@ -2472,8 +2473,8 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
     handlers: {
       dispatchMathBrace: Object.assign(() => "\\}", { peek: () => "\\" }),
       // A character the writer must reference, as pmdoc's numericEntity writes it: the digit right
-      // after a formula (`writeDigitsAfterFormulas`) and the letter beside a fused delimiter run
-      // (`flankFusedRuns`). It names the code point, so an astral letter is one reference.
+      // after a formula (`writeDigitsAfterFormulas`) and text beside an attention run, fused or
+      // at a mark's outer edge (`flankFusedRuns`). Each reference names one complete code point.
       dispatchNumericReference: Object.assign(
         (node: Literal) => `&#${node.value.codePointAt(0)};`,
         { peek: () => "&" }
