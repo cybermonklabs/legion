@@ -59,7 +59,7 @@ func RequestFunctions(sources []Source) map[string]bool {
 		case *ast.SelectorExpr:
 			name = expression.Sel.Name
 			method = true
-			if qualifier, ok := expression.X.(*ast.Ident); ok {
+			if qualifier, ok := expression.X.(*ast.Ident); ok && qualifier.Obj == nil {
 				if imported := from.imports[qualifier.Name]; imported != "" {
 					dir = strings.TrimPrefix(imported, "github.com/sjawhar/envoy/")
 					method = false

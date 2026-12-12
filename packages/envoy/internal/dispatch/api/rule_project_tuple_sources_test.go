@@ -44,9 +44,12 @@ func testCopiedTupleSourceNodes(t *testing.T) {
 				if ownerKind == "message" {
 					seqs[copiedProjectTuple(t, w, "message", id, "message", id)] = "ACME"
 				}
-				for seq := range seqs {
-					if got := w.text(`select from_source_rule_project from graph_tuples where seq=$1`, seq); got != "" {
-						t.Fatalf("tuple before its party scope holds %q", got)
+				for seq, want := range seqs {
+					if got := w.text(`select from_source_rule_project from graph_tuples where seq=$1`, seq); got != want {
+						t.Fatalf("tuple before its party scope holds source fact %q, want %q", got, want)
+					}
+					if got := w.number(`select count(*) from graph_tuples where seq=$1 and (from_rule_project is not null or to_rule_project is not null)`, seq); got != 0 {
+						t.Fatal("tuple before its party scope holds a primary project")
 					}
 				}
 				node := copiedSourceNode(ownerKind, id, []string{graphstore.PartyPerson("alice")})
@@ -130,8 +133,8 @@ func testCopiedTupleSourceNodes(t *testing.T) {
 					}
 					copiedProjectCommit(t, tuple)
 					copiedProjectCommit(t, fill)
-					if got := w.text(`select from_source_rule_project from graph_tuples where seq=$1`, seq); got != "" {
-						t.Fatalf("the tuple did not skip the held owner: %q", got)
+					if got := w.text(`select from_source_rule_project from graph_tuples where seq=$1`, seq); got != "ACME" {
+						t.Fatalf("the held owner changed the message source fact: %q", got)
 					}
 					w.run(w.fill(7))
 				} else {

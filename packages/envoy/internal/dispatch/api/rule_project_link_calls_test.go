@@ -228,10 +228,10 @@ func testRuleProjectSourceCallCounts(t *testing.T) {
 				allowed["dispatch_message_visible"] = 3
 				allowed["dispatch_party_visible"] = 3
 			case "graph_tuples":
-				allowed["dispatch_node_party_visible"] = 2
+				allowed["dispatch_node_source_visible"] = 2
 				allowed["dispatch_party_visible"] = 2
 			case "graph_nodes":
-				allowed["dispatch_node_party_visible"] = 1
+				allowed["dispatch_node_source_visible"] = 1
 				allowed["dispatch_party_visible"] = 2
 			case "events":
 				allowed["dispatch_session_content_visible"] = 1

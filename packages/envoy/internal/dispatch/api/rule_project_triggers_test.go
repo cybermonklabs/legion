@@ -343,8 +343,8 @@ func TestMessageAndResultCopiesKeepEveryProjectInput(t *testing.T) {
 		}
 	}
 	copiedProjectExec(t, database.Pool, `update graph_nodes set project_key='ACME' where kind='message'`)
-	if got := copiedProjectValue(t, database.Pool, `select source_rule_project from graph_nodes where kind='message'`); got != "" {
-		t.Fatalf("own project did not take precedence: %q", got)
+	if got := copiedProjectValue(t, database.Pool, `select source_rule_project from graph_nodes where kind='message'`); got != "BETA" {
+		t.Fatalf("inactive source fact=%q, want the message's BETA source", got)
 	}
 	copiedProjectExec(t, database.Pool, `insert into artifacts(id,issue_key,project_key,slug,name,kind,created_by)
 		values ($1::uuid,'ACME-1','ACME','verification','Verification','doc','{}')`, artifact)

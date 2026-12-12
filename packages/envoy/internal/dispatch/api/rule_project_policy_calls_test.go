@@ -25,7 +25,7 @@ type ruleProjectCounter struct {
 
 func newRuleProjectCounter(t *testing.T, database *store.Store) *ruleProjectCounter {
 	t.Helper()
-	names := []string{"dispatch_viewer_projects", "dispatch_party_visible", "dispatch_session_content_visible", "dispatch_message_visible", "dispatch_message_source_visible", "dispatch_message_party_visible", "dispatch_node_party_visible", "dispatch_result_missing_visible", "dispatch_block_address_visible", "dispatch_event_session_visible", "dispatch_role_visible"}
+	names := []string{"dispatch_viewer_projects", "dispatch_party_visible", "dispatch_session_content_visible", "dispatch_message_visible", "dispatch_message_source_visible", "dispatch_message_party_visible", "dispatch_node_source_visible", "dispatch_result_missing_visible", "dispatch_block_address_visible", "dispatch_event_session_visible", "dispatch_role_visible"}
 	for name, kind := range policyFunctionKinds {
 		if kind == kindParentProject || kind == kindProjectRule || kind == kindOtherRule {
 			names = append(names, name)
@@ -200,6 +200,7 @@ func testRuleProjectPolicyCalls(t *testing.T) {
 	t.Run("rows_without_a_project_call_once_each", testRuleProjectEmptyCalls)
 	t.Run("a_link_calls_once_for_each_empty_end", testRuleProjectMixedCallCounts)
 	t.Run("held_source_projects_keep_their_non_project_decisions", testRuleProjectSourceCallCounts)
+	t.Run("conditional_source_resolver_keeps_the_call_budget", testCopiedSourceResolverCalls)
 	t.Run("dispatch_block_address_visible_is_the_base_arm", testRuleProjectBlockAddressCalls)
 	t.Run("the_closure_and_the_loader", testRuleProjectClosureCalls)
 	t.Run("each_owner_read", testRuleProjectEachOwnerCalls)

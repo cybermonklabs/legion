@@ -606,22 +606,14 @@ begin atomic
 	from (select s.issue_key, s.source_project from public.messages s where s.id=$1 for key share of s skip locked) seen;
 end;
 
+-- Ownership can change without a dependent repair, so this fact must not depend on a node row.
 create function public.dispatch_rule_project_of_node_source(node_kind text, node_id text) returns text
 language sql volatile security invoker set search_path = pg_catalog, public
 begin atomic
-	select case when current_setting('transaction_isolation') = 'read committed'
-			then case when seen.project_key is null and seen.parties is not null
-				then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(target.id)) end
-		else (select case when held.found is null then public.dispatch_rule_project_refuse() else held.found[1] end
-			from (select (select array[case when locked.project_key is null and locked.parties is not null
-				then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(target.id)) end]
-				from (select s.project_key, s.parties from public.graph_nodes s
-					where s.kind=target.kind and s.id=target.id for share of s skip locked) locked) as found offset 0) held)
-		end
-	from (select case when $1='message' then $1 when $1='message_block' then split_part(split_part($2,'#',1),'/',1) end as kind,
-		case when $1='message' then $2 when $1='message_block' then split_part(split_part($2,'#',1),'/',2) end as id offset 0) target
-	cross join lateral (select s.project_key, s.parties from public.graph_nodes s
-		where s.kind=target.kind and s.id=target.id for key share of s skip locked) seen;
+	select case $1
+		when 'message' then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of($2))
+		when 'message_block' then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(split_part(split_part($2, '#', 1), '/', 2)))
+	end;
 end;
 
 create function public.dispatch_rule_project_of_ref_source(from_end boolean, end_kind text, end_id text) returns text

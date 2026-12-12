@@ -66,6 +66,10 @@ func (*server) handle() {
 	worker.WithSystemWork(systemMarked)
 	worker.QueueSwitchedToOwner(ownerOnly)
 	handlerWritesMembers()
+	{
+		var worker interface { Shadowed() }
+		worker.Shadowed()
+	}
 }
 func direct() {}
 func assigned() {}
@@ -99,6 +103,8 @@ func (Worker) Invoke() { wrongPackageTarget() }
 func wrongPackageTarget() {}
 func (Worker) Touch() { methodWriter() }
 func methodWriter() {}
+func (Worker) Shadowed() { shadowedImportWriter() }
+func shadowedImportWriter() {}
 `,
 		"internal/dispatch/other/methods.go": `package other
 type Other struct{}
@@ -119,6 +125,7 @@ func unresolvedMethodWriter() {}
 	for _, key := range []string{
 		"internal/dispatch/worker/functions.go Invoke",
 		"internal/dispatch/worker/methods.go methodWriter",
+		"internal/dispatch/worker/methods.go shadowedImportWriter",
 		"internal/dispatch/other/methods.go unresolvedMethodWriter",
 	} {
 		if !reached[key] {

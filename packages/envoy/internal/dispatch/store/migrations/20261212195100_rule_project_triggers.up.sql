@@ -80,7 +80,7 @@ begin atomic
 		('issue_links', 'target_rule_project', 'public.dispatch_rule_project_of_issue(l.target_key)', array['target_key']),
 		('graph_nodes', 'rule_project', 'case when l.kind = ''result'' then public.dispatch_rule_project_of_check_result(public.dispatch_uuid_of(l.id)) when l.kind in (''ask_block'',''comment_block'',''message_block'') then public.dispatch_rule_project_of_node(l.kind,l.id) end', array['kind', 'id']),
 		('graph_nodes', 'check_rule_project', 'public.dispatch_rule_project_of_node_check(l.kind, l.id)', array['kind', 'id']),
-		('graph_nodes', 'source_rule_project', 'case when l.kind = ''message'' and l.project_key is null and l.parties is not null then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(l.id)) when l.kind = ''message_block'' then public.dispatch_rule_project_of_node_source(l.kind,l.id) end', array['kind', 'id', 'project_key', 'parties']),
+		('graph_nodes', 'source_rule_project', 'public.dispatch_rule_project_of_node_source(l.kind,l.id)', array['kind', 'id']),
 		('graph_tuples', 'from_rule_project', 'public.dispatch_rule_project_of_node(l.from_kind, l.from_id)', array['from_kind', 'from_id']),
 		('graph_tuples', 'to_rule_project', 'public.dispatch_rule_project_of_node(l.to_kind, l.to_id)', array['to_kind', 'to_id']),
 		('graph_tuples', 'from_check_rule_project', 'public.dispatch_rule_project_of_node_check(l.from_kind, l.from_id)', array['from_kind', 'from_id']),
@@ -295,9 +295,6 @@ begin
 		end if;
 		for c in select * from public.dispatch_rule_project_copy_plan(t.relname) loop
 			select string_agg(format('new.%I is distinct from old.%I', k, k), ' or ') into key_changed from unnest(c.lookup_keys) k;
-			if t.relname='graph_nodes' and c.copy_name='source_rule_project' then
-				key_changed := '(new.kind,new.id) is distinct from (old.kind,old.id) or (new.kind=''message'' and (new.project_key,new.parties) is distinct from (old.project_key,old.parties))';
-			end if;
 			select string_agg(format('new.%I is distinct from old.%I', k, k), ' or ') into changed from unnest(walk_keys) k;
 			if t.relname in ('going_request_posts', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions') then changed := 'true'; end if;
 			lookup := replace(c.expression, 'l.', 'new.');

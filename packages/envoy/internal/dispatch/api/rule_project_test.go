@@ -101,7 +101,7 @@ var policyFunctionKinds = map[string]policyFunctionKind{
 	"dispatch_search_record_made_by_viewer": kindOtherRule,
 	"dispatch_message_visible":              kindOtherRule,
 	"dispatch_message_party_visible":        kindOtherRule,
-	"dispatch_node_party_visible":           kindOtherRule,
+	"dispatch_node_source_visible":          kindParentProject,
 	"dispatch_party_visible":                kindOtherRule,
 	"dispatch_session_content_visible":      kindOtherRule,
 	"dispatch_event_session_visible":        kindOtherRule,
@@ -557,6 +557,8 @@ func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 	t.Parallel()
 	inventory := openRuleProjectInventory(t)
 	testRuleProjectGoWriters(t)
+	t.Run("conditional_source_facts", testCopiedSourceFacts)
+	t.Run("conditional_source_ownership_lifetime", testCopiedSourceLifetime)
 	t.Run("every_table_holds_a_row_with_and_without_a_project", func(t *testing.T) {
 		corpus := newRuleProjectCorpus(t)
 		database := corpus.database(t)

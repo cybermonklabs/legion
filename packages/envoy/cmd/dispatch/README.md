@@ -4236,6 +4236,10 @@ The copied-project switch (`rule_project_earlier_mark`, `rule_project_reading`) 
 A route that stops every process at once turns copies off on the last graceful deregistration, so the next start runs one full pass before reading turns on again.
 Migrations `20261212195200` through `20261212195204` add `priority_members.rule_projects`, owner-only `priority_member_projects_owed` and `priority_member_projects_fill`, and `priority_members`'s permissive `FOR SELECT` policy `viewer_project` (`dispatch_viewer_open()` and containment over `dispatch_viewer_project_keys()`).
 `api.RunPriorityMemberProjectsFill` and `api.RunPriorityMemberProjectsDrain` run unleased in the background in bounded NOWAIT batches without taking `priority_members_lock`; `readPriorities` switches restricted viewers onto stored membership once both priority fills complete while issue listings stay on the fast-path gate.
+Graph tuples and message/message-block nodes keep their message-source facts independently of graph ownership, so a NULL-to-project scope fill does not leave an obsolete visibility restriction.
+A held primary-project copy uses direct containment and ignores that conditional fact.
+A tuple end or message-block node with an empty primary copy resolves the current ownership branch, preserving existence and party checks without fetching a held source project again.
+Native message nodes select the branch from their own project and parties, without an owner lookup.
 `20261212195300` through `20261212195303` add the reference-visibility halves, `viewer_project_gate` and `viewer_project` policies, copy-backed owner readers (`dispatch_bm25_item_matches_for_projects` included), and `20261212195400` revokes `PUBLIC` execute on `dispatch_rule_project_writing()` and `priority_members_owe(text)` while granting execute to `dispatch_app` on `dispatch_rule_project_writing()` and `dispatch_bm25_item_matches_for_projects`.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.

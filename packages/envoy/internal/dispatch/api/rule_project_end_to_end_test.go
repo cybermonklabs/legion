@@ -53,6 +53,9 @@ func ruleProjectGet(t *testing.T, world *driveWorld, reader ruleProjectReader, t
 }
 
 func testRuleProjectEndToEndAnswers(t *testing.T) {
+	t.Run("conditional_source_lifetime", testCopiedSourceLifetime)
+	t.Run("conditional_source_policy_controls", testCopiedSourceControls)
+	t.Run("conditional_source_empty_and_malformed", testCopiedSourceFallbacks)
 	base := readRuleProjectBaseline(t)
 	corpus := newRuleProjectCorpus(t)
 	for _, visibility := range []string{"every_project_public", "one_project_private"} {

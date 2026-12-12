@@ -192,8 +192,8 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		defer tx.Rollback(ctx)
 		if _, err := tx.Exec(ctx, `create temporary table link_policy_expected (x int);
 			create policy viewer_project on link_policy_expected for all to public
-				using ((select dispatch_viewer_projects()) is not null)
-				with check ((select dispatch_viewer_projects()) is not null)`); err != nil {
+				using ((select not public.dispatch_request_role()) or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or (select public.dispatch_viewer_projects()) is not null)
+				with check ((select not public.dispatch_request_role()) or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or (select public.dispatch_viewer_projects()) is not null)`); err != nil {
 			t.Fatal(err)
 		}
 		var linkOnlyQual string
@@ -846,7 +846,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_rule_project_source":                     definer("source AFTER triggers repair only dependent copied-project columns as owner, including rows hidden from the source writer, using source-row transition tables or the old and new followed keys; fill transactions are recognized through their owner-only filling_xact record"),
 	"dispatch_viewer_has_a_party":                      invoker,
 	"dispatch_message_party_visible":                   definer("copied-project policies and owner readers check conversation party visibility for a message carrying source_project without re-looking up the held project; stable, reads only messages and party rules, returns boolean"),
-	"dispatch_node_party_visible":                      definer("copied-project policies check conversation party visibility for a message_block node's owner without re-looking up the held source project; stable, reads only graph_nodes and party rules, returns boolean"),
+	"dispatch_node_source_visible":                     definer("copied-project policies resolve the exact message or parsed block owner only for an empty primary copy; stable, reads graph_nodes and party rules, uses the caller's cached viewer-project set and held message source fact, and falls back to the base source rule only when that fact is empty; returns boolean"),
 	"dispatch_result_missing_visible":                  definer("copied-project policies fall back to the base result rule only for the missing project copy of a check_results row; stable, reads only check_results and issue rules, returns boolean"),
 	"dispatch_event_session_visible":                   definer("copied-project policies check session content visibility for an ownerless message event carrying source_project without re-looking up the held project; stable, reads only events and session rules, returns boolean"),
 	"dispatch_block_address_visible":                   definer("copied-project reference policies evaluate block-address matches against the statement-cached viewer projects set, falling back to party rules only for session documents; stable, reads only document_blocks and artifacts, returns boolean"),
@@ -1239,7 +1239,7 @@ var reviewedPublicCalls = map[string]string{
 	// Copied-project read-only helpers and correlated owner readers.
 	"dispatch_rule_project_own_copy_update":   readsOnly("whether the current transaction recorded a copy-only fill or upkeep marker for the named table and row key, from rule_project_fill and rule_project_own_updates"),
 	"dispatch_message_party_visible":          readsOnly("whether the viewer satisfies conversation party visibility for the named message"),
-	"dispatch_node_party_visible":             readsOnly("whether the viewer satisfies conversation party visibility for the named message_block owner node"),
+	"dispatch_node_source_visible":            readsOnly("whether the named message or exact parsed block owner passes its current ownership branch, using the caller's cached viewer-project set and conditional source fact"),
 	"dispatch_result_missing_visible":         readsOnly("whether the viewer sees the missing check_results issue when one result copy is empty"),
 	"dispatch_event_session_visible":          readsOnly("whether the viewer satisfies session content visibility for the named ownerless event"),
 	"dispatch_block_address_visible":          readsOnly("whether the viewer sees any document holding the named block address, using the statement-cached viewer projects set"),

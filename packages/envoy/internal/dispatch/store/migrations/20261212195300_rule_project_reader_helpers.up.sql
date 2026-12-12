@@ -12,15 +12,21 @@ as $$
 		from public.messages m where m.id = $1), false)
 $$;
 
-create function public.dispatch_node_party_visible(node_kind text, node_id text) returns boolean
+create function public.dispatch_node_source_visible(node_kind text, node_id text, source_project text, viewer_projects text[]) returns boolean
 language sql stable security definer
 set search_path = pg_catalog, public
 as $$
-	select coalesce((select public.dispatch_party_visible(n.parties)
+	select coalesce((select case
+		when n.project_key is not null then $4 @> array[n.project_key]
+		when n.parties is not null then public.dispatch_party_visible(n.parties)
+			and case when $3 is not null then $4 @> array[$3]
+				else public.dispatch_message_source_visible(public.dispatch_uuid_of(target.id)) end
+		else false end
 		from public.graph_nodes n
-		where n.kind = case when $1 = 'message' then $1 else split_part(split_part($2, '#', 1), '/', 1) end
-			and n.id = case when $1 = 'message' then $2 else split_part(split_part($2, '#', 1), '/', 2) end
-			and n.parties is not null), false)
+		where n.kind = target.kind and n.id = target.id), false)
+	from (select
+		case when $1 = 'message' then $1 when $1 = 'message_block' then split_part(split_part($2, '#', 1), '/', 1) end as kind,
+		case when $1 = 'message' then $2 when $1 = 'message_block' then split_part(split_part($2, '#', 1), '/', 2) end as id) target
 $$;
 
 create function public.dispatch_result_missing_visible(result_id text, issue_project text, check_project text) returns boolean
