@@ -54,9 +54,9 @@ func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {
 		t.Fatalf("jetstream: %v", err)
 	}
 	if seed != nil {
-		roles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+		roles, err := js.KeyValue(bus.RoleClaimBucket)
 		if err != nil {
-			t.Fatalf("create the role bucket: %v", err)
+			t.Fatalf("open the role bucket: %v", err)
 		}
 		seed(roles)
 	}

@@ -24,9 +24,9 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, TTL: 10 * time.Second, Storage: natsgo.FileStorage})
+	raw, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
-		t.Fatalf("create session bucket: %v", err)
+		t.Fatalf("open session bucket: %v", err)
 	}
 	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {

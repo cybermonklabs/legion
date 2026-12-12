@@ -339,12 +339,9 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage}); err != nil {
-		t.Fatalf("create the interest bucket: %v", err)
-	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	// The registries' clock, which every claim here is stamped on, the fixture's before Open too.
 	clock := clocktest.New(registryClockStart)

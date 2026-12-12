@@ -37,13 +37,13 @@ func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawInterests, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage})
+	rawInterests, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create interest bucket: %v", err)
+		t.Fatalf("open interest bucket: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create role bucket: %v", err)
+		t.Fatalf("open role bucket: %v", err)
 	}
 	for _, kv := range []natsgo.KeyValue{rawInterests, rawRoles} {
 		if _, err := kv.Put(kvrecords.HoldBarrierKey, []byte(holdBarrierID)); err != nil {
@@ -104,12 +104,9 @@ func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawInterests, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage})
+	rawInterests, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create interest bucket: %v", err)
-	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}); err != nil {
-		t.Fatalf("create role bucket: %v", err)
+		t.Fatalf("open interest bucket: %v", err)
 	}
 	// Barrier at rev 1, a live interest at rev 2, and a newer barrier rewrite at rev 3 (after a
 	// deleted interest at rev 3/4): wait — put barrier first (rev 1), then live interest (rev 2),

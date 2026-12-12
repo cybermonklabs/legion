@@ -451,15 +451,17 @@ func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
 func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	// Create the bucket with a 2-minute TTL — deliberately different from the
-	// BucketMaxAge default in OpenSessionRegistry.
+	// Set the provisioned bucket's age to 2 minutes (openTestRegistry) — deliberately different
+	// from the BucketMaxAge default in OpenSessionRegistry.
 	if _, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(2*time.Minute)); err != nil {
-		t.Fatalf("create bucket: %v", err)
+		t.Fatalf("set the bucket's age: %v", err)
 	}
 	// Open a second registry WITHOUT a TTL option, so opts.ttl is the BucketMaxAge
 	// default. It must adopt the bucket's real 2-minute TTL via Status(), not
-	// the default — otherwise pruning is computed against the wrong window.
-	reg, err := openTestRegistry(t, t.Context(), client.Conn)
+	// the default — otherwise pruning is computed against the wrong window. It is
+	// OpenSessionRegistry itself, not openTestRegistry, which would set the bucket's
+	// age back to BucketMaxAge first.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

@@ -573,9 +573,9 @@ func TestOpen_WatchPopulatesExistingKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	// Stamped on the clock the registry reads (WithClock), a fake.
 	clock := clocktest.New(registryClockStart)
@@ -632,9 +632,9 @@ func TestWatch_PropagatesDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_del", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
@@ -666,9 +666,9 @@ func TestWatch_PropagatesPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_purge", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
@@ -701,9 +701,9 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_survive", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
@@ -762,13 +762,13 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
-	roleKV, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	roleKV, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("failed to create role KV bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	roles, err := bus.WrapKeyValue(conn, roleKV)
 	if err != nil {
@@ -3515,9 +3515,9 @@ func TestOpeningTheRegistryReadsEveryRoleRevisionWithoutAGetPerKey(t *testing.T)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	const claims = 64
 	// The claims are stamped on the registry's clock, the test's own, which Open is given below and
@@ -3655,9 +3655,9 @@ func TestOpeningTheRegistryLogsHowManyRoleClaimsItRestored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	const (
 		claims  = 5
@@ -3749,9 +3749,9 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	claimed := clocktest.New(registryClockStart)
 	for i := range 4 {

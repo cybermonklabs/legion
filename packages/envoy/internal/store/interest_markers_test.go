@@ -73,17 +73,17 @@ func jsonRecord(t *testing.T, records []map[string]any, msg string) map[string]a
 	return found[0]
 }
 
-// rawInterestBucket creates the interest bucket directly, so a test can seed it before Open, which
-// finds it already there.
+// rawInterestBucket is a raw handle on the interest bucket the fixture provisioned, so a test can
+// seed it before Open, which finds it already there.
 func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext, natsgo.KeyValue) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create the interest bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	return js, kv
 }
@@ -733,9 +733,9 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	seedLive(t, kv, 3)
 	before := bucketState(t, js, bus.InterestBucket)
 
-	roleKV, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	roleKV, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	interests, err := bus.WrapKeyValue(conn, kv)
 	if err != nil {
@@ -1068,9 +1068,9 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 		t.Fatalf("jetstream: %v", err)
 	}
 	waitFor(t, func() bool { _, err := js.AccountInfo(); return err == nil })
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create the interest bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	seedMarkers(t, kv, 6)
 	seedLive(t, kv, 3)

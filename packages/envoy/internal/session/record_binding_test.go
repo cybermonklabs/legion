@@ -180,9 +180,9 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	interests, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
+	interests, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create %s: %v", bus.InterestBucket, err)
+		t.Fatalf("open %s: %v", bus.InterestBucket, err)
 	}
 	row := []byte(`{"session_id":"ses_pub","machine_id":"shared-a","dir":"","topics":["notifications.agent.ses_pub"],"updated_at":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`)
 	if _, err := interests.Create("ses_pub", row); err != nil {
