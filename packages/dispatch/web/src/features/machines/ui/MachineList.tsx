@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { textMutedOnCanvas } from "../../../theme/classes";
-import { borderDefault, card, textPrimaryOnCanvas } from "../../../theme/shell-classes";
+import { cardClassName } from "../../../components/Layout";
+import { surfaceMutedHoverBg, textMutedOnCanvas } from "../../../theme/classes";
+import { textPrimaryOnCanvas } from "../../../theme/shell-classes";
 import { buildMachinePath } from "../../refs/routes";
 import { type MachineSummary, sessionCountSentence } from "../machine-model";
 
@@ -12,14 +13,17 @@ export function MachineList({ machines }: { machines: readonly MachineSummary[] 
     <ul className="space-y-2" data-testid="machine-list">
       {machines.map((machine) => (
         <li
-          className={`rounded-xl border ${card} ${borderDefault}`}
+          className={`${cardClassName("none")} ${surfaceMutedHoverBg}`}
           data-in-tmux={machine.inTmux}
           data-machine={machine.host}
           data-sessions={machine.sessions}
           data-testid="machine-row"
           key={machine.host}
         >
-          <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
+          <Link
+            className="flex w-full flex-col gap-x-4 rounded-lg px-4 py-2.5 md:flex-row md:items-baseline md:justify-between"
+            to={buildMachinePath(machine.host)}
+          >
             <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
               {machine.host}
             </span>
