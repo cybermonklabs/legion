@@ -3539,11 +3539,16 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 // refuseUnreadableReplacement refuses a replace that makes the document-level block it lands in
 // unreadable: one the parser read back before the replace and refuses after it. What markdown
 // reads as a block depends on where the text lands, so the rendered block decides it rather than
-// the replacement alone: `<div>x</div>` over a whole paragraph, at a list item's start or after a
-// hard break opens an HTML block the Proof schema does not carry, while the same HTML inside a
-// line, a table cell or a heading is inline HTML and is kept. A block that was already unreadable,
-// or another block that is, is no reason to refuse this replace. backs holds the read-back of each
-// block it reads, which the replace's other check of the same blocks shares (blockReadBacks).
+// the replacement alone. HTML of one line that opens a paragraph or a list item's text where its
+// line would open a block, `<div>x</div>` over a whole paragraph, is kept: the writer writes the
+// empty link `[]()` right before it, and a line that opens with a link opens no block. HTML whose
+// first tag or comment holds a line feed is written as it is, so where its first line opens an HTML
+// block, as `<div` does for `<div\nclass="x">x</div>` there, the document holds a block the Proof
+// schema does not carry, and the replace is refused. The same HTML inside a line, a table cell or
+// a heading, or on the line a hard break opens, is inline HTML and is kept. A block that was
+// already unreadable, or another block that is, is no reason to refuse this replace. backs holds
+// the read-back of each block it reads, which the replace's other check of the same blocks shares
+// (blockReadBacks).
 func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
 	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.read)
 	if err != nil || unreadable == nil {
