@@ -30,6 +30,8 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 
 1. **REQUIRED: load what your work needs, before you start it.**
    - Load each skill and doc that your task names. Where it names none, look for the repository's and the deployment's skills that fit your work, and load them.
+   - When you start a task of a plan, read its decisions. `dispatch api --path /api/v1/issues/<issue>/comments` lists the issue's comments. Read each one whose `anchor.quote` is from your task's `plan_task` block, with the replies in its thread (`reply_to`). Also read each one whose `mentions` holds `role:<token>`, where your role topic is `notifications.role.<token>`.
+   - Follow the decisions there. Where a decision and your task's text differ, the later one applies.
    - Read the repository's guides for your change. The root agent file (`AGENTS.md`, else `CLAUDE.md`) says where they are. Match guides by what the change does, not only by its paths. Read each matched guide whole, and each `AGENTS.md` of a directory that the change touches.
    - Query `codegraph` first when you explore code or trace an impact. Where its index is absent, stale or no help, search the source and read it. Follow the repository's rules for its index, and start no build of your own.
    - Give each subagent the paths of the skills, guides and agent files for its part.

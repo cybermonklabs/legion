@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The role prompts take an architect's decisions for its agents out of plan versions. An
+    architect gives a decision for an agent as a reply in the thread of the agent's task's
+    `plan_task` block, or, where no block fits, as an issue comment that mentions the agent's role,
+    and writes no plan version for it: it writes one only when a task's `steps`, `serves` or scope
+    changes. Each role reads that thread and those comments when it starts a task of a plan, and a
+    decision written after the task's text applies over it.
+
+    A fresh reader, the planner's plan review, a sub-owner's review calls and the approval of the
+    architect above check a plan, spec or Verification version only when it changes a task's steps
+    or scope, a requirement or a check, and then read only its difference from the last version a
+    reader passed. A version that only records a decision, adds a link or fixes wording gets no
+    reader and no new approval from an agent. A result keeps its fresh reader, and the design gate
+    and a person's approval do not change.
+time: 2026-12-12T03:08:40Z
+custom:
+    Issue: role-decisions-in-threads

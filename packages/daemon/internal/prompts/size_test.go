@@ -7,23 +7,24 @@ import (
 )
 
 // ceilings are the most bytes each composed role text may hold, as runtime.ComposePrompt joins its
-// parts before the addressing and the deployment's instructions: the size at the rebuild plus 500
-// bytes. Each prompt an agent starts with costs every turn of every session of its role, so a text
-// grows only by a change that raises its number here, in the same change, where its review sees
-// the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
+// parts before the addressing and the deployment's instructions: the size at the change that last
+// set it, plus 500 bytes. Each prompt an agent starts with costs every turn of every session of its
+// role, so a text grows only by a change that raises its number here, in the same change, where its
+// review sees the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its
+// own.
 var ceilings = map[string]int{
-	"architect of a root":                   48717,
-	"architect of a child":                  47623,
-	"planner":                               25524,
+	"architect of a root":                   50043,
+	"architect of a child":                  49204,
+	"planner":                               26069,
 	"implementer":                           29732,
 	"tester":                                28881,
 	"reviewer":                              35157,
 	"merger":                                25765,
-	"sub-owner of an architect's task":      47247,
-	"sub-owner of a planner's task":         54560,
-	"sub-owner of an implementer's task":    58939,
-	"sub-owner of a tester's task":          57939,
-	"sub-owner of a reviewer's task":        64352,
+	"sub-owner of an architect's task":      48726,
+	"sub-owner of a planner's task":         56239,
+	"sub-owner of an implementer's task":    60418,
+	"sub-owner of a tester's task":          59418,
+	"sub-owner of a reviewer's task":        65831,
 	"controller in the operator's terminal": 18155,
 	"controller launched by the daemon":     18271,
 }

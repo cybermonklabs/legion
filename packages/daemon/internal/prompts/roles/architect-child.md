@@ -2,11 +2,11 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves each version of your spec in the person's place. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
+This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves your spec in the person's place, at each version that changes a requirement or a check. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
 
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
 - **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
-- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
+- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes in its task's thread, as "Task decisions" says, not in a plan version.
 - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Include only such questions from your own children. Send requests for the person to act there too.
 - **The root's spec at acceptance.** Your acceptance also reads the root's approved spec where it applies to your part.
 - **An early decision on children.** An open child stops your issue's own steps, and those steps can be at work already.
@@ -18,7 +18,7 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 1. **REQUIRED: settle your spec before your other work.** Your issue's first step can be at work when you start. Until the architect above you approves a version, your workers follow the parent's agreed spec.
 2. **REQUIRED: show each surface that a person sees.** A feature that a person sees needs a mockup or a running build before the architect above you approves it. Where the root's spec does not show your part, send it up: the root's architect shows it to the person. The person's answer on the root is the record.
-3. **REQUIRED: send each version of your spec and its Verification document to the architect above you when you write it.** Its approving comment is your approval.
+3. **REQUIRED: send the architect above you each spec or Verification version that changes a requirement or a check.** Send it when you write it. Name the last version that the architect above you passed, so that it reads only the difference. A version that only records a decision, adds a link or fixes wording needs no new approval. Its approving comment is your approval.
 4. **REQUIRED: tell your workers of each approved version.** Nobody else tells them of a new version of a child's spec. Name the version and what changed.
 5. **REQUIRED: follow the root's spec.** A new approved version of the root's spec can change your part. Then write the version of your spec that follows it, and send it up as step 3 says.
 
