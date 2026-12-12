@@ -943,13 +943,36 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 	if windowFilter != "" {
 		walk += " and " + windowFilter
 	}
+	where := `x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk
 	windows := `
               select x.id, x.covers, x.embedding <=> $9::vector as distance
                 from embeddings x
-               where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
+               where ` + where + `
                order by x.embedding <=> $9::vector
               offset 0`
-	return `(
+	probed := searchAsOfProbeWalk != "" && (kind == "document_block" || kind == "comment_block")
+	if probed && searchAsOfProbeWalk == "halfvec" {
+		windows = `
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where ` + where + `
+               order by x.embedding::halfvec(1536) <=> $9::halfvec(1536)
+              offset 0`
+	}
+	if probed && searchAsOfProbeWalk == "bit" {
+		windows = `
+              select rerank_pool.id, rerank_pool.covers, rerank_pool.embedding <=> $9::vector as distance
+                from (
+                  select x.id, x.covers, x.embedding
+                    from embeddings x
+                   where ` + where + `
+                   order by binary_quantize(x.embedding)::bit(1536) <~> binary_quantize($9::vector)
+                   limit ` + strconv.Itoa(searchAsOfProbeBitPool) + `
+                ) rerank_pool
+               order by rerank_pool.embedding <=> $9::vector
+              offset 0`
+	}
+	tested := `
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
@@ -960,9 +983,28 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
           offset 0
         ) tested
        where tested.kept is not null
-       ` + limit + `
+       ` + limit
+	if probed && searchAsOfProbeWalk == "halfvec" {
+		return `(
+      select kept_windows.* from (` + tested + `
+      ) kept_windows
+       order by kept_windows.distance
+    ) w`
+	}
+	return `(` + tested + `
     ) w`
 }
+
+// searchAsOfProbeWalk is a prototype's test-only switch, not for merge: the walk the document and
+// comment arms at a cut take. Empty is main's walk over the stored vector, which P1's per-kind
+// fp32 indexes serve unchanged. "halfvec" is P2's: the walk orders by the vector cast to
+// halfvec(1536), projects the stored vector's distance, and the windows it keeps are ordered again
+// by that distance. "bit" is P3's: a re-rank pool of the searchAsOfProbeBitPool windows nearest by
+// the hamming distance of the binary-quantized vectors, ordered by the stored vector's distance.
+var (
+	searchAsOfProbeWalk    = ""
+	searchAsOfProbeBitPool = 2000
+)
 
 // searchAsOfVisibleItem is the visibility test of a meaning arm at the cut over the node of kind
 // whose id, as graph_nodes keys it, id names: id is not in the set of the nodes of kind the acting
