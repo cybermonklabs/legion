@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,9 +11,12 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -161,12 +163,7 @@ func waitedSince(t *testing.T, store *Store, since time.Time) time.Duration {
 // test ends it, or after the test has failed by name.
 func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
 	t.Helper()
-	const largest = math.MaxInt32 * time.Millisecond
-	giveUp, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return largest
-	}
-	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
+	return testdb.LockTimeoutUntil(testwait.GiveUpAt(t))
 }
 
 // migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
@@ -312,17 +309,17 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 }
 
 // A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout,
-// its IndexBuildTimeout and its RetryBudget are zero, which pgmigrate reads as LockTimeout,
-// IndexBuildLockTimeout and LockTimeoutRetryBudget, and its Clock is nil, which pgmigrate reads as
-// clock.Real(), the clock of the runner's pauses and lock watch, and which clk reads the same way
-// for lockMigrations' pause and the held time a search items fill batch answers
-// (fillSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
-// migration the store applies records the lock_timeout it ran under, 5s. The pauses between
-// attempts are pgmigrate's, the same for every Locking: 2 s, doubling from LockTimeoutRetryPause
-// up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only while what is left
-// of the run's retry budget, LockTimeoutRetryBudget (3 min) at production, holds the next pause.
-// The row fails if Open gave the store another Timeout, another IndexBuildTimeout, another
-// RetryBudget or another clock.
+// its IndexBuildTimeout, its StatementTimeout and its RetryBudget are zero, which pgmigrate reads as
+// LockTimeout, IndexBuildLockTimeout, MigrationStatementTimeout and LockTimeoutRetryBudget, and its
+// Clock is nil, which pgmigrate reads as clock.Real(), the clock of the runner's pauses and lock
+// watch, and which clk reads the same way for lockMigrations' pause and the held time a search
+// items fill batch answers (fillSearchItemsBatch) alone. They are read from the store (locking) and
+// from Postgres: a migration the store applies records the lock_timeout it ran under, 5s. The
+// pauses between attempts are pgmigrate's, the same for every Locking: 2 s, doubling from
+// LockTimeoutRetryPause up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only
+// while what is left of the run's retry budget, LockTimeoutRetryBudget (3 min) at production, holds
+// the next pause. The row fails if Open gave the store another Timeout, another IndexBuildTimeout,
+// another StatementTimeout, another RetryBudget or another clock.
 func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -332,6 +329,9 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 	if store.locking.IndexBuildTimeout != 0 {
 		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
+	}
+	if store.locking.StatementTimeout != 0 {
+		t.Errorf("the StatementTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as MigrationStatementTimeout (%v)", store.locking.StatementTimeout, pgmigrate.MigrationStatementTimeout)
 	}
 	if store.locking.Clock != nil || store.clk() != clock.Real() {
 		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
@@ -354,6 +354,43 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 	if seen != "5s" {
 		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	}
+}
+
+// A template's statement bound reaches its planted migration through onBounds. Connection and
+// transaction setup finish before the short bound is computed. Exec then pins the bound and runs
+// a SELECT that touches no table, so its first-lock scan needs no database read and the first
+// statement under the short bound is the sleep itself. Version-table preparation is deliberately
+// outside this cancellation proof; storetest checks the full runner with bounds past its give-up.
+func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, database)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the planted migration: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+
+	// Compress only the statement's wait: its give-up is already past, and CleanupShare
+	// after it is one second ahead. The fake never advances, so no lock-watch tick can
+	// cancel the query instead of Postgres's statement_timeout.
+	giveUp := time.Now().Add(time.Second - testwait.CleanupShare)
+	lockTimeout := testdb.LockTimeoutUntil(giveUp, true)
+	statementTimeout := testdb.LockTimeoutUntil(giveUp.Add(testwait.CleanupShare), true)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	locking := database.onBounds(fake, lockTimeout, statementTimeout).locking
+	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
+	err = locking.Exec(ctx, tx, migration, nil)
+	returned := time.Now()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
+		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	}
+	if at := giveUp.Add(testwait.CleanupShare); returned.Before(at) {
+		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))
 	}
 }
 

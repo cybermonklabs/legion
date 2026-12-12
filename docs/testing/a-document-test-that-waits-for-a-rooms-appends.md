@@ -18,3 +18,7 @@ Two scratch tests checked it, each with the 10 s clock and with this wait:
   The clock failed 8 of the rooms in each of 2 runs, and this wait passed 3 of 3 with the 9 s bound and 1 of 1 with the 16 s one.
 
 - An append that another transaction's hold on the document's lock kept from landing failed both: the clock at 10 s, and this wait at 9.1 s with the 9 s bound and at 16.0 and 16.2 s with the 16 s one, naming the stall and the room's counts.
+
+A browser's socket ending does not prove that its room has finished closing: the close ends the sockets, flushes persistence, then removes the room.
+`waitForRoomGone` (`packages/envoy/internal/dispatch/docs/issue_open_test.go`) waits for the original document instance to leave before a test reconnects against stored text.
+It permits a replacement room loaded by the departing browser's settlement, rather than waiting for every room to disappear.

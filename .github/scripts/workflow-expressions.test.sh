@@ -671,12 +671,14 @@ class RetainedStepGates(unittest.TestCase):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
         job = document["jobs"]["text-checks"]
         for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
+                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True),
+                                  (changes_input("success", {"text-checks": {"repository-walks": [1]}}), True)):
             ctx = called_context("merge_group", {"ci-ok-changes": changes})
             self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
+        # Match the job-level line, not the same term inside an indented step predicate.
         broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
+                                 "\n    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                 "\n    if: ")
         self.assertFalse(runs(broken["jobs"]["text-checks"],
                               Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
                               "broken text-checks"))

@@ -476,6 +476,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	alicesRoom := service.srv.GetDoc(artifactID)
 	head := storedHead(t, database, artifactID)
 
 	// The room's appends are held until well after both keystrokes, so the first one's call
@@ -488,6 +489,8 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	}
 
 	requireEnds(t, alice, "the gate refused the keystroke alice made after the close and left her browser connected")
+	// The socket ends before the old room is removed, so a reconnect can still read its refused edit.
+	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	waitFor(t, roomWait(t), "the batch's admitted prefix to be stored", func() bool {
 		return storedHead(t, database, artifactID) > head
 	})

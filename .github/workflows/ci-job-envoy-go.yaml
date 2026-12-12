@@ -281,6 +281,11 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # Keep password authentication but make each API test connection cheaper.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the test login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh "${{ job.services.postgres.id }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -405,6 +410,11 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # Keep password authentication but make each API test connection cheaper.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the test login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh "${{ job.services.postgres.id }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -426,6 +436,11 @@ jobs:
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments' | grep -qx off
+      # The API tests on port 5433 also open new connections with this login.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the pg_stat_statements login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh pg-stat-statements
       # The probe names the second Postgres, and api_pg_stat_test's invocation on it (the events
       # file bazel-test writes for that target's first run, shard and attempt in the unit,
       # go_cpu_record.py's PG_STAT_INVOCATIONS).

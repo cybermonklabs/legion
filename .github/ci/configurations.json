@@ -2035,11 +2035,30 @@
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
-            "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-repository-walks",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=race", "--test_timeout=900"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/repository-walks",
+          "patterns": ["//packages/envoy/internal/dispatch/api:api_repository_walk_test"]
         }
       ]
     },

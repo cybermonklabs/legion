@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A file's or a picture's version carries a token, `sha256:` and the hash of its bytes, which an
@@ -139,7 +141,10 @@ func readVersions(t *testing.T, handler http.Handler, artifactID string) []model
 // forEachFileUpload runs check for each of uploadedFiles and each of uploadOwners, each on a
 // server of its own, twice: once keeping the bytes in the version's row, and once beside a file
 // store, whose objects check counts, since a file store is written before the upload's
-// transaction opens (putUploadedFile).
+// transaction opens (putUploadedFile). Each case shares nothing with another - its server, its
+// database and its file store are its own, and no check captures anything a case writes - so the
+// cases run beside one another (t.Parallel) rather than one after another. Each server's document
+// service runs on a fake clock nothing moves, so no document's settlement runs beside a check.
 func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	for _, file := range uploadedFiles {
 		for _, owner := range uploadOwners {
@@ -149,7 +154,8 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 					name = file.name + "/" + owner.name + "/in a file store"
 				}
 				t.Run(name, func(t *testing.T) {
-					options := testServerOptions{settle: time.Hour}
+					t.Parallel()
+					options := testServerOptions{documentClock: clocktest.New(time.Now())}
 					var memory *filestest.Memory
 					if withStore {
 						memory = filestest.NewMemory()
@@ -165,23 +171,20 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 }
 
 // takenAndRefused sorts two answers into the one taken (201) and the one refused (409), failing
-// on any other answer, or when the two are not one of each.
+// on any other answer, or when the two are not one of each. Each answer is waited for through the
+// shared wait (testwait.Receive), whose one bound is the test binary's deadline.
 func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	var taken, refused []*httptest.ResponseRecorder
-	for range 2 {
-		select {
-		case answer := <-answers:
-			switch answer.Code {
-			case http.StatusCreated:
-				taken = append(taken, answer)
-			case http.StatusConflict:
-				refused = append(refused, answer)
-			default:
-				t.Fatalf("an upload answered %d, want 201 or 409: %s", answer.Code, answer.Body.String())
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("an upload never answered")
+	for index := range 2 {
+		answer := testwait.Receive(t, fmt.Sprintf("answer %d of the two uploads naming one token", index+1), answers)
+		switch answer.Code {
+		case http.StatusCreated:
+			taken = append(taken, answer)
+		case http.StatusConflict:
+			refused = append(refused, answer)
+		default:
+			t.Fatalf("an upload answered %d, want 201 or 409: %s", answer.Code, answer.Body.String())
 		}
 	}
 	if len(taken) != 1 || len(refused) != 1 {
@@ -381,7 +384,8 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 // live tree's, which a hash in its version row does not change.
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
-	handler, database := uploadBaseHandler(t)
+	// The document service runs on a fake clock nothing moves, so no settlement runs beside the test.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	before := readDocumentPrecondition(t, handler, artifactID)
@@ -405,7 +409,7 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 // another issue's: the same citation from the file's own issue lists no member.
 func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	c := fileUpload{handler: handler, file: file, owner: uploadOwners[0], issue: issue}
@@ -440,7 +444,7 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 // of the version it replaces and nothing else.
 func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -481,7 +485,9 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	// The document service runs on a fake clock nothing moves, so no document's settlement runs
+	// beside the uploads.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
 	artifactID, token := c.create(t)

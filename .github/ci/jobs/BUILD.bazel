@@ -796,6 +796,7 @@ job_steps_test(
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//:native_go_legs",
@@ -876,6 +877,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-envoy-go-claim-model.yaml",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -903,6 +905,7 @@ job_steps_test(
         ":action_setup_bun",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+        "//.github/scripts:postgres-scram-one-iteration.sh",
         "//:bun_install_inputs",
         # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
         # PGDG_KEY_SHA256 from it.
