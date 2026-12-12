@@ -1207,6 +1207,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
+        "//packages/envoy/rolegeneration:all_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "envoy-infra_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "generation.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
@@ -10,6 +13,7 @@ go_library(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/rolegeneration",
     ],
 )
 
@@ -21,7 +25,10 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "generation_test.go",
+        "main_test.go",
+    ],
     embed = [":envoy-infra_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -34,5 +41,8 @@ go_test(
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
