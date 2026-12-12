@@ -44,6 +44,9 @@ type cachedRecord struct {
 	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
 	// (verifyStopped).
 	stopped bool
+	// resettled says the record's snapshot matches its verified SettledHash (resettles), so a
+	// store with verify on settles it again without a verify request.
+	resettled bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
@@ -51,6 +54,7 @@ type cachedRecord struct {
 // cachedOf is the row of st, the record at revision.
 func cachedOf(st State, revision uint64) cachedRecord {
 	snapshot := st.snapshot()
+	hash := hex.EncodeToString(snapshot[:])
 	return cachedRecord{
 		CIHead:         st.head(),
 		Revision:       revision,
@@ -64,7 +68,8 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		VerifyRetryAt:  st.VerifyRetryAt,
 		ready:          settlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
-		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hash,
+		resettled:      resettles(st.SettledHash, hash),
 		snapshot:       snapshot,
 	}
 }

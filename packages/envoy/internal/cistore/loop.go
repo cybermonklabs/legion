@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -694,14 +695,16 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	)...)
 }
 
-// settle tries to settle the record cached under key at now, whose row is cached: it reclaims a
-// stale claim, claims the record, and publishes and marks its settlement (publish). With verify on
-// it publishes nothing yet: it gives the claim its episode's verify request and leaves the claim
-// waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim waiting for a
-// GitHub read is taken over only when its nonempty ID, generation and snapshot survive.
-// The restarted or stalled listener then waits on the surviving request (TakeOverClaim).
-// A claim with no ID must first be reclaimed, which moves Generation and fences an earlier
-// generation-only holder. A later pass claims the moved record with a fresh ID and request.
+// settle tries to settle the record cached under key at now, whose row is cached: it takes over
+// an identified stale claim whose verify mode matches this store, reclaims any other stale claim,
+// claims the record, and publishes and marks its settlement (publish). With verify on it publishes
+// nothing yet: it gives the claim its episode's verify request and leaves the claim waiting for
+// Dispatch's answer (ask, checkVerify), which publishes it. An identified stale claim is taken over
+// when its nonempty ID, verify mode, generation and snapshot survive (TakeOverClaim), preserving
+// Generation and settlement identity while fencing the earlier holder; a verify claim then waits on
+// its surviving request, and a non-verify claim publishes directly. A claim with no ID must first be
+// reclaimed, which moves Generation and fences an earlier generation-only holder. A later pass
+// claims the moved record with a fresh ID.
 // With verify on, only a head whose snapshot was already verified can settle again without a
 // request (resettles). A marked merge-window run re-arms that settled head without changing
 // its verified snapshot, and the new settlement names the run.
@@ -710,14 +713,18 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if store.verify && cached.Claim.Verify && cached.Claim.ID != "" && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
+		if cached.Claim.ID != "" && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
 			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
 				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
 				return
 			}
 			if taken {
-				z.ask(logger, key, state.head(), now, waitFor(state, now))
+				if state.Claim.Verify {
+					z.ask(logger, key, state.head(), now, waitFor(state, now))
+				} else {
+					z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ID, state.Claim.ClaimedAt, 0, now)
+				}
 			}
 			return
 		}
@@ -746,7 +753,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		z.ask(logger, key, state.head(), now, waitFor(state, now))
 		return
 	}
-	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ID, state.Claim.ClaimedAt, 0, now)
 }
 
 // publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
@@ -761,32 +768,33 @@ const (
 	publishRefused
 )
 
-// publish publishes the settlement of key's record under the claim this loop holds, of generation
-// and the snapshot hash, as this loop last wrote it at claimedAt (SettlementClaim.ClaimedAt), and
-// marks it, releasing the claim when the publication fails, and answers how it ended. requested is
-// the revision of the episode's one verify request (verifyWait.requested), which an answer must
-// reach however late it comes, and zero where verify is off or the claim settles the head again
-// with no request (resettles). A requested publication also needs a matching local wait, whose
-// immutable claim ID supplies its incarnation fence. The settlement is built from the record the
-// authorization point (ClaimStillHeld) read fresh from the stream's leader: every publication needs
-// readiness and the exact claim as this loop wrote it, and a requested one needs an answer at or
-// past its request. sha names the head in the line a failed read logs. A publication that succeeded logs
-// `checks settlement published`, one INFO line naming the head, the generation and snapshot it
-// settled, whether it superseded an earlier settlement of the record, and requested as
-// `verify_request`, the revision of the claim's verify request, so a settlement that never became
-// a role message is shown to have left the listener; a publication refused or failed logs no such
-// line. A mark that did not apply (MarkSettled, whose decline the stream leader's read confirmed)
-// logs `checks settlement not marked` at WARN: the claim it marks is gone, so another pass may
-// publish the head again.
-func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
+// publish publishes the settlement of key's record under the identified claim this loop holds, of
+// generation, claimID and the snapshot hash, as this loop last wrote it at claimedAt
+// (SettlementClaim.ClaimedAt), and marks it, releasing the claim when the publication fails, and
+// answers how it ended. requested is the revision of the episode's one verify request
+// (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
+// is off or the claim settles the head again with no request (resettles). A requested publication
+// also needs a matching local wait carrying the same claimID. The settlement is built from the
+// record the authorization point (ClaimStillHeld) read fresh from the stream's leader: every
+// publication needs readiness and the exact claim as this loop wrote it, and a requested one needs
+// an answer at or past its request. sha names the head in the line a failed read logs. A
+// publication that succeeded logs `checks settlement published`, one INFO line naming the head, the
+// generation and snapshot it settled, whether it superseded an earlier settlement of the record,
+// and requested as `verify_request`, the revision of the claim's verify request, so a settlement
+// that never became a role message is shown to have left the listener; a publication refused or
+// failed logs no such line. A mark that did not apply (MarkSettled, whose decline the stream
+// leader's read confirmed) logs `checks settlement not marked` at WARN: the claim it marks is gone,
+// so another pass may publish the head again.
+func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot, claimID string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
-	var claimID string
+	if claimID == "" {
+		return publishRefused
+	}
 	if requested != 0 {
 		wait, waiting := z.waitOf(key)
-		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
+		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID != claimID {
 			return publishRefused
 		}
-		claimID = wait.claimID
 	}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
 	if err != nil {
@@ -859,6 +867,13 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	return publishEnded
 }
 
+// settlementEventID derives a deterministic event ID from a settlement's dedupe key so every copy
+// of the same head and generation carries identical EventID and DedupeKey.
+func settlementEventID(dedupeKey string) string {
+	sum := sha256.Sum256([]byte("cistore.settlement.v1\x00" + dedupeKey))
+	return "ci-settle-" + hex.EncodeToString(sum[:16])
+}
+
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
 	sum := SummaryOf(state)
@@ -866,19 +881,20 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 	if err != nil {
 		return contracts.Envelope{}, err
 	}
+	dedupeKey := fmt.Sprintf(
+		"github.checks.%s/%s.pr.%s.%s.g%d",
+		state.Owner,
+		state.Repo,
+		state.Number,
+		state.SHA,
+		state.Generation,
+	)
 	return contracts.Envelope{
-		EventID:       id.New(),
-		Source:        "github",
-		SourceEventID: id.New(),
-		Topic:         contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
-		DedupeKey: fmt.Sprintf(
-			"github.checks.%s/%s.pr.%s.%s.g%d",
-			state.Owner,
-			state.Repo,
-			state.Number,
-			state.SHA,
-			state.Generation,
-		),
+		EventID:        settlementEventID(dedupeKey),
+		Source:         "github",
+		SourceEventID:  id.New(),
+		Topic:          contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
+		DedupeKey:      dedupeKey,
 		IssuedAt:       issuedAt,
 		PayloadSummary: settledPayloadSummary(sum),
 		Payload:        string(payload),

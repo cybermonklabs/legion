@@ -915,28 +915,65 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	key := Key(owner, repo, pr, sha)
 	initial := getState(t, s, owner, repo, pr, sha)
 	claimed, ok, err := s.ClaimSettlement(key, initial.Hash(), initial.Generation, fake.Now().UnixMilli(), 0)
-	if err != nil || !ok {
-		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
+	if err != nil || !ok || claimed.Claim == nil || claimed.Claim.ID == "" {
+		t.Fatalf("claim initial settlement = (%+v, %t, %v), want identified claimed state", claimed, ok, err)
 	}
 	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
-		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
+		t.Fatalf("release identified settlement claim = (%t, %v), want released", released, err)
 	}
 	afterRelease := getState(t, s, owner, repo, pr, sha)
-	if afterRelease.Generation <= claimed.Generation || afterRelease.Claim != nil {
-		t.Fatalf("released state = %+v, want a newer unclaimed version", afterRelease)
+	if afterRelease.Generation != claimed.Generation || afterRelease.Claim != nil {
+		t.Fatalf("released identified state = %+v, want preserved generation %d with no claim", afterRelease, claimed.Generation)
 	}
 
-	reclaimedClaim, ok, err := s.ClaimSettlement(key, afterRelease.Hash(), afterRelease.Generation, fake.Now().UnixMilli(), 0)
+	retried, ok, err := s.ClaimSettlement(key, afterRelease.Hash(), afterRelease.Generation, fake.Now().UnixMilli(), 0)
+	if err != nil || !ok || retried.Claim == nil || retried.Claim.ID == "" || retried.Claim.ID == claimed.Claim.ID {
+		t.Fatalf("retry claim after identified release = (%+v, %t, %v), want fresh claim ID on generation %d", retried, ok, err, claimed.Generation)
+	}
+	if _, held, err := s.ClaimStillHeld(key, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, fake.Now().UnixMilli(), 0); err != nil || held {
+		t.Fatalf("delayed holder ClaimStillHeld = (%t, %v), want fenced (false, nil)", held, err)
+	}
+	if released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt); err != nil || released {
+		t.Fatalf("delayed holder ReleaseClaim = (%t, %v), want fenced (false, nil)", released, err)
+	}
+	if marked, err := s.MarkSettled(key, claimed); err != nil || marked {
+		t.Fatalf("delayed holder MarkSettled = (%t, %v), want fenced (false, nil)", marked, err)
+	}
+
+	legacy, changed, err := s.casState(key, func(st *State) (bool, error) {
+		st.Claim.ID = ""
+		return true, nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("clear claim ID for legacy release: changed=%t err=%v", changed, err)
+	}
+	released, err = s.ReleaseClaim(key, legacy.Generation, "", legacy.Claim.ClaimedAt)
+	if err != nil || !released {
+		t.Fatalf("release unidentified legacy claim = (%t, %v), want released", released, err)
+	}
+	afterLegacyRelease := getState(t, s, owner, repo, pr, sha)
+	if afterLegacyRelease.Generation <= legacy.Generation || afterLegacyRelease.Claim != nil {
+		t.Fatalf("released legacy state = %+v, want a newer unclaimed version past %d", afterLegacyRelease, legacy.Generation)
+	}
+
+	reclaimedClaim, ok, err := s.ClaimSettlement(key, afterLegacyRelease.Hash(), afterLegacyRelease.Generation, fake.Now().UnixMilli(), 0)
 	if err != nil || !ok {
 		t.Fatalf("claim released settlement = (%+v, %t, %v), want claimed state", reclaimedClaim, ok, err)
 	}
-	reclaimed, err := s.ReclaimSettlement(key, reclaimedClaim.Generation, fake.Now().Add(time.Second).UnixMilli())
+	legacyReclaim, changed, err := s.casState(key, func(st *State) (bool, error) {
+		st.Claim.ID = ""
+		return true, nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("clear claim ID for legacy reclaim: changed=%t err=%v", changed, err)
+	}
+	reclaimed, err := s.ReclaimSettlement(key, legacyReclaim.Generation, fake.Now().Add(time.Second).UnixMilli())
 	if err != nil || !reclaimed {
 		t.Fatalf("reclaim settlement claim = (%t, %v), want reclaimed", reclaimed, err)
 	}
 	afterReclaim := getState(t, s, owner, repo, pr, sha)
-	if afterReclaim.Generation <= reclaimedClaim.Generation || afterReclaim.Claim != nil {
+	if afterReclaim.Generation <= legacyReclaim.Generation || afterReclaim.Claim != nil {
 		t.Fatalf("reclaimed state = %+v, want a newer unclaimed version", afterReclaim)
 	}
 

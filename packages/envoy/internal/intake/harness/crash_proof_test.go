@@ -296,3 +296,105 @@ func TestCrashObjectListingPreservesDeletedMetadata(t *testing.T) {
 		t.Fatalf("bounded inspection lost sorted deleted metadata: %+v", got)
 	}
 }
+
+func TestCrashHeadSettlementIdentityAllowsIdenticalCopiesAndRejectsDivergentSecondCopy(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	ciState := cistore.State{
+		Owner:          "acme",
+		Repo:           "widgets",
+		Number:         "7",
+		SHA:            sha,
+		Generation:     3,
+		EmittedCount:   1,
+		SettledEmitted: true,
+	}
+	hk := crashHeadKey("acme/widgets", 7, sha)
+	dedupeKey := "github.checks.acme/widgets.pr.7." + sha + ".g3"
+	eventID := "ci-settle-0123456789abcdef0123456789abcdef"
+	makePayload := func(gen uint64, snapshot string) string {
+		t.Helper()
+		raw, err := json.Marshal(cistore.Summary{
+			Repo:       "acme/widgets",
+			Number:     "7",
+			SHA:        sha,
+			Generation: gen,
+			Snapshot:   snapshot,
+		})
+		if err != nil {
+			t.Fatalf("marshal summary: %v", err)
+		}
+		return string(raw)
+	}
+	payload := makePayload(3, "snap-1")
+	first := crashStoredEnvelope{
+		Sequence: 10,
+		Subject:  "notifications.github.acme.widgets.pr.7.checks",
+		Envelope: contracts.Envelope{
+			EventID:       eventID,
+			Source:        "github",
+			SourceEventID: "src-1",
+			Topic:         "notifications.github.acme.widgets.pr.7.checks",
+			DedupeKey:     dedupeKey,
+			Payload:       payload,
+		},
+	}
+	second := first
+	second.Sequence = 11
+	second.Envelope.SourceEventID = "src-2"
+
+	if got := crashVerifyHeadSettlementIdentity(hk, ciState, true, []crashStoredEnvelope{first}); len(got.Issues) != 0 || got.StoredCopies != 1 || got.EventID != eventID || got.DedupeKey != dedupeKey {
+		t.Fatalf("single valid copy = %+v, want no issues with stored_copies=1", got)
+	}
+	if got := crashVerifyHeadSettlementIdentity(hk, ciState, true, []crashStoredEnvelope{first, second}); len(got.Issues) != 0 || got.StoredCopies != 2 || got.EventID != eventID || got.DedupeKey != dedupeKey {
+		t.Fatalf("two identical copies = %+v, want no issues with stored_copies=2", got)
+	}
+	if got := crashVerifyHeadSettlementIdentity(hk, ciState, true, nil); len(got.Issues) == 0 || got.StoredCopies != 0 {
+		t.Fatalf("zero copies = %+v, want issues and stored_copies=0", got)
+	}
+
+	for _, row := range []struct {
+		name   string
+		mutate func(*crashStoredEnvelope)
+	}{
+		{
+			name: "different generation",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.DedupeKey = "github.checks.acme/widgets.pr.7." + sha + ".g4"
+				e.Envelope.Payload = makePayload(4, "snap-1")
+			},
+		},
+		{
+			name: "different payload generation only",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.Payload = makePayload(4, "snap-1")
+			},
+		},
+		{
+			name: "different EventID",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.EventID = "ci-settle-ffffffffffffffffffffffffffffffff"
+			},
+		},
+		{
+			name: "different DedupeKey",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.DedupeKey = dedupeKey + ".random"
+			},
+		},
+		{
+			name: "different Payload",
+			mutate: func(e *crashStoredEnvelope) {
+				e.Envelope.Payload = makePayload(3, "snap-2")
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			divergent := second
+			row.mutate(&divergent)
+			got := crashVerifyHeadSettlementIdentity(hk, ciState, true, []crashStoredEnvelope{first, divergent})
+			if len(got.Issues) == 0 || got.StoredCopies != 2 {
+				t.Fatalf("%s: got %+v, want identity verification failure with stored_copies=2", row.name, got)
+			}
+		})
+	}
+}

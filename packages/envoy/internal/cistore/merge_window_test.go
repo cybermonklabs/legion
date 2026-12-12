@@ -571,7 +571,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 			t.Fatalf("the record is not marked Overflowed: %+v", overflowed)
 		}
 
-		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, now)
 		if h.pub.count() != 1 {
 			t.Fatalf("no-request resettlement published an Overflowed record: %d settlements in all, want 1", h.pub.count())
 		}
@@ -597,7 +597,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 		inProg.AppID = windowApp
 		h.observe(t, inProg)
 
-		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, now)
 		if h.pub.count() != 1 {
 			t.Fatalf("no-request resettlement published a head with an in_progress merge-window run: %d settlements in all, want 1", h.pub.count())
 		}

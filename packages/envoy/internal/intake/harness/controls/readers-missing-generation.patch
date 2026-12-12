@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/cistore/loop.go b/packages/envoy/internal/cistore/loop.go
 --- a/packages/envoy/internal/cistore/loop.go
 +++ b/packages/envoy/internal/cistore/loop.go
-@@ -863,7 +863,16 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
+@@ -878,7 +878,16 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
  func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
  	sum := SummaryOf(state)
  	payload, err := json.Marshal(sum)
@@ -17,4 +17,4 @@ diff --git a/packages/envoy/internal/cistore/loop.go b/packages/envoy/internal/c
  	if err != nil {
  		return contracts.Envelope{}, err
  	}
- 	return contracts.Envelope{
+ 	dedupeKey := fmt.Sprintf(

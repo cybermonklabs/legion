@@ -903,7 +903,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 // with its claim held. It answers false when the authorization point refused the settlement, and
 // leaves the wait to its caller.
 func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha string, wait verifyWait, now int64) bool {
-	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimedAt, wait.requested, now) {
+	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(key, wait)
 	case publishUnread:

@@ -4,6 +4,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -467,17 +468,8 @@ func TestIntakeCrashNative(t *testing.T) {
 		hk := crashHeadKey(repo, h.Number, h.SHA)
 		envs := finalNotif.SettlementsByHead[hk]
 		ciState, hasCI := finalCI[hk]
-		if !hasCI || !ciState.SettledEmitted || ciState.Claim != nil {
-			settlementIdentityIssues = append(settlementIdentityIssues, fmt.Sprintf("%s: ci_present=%t settled=%t claim_nil=%t", hk, hasCI, ciState.SettledEmitted, ciState.Claim == nil))
-		}
-		if len(envs) != 1 {
-			dedupeKeys := make([]string, len(envs))
-			for j, e := range envs {
-				dedupeKeys[j] = fmt.Sprintf("seq=%d/event=%s/dedupe=%s", e.Sequence, e.Envelope.EventID, e.Envelope.DedupeKey)
-			}
-			settlementIdentityIssues = append(settlementIdentityIssues, fmt.Sprintf("%s: expected 1 settlement envelope, got %d (%v)", hk, len(envs), dedupeKeys))
-		}
-
+		identity := crashVerifyHeadSettlementIdentity(hk, ciState, hasCI, envs)
+		settlementIdentityIssues = append(settlementIdentityIssues, identity.Issues...)
 		headObservations := make([]ReadersObservation, 0, len(envs))
 		for _, stored := range envs {
 			obs, awaitErr := readers.AwaitBounded(t, stored.Envelope, stored.Sequence, 45*time.Second)
@@ -506,6 +498,9 @@ func TestIntakeCrashNative(t *testing.T) {
 		settlementSummary = append(settlementSummary, map[string]any{
 			"head":                hk,
 			"envelope_count":      len(envs),
+			"stored_copies":       identity.StoredCopies,
+			"event_id":            identity.EventID,
+			"dedupe_key":          identity.DedupeKey,
 			"ci_generation":       ciState.Generation,
 			"ci_emitted_count":    ciState.EmittedCount,
 			"ci_settled_emitted":  ciState.SettledEmitted,
@@ -618,6 +613,80 @@ func crashReadAllCIHeads(t testing.TB, nc *nats.Conn, js nats.JetStreamContext, 
 		}
 	}
 	return out
+}
+
+type crashHeadSettlementIdentity struct {
+	StoredCopies int
+	EventID      string
+	DedupeKey    string
+	Issues       []string
+}
+
+// crashVerifyHeadSettlementIdentity requires at least one stored settlement envelope for a settled
+// CI head and verifies that every stored copy carries the exact same EventID, DedupeKey (matching
+// ciState.Generation), and Payload (including snapshot and generation).
+func crashVerifyHeadSettlementIdentity(hk string, ciState cistore.State, hasCI bool, envs []crashStoredEnvelope) crashHeadSettlementIdentity {
+	result := crashHeadSettlementIdentity{StoredCopies: len(envs)}
+	if !hasCI || !ciState.SettledEmitted || ciState.Claim != nil {
+		result.Issues = append(result.Issues, fmt.Sprintf("%s: ci_present=%t settled=%t claim_nil=%t", hk, hasCI, ciState.SettledEmitted, ciState.Claim == nil))
+	}
+	if len(envs) == 0 {
+		result.Issues = append(result.Issues, fmt.Sprintf("%s: expected at least 1 settlement envelope, got 0", hk))
+		return result
+	}
+	wantDedupeSuffix := fmt.Sprintf(".g%d", ciState.Generation)
+	first := envs[0]
+	result.EventID = first.Envelope.EventID
+	result.DedupeKey = first.Envelope.DedupeKey
+	var firstSnapshot string
+	for i, stored := range envs {
+		env := stored.Envelope
+		if env.EventID == "" {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: empty EventID", hk, i, stored.Sequence))
+		}
+		if env.DedupeKey == "" {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: empty DedupeKey", hk, i, stored.Sequence))
+		}
+		if hasCI {
+			if ciState.Owner != "" && ciState.Repo != "" && ciState.Number != "" && ciState.SHA != "" {
+				wantDedupeKey := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", ciState.Owner, ciState.Repo, ciState.Number, ciState.SHA, ciState.Generation)
+				if env.DedupeKey != wantDedupeKey {
+					result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: dedupe_key %q != expected %q", hk, i, stored.Sequence, env.DedupeKey, wantDedupeKey))
+				}
+			} else if !strings.HasSuffix(env.DedupeKey, wantDedupeSuffix) {
+				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: dedupe_key %q does not match ci generation %d (want suffix %q)", hk, i, stored.Sequence, env.DedupeKey, ciState.Generation, wantDedupeSuffix))
+			}
+		}
+		var sum cistore.Summary
+		if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: decode payload: %v", hk, i, stored.Sequence, err))
+		} else {
+			if hasCI && sum.Generation != ciState.Generation {
+				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: payload generation %d != ci generation %d", hk, i, stored.Sequence, sum.Generation, ciState.Generation))
+			}
+			if sum.Snapshot == "" {
+				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: empty payload snapshot", hk, i, stored.Sequence))
+			}
+			if i == 0 {
+				firstSnapshot = sum.Snapshot
+			} else if sum.Snapshot != firstSnapshot {
+				result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: snapshot %q != first %q", hk, i, stored.Sequence, sum.Snapshot, firstSnapshot))
+			}
+		}
+		if i == 0 {
+			continue
+		}
+		if env.EventID != first.Envelope.EventID {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: event_id %q != first %q", hk, i, stored.Sequence, env.EventID, first.Envelope.EventID))
+		}
+		if env.DedupeKey != first.Envelope.DedupeKey {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: dedupe_key %q != first %q", hk, i, stored.Sequence, env.DedupeKey, first.Envelope.DedupeKey))
+		}
+		if env.Payload != first.Envelope.Payload {
+			result.Issues = append(result.Issues, fmt.Sprintf("%s copy[%d] seq=%d: payload differs from first copy", hk, i, stored.Sequence))
+		}
+	}
+	return result
 }
 
 func crashCIStateEqual(a, b cistore.State) bool {

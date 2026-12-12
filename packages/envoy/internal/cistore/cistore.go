@@ -177,15 +177,15 @@ type Status struct {
 // Claims prevent replicas from publishing the same episode concurrently.
 // Verify says the claim waits for a GitHub read before it publishes (verify.go),
 // which gives it a longer life before another replica may reclaim it or take it
-// over (claimWindow). ID identifies that claim across refresh and takeover, even
-// if a deleted record is recreated with the same generation, snapshot and clock.
-// A verify request names that ID and generation; only their surviving claim may
-// adopt it. Claims with no request keep an empty ID. ClaimedAt is when the holder
-// last wrote the claim, at its claim, takeover (TakeOverClaim) or last refresh:
-// a takeover writes a later one to fence the earlier holder out.
+// over (claimWindow). ID identifies every claim this build writes across refresh
+// and takeover, even if a deleted record is recreated with the same generation,
+// snapshot and clock. A verify request names that ID and generation; only their
+// surviving claim may adopt it. ClaimedAt is when the holder last wrote the
+// claim, at its claim, takeover (TakeOverClaim) or last refresh: a takeover
+// writes a later one to fence the earlier holder out.
 // An older writer drops fields it does not know. A missing ID proves no ownership.
 // ReclaimSettlement moves an unidentified claim's generation before a listener claims it again
-// with a fresh ID and request. With verify on, an older Dispatch that drops IDs settles no head.
+// with a fresh ID. With verify on, an older Dispatch that drops IDs settles no head.
 type SettlementClaim struct {
 	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
@@ -1798,12 +1798,14 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 
 // ClaimSettlement atomically acquires the right to publish a ready state
 // generation without changing that generation, after re-reading the durable
-// state. It applies due to the durable record, not the cache snapshot. A store
-// with verify on marks the claim Verify, so every replica gives it the longer
-// life a claim waiting for a GitHub read needs (claimWindow), unless the claim
-// settles the head again with no read (resettles).
+// state. It applies due to the durable record, not the cache snapshot. Every
+// claim written by this build carries a nonempty ID so takeover and retry can
+// preserve Generation while fencing earlier holders. A store with verify on
+// marks the claim Verify, so every replica gives it the longer life a claim
+// waiting for a GitHub read needs (claimWindow), unless the claim settles the
+// head again with no read (resettles).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
-	var claimID string
+	claimID := id.New()
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
@@ -1813,17 +1815,12 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 			return false, nil
 		}
 		verify := s.verify && !resettles(state.SettledHash, expectedHash)
-		if verify && claimID == "" {
-			claimID = id.New()
-		}
 		state.Claim = &SettlementClaim{
+			ID:         claimID,
 			Hash:       expectedHash,
 			Generation: expectedGeneration,
 			ClaimedAt:  s.clock.Now().UnixMilli(),
 			Verify:     verify,
-		}
-		if verify {
-			state.Claim.ID = claimID
 		}
 		return true, nil
 	})
@@ -1892,6 +1889,9 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // settles again, superseding this one. A merge window run that lands after this read and before
 // the settlement is marked re-arms the record at the mark (MarkSettled).
 func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID string, claimedAt int64, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
+	if claimID == "" {
+		return State{}, false, nil
+	}
 	kv := s.kv()
 	entry, err := kv.GetFromLeader(context.Background(), key)
 	if err != nil {
@@ -1922,15 +1922,16 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	return state, state.VerifiedStream == stream, nil
 }
 
-// TakeOverClaim takes over the claim the record under key carries for generation and the snapshot
-// hash: a claim waiting for a GitHub read (Verify) whose life has run out, its ClaimedAt before
-// staleBefore, which the caller reads from the claim's window (claimWindow). It is a
-// compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
-// the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
+// TakeOverClaim takes over an identified stale claim the record under key carries for generation
+// and the snapshot hash whose Verify mode matches this store's mode for that record, and whose
+// ClaimedAt is before staleBefore (read from claimWindow). It is a compare-and-swap on the durable
+// record, not the cache snapshot, and takes the claim only where the record is still at that
+// generation and hashes to that snapshot, unsettled and due at now (due). It preserves the claim's
+// ID, generation, hash and Verify, so a verify request with that same nonempty ID and generation
+// still stands for it (ask) and a non-verify retry settles under the same Generation and identity.
+// It rejects a legacy claim or one whose ID an older writer dropped. ReclaimSettlement must first
+// move that record's generation so an earlier holder that checks only generation and hash can no
+// longer publish or change its claim.
 // For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
@@ -1941,7 +1942,8 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, taken, err := s.casState(key, func(state *State) (bool, error) {
 		claim := state.Claim
-		if claim == nil || claim.ID == "" || !claim.Verify || claim.Generation != generation || claim.Hash != hash ||
+		if claim == nil || claim.ID == "" || claim.Verify != (s.verify && !resettles(state.SettledHash, hash)) ||
+			claim.Generation != generation || claim.Hash != hash ||
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
@@ -1982,32 +1984,38 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 
 // ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt,
 // after a failed publication or a record overflow. A takeover or refresh changes ClaimedAt, and a
-// new incarnation changes ID, so a delayed release leaves that claim unchanged.
+// new incarnation changes ID, so a delayed release leaves that claim unchanged. For an identified
+// claim it keeps Generation unchanged so the retry preserves settlement identity while the next
+// claim's fresh ID fences the earlier holder; for an unidentified legacy claim it still advances
+// Generation to fence generation-only holders.
 func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
+		identified := state.Claim.ID != ""
 		state.Claim = nil
-		bumpGeneration(state)
+		if !identified {
+			bumpGeneration(state)
+		}
 		return true, nil
 	})
 	return released, err
 }
 
 // MarkSettled records a successfully published claim only while the durable claim still matches
-// published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
-// belongs to another holder, it leaves the record unchanged. An observation that re-armed the
-// record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
-// fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
-// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A merge-window run that arrived after the authorization
+// published's nonempty claim ID, generation and ClaimedAt. If published has no identified claim, or
+// the durable claim belongs to another holder, it leaves the record unchanged. An observation that
+// re-armed the record without replacing its holder keeps its newer snapshot unsettled, but does not
+// erase the fact that the obsolete snapshot emitted. published is the record the settlement was
+// built from (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes
+// SettledHash. A no-request publication preserves only an existing SettledHash equal to its claim's
+// Hash. Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
-	if published.Claim == nil || published.Claim.Generation != generation {
+	if published.Claim == nil || published.Claim.ID == "" || published.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
