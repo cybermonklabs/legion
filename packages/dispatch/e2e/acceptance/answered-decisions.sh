@@ -1514,7 +1514,8 @@ readonly broker_test=TestADropByAPersonScopedBrokerTokenUnderTheBaseStays
 broker_code=0
 (
   cd -- "$envoy_dir"
-  env DISPATCH_TEST_DATABASE_URL="$test_database_url" BASELINE_SHA="$BASELINE_SHA" \
+  bash scripts/markdown-engine.sh &&
+    env DISPATCH_TEST_DATABASE_URL="$test_database_url" BASELINE_SHA="$BASELINE_SHA" \
     go test -tags basebuild -count=1 -v -timeout 30m -run "^${broker_test}\$" ./cmd/dispatch
 ) >"$work/broker.out" 2>&1 || broker_code=$?
 broker_failure=""

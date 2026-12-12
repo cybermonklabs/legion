@@ -755,6 +755,7 @@ else
   echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
   (
     cd "$ENVOY_DIR"
+    bash "$SCRIPT_DIR/markdown-engine.sh"
     GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do

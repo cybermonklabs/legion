@@ -625,6 +625,7 @@ verified_binaries() {
     DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e bash "$script"
   else
     echo "this commit holds no ${script#../../}: built by its lines"
+    bash "$dgv_root/packages/envoy/scripts/markdown-engine.sh" "$(cd ../.. && pwd)"
     go build -o "$dgv_verified_dir/" ./cmd/dispatch ./cmd/listener ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
     go test -c -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   fi
@@ -645,7 +646,15 @@ listener_build() {
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  # A commit whose Dispatch embeds the Markdown engine builds it with cgo and the pinned clang, as
+  # the binaries job does; the other four, and an older commit's Dispatch, stay static.
+  if [ -f ../proof-editor/scripts/build-engine-bundle.ts ]; then
+    bash "$dgv_root/packages/envoy/scripts/markdown-engine.sh" "$(cd ../.. && pwd)"
+    go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch
+    CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  else
+    CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  fi
   CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
@@ -731,6 +740,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
+  bash "$dgv_root/packages/envoy/scripts/markdown-engine.sh" "$(cd ../.. && pwd)"
   DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }

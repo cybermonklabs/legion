@@ -19,6 +19,8 @@ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
+bash "$head_envoy/scripts/markdown-engine.sh" "$1"
+bash "$head_envoy/scripts/markdown-engine.sh"
 (cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
 

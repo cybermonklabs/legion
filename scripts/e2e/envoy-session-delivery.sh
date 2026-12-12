@@ -791,6 +791,7 @@ readonly natsd_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || bash scripts/markdown-engine.sh; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"

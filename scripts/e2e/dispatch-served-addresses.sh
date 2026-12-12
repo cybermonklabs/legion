@@ -159,6 +159,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/tmp"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for a Dispatch build"
   go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
@@ -177,6 +178,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" "$work/base" || fail "the base commit's Markdown engine is not ready for a Dispatch build"
   go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
   note "built the base commit's envoy-dispatch from $base_sha"
 else
@@ -194,6 +196,7 @@ log=$work/go-test.log
 status=0
 # TMPDIR is the work directory's, so every temporary file of the tests (the servers' homes, the
 # issuer's secret files, the CA the dispatch command trusts) goes with it.
+bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for the tests' build"
 (
   export_test_database_url() {
     local -

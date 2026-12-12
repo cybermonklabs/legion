@@ -470,6 +470,7 @@ steps() {
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
+  bash packages/envoy/scripts/markdown-engine.sh
   (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
   cd packages/dispatch
   phase contracts "build:contracts"

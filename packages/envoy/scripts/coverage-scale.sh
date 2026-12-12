@@ -65,6 +65,7 @@ psql "$LEGION_TEST_PG_DSN" -X -A -t -c "select name || ' = ' || current_setting(
   order by name"
 
 # Each test's own status, read from PIPESTATUS: tee's would say only that the log was written.
+bash "$(dirname "$0")/markdown-engine.sh"
 set +e
 DISPATCH_COVERAGE_SCALE_URL="$LEGION_TEST_PG_DSN" \
   go test -count=1 -v -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"

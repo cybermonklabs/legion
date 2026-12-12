@@ -3401,6 +3401,13 @@ So `envoy-infra-go` (that test's host build), `envoy-infra-build` (`go_vet_live`
 the live tags), its `go-envoy-infra` fill and `release-envoy-infra.yaml`'s live-tag vet each run
 the action. The heldport wrapper, the release binaries and the untagged tests do not reach it.
 
+A script or test helper that builds such a command itself calls
+`packages/envoy/scripts/markdown-engine.sh [<tree>]` first: it builds the tree's bundle only where
+none is there or an input is newer, so after the action it builds nothing, and it refuses a run
+whose `go env CGO_ENABLED` is not 1. Rule 20 of `.github/scripts/check-workflow-files.sh`
+(`ci_workflow_rules.py`) refuses a job whose `run:` builds `./cmd/dispatch`, `./cmd/dispatch-seed`,
+`./loadtest` or `legionbench/cmd` with the host go unless the action runs before setup-go.
+
 The browser binaries job and its fill do not export the variables; their build lines name them.
 The other binaries there, the session-stall builds of commands other than Dispatch, the release
 builds, and the daemon's `legion` keep `CGO_ENABLED=0`.

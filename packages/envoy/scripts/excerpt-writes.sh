@@ -561,11 +561,13 @@ take_tree() {
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
+bash "$root/packages/envoy/scripts/markdown-engine.sh" "$base_tree" || fail "the base commit's Markdown engine is not ready for its builds"
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"
 take_tree "$head_sha" "$head_tree"
+bash "$root/packages/envoy/scripts/markdown-engine.sh" "$head_tree" || fail "the head commit's Markdown engine is not ready for its builds"
 (cd "$head_tree/packages/envoy" && go build -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
 
 # 3. The database and its seed.

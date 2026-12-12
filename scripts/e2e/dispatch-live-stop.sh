@@ -257,6 +257,7 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
+    bash "$root/packages/envoy/scripts/markdown-engine.sh" "$work/head" &&
     go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch or the listener did not build; see build-go.log'
 

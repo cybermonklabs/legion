@@ -1870,7 +1870,8 @@ The browser ask read must fail the byte comparison because the control removes i
 
 Building this server needs cgo and the pinned LLVM 21.1.8 toolchain: the Markdown engine runs the editor's JavaScript in V8 through v8go, with the libc++ headers and archives that v8go bundles.
 The repository README's Development section shows how to download that toolchain with Bazel and set `CGO_ENABLED=1`, `CC`, `CXX`, `CGO_CXXFLAGS` and `CGO_LDFLAGS` for host Go commands.
-Keep that environment set, and run `go generate ./internal/dispatch/mdengine/` in `packages/envoy` first so the uncommitted engine bundle exists, for `go -C packages/envoy build ./cmd/dispatch`, for the local runner below and for every test in the Tests section.
+Keep that environment set, and run `go generate ./internal/dispatch/mdengine/` in `packages/envoy` first so the uncommitted engine bundle exists, for `go -C packages/envoy build ./cmd/dispatch` and for every test in the Tests section.
+`bun run dispatch:local`, `run-server.sh` and the other scripts that build this server run `packages/envoy/scripts/markdown-engine.sh` themselves, which builds a missing or stale bundle and refuses an environment without cgo.
 GCC refuses `-stdlib=libc++`; `CGO_ENABLED=0` builds only a stub that cannot parse Markdown and is for binaries such as the listener, broker and `legion` that never do.
 
 Run `bun run dispatch:local` at the repository root.

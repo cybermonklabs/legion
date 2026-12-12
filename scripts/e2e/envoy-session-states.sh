@@ -694,6 +694,7 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the listener and natsd from this checkout"
 if [ -n "$needs_dispatch" ]; then
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for a Dispatch build"
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
     fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from this checkout"

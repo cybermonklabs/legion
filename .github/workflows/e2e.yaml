@@ -209,6 +209,12 @@ jobs:
       - if: matrix.omp
         uses: ./.github/actions/install-omp
 
+      # A proof whose script builds Dispatch (./cmd/dispatch) links the Markdown engine, which needs
+      # the pinned clang and the engine bundle; the scripts call packages/envoy/scripts/markdown-engine.sh,
+      # which finds the bundle this builds and refuses a run without the exported cgo toolchain.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           # The module the proof builds: packages/daemon's driver, or packages/envoy's dispatch
