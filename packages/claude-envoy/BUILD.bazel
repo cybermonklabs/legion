@@ -99,8 +99,8 @@ bun_script_test(
 )
 
 # The five test files test:long runs (package.json's test:long names them, and its test:main leaves
-# them out). A file is here when it runs the pinned Claude Code or Codex, or when it is among the
-# slowest, so that the two halves take about the same time
+# them out, each as _SAME_LANE_SCRIPTS holds it). A file is here when it runs the pinned Claude Code
+# or Codex, or when it is among the slowest, so that the two halves take about the same time
 # (.github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit).
 _LONG = [
     "tests/answers-claude.test.ts",
@@ -109,6 +109,38 @@ _LONG = [
     "tests/open-asks-hook.test.ts",
     "tests/stop-open-asks-claude.test.ts",
 ]
+
+# The command both lane scripts start with: test:main adds a --path-ignore-patterns for each of
+# _LONG's files, and test:long names each of them.
+_TEST_COMMAND = "bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline"
+
+# A `before` for each lane, after _SAME_TEST_SCRIPT: it holds package.json's test:main and
+# test:long to the scripts _LONG makes of _TEST_COMMAND. A file added to or dropped from one
+# script's list alone would run in no lane or in both, and no other gate sees it:
+# bazel/test-inventory.sh counts a file covered when any target's srcs or data hold it, and
+# bun_test's hold every test file.
+_SAME_LANE_SCRIPTS = "".join([
+    """
+got=$(jq -r '.scripts["{script}"]' packages/claude-envoy/package.json)
+if [ "$got" != '{want}' ]; then
+  echo "packages/claude-envoy/package.json's {script} script is '$got', and packages/claude-envoy/BUILD.bazel's _LONG makes it '{want}': write the script from _LONG again" >&2
+  exit 1
+fi
+""".format(
+        script = script,
+        want = want,
+    )
+    for script, want in [
+        (
+            "test:main",
+            _TEST_COMMAND + "".join([" --path-ignore-patterns " + f for f in _LONG]),
+        ),
+        (
+            "test:long",
+            _TEST_COMMAND + "".join([" ./" + f for f in _LONG]),
+        ),
+    ]
+])
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command (`bun run
 # test:main`: every test file but _LONG's), after the build its tests read (_BUILT), with
@@ -127,7 +159,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + _BUILT,
+    before = _SAME_TEST_SCRIPT + _SAME_LANE_SCRIPTS + _BUILT,
     data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -154,7 +186,7 @@ bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + _BUILT,
+    before = _SAME_TEST_SCRIPT + _SAME_LANE_SCRIPTS + _BUILT,
     data = _TEST_DATA,
     script = "test:long",
     store_in_copy = True,
