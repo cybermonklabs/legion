@@ -2,7 +2,7 @@ name: Dispatch browser suite
 
 # The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
 # every night. ci.yaml runs the same Bazel targets in its test legs.
-# why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
+# why: .github/ci-notes/dispatch-browser.md#the-suite-its-lane-and-the-budget-rule-every-job-follows
 on:
   workflow_call:
     inputs:

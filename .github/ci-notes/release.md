@@ -122,14 +122,13 @@ what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
 Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
-(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
-and fails naming each package the list misses, with the targets that link it, or that no target
-links any longer. It fails too naming each module file the build reads that no listed path
-covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
-list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the `lint/go-notices`
-pattern set in `.github/ci/configurations.json`), and runs it after the go-notices restore of the module
-cache: it reads the step that
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, a test of the daemon's Bazel targets) runs that
+command for each target and fails naming each package the list misses, with the targets that link
+it, or that no target links any longer. It fails too naming each module file the build reads that
+no listed path covers: the go.mod of each first-party module it links, and go.work. The Bazel test
+`//.github/scripts:check_legion_release_paths` holds the list to what the release builds legion
+from (.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its
+data, which hold legion's Go, the release scripts and release.yaml: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -295,7 +294,7 @@ fold-notes prints says whether there were any.
 The Claude Code plugin, @sjawhar/claude-envoy, built and published as the two Oh My Pi plugins
 are. The difference is what it packs: the plugin's own tree carries no built file, so this job
 builds dist/ and legion/ with packages/claude-envoy/scripts/verify-build.sh — the one
-statement of what the published plugin must hold, which ci.yaml runs on every pull request —
+statement of what the published plugin must hold, which a test leg of ci.yaml runs wherever a change reaches it —
 puts that checked build into the checkout and packs it with the rest of the package.
 It also packs the Codex CLI plugin, @sjawhar/codex-envoy, from that same checked
 dist/ and at the same version: the two hosts' plugin rules cannot both hold in one package
@@ -519,19 +518,16 @@ or replaces its image under the rule in
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
-No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
-calls, which pass the three cache secrets by name and which this call skips, and otherwise
-reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
-run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
-every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
-`attest` job this call skips: its workflow-level
-block, which applies to the build (packages: write, actions: read and checks: write for the
-ci-ok report its build receives on ci.yaml's merge-group and daily calls,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
-write for the Bazel cache of those calls' Bazel steps,
-.github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
-read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
+No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
+`inherit` would hand every secret the run can read to a job that runs a PR-authored Dockerfile.
+This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:`
+blocks declare, even for the `attest` job this call skips: its workflow-level block, which
+applies to the build (contents: read, packages: write, and attestations: read for its kept
+step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).
+The call grants actions: read and checks: write as well, which worker-image.yaml declared for the
+ci-ok report its build ran while ci.yaml called it, and declares no longer: GitHub refuses a caller
+that grants less than the called workflow declares, never one that grants more.
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
 

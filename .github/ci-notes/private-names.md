@@ -61,24 +61,23 @@ number is the whole key.
 
 The job's check run is named `private-names`, and rule 9 of
 .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
-or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
-runs only when another calls it posts its check under the caller job's name, so it carries none),
-and that check fails a pull request's ci-ok. The rule holds in a pull request that leaves rule 9
-as main has it: a pull request runs its own copy of the rule, and a name built another way (a
-`format()` call, a matrix value) is not read, so the review of a pull request's workflow files
-holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
-`private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
-name expression's text
-(.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
-`private-names`, a term this job finds holds the pull request out of the merge queue, and so does
-a run that never starts, since the required check is then missing rather than passed by another
-workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
-also report, a run that never started would leave only their passing rows
+or as a literal of its name expression, but a ci.yaml job of that id, which ci.yaml holds none of
+today (a job of a workflow that runs only when another calls it posts its check under the caller
+job's name, so it carries none), and that check fails a pull request's ci-ok. The rule holds in a
+pull request that leaves rule 9 as main has it: a pull request runs its own copy of the rule, and a
+name built another way (a `format()` call, a matrix value) is not read, so the review of a pull
+request's workflow files holds back a hostile one.
+ci.yaml posts no `private-names` on a merge group: the private-name check of the tree is the Bazel
+test `//.github/scripts:check_private_names`, which a test leg runs, public-only, wherever a change
+reaches it (.github/scripts/workflow_paths.py says what the ruleset needs first). So once main's
+ruleset requires `private-names`, a term this job finds holds the pull request out of the merge
+queue, and so does a run that never starts, since the required check is then missing rather than
+passed by another workflow's row; and the queue's groups would need a `private-names` check of
+their own before the ruleset can require the name. Under the name `pr-title`, which ci.yaml's and
+pr-title.yaml's public-only jobs also report, a run that never started would leave only their
+passing rows
 (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
-Until the ruleset requires the name, a failed run here is a red check that blocks nothing. On a
-merge group ci.yaml reports `private-names`, public-only, over a tree whose pull request this
-job has checked.
+Until the ruleset requires the name, a failed run here is a red check that blocks nothing.
 
 The same rule holds back every open pull request whose head saw none of this workflow's events
 since it merged: such a head has no `private-names` row, and a required check with no row never
