@@ -531,3 +531,5 @@ func led(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
 	}
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
+
+func TestSleepControl(tt *testing.T) { time.Sleep(time.Nanosecond) }
