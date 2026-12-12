@@ -204,6 +204,8 @@ type Claim struct {
 	// TreeEpoch is the durable lifecycle epoch this claim bound to before its first persistence.
 	// A cleanup reservation closes that epoch before a later claim/launch can write or run.
 	TreeEpoch uint64
+	// WakePlace is the stopped launch's saved pacing position, if it has one.
+	WakePlace *wakepace.SavedPlace `json:"-"`
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
@@ -2681,6 +2683,13 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
+		var err error
+		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
+		if err != nil {
+			return nil, fmt.Errorf("restore claim %s wake position: %w", c.Token, err)
+		}
+	}
 	return m, nil
 }
 
@@ -7450,7 +7459,11 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	if m.deps.WakePace.Pacer != nil {
+		c.WakePlace = m.keptPlace.Save()
+	}
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -7609,6 +7622,10 @@ func copyClaim(c Claim) Claim {
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()
+	if c.WakePlace != nil {
+		place := *c.WakePlace
+		c.WakePlace = &place
+	}
 	if c.WorkingRepository != nil {
 		repo := *c.WorkingRepository
 		c.WorkingRepository = &repo

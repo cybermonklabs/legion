@@ -3679,6 +3679,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 // survived (machine.go's Claim).
 func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.keptPlace = wakepace.KeptPlace{}
+	m.claim.WakePlace = nil
 	m.claim.State = StateReady
 	// The cause of a forget is kept for the launches of the fresh agent until it comes up
 	// (Machine.lostCause): the first launch after this ready continues a session of its own.

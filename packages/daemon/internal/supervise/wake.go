@@ -854,6 +854,7 @@ func (m *Machine) spendKeptPlace() wakepace.Let {
 		let.KeptPlace, let.JoinedAt = true, kept.JoinedAt
 	}
 	m.keptPlace = wakepace.KeptPlace{}
+	m.claim.WakePlace = nil
 	return let
 }
 

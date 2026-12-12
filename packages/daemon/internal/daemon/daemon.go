@@ -1018,6 +1018,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
 	}
+	if wakePacer != nil {
+		wakePacer.SetBoot(bootID)
+	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
 	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on

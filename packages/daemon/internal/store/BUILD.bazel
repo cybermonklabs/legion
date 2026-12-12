@@ -99,6 +99,7 @@ go_test(
         "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/wakepace",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/testparallel",

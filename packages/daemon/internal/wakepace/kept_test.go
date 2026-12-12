@@ -181,3 +181,56 @@ func TestAKeptFirstPositionReturnsToFirstWhenRejoiningSecond(t *testing.T) {
 		t.Fatal("the younger First place was let out before the kept First position")
 	}
 }
+
+func TestSavedPositionsKeepTheirOrderAcrossPacerBoots(t *testing.T) {
+	t.Parallel()
+	older, _ := newPacer(rate, 1)
+	older.SetBoot(11)
+	older.Join(Second)
+	first, waiting := older.Join(Second).Keep()
+	if !waiting || first.Save() == nil {
+		t.Fatal("the first waiting place was not saved")
+	}
+	middle, _ := newPacer(rate, 1)
+	middle.SetBoot(12)
+	middle.Join(Second)
+	second, waiting := middle.Join(Second).Keep()
+	if !waiting || second.Save() == nil {
+		t.Fatal("the second waiting place was not saved")
+	}
+	current, _ := newPacer(rate, 1)
+	current.SetBoot(13)
+	current.Join(Second)
+	younger := current.Join(Second)
+	recoveredSecond, err := current.Restore(*second.Save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredFirst, err := current.Restore(*first.Save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	returnedSecond := recoveredSecond.Rejoin(Second)
+	returnedFirst := recoveredFirst.Rejoin(Second)
+	if !returnedFirst.Before(returnedSecond) || !returnedSecond.Before(younger) {
+		t.Fatal("saved positions did not return before later boots' joins")
+	}
+}
+
+func TestInvalidSavedPositionsAreRefused(t *testing.T) {
+	t.Parallel()
+	p, _ := newPacer(rate, 1)
+	valid := SavedPlace{Boot: 1, Sequence: 1, Queue: Second, JoinedAt: origin}
+	for _, invalid := range []SavedPlace{
+		{}, {Boot: -1, Sequence: 1, Queue: Second, JoinedAt: origin},
+		{Boot: 1, Sequence: 1, Queue: Queue(3), JoinedAt: origin},
+		{Boot: 1, Sequence: 1, Queue: Second, JoinedAt: origin, Joined: -1},
+	} {
+		if _, err := p.Restore(invalid); err == nil {
+			t.Fatalf("accepted invalid saved position %+v", invalid)
+		}
+	}
+	if _, err := p.Restore(valid); err != nil {
+		t.Fatalf("refused valid saved position: %v", err)
+	}
+}

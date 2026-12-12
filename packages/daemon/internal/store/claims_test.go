@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // at is a time Postgres stores exactly: timestamptz keeps microseconds.
@@ -605,6 +606,39 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	}
 
 	sameClaim(t, onlyClaim(t, store), second)
+}
+
+func TestAClaimsWakePlaceRoundTripsAndOldStateWritesClearIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateRetired
+	want.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	want.State = supervise.StateQueued
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	if _, err := st.Pool().Exec(ctx, "update claims set state = 'retired' where token = $1", string(want.Token)); err != nil {
+		t.Fatal(err)
+	}
+	want.State, want.WakePlace = supervise.StateRetired, nil
+	sameClaim(t, onlyClaim(t, st), want)
+	want.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, "update claims set generation = generation + 1 where token = $1", string(want.Token)); err != nil {
+		t.Fatal(err)
+	}
+	want.Generation++
+	want.WakePlace = nil
+	sameClaim(t, onlyClaim(t, st), want)
 }
 
 // A claim's plugin contract and the daemon contract its last stale relaunch was made for are
