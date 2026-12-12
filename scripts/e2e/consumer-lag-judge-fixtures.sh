@@ -50,6 +50,8 @@ declare -A reason=(
   [acme-names-infra]='FAIL: a sample of another project: ACME'
   [half-written-line]='UNKNOWN: sample line 701 could not be parsed (1 in all)'
   [half-written-stall]="FAIL: legion-go-ACME-github's oldest message is over 300 s old"
+  [half-written-run]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z (6 lines could not be parsed)'
+  [gap-6-unparsed-elsewhere]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z'
 )
 
 count=0

@@ -103,13 +103,23 @@ result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg sta
       select($later.open - $earlier.open > 10) |
       {name: $name, from: $earlier.open, to: $later.open, earlier: $earlier.at, later: $later.at, t: $later.t}] |
     min_by(.t) // null;
+  # The samples of [S, E), each with its minute bucket.
+  def in_range: [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}];
   # Each line of the input is one sample; a line that does not parse is set aside by its number.
-  (split("\n") | if .[-1] == "" then .[:-1] else . end | to_entries) as $lines |
-  [$lines[] | select(.value | try (fromjson | true) catch false | not) | .key + 1] as $unparsed |
-  [$lines[] | .value | try fromjson catch empty] |
+  (split("\n") | if .[-1] == "" then .[:-1] else . end | to_entries |
+    map(.key as $k | .value | (try {ok: true, v: fromjson} catch {ok: false}) + {line: ($k + 1)})) as $lines |
+  [$lines[] | select(.ok | not) | .line] as $unparsed |
+  [$lines[] | select(.ok) | .v] as $parsed |
+  # Each unparsed line lies between the samples of the nearest lines that parse and carry a time: its
+  # bracket {lo, hi} is their minute buckets, open where there is no such line.
+  [$lines[] | select(.ok) | {line, m: (.v | try (.at | micros / 60000000 | floor) catch null)} | select(.m != null)] as $placed |
+  [$unparsed[] as $u | {lo: ([$placed[] | select(.line < $u) | .m] | max // -1), hi: ([$placed[] | select(.line > $u) | .m] | min // 1e18)}] as $brackets |
+  # How many unparsed lines may lie in the minute buckets [$a, $b].
+  def unparsed_in($a; $b): [$brackets[] | select(.lo <= $b and .hi >= $a)] | length;
+  $parsed |
   (if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
-  else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
+  else in_range |
     if length == 0 then "UNKNOWN: no samples in the range"
     else
       ([.[] | select(readable)] | first) as $first |
@@ -129,8 +139,17 @@ result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg sta
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end
   end) |
+  if startswith("FAIL") then
+    # A run, hour or coverage FAIL over minutes that unparsed lines may fill comes in part from the
+    # instrument: the verdict says how many such lines there are.
+    (if test(" minutes in a row with no counted sample, from ") then ($parsed | in_range | longest_gap) as $g | unparsed_in($g.start; $g.start + $g.length - 1)
+     elif test(" handled no message in hour ") then ($parsed | in_range | silent_hour) as $h |
+       unparsed_in((($from_us + $h.k * 3600000000) / 60000000 | floor); (($from_us + ($h.k + 1) * 3600000000 - 1) / 60000000 | floor))
+     elif . == "FAIL: fewer than 1380 distinct minutes" then unparsed_in(($from_us / 60000000 | floor); (($to_us - 1) / 60000000 | floor))
+     else 0 end) as $n |
+    if $n > 0 then . + " (\($n) lines could not be parsed)" else . end
   # A FAIL of the daemon on the lines that parsed outranks a line the instrument left unparsed.
-  if startswith("FAIL") or ($unparsed | length) == 0 then .
+  elif ($unparsed | length) == 0 then .
   else "UNKNOWN: sample line \($unparsed[0]) could not be parsed (\($unparsed | length) in all)" end') || { echo 'FAIL: invalid sample input' >&2; exit 1; }
 printf '%s\n' "$result"
 case "$result" in PASS:*) exit 0 ;; *) exit 1 ;; esac

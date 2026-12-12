@@ -6,12 +6,14 @@
 # line with a missing field or a field of the wrong type. Then it judges every rule and names each one
 # the day breaks: a line of another revision; a line whose minute ends at or before S (the minute the
 # daemon booted in, which starts before S, is allowed) or starts at or after E; a line that lacks a
-# consumer, each of the --consumers names, else a name ending in -dispatch, -github and -wake; a
-# consumer group with no whole-number applied, which is never read as 0; fewer than 1,380 distinct
-# minutes; a prefixLagSeconds above 300; an exclusive wait above 5 s; no peak of 2 or more; and a
-# whole hour [S + k h, S + (k + 1) h) in which one of those consumers applied nothing (the sum of its
-# applied over the hour's lines is 0). An empty log is UNKNOWN. It prints one verdict line and exits
-# 0 for PASS, 1 otherwise.
+# consumer, each of the --consumers names, else the legion-go-<project>-dispatch, -github and -wake
+# groups of the one project the lines name; a consumer group with no whole-number applied, which is
+# never read as 0; fewer than 1,380 distinct minutes; a prefixLagSeconds above 300; an exclusive wait
+# above 5 s; no peak of 2 or more; and a whole hour [S + k h, S + (k + 1) h) in which one of those
+# consumers applied nothing (the sum of its applied over the hour's lines is 0). A line counts in the
+# hour its minute starts in, so a fact applied in the first seconds of hour k + 1 can fill hour k,
+# never more than one minute's line; the boot minute counts in hour 0. An empty log is UNKNOWN. It
+# prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 revision= from= to= consumers=
 while [ "$#" -gt 0 ]; do
@@ -44,10 +46,6 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
     (.exclusiveWaitMaxSeconds | nonnegative) and (.exclusiveWaitingOldestSeconds | nonnegative) and
     (.consumers | type == "object" and length > 0 and all(.[]; type == "object" and (.prefixLagSeconds | nonnegative)));
   def outside: (.minute | fromdateiso8601) as $start | $start + 60 <= $from_s or $start > $to_s or ($start == $to_s and $to_ns == 0);
-  # The consumers every line must carry: each --consumers name, else one ending in each suffix. Each
-  # is {label, name} or {label, suffix}, which matches tests a consumer group name against.
-  def expected: if $consumers == "" then ["dispatch", "github", "wake"] | map(. as $k | {label: "the \($k) consumer", suffix: ("-" + $k)})
-    else $consumers | split(",") | map({label: ., name: .}) end;
   def matches($e): if $e.name then . == $e.name else endswith($e.suffix) end;
   # The whole hour of the window a line falls in, k from 0 to 23; the boot minute, which starts before
   # S, falls in hour 0.
@@ -59,18 +57,32 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
     if any(.[]; valid | not) then "FAIL: missing or invalid minute-line field"
     else
       . as $lines |
+      # The consumers every line must carry: each --consumers name, else the three consumers of the one
+      # project whose legion-go-<project>-dispatch, -github and -wake groups the lines name, so another
+      # project'"'"'s group fills nothing; with no legion-go- group at all, one ending in each suffix.
+      # Each is {label, name} or {label, suffix}, which matches tests a group name against.
+      ([$lines[].consumers | keys[]] | unique | map(capture("^legion-go-(?<p>.+)-(?<k>dispatch|github|wake)$") // empty)) as $caps |
+      ($caps | map(.p) | unique) as $projects |
+      ([$projects[] as $p | select([$caps[] | select(.p == $p) | .k] | unique | length == 3) | $p]) as $complete |
+      (if $consumers != "" then {list: ($consumers | split(",") | map({label: ., name: .}))}
+       elif ($projects | length) == 0 then {list: (["dispatch", "github", "wake"] | map({label: "the \(.) consumer", suffix: ("-" + .)}))}
+       elif ($projects | length) == 1 or ($complete | length) == 1 then
+         (if ($projects | length) == 1 then $projects[0] else $complete[0] end) as $p |
+         {list: (["dispatch", "github", "wake"] | map("legion-go-\($p)-\(.)" | {label: ., name: .}))}
+       else {list: [], projects: $projects} end) as $expected |
       # The first expected consumer a line lacks.
-      ([$lines[] | .consumers as $c | expected[] | select(. as $e | $c | keys | any(matches($e)) | not) | .label] | first) as $lacking |
+      ([$lines[] | .consumers as $c | $expected.list[] | select(. as $e | $c | keys | any(matches($e)) | not) | .label] | first) as $lacking |
       # The first consumer group with no whole-number applied: {minute, name}.
       ([$lines[] | .minute as $m | .consumers | to_entries[] | select(.value.applied | whole | not) | {minute: $m, name: .key}] | first) as $no_applied |
       # Each expected consumer'"'"'s applied summed by hour, over the lines inside the window, counting
       # only whole-number applied values; the first {label, k} whose sum is 0.
       ([$lines[] | select(outside | not) | {k: hour, consumers}]) as $inside |
-      (first(range(0; 24) as $k | expected[] as $e |
+      (first(range(0; 24) as $k | $expected.list[] as $e |
         select([$inside[] | select(.k == $k) | .consumers | to_entries[] | select(.key | matches($e)) | .value.applied | select(whole)] | add // 0 | . == 0) |
         {label: $e.label, k: $k}) // null) as $idle |
       [
         (if any($lines[]; .revision != $revision) then "wrong revision" else empty end),
+        (if $expected.projects then "the lines name the consumers of more than one project, and no one project alone names all three: \($expected.projects | join(", "))" else empty end),
         (if any($lines[]; outside) then "minute outside range" else empty end),
         (if $lacking != null then "a minute line lacks \($lacking)" else empty end),
         (if $no_applied != null then "the minute line of \($no_applied.minute) has no whole-number applied for \($no_applied.name)" else empty end),

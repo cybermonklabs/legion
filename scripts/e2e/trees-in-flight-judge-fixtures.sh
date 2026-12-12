@@ -26,6 +26,12 @@ declare -A reason=(
   [missing-applied]='FAIL: the minute line of 2026-01-01T08:20:00Z has no whole-number applied for legion-go-ACME-github'
   [applied-string]='FAIL: the minute line of 2026-01-01T08:20:00Z has no whole-number applied for legion-go-ACME-github'
   [applied-one-per-hour]='PASS: 1440 distinct minutes'
+  [applied-fraction]='FAIL: the minute line of 2026-01-01T08:20:00Z has no whole-number applied for legion-go-ACME-github'
+  [mid-hour-idle-0730]='FAIL: legion-go-ACME-github applied nothing in hour 7 of the window, from 2026-01-01T07:30:00Z'
+  [mid-hour-idle-0800]='PASS: 1440 distinct minutes'
+  [boot-minute-applies]='PASS: 1440 distinct minutes'
+  [other-project-fills-hour]='FAIL: legion-go-ACME-github applied nothing in hour 10 of the window, from 2026-01-01T10:00:00Z'
+  [two-projects]='PASS: 1440 distinct minutes'
   [wrong-type]='FAIL: missing or invalid minute-line field'
   [wrong-revision]='FAIL: wrong revision'
   [outside]='FAIL: minute outside range'
@@ -58,11 +64,14 @@ for program in "$fixtures"/*.jq; do
   [ "$name" = day ] || [ -n "${reason[$name]+set}" ] || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
 done
 
-# With no consumers named, the judge expects a -dispatch, a -github and a -wake consumer.
+# With no consumers named, the judge expects the -dispatch, -github and -wake consumers of the one
+# project the lines name.
 declare -A unnamed=(
   [pass]='PASS: 1440 distinct minutes'
-  [missing-consumer]='FAIL: a minute line lacks the github consumer'
-  [wake-absent]='FAIL: a minute line lacks the wake consumer; the wake consumer applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z'
+  [missing-consumer]='FAIL: a minute line lacks legion-go-ACME-github'
+  [wake-absent]='FAIL: a minute line lacks legion-go-ACME-wake; legion-go-ACME-wake applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z'
+  [other-project-fills-hour]='FAIL: legion-go-ACME-github applied nothing in hour 10 of the window, from 2026-01-01T10:00:00Z'
+  [two-projects]='FAIL: the lines name the consumers of more than one project, and no one project alone names all three: ACME, OTHER'
 )
 for name in "${!unnamed[@]}"; do
   output=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq" |
