@@ -84,9 +84,9 @@ func instructionBreaks(line string) []broken {
 	return found
 }
 
-// codeAsWords is line with each span in code font, as ste-lint cuts one ("`" to the next "`"),
-// written as one word that codeWord starts and ends, and the replacer that writes each such word
-// back as its span.
+// codeAsWords is line, in the ste-lint port's own word form (codeSpan), with each span in code
+// font, as ste-lint cuts one ("`" to the next "`"), written as one word that codeWord starts and
+// ends, and the replacer that writes each such word back as its span.
 func codeAsWords(line string) (string, *strings.Replacer) {
 	var written strings.Builder
 	var spans []string

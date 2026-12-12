@@ -577,6 +577,9 @@ func shownWords(node *pmdoc.Node) string {
 	return value
 }
 
+// codeSpan is code in code font in the ste-lint port's own word form, which no reader takes for
+// Markdown: the code between backtick runs one longer than its longest, spaced where it starts or
+// ends with a backtick.
 func codeSpan(code string) string {
 	longest, run := 0, 0
 	for _, char := range code {
