@@ -82,6 +82,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often a test process's document sockets and live sockets resolve their caller again, each closing at the first check that refuses it, in place of the one second a deployment checks at; a positive Go duration, for a test that shows what a longer check leaves open. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", Default: "`12s`", Required: "no",
 			Description: "How long a test process's sender keeps trying a listener that is being replaced before a send to a session that is gone settles failed; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DEFINE_BOUND", Default: "`2m30s`", Required: "no",
+			Description: "How long a test process lets one Define run before it ends the Define and the statement its database holds, in place of the 150 seconds a deployment allows; a positive Go duration of at most `2m30s`. Set only with `DISPATCH_TEST_HOOKS=1`. The browser harness sets `30s` where its server calls the stand-in model; `packages/dispatch/e2e/run-server.sh` sets it and says why."},
 		{Name: "DISPATCH_TEST_HORIZON_STALL_AFTER", Default: "`5s`", Required: "no",
 			Description: "How long a test process's pending event-horizon observation waits before the process logs its stall warning, in place of the five seconds a deployment waits; a positive Go duration, for an end-to-end test whose own wait keys on that warning. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_HORIZON_WARN_EVERY", Default: "`30s`", Required: "no",

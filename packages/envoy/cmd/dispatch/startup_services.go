@@ -409,6 +409,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
+	built.DefineBound = boot.DefineBound
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

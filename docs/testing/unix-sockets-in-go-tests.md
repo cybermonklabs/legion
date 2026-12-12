@@ -8,7 +8,7 @@ A tmux server socket has the same limit (`File name too long`).
 With a long test name and a socket under it, or under a directory made from it (an `XDG_RUNTIME_DIR`, `HOME` or state directory a test sets to `t.TempDir()`), a temporary directory of about 20 bytes is enough to pass the limit, as on a dev box whose `TMPDIR` is on a data disk.
 
 - Take a test's socket directory from the module's `internal/testtmp`, the one helper every test that binds a socket calls (`packages/daemon/internal/testtmp` and `packages/envoy/internal/testtmp`).
-  The two packages copy `Dir`, `Place`, `Socket`, `MaxSocketPath` and their shared implementation, except for `Dir`'s module-specific caller notes.
+  The two packages copy `Dir`, `Place`, `Socket`, `MaxSocketPath`, `Without`, `WithoutAccepting` and their helpers, except for the per-module paragraphs in `Dir`'s, `Without`'s and `WithoutAccepting`'s comments.
   `testtmp.Dir(t, longest)` is a fresh directory of the test's own, removed when the test ends, where `longest` is the longest path the test puts inside it, written relative to the directory (`"g9/.s.PGSQL.5432"`);
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
@@ -16,8 +16,8 @@ With a long test name and a socket under it, or under a directory made from it (
   A once-per-binary socket directory that a `TestMain` owns, which no `*testing.T` outlives, comes from `testtmp.Place(longest)` instead, the placement `Dir` itself calls.
   `Place` answers the directory and the line saying it fell back to `/tmp`, empty where it did not, and its caller logs that line and removes the directory.
   The failover drill's broker server (`cmd/dispatch/proof_failover_test.go` in the envoy module) is that site.
-  `Without`, `WithoutAccepting` and their character-selection helpers exist only in `packages/envoy/internal/testtmp`, where tests need paths that omit characters their tools cannot take.
-  The daemon copy has no caller for those helpers and does not include them.
+  `Without` and `WithoutAccepting` choose paths that omit characters their tools cannot take.
+  [A test names its temporary paths as its tool reads them](a-test-names-its-temporary-paths-as-its-tool-reads-them.md) describes when to use them.
   Each module's `internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
   It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
