@@ -608,6 +608,14 @@ func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 		{StatusCutShort, VariantNormal, []string{"h-v-job"}},
 		// The never-relayed plant control, a run of the one check whose manifest names its variant.
 		{StatusComplete, VariantUnrelayedPlant, []string{"h-v-events"}},
+		// The case runs of the split checks, each a run of the check whose manifest names its variant.
+		{StatusComplete, VariantRepairWindow, []string{"h-v-counters"}},
+		{StatusComplete, VariantCensusEligibility, []string{"h-v-recipients"}},
+		{StatusComplete, VariantCensusRecordLoss, []string{"h-v-recipients"}},
+		{StatusComplete, VariantCensusFullErasure, []string{"h-v-recipients"}},
+		{StatusComplete, VariantCensusSameSequence, []string{"h-v-recipients"}},
+		{StatusComplete, VariantGaugeTwoProcess, []string{"h-v-traffic"}},
+		{StatusComplete, VariantGaugeBindingExpiry, []string{"h-v-traffic"}},
 	} {
 		name := row.status + "-" + row.variant
 		t.Run(name, func(t *testing.T) {

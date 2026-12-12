@@ -2,7 +2,9 @@ package envoyload
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -18,14 +20,90 @@ const (
 // copies: the normal clauses and events.unrelayed-population, which no other run requires.
 const VariantUnrelayedPlant = "unrelayed_plant"
 
+// The case variants of the split checks h-v-counters, h-v-recipients and h-v-traffic: each is a
+// run file of its own, the repair, census or gauge case whose record alone can pass the clauses
+// that name it, so a normal run of its check leaves those clauses out.
+const (
+	VariantRepairWindow       = "repair_window"
+	VariantCensusEligibility  = "census_eligibility"
+	VariantCensusRecordLoss   = "census_record_loss"
+	VariantCensusFullErasure  = "census_full_erasure"
+	VariantCensusSameSequence = "census_same_sequence"
+	VariantGaugeTwoProcess    = "gauge_two_process"
+	VariantGaugeBindingExpiry = "gauge_binding_expiry"
+)
+
+// variantKind is how a variant that a clause names in Only chooses the clauses its run requires.
+type variantKind int
+
+const (
+	// caseVariant requires only the clauses that name it, as invalid_build does: its run is a case
+	// whose record alone can pass them, and the check's other clauses are its other runs'.
+	caseVariant variantKind = iota + 1
+	// additionVariant requires the normal clauses and those that name it, as unrelayed_plant does.
+	additionVariant
+)
+
+// variantKinds is the kind of every variant a clause names in Only (README "Top-level fields",
+// variant). normal and pre_counter_baseline are none of them: every check has both, and each
+// requires the clauses with no Only. The package refuses to load where a clause names a variant
+// this table lacks, or where it holds one that no clause names (checkVariantKinds).
+var variantKinds = map[string]variantKind{
+	VariantInvalidBuild:       caseVariant,
+	VariantUnrelayedPlant:     additionVariant,
+	VariantRepairWindow:       caseVariant,
+	VariantCensusEligibility:  caseVariant,
+	VariantCensusRecordLoss:   caseVariant,
+	VariantCensusFullErasure:  caseVariant,
+	VariantCensusSameSequence: caseVariant,
+	VariantGaugeTwoProcess:    caseVariant,
+	VariantGaugeBindingExpiry: caseVariant,
+}
+
+func init() {
+	if err := checkVariantKinds(checkManifests, variantKinds); err != nil {
+		panic("envoyload: the variant table and the clause manifest disagree: " + err.Error())
+	}
+}
+
+// checkVariantKinds refuses a variant that a clause of manifests names in Only but kinds lacks,
+// one that kinds holds but no clause names, one of no kind, and normal or pre_counter_baseline in
+// kinds, which every check has with their own rule.
+func checkVariantKinds(manifests []CheckManifest, kinds map[string]variantKind) error {
+	var errs []error
+	named := map[string]bool{}
+	for _, m := range manifests {
+		for _, c := range m.Clauses {
+			for _, variant := range c.Only {
+				named[variant] = true
+				if _, ok := kinds[variant]; !ok {
+					errs = append(errs, fmt.Errorf("clause %s of check %s names the variant %q, which the variant table lacks", c.ID, m.Check, variant))
+				}
+			}
+		}
+	}
+	for _, variant := range slices.Sorted(maps.Keys(kinds)) {
+		switch kind := kinds[variant]; {
+		case variant == VariantNormal || variant == VariantPreCounterBaseline:
+			errs = append(errs, fmt.Errorf("the variant table holds %q, which every check has with its own rule", variant))
+		case kind != caseVariant && kind != additionVariant:
+			errs = append(errs, fmt.Errorf("the variant table gives %q no kind, neither case nor addition", variant))
+		case !named[variant]:
+			errs = append(errs, fmt.Errorf("the variant table holds %q, which no clause names", variant))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // ManifestClause is one clause of a check.
 type ManifestClause struct {
 	// ID is the clause id that expect_fail and the judge's verdicts name.
 	ID string
 	// Side is the side whose judge gives the clause's verdict, SideA or SideB.
 	Side string
-	// Only names the control variants that alone require the clause. A clause with none is
-	// required by every variant but invalid_build.
+	// Only names the variants of variantKinds that require the clause; normal and
+	// pre_counter_baseline runs do not. A clause with none is required by normal,
+	// pre_counter_baseline and each addition variant, and by no case variant.
 	Only []string
 	// BaselineNotAvailable marks a comparison of the receipts, hand-overs and moves, which a build
 	// before the delivery change cannot make: a pre_counter_baseline run gives it an explicit
@@ -55,34 +133,28 @@ func (m CheckManifest) Clause(id string) (ManifestClause, bool) {
 }
 
 // hasVariant is whether a run of the check may declare variant: normal and pre_counter_baseline
-// for every check, a control variant only where a clause of the check names it.
+// for every check, a variant of variantKinds only where a clause of the check names it.
 func (m CheckManifest) hasVariant(variant string) bool {
-	switch variant {
-	case VariantNormal, VariantPreCounterBaseline:
+	if variant == VariantNormal || variant == VariantPreCounterBaseline {
 		return true
-	case VariantInvalidBuild, VariantUnrelayedPlant:
-		return slices.ContainsFunc(m.Clauses, func(c ManifestClause) bool { return slices.Contains(c.Only, variant) })
 	}
-	return false
+	return slices.ContainsFunc(m.Clauses, func(c ManifestClause) bool { return slices.Contains(c.Only, variant) })
 }
 
 // RequiredClauses is every clause id a run of variant must give a verdict, in the manifest's
-// order. Normal and pre_counter_baseline runs require every clause but those of a control
-// variant; invalid_build requires only its clause; unrelayed_plant requires the normal clauses
-// and its own. A variant the check does not have is refused.
+// order. Normal and pre_counter_baseline runs require every clause with no Only; a case variant
+// of variantKinds requires only the clauses that name it (invalid_build: job.invalid-build), and
+// an addition variant the clauses with no Only and its own (unrelayed_plant). A variant the check
+// does not have is refused.
 func (m CheckManifest) RequiredClauses(variant string) ([]string, error) {
 	variant = cmp.Or(variant, VariantNormal)
 	if !m.hasVariant(variant) {
 		return nil, fmt.Errorf("check %s has no variant %q", m.Check, variant)
 	}
+	withNormal := variantKinds[variant] != caseVariant
 	var ids []string
 	for _, c := range m.Clauses {
-		switch {
-		case len(c.Only) > 0:
-			if slices.Contains(c.Only, variant) {
-				ids = append(ids, c.ID)
-			}
-		case variant != VariantInvalidBuild:
+		if len(c.Only) == 0 && withNormal || slices.Contains(c.Only, variant) {
 			ids = append(ids, c.ID)
 		}
 	}
@@ -234,11 +306,16 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-counters",
 		Side:  SideB,
+		// counters.repair-window is the repair case's alone (repair_window).
 		Clauses: withBaselineNotAvailable(
-			clauseIDs(SideB, "counters", "no-move", "sent", "delivered", "handover", "completed", "nak", "refused", "expired",
-				"deadletter", "gap", "minute-stored", "minute-delivered", "minute-refused", "minute-again", "minute-deadletter",
-				"owed-age", "awaiting", "refusal-causes", "missing-consumer", "restart", "lifecycle", "forget-case", "open",
-				"alert-refusal", "alert-missing", "alert-restart", "series", "lost-window", "repair-window", "api-source-proof"),
+			slices.Concat(
+				clauseIDs(SideB, "counters", "no-move", "sent", "delivered", "handover", "completed", "nak", "refused", "expired",
+					"deadletter", "gap", "minute-stored", "minute-delivered", "minute-refused", "minute-again", "minute-deadletter",
+					"owed-age", "awaiting", "refusal-causes", "missing-consumer", "restart", "lifecycle", "forget-case", "open",
+					"alert-refusal", "alert-missing", "alert-restart", "series", "lost-window"),
+				[]ManifestClause{{ID: "counters.repair-window", Side: SideB, Only: []string{VariantRepairWindow}}},
+				clauseIDs(SideB, "counters", "api-source-proof"),
+			),
 			prefixed("counters", "delivered", "handover", "open")...,
 		),
 		AggregateDeps: map[string][]string{
@@ -250,8 +327,19 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-recipients",
 		Side:  SideB,
-		Clauses: clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other", "eligibility",
-			"completion", "committed-uncounted", "record-loss", "full-erasure", "baseline-clock", "api-source-proof"),
+		// The census cases' clauses: each is required only by the case runs that name it.
+		Clauses: slices.Concat(
+			clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other"),
+			[]ManifestClause{{ID: "recipients.eligibility", Side: SideB, Only: []string{VariantCensusEligibility}}},
+			clauseIDs(SideB, "recipients", "completion"),
+			[]ManifestClause{
+				{ID: "recipients.committed-uncounted", Side: SideB, Only: []string{VariantCensusRecordLoss}},
+				{ID: "recipients.record-loss", Side: SideB, Only: []string{VariantCensusRecordLoss}},
+				{ID: "recipients.full-erasure", Side: SideB, Only: []string{VariantCensusFullErasure, VariantCensusSameSequence}},
+				{ID: "recipients.baseline-clock", Side: SideB, Only: []string{VariantCensusSameSequence}},
+			},
+			clauseIDs(SideB, "recipients", "api-source-proof"),
+		),
 	},
 	{
 		Check:   "h-v-api-accounting",
@@ -261,11 +349,18 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-traffic",
 		Side:  SideB,
-		Clauses: clauseIDs(SideB, "traffic", "served", "logical", "records", "retries", "role-caller-log", "versions", "hooks",
-			"actions", "sizes", "cardinality", "registrations", "resume", "role-sends", "live-sessions", "session-starts",
-			"session-ends", "roles", "relay-replies", "webhooks", "check-observations", "api-coherent", "api-cumulative",
-			"api-interval", "api-attribution", "operation-outcomes", "api-source-proof", "next-excluded", "binding-gauges",
-			"binding-freshness", "series"),
+		// The gauge cases' clauses: each is required only by its case run.
+		Clauses: slices.Concat(
+			clauseIDs(SideB, "traffic", "served", "logical", "records", "retries", "role-caller-log", "versions", "hooks",
+				"actions", "sizes", "cardinality", "registrations", "resume", "role-sends", "live-sessions", "session-starts",
+				"session-ends", "roles", "relay-replies", "webhooks", "check-observations", "api-coherent", "api-cumulative",
+				"api-interval", "api-attribution", "operation-outcomes", "api-source-proof", "next-excluded"),
+			[]ManifestClause{
+				{ID: "traffic.binding-gauges", Side: SideB, Only: []string{VariantGaugeTwoProcess}},
+				{ID: "traffic.binding-freshness", Side: SideB, Only: []string{VariantGaugeBindingExpiry}},
+			},
+			clauseIDs(SideB, "traffic", "series"),
+		),
 		// The API clause dependency graph: an interval needs a coherent cut; a cumulative count
 		// needs a coherent cut and its attribution; the series aggregate needs every API leaf and
 		// the native operation and source-proof leaves.
