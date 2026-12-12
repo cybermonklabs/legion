@@ -172,6 +172,7 @@ export const pl01: Scenario = async (page, source) => {
   const taskBlocks = new Map([...plan.tasks, plan.descendant].map((task) => [task.id, task.block]));
   const statements = [...fixture.statements, ...(fixture.canonical?.criteria ?? [])];
   const statementBlocks = new Map(statements.map((node) => [node.id, node.block]));
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   await recordInput(page, source);
   for (const task of plan.tasks.slice(0, 10)) {
@@ -288,6 +289,7 @@ export const pl05: Scenario = async (page, source) => {
       ? undefined
       : root(page).locator(`[data-plan-task-id=${JSON.stringify(task.id)}]`),
   }));
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   for (const task of individualLive) {
     await expect(nodeRow(page, task), `expected live task ${task.id} is present once`).toHaveCount(
@@ -346,6 +348,7 @@ export const pl06: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   assertUniqueRendererIds(plan.tasks);
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no tasks");
@@ -364,6 +367,7 @@ export const pl07: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   assertUniqueRendererIds(plan.tasks);
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   const first = plan.tasks[0];
   const second = plan.tasks[1];
@@ -386,6 +390,7 @@ export const pl07: Scenario = async (page, source) => {
 export const pl07ReadOrder: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
+  await requirePlanView(page, source, fixture);
   const held = await holdRequest(
     page,
     new RegExp(
@@ -416,6 +421,7 @@ export const pl08: Scenario = async (page, source) => {
   const plan = planData(fixture);
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no first task");
+  await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
     ops: [{ find: first.words, op: "replace", with: `${first.words} Estimated 2h.` }],

@@ -664,8 +664,10 @@ The file is an object keyed by positive decimal capability-ledger row numbers; e
 The selected value must match `expected`, `/healthz`'s `commit` must match `testedHead`, and `carryingCommits` and `readyCases` must both be nonempty.
 Use the serving provider's commit for `testedHead`, not the separately selected frontend commit.
 The evidence file alone does not make a capability ready.
-`PL-02` and `PL-11` neither read the evidence file nor call `requireCapability`.
-On the current frontend each first sends that frontend's own Plan read, `GET /api/v2/issues/<KEY>/tree?view=plan&frame=1` with `Dispatch-Trees: 1`, before it opens Plan.
+`PL-01`, `PL-02`, `PL-06`, `PL-07` (including `plan/read-order`), `PL-08` and `PL-11` neither read the evidence file nor call `requireCapability`.
+On the current frontend, each sends that frontend's own Plan read, `GET /api/v2/issues/<KEY>/tree?view=plan&frame=1` with `Dispatch-Trees: 1`, before it opens Plan.
+On the current frontend, `PL-05` sends the same Plan read before opening Plan, but only after its existing `requireCapability` gate for row 1 passes.
+`PL-07`'s `plan/read-order` variant sends this probe before installing its held request.
 It sends no `Dispatch-Web-Build`: the page's client names its loaded entry chunk there, Dispatch only writes that value on the request's access-log line, and this read runs before any page loads.
 Only an HTTP 400 answer whose JSON holds the top-level `code` `INVALID_QUERY` and the top-level string `error` `view takes conversation, graph, spec, verification, decisions; "plan" is none of them` exactly leaves the case pending on capability row 1.
 Before it is pending, the case reads `/healthz` and attaches `capability-1-plan-view`.
