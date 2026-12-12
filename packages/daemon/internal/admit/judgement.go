@@ -44,17 +44,16 @@ type passJudgement struct {
 	dropped     []record.HeldIssue
 }
 
-// readPass reuses the last read only while its transaction and write count still stand.
-// Otherwise it reads the project afresh with the count first (readLive), so a later write
-// invalidates the snapshot.
-// A rank-only write may retain the read without retaining its judgement (putRankState).
+// readPass reuses the pass's last read while it stands in tx (stands), and otherwise reads the
+// project afresh with the transaction's count first (readLive), so a later write invalidates the
+// read. A rank-only write may retain the read without retaining its judgement (putRankState).
 func (a *operation) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
 		return passRead{}, err
 	}
-	if last := a.last; last != nil && last.tx == tx && last.counted && counted && last.writes == writes {
-		return last.passRead, nil
+	if a.stands(tx, writes, counted) {
+		return a.last.passRead, nil
 	}
 	return a.readLive(ctx, tx, writes, counted)
 }
@@ -111,7 +110,7 @@ func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJ
 // they stand now, after every write the transaction has made so far, the workflow handler's ahead
 // of this pass and the pass's own promotions and releases among them. It is the pass's last
 // judgement (last) where the transaction has written no row a judgement reads since the read that
-// judgement was made over (lastStands). Then a fresh read would read the same rows and a fresh
+// judgement was made over (standingLast). Then a fresh read would read the same rows and a fresh
 // judgement judge them alike, so the pass judges nothing again. Where the pass's last read stands
 // and it made no judgement over it (the entry sweep's, or one a rank write kept: putRankState), it
 // judges that read and reads the project's records no second time, though the judgement still
@@ -127,52 +126,58 @@ func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJ
 // hands the one judgement to each of its readers (endPass) rather than asking this again after
 // each write.
 func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
-	stands, err := a.lastStands(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	if stands {
-		if a.last.judged {
-			return a.last, nil
-		}
-		return a.judge(ctx, tx, a.last.passRead)
-	}
-	read, err := a.readPass(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	return a.judge(ctx, tx, read)
+	return a.finalJudgementSince(ctx, tx, nil)
 }
 
-// lastStands says whether the pass's last read (last) still stands in tx: it was taken in tx,
-// and tx has written no row a judgement reads since, so both counts are ok and equal
-// (record.Store.JudgedWrites answers the count that read was taken at).
-func (a *operation) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
+// finalJudgementSince is finalJudgement where writes the pass did not make followed its last
+// read, and before is that read as it stood just before them (standingLast): the writes of a
+// fact's settlement after the fact's pass (SettleFact). Where the pass's last read no longer
+// stands, it judges before with the issues those writes named read again by key
+// (refreshWritten) rather than a read of the project. A nil before is finalJudgement's.
+func (a *operation) finalJudgementSince(ctx context.Context, tx pgx.Tx, before *passRead) (*passJudgement, error) {
+	read, err := a.standingLast(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if read != nil && a.last.judged {
+		return a.last, nil
+	}
+	if read == nil {
+		fresh, err := a.refreshWritten(ctx, tx, before, nil)
+		if err != nil {
+			return nil, err
+		}
+		read = &fresh
+	}
+	return a.judge(ctx, tx, *read)
+}
+
+// stands says whether the pass's last read (last) stands in tx at writes and counted, the
+// transaction's count now (record.Store.JudgedWrites): it was taken in tx, and both counts are ok
+// and equal, so tx has written no row a judgement reads since. It is the one test of a standing
+// read, which readPass and standingLast both ask.
+func (a *operation) stands(tx pgx.Tx, writes int64, counted bool) bool {
 	last := a.last
-	if last == nil || last.tx != tx || !last.counted {
-		return false, nil
+	return last != nil && last.tx == tx && last.counted && counted && last.writes == writes
+}
+
+// standingLast is the pass's last read where it still stands in tx (stands), and nil where it no
+// longer does or the pass has read nothing: the read that a refresh after later writes is built
+// from (refreshWritten), taken before those writes.
+func (a *operation) standingLast(ctx context.Context, tx pgx.Tx) (*passRead, error) {
+	if a.last == nil {
+		return nil, nil
 	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
-	return err == nil && counted && writes == last.writes, err
-}
-
-// standingRead is the pass's last read where it still stands in tx (lastStands), and a fresh read
-// of the project (readPass) otherwise: a pass that follows a judgement of the same records in its
-// own transaction, with nothing a judgement reads written between — a rank read's pass after the
-// check of its answer (applyRankRead) — reads them no second time.
-func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
-	stands, err := a.lastStands(ctx, tx)
-	if err != nil {
-		return passRead{}, err
+	if err != nil || !a.stands(tx, writes, counted) {
+		return nil, err
 	}
-	if stands {
-		return a.last.passRead, nil
-	}
-	return a.readPass(ctx, tx)
+	read := a.last.passRead
+	return &read, nil
 }
 
 // keepLastAcross runs write and keeps the pass's last read (last) across it: where that read
-// stood in tx immediately before the write (lastStands), it is moved to the transaction's count
+// stood in tx immediately before the write (standingLast), it is moved to the transaction's count
 // after the write, and keepLastAcross answers true. A write may run through it only where it
 // writes no input of the pass's read, so the kept read still describes the transaction. Two kinds
 // do: output alone (the admission block, a controller notice), which is no input of the read's
@@ -180,14 +185,14 @@ func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, erro
 // which the judgement reads but the read does not, so its caller drops the judgement and keeps the
 // read. A start, and any other write of a judgement's input, never runs through it.
 func (a *operation) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() error) (bool, error) {
-	stood, err := a.lastStands(ctx, tx)
+	stood, err := a.standingLast(ctx, tx)
 	if err != nil {
 		return false, err
 	}
 	if err := write(); err != nil {
 		return false, err
 	}
-	if !stood {
+	if stood == nil {
 		return false, nil
 	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
@@ -198,28 +203,34 @@ func (a *operation) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() 
 	return true, nil
 }
 
-// refreshWritten is the read after writes the pass made over read, never an arbitrary stale
-// snapshot. Where read stood immediately before those writes (stood, lastStands), every earlier
-// write of the transaction is already in read; and where every write since read to an issue's
-// record named its issue (record.IssueRecordsSince), read with the issues of keys and of those
-// writes read again by key (refreshIssues) is what a full read of the project would answer, since
-// the slots and the line facts are read afresh beside them. That holds for every promotion a round
-// makes, a first phase's start and the members a re-admitted tree's promotion brings back among
-// them, and for the rows restoreContinuations gives back. keys are the issues the caller's writes
-// were about: a round's promotions, or the restored rows' issues, a slice the caller reads no more,
-// which the issues the writes named are appended to. Otherwise, or where that read by key cannot
-// stand, it is the project's full read (readPass).
-func (a *operation) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead, keys []string, stood bool) (passRead, error) {
-	named, ok := record.IssueRecordsSince(ctx, read.named)
-	if !stood || !ok {
+// refreshWritten is the read after writes made since before, the pass's last read where it stood
+// just before them (standingLast), so every earlier write of the transaction is already in before.
+// Where every write since before to an issue's record named its issue
+// (record.IssueRecordsSince), before with the issues of keys and of those writes read again by key
+// (refreshIssues) is what a full read of the project would answer, since the slots and the line
+// facts are read afresh beside them. That holds for every promotion a round makes, a first phase's
+// start and the members a re-admitted tree's promotion brings back among them, for the rows
+// restoreContinuations gives back, and for the writes of a fact's settlement after the fact's pass
+// (SettleFact). keys are the issues the caller's writes were about: a round's promotions, or the
+// restored rows' issues, a slice the caller reads no more, which the issues the writes named are
+// appended to. Where before is nil, a read that no longer stood before the writes, or where that
+// read by key cannot stand, it is the project's full read (readPass).
+func (a *operation) refreshWritten(ctx context.Context, tx pgx.Tx, before *passRead, keys []string) (passRead, error) {
+	if before == nil {
 		return a.readPass(ctx, tx)
 	}
+	fmt.Println("DEBUGR2 refreshWritten keys", keys)
+	named, ok := record.IssueRecordsSince(ctx, before.named)
+	if !ok {
+		return a.readPass(ctx, tx)
+	}
+	fmt.Println("DEBUGR2 named", named)
 	for _, key := range named {
 		if !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
-	if refreshed, ok, err := a.refreshIssues(ctx, tx, read, keys); err != nil || ok {
+	if refreshed, ok, err := a.refreshIssues(ctx, tx, *before, keys); err != nil || ok {
 		return refreshed, err
 	}
 	return a.readPass(ctx, tx)
@@ -229,13 +240,10 @@ func (a *operation) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead
 // copy of read's issues, and the pass read built over that copy (passReadOf), so slots and line
 // facts are always read afresh. The transaction's count is taken before IssuesOf, as readPass
 // takes it before its read. It answers false, and its caller reads the project in full, where the
-// refresh cannot stand for that read: read is uncounted or another transaction's, the transaction
-// keeps no count, a key names no issue of read, IssuesOf answers more or fewer rows than keys, or
-// a refreshed issue is unknown to read or done.
+// refresh cannot stand for that read: the transaction keeps no count, a key names no issue of
+// read, IssuesOf answers more or fewer rows than keys, or a refreshed issue is unknown to read or
+// done.
 func (a *Admission) refreshIssues(ctx context.Context, tx pgx.Tx, read passRead, keys []string) (passRead, bool, error) {
-	if !read.counted || read.tx != tx {
-		return passRead{}, false, nil
-	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil || !counted {
 		return passRead{}, false, err
@@ -244,6 +252,7 @@ func (a *Admission) refreshIssues(ctx context.Context, tx pgx.Tx, read passRead,
 	for i := range read.issues {
 		positions[read.issues[i].Key] = i
 	}
+	fmt.Println("DEBUGR2 refreshIssues keys", keys, "known", len(read.issues))
 	for _, key := range keys {
 		if _, known := positions[key]; !known {
 			return passRead{}, false, nil

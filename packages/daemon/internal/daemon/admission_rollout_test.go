@@ -393,8 +393,8 @@ func admissionOldReaderColumns(t *testing.T, pool *store.Pool) map[string][]stri
 
 // admissionOldReaderRows reads every row of each table the old schema holds, in the old schema's
 // columns. Of schema_version it reads only the versions the release applied: those are the rows the
-// old release wrote, and the way back of a migration this build applied deletes that migration's
-// own version row, as a real rollback does.
+// old release wrote. A migration's whole way back deletes that migration's own version row, as a
+// real rollback does, while run_permit's per-project way back keeps its row for the other projects.
 func admissionOldReaderRows(t *testing.T, pool *store.Pool, columns map[string][]string, released map[int]bool) map[string]string {
 	t.Helper()
 	versions := make([]int, 0, len(released))
