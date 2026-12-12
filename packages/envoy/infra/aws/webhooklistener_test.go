@@ -168,8 +168,9 @@ func readPolicy(arn string) string {
 }
 
 // exampleListenerChildren are the children exampleListenerArgs register, with the seed when seed is
-// set: the reference's resources with their inputs, each named from the component's name as the
-// reference names it from envoy-listener.
+// set: the reference's resources with their inputs, less the metric filters' patterns and the
+// alarms' descriptions, which listenerRegistrationChildren also drops, each named from the
+// component's name as the reference names it from envoy-listener.
 func exampleListenerChildren(t *testing.T, seed bool) map[string]child {
 	if seed {
 		return listenerChildren(t, "listener-github-slack-seed.golden", true)
@@ -264,7 +265,10 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 }
 
 // listenerRegistrationChildren omits pattern spelling and alarm prose from the reference
-// comparison. The render tests check pattern forwarding, the CI corpus checks its matches, and
+// comparison. TestMetricFiltersAreTheFiltersEachComponentRegisters (packages/envoy/infra/render)
+// checks that each registered pattern is the rendered one,
+// TestWebhookListenerCIRefusalFilterMatchesEmittedLines checks the CI filter's matches,
+// TestLegacyInputsReproduceMain compares every pattern and description with its fixture, and
 // TestWebhookListenerAlarmsNameItsLogGroup checks the descriptions' log-group substitution.
 func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
@@ -470,12 +474,8 @@ func TestEachWebhookListenerLogGroupHasAtMostFiveRegexFilters(t *testing.T) {
 func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 	m, _, err := runListener(t, exampleListenerArgs(), true)
 	require.NoError(t, err)
-	children := childrenOf(t, m)
-	filter, ok := children["example-listener-ci-record-refused-filter"]
-	require.True(t, ok, "the listener registers the merged CI refusal filter")
-	pattern := filter.Inputs["pattern"].StringValue()
-	require.True(t, strings.HasPrefix(pattern, "%") && strings.HasSuffix(pattern, "%"), "the CI filter is a standalone regex")
-	require.Equal(t, 2, strings.Count(pattern, "%"), "the CI filter holds one regex term")
+	pattern := m.Named(t, metricFilterType, "example-listener-ci-record-refused-filter").Inputs["pattern"].StringValue()
+	require.Regexp(t, `^%[^%]+%$`, pattern, "the CI filter is one standalone regex term")
 	re, err := regexp.Compile(pattern[1 : len(pattern)-1])
 	require.NoError(t, err)
 

@@ -84,13 +84,14 @@ var ListenerLogSignals = []LogSignal{
 	{
 		// A delivery NATS can never take, answered 422 (internal/webhook/webhook.go's refusal
 		// branch), matching `refused*` where a failure says `failed`: `<source> publish refused`
-		// by its fields, and the CI record's refusals, `github ci record refused`, `github ci head
-		// record refused` and `github ci suite record refused`, by one regular expression with a
-		// branch for each, each anchored on the line's date and time. CloudWatch's regular
+		// by its fields, and the CI record's refusals by one regular expression with a branch for
+		// each, each anchored on the line's date and time. The branches match the lines the
+		// listener logs, `github ci record refused` and `github ci suite record refused`, and
+		// `github ci head record refused`, which an older listener logged. CloudWatch's regular
 		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
 		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
-		// refusals after its first in a listener task are logged `redelivery <delivery>: …`, which
-		// no filter matches.
+		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
+		// which no filter matches.
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
