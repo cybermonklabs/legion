@@ -19,13 +19,12 @@
 #      Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair.
 #      Alias-key probes with that version, directly in env, at workflow level, at job level and
 #      in a step's `with:`, each reported "Unexpected value 'undefined'" at the alias key.
-#   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
+#   5. a file calling more than 45 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
-#      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      repository's workflow as one call. ci.yaml is the deepest caller at 45, leaving five
+#      below GitHub's cap. A job split in two calls the file it was split from, and a new job
+#      calls the file of a job like it (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -196,7 +195,7 @@ LIMIT = 64_000
 GITHUB_CAP = 500_000
 # Calls counted as fault 5 of the header says: a call to this repository's own workflow is
 # followed, and a call to another repository's workflow counts as one.
-CALL_LIMIT = 46
+CALL_LIMIT = 45
 GITHUB_CALL_CAP = 50
 # Where the rule the two size refusals enforce is written down: what a workflow file holds, and
 # where the rest goes.

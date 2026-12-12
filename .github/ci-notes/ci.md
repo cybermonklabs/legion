@@ -1937,7 +1937,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 
 ## Two jobs that call one file
 
-`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+`.github/scripts/check-workflow-files.sh` limits each workflow to 45 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
 `ci.yaml` stays within that reusable-workflow limit.
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
