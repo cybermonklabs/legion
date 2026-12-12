@@ -139,11 +139,21 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // classifier), so a cyber-policy refusal is named here and fails nothing, as its prompt's result
 // would, and the notice names no model, since a report carries none. Whether the report failed
 // the claim is what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
+//
+// A refusal whose report reaches the daemon after the clean report of a later turn
+// (cleanTurnAfter) is in no run the claim counts: the producer numbers a turn before it classes a
+// refusal (packages/pi-legion/src/turn-outcome.ts), so the next turn's clean report can arrive
+// first, and the run that refusal was part of ended at that clean turn. Such a refusal adds nothing
+// to ProviderErrorRun and tells nothing (beforeCleanTurn), so it starts no run again that the clean
+// report put back to zero, and a run already at providerErrorRunTold is not told twice. It is
+// classified, logged, charged and written as any other, and one that cannot clear still fails the
+// claim.
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
+	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code,
+		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
-		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
+		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code, "beforeCleanTurn", beforeClean},
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
 		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
 			"background job's result), so the daemon sends no task again for it",
@@ -158,33 +168,39 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 // providerErrorTurn is one turn that ended in a provider error, as providerErrorTurnEnded counts
 // it: the status, Oh My Pi's class of the failure and the model the error named (each zero where
 // it named none), the warning line's message and its own attributes, the failure sentence's words
-// for the turn, the notice's words for what the daemon does now, and what runs before a failure,
-// if anything. A turn-outcome report carries the class only for a cyber-policy refusal.
+// for the turn, the notice's words for what the daemon does now, what runs before a failure, if
+// anything, and whether the turn ran before a clean turn whose report has already arrived, which
+// keeps it out of the run (unpromptedTurnEnded). A turn-outcome report carries the class only for a
+// cyber-policy refusal.
 type providerErrorTurn struct {
-	status int
-	code   string
-	model  string
-	line   string
-	attrs  []any
-	turn   string
-	next   string
-	before func(context.Context) error
+	status          int
+	code            string
+	model           string
+	line            string
+	attrs           []any
+	turn            string
+	next            string
+	before          func(context.Context) error
+	beforeCleanTurn bool
 }
 
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
 // (providerErrored, unpromptedTurnEnded), so that both kinds make the claim's one run: the error
 // classified once from the status and the class alone (classifyProviderError), one more turn in
-// the run, the warning line, the notice at providerErrorRunTold (tellOfProviderErrors), then
-// t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for both
-// kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure under
-// the word that classification gives, which holds the issue for its architect. It answers the
-// cause, and whether it failed the claim; what a turn whose error can clear does next is its
+// the run and the notice at providerErrorRunTold (tellOfProviderErrors), both skipped for a turn
+// that ran before a clean turn whose report has arrived (t.beforeCleanTurn), the warning line,
+// then t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for
+// both kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure
+// under the word that classification gives, which holds the issue for its architect. It answers
+// the cause, and whether it failed the claim; what a turn whose error can clear does next is its
 // caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
-	m.claim.ProviderErrorRun++
+	if !t.beforeCleanTurn {
+		m.claim.ProviderErrorRun++
+		m.tellOfProviderErrors(t.model, class.cause, t.next)
+	}
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.tellOfProviderErrors(t.model, class.cause, t.next)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err

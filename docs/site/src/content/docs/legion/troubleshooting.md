@@ -838,8 +838,10 @@ the daemon's: <cause>`, holds the issue under the cause word `provider_error`, a
 plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
 among them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
-every 5 minutes, and the turn counts in the claim's run of provider-error turns below. Nothing is
-sent again for such a turn: it carried no task.
+every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
+report reaches the daemon after the report of a later turn that ended with no provider error: the
+run that refusal was part of ended at that later turn, so it counts in none. Nothing is sent again
+for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the

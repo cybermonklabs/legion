@@ -253,6 +253,155 @@ func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testi
 	}
 }
 
+// A refused plugin turn whose report reaches the daemon after the clean report of a later turn ran
+// before that clean turn, which ended the run the refusal was part of: pi-legion numbers a turn
+// before it classes a refusal, so the next turn's clean report can overtake the refusal's. The
+// late refusal counts in no run (cleanTurnAfter), so the clean report's zero stands, five
+// refusals after the clean turn make a run of five, the sixth is told once and the seventh tells
+// nothing more, whether the clean report was marked prompted or not. Counted, the late refusal
+// would start the run again at one, and the run would be told after five refusals that followed
+// the clean turn.
+func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unprompted bool
+	}{
+		{"the clean report marked prompted", false},
+		{"the clean report marked unprompted", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			told := 0
+			h := idleClaim(t, countNotices(&told))
+			if tc.unprompted {
+				h.pluginTurn(2, false, 0)
+			} else {
+				h.report(2, false, "")
+			}
+
+			h.pluginTurn(1, true, 529)
+
+			h.wantState(StateIdle)
+			if got := h.claim().ProviderErrorRun; got != 0 {
+				t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want 0", got)
+			}
+			if got := h.store.load(testToken).ProviderErrorRun; got != 0 {
+				t.Fatalf("the stored run of provider errors is %d after turn 1's late refusal, want 0", got)
+			}
+			h.wantRefusedRun(0)
+			wantNotices(t, 1, told, 0)
+			// Turns 3 to 9: runs of 1 to 7, told once, at turn 8's run of six.
+			for turn := 3; turn <= providerErrorRunTold+3; turn++ {
+				h.pluginTurn(uint64(turn), true, 529)
+				run := turn - 2
+				if got := h.claim().ProviderErrorRun; got != run {
+					t.Fatalf("after turn %d the run of provider errors is %d, want %d: one for each refusal after the clean turn", turn, got, run)
+				}
+				wantNotices(t, turn, told, min(run/providerErrorRunTold, 1))
+			}
+			if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold+1 {
+				t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold+1)
+			}
+		})
+	}
+}
+
+// Only a refusal that ran before a clean turn whose report has arrived is out of the run, never
+// every refusal that arrives out of order: after turn 2's clean report, turn 4's refusal and then
+// turn 3's both ran after the clean turn, so both count. This case passes without cleanTurnAfter
+// too: it guards against a reading that drops every refusal older than the newest report.
+func TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn(t *testing.T) {
+	h := idleClaim(t)
+	h.pluginTurn(2, false, 0)
+	h.pluginTurn(4, true, 529)
+	if got := h.claim().ProviderErrorRun; got != 1 {
+		t.Fatalf("the run of provider errors is %d after turn 4's refusal, want 1", got)
+	}
+
+	h.pluginTurn(3, true, 529)
+
+	if got := h.claim().ProviderErrorRun; got != 2 {
+		t.Fatalf("the run of provider errors is %d after turn 3's refusal arrived behind turn 4's, want 2: both ran after the clean turn", got)
+	}
+	if got := h.store.load(testToken).ProviderErrorRun; got != 2 {
+		t.Errorf("the stored run of provider errors is %d, want 2", got)
+	}
+	h.wantRefusedRun(2)
+}
+
+// A late refusal is out of the run and judged all the same: turn 1's 400 that arrives behind turn
+// 2's clean report still fails the claim at once with cause provider_error, and the turn-outcome
+// answer says this report failed it (Machine.turnOutcomeFailed), while the run of provider errors
+// stays at zero. A reading that skipped the late refusal's whole judgment would leave the claim
+// live.
+func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
+	h := idleClaim(t)
+	h.pluginTurn(2, false, 0)
+
+	answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{
+		Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
+		Message: "400 the provider refused the reminder's turn", HTTPStatus: 400, Unprompted: true,
+	})
+	h.settle(h.m)
+
+	if err != nil || answer != (TurnOutcomeAnswer{Failed: true}) {
+		t.Fatalf("turn 1's late 400 answered %+v, %v; want the claim failed, and no run of refused turns since turn 2 ended clean", answer, err)
+	}
+	h.wantState(StateFailed)
+	c := h.claim()
+	if c.FailureCause != CauseProviderError || !strings.Contains(c.Failure, "cannot clear") || !strings.Contains(c.Failure, "HTTP 400") {
+		t.Errorf("the claim failed under %q with %q, want %q naming an HTTP 400 that cannot clear", c.FailureCause, c.Failure, CauseProviderError)
+	}
+	if c.ProviderErrorRun != 0 {
+		t.Errorf("the run of provider errors is %d, want 0: the late refusal is in no run", c.ProviderErrorRun)
+	}
+	if stored := h.store.load(testToken); stored.State != StateFailed || stored.Failure != c.Failure || stored.ProviderErrorRun != 0 {
+		t.Errorf("the stored claim is %s with failure %q and a run of %d, want the failure persisted and a run of 0",
+			stored.State, stored.Failure, stored.ProviderErrorRun)
+	}
+}
+
+// A run told at providerErrorRunTold is not told again by a late refusal behind a clean report.
+// Five refused prompts whose turns sent no report make a run of five, and turn 3's refused plugin
+// turn makes it six and tells it once. Turn 2's clean report arrives after that and ends nothing,
+// since a later turn has reported (newestTurnOutcome); turn 1's refusal arrives last, behind that
+// clean report, and leaves the run at six and tells nothing. Counted, it would make the run seven;
+// left at six but still asked whether to tell, it would tell the run a second time.
+func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *testing.T) {
+	told := 0
+	h := workingClaim(t, countNotices(&told))
+	for turn := 1; turn < providerErrorRunTold; turn++ {
+		if turn > 1 {
+			h.climbs(turn-1, promptRetryDelay(turn-1))
+		}
+		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	}
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold-1 {
+		t.Fatalf("the run of provider errors is %d after %d refused prompts, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
+	}
+	wantNotices(t, providerErrorRunTold-1, told, 0)
+	h.pluginTurn(3, true, 529)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 3's refusal, want %d", got, providerErrorRunTold)
+	}
+	wantNotices(t, providerErrorRunTold, told, 1)
+	h.pluginTurn(2, false, 0)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 2's clean report arrived behind turn 3's refusal, want the %d it was", got, providerErrorRunTold)
+	}
+
+	h.pluginTurn(1, true, 529)
+
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want the %d it was", got, providerErrorRunTold)
+	}
+	if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold {
+		t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold)
+	}
+	if told != 1 {
+		t.Fatalf("the run was handed on %d times, want once: turn 1's late refusal tells nothing", told)
+	}
+}
+
 // The report of a turn the daemon's prompt ran is never judged, whether it reaches the daemon
 // before that prompt's result or after it: the two travel on two channels, and the result alone
 // judges the turn, so the turn counts once in the run either way. This case passes without R4 as
