@@ -53,12 +53,12 @@ type Options struct {
 
 // Refusal is one pull request a stop refuses.
 type Refusal struct {
-	PullRequest int // 0 when the commit's subject names none
+	PullRequest int
 	Commit      string
-	Paths       []string // the census stop: the added paths with no class
+	Paths       []string
 	Errors      []string // the ShellCheck stop: each new error, "path:line SCcode message"
 	New         int
-	Present     int // errors the parent's copy already held
+	Present     int
 }
 
 // Result is what a replay read and refused.

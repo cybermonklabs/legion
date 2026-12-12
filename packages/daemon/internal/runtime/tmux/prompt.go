@@ -2,33 +2,32 @@ package tmux
 
 import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// innerCommand is the OMP command the shim runs: the launch prefix and invocation, `--model
-// @default`, `--resume` on the recorded session file when resuming, RPC mode
-// (runtime-tmux.ts:414-431), and `--append-system-prompt` on promptFile, which Oh My Pi reads and
-// appends to its own system prompt.
-//
-// `--model @default` rides every launch, not the resuming one alone: @default is Oh My Pi's name
-// for the `default` model role, which the settings of the profile the pane launches under set -
-// the launch prefix picks that profile (`omp_launch_prefix`, `env OMP_PROFILE=… --`) - the
-// operator's current role is resolved per launch, and a resumed session without the flag runs its
-// recorded model. From Oh My Pi 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch
-// under this role alias appends a replacement `model_change` for its resolved model, which later
-// launches without the flag read; that replacement is the role as it stood at the launch that
-// wrote it, so it stands in for no later launch's flag. A settings set with no `default` role is
-// not refused here: Oh My Pi launches silently on a built-in model instead
-// (deploy/kubernetes/operator-route/README.md, "Changing a role's model").
-func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile string) string {
-	resume := ""
-	if resumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(resumeSessionFile)
+// innerCommand is the Oh My Pi command the shim runs for spec. It names the model and enters
+// RPC mode with the prompt file. A resume names the recorded session file, which launch resolves
+// for a resume by the file and by the id alike, and `--resume-in-cwd`, so the session runs in the
+// directory the pane starts it in (Runtime.workspaceDir) and not in the directory it was saved in
+// while that directory still exists. The daemon's boot gate refuses a configured Oh My Pi that does
+// not take the flag (internal/daemon's checkPaneResumeInCWD), so no pane is handed a flag its Oh My
+// Pi does not know. The flag picks the directory alone. The model is quoted when necessary, and
+// @default is bare.
+func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
+	model := spec.OhMyPiModel()
+	if model != runtime.OhMyPiDefaultModel {
+		model = shellprefix.Word(model)
 	}
-	return omplaunch.WithPrefix(prefix, invocation) + " --model @default" + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
+	resume := ""
+	if spec.ResumeSessionFile != "" {
+		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
+	}
+	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
-// shimShellCommand is the pane's shell command: PATH exported first, then the workspace, then
+// shimShellCommand is the pane's shell command: PATH exported first, then a `cd` into start, the
+// workspace the pane starts its agent in (Runtime.workspaceDir), then
 // `legion worker-shim` dialing the daemon's stream listener with the pane's boot token file, around
 // the inner command (runtime-tmux.ts:589-601). With provider keys, the shim is also pointed at the
 // daemon-held directory whose files it exports into OMP's environment alone
@@ -43,7 +42,7 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 // shell, which word-splits them, so the shim receives OMP's argv, not one string. The pane
 // marks its own window before it starts the shim: a crash after new-window created the pane but
 // before the daemon received its report leaves an ownership marker the next daemon can reap.
-func shimShellCommand(socket, path, workspace, legion, streamAddress, bootTokenFile, providerEnvDir, inner string) string {
+func shimShellCommand(socket, path, start, legion, streamAddress, bootTokenFile, providerEnvDir, inner string) string {
 	marker := "tmux set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(socket) + " && "
 	export := ""
 	if path != "" {
@@ -53,7 +52,7 @@ func shimShellCommand(socket, path, workspace, legion, streamAddress, bootTokenF
 	if providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(providerEnvDir)
 	}
-	return marker + export + "cd " + shellprefix.Word(workspace) + " && " + shellprefix.Word(legion) +
+	return marker + export + "cd " + shellprefix.Word(start) + " && " + shellprefix.Word(legion) +
 		" worker-shim --connect " + shellprefix.Word(streamAddress) +
 		" --boot-token-file " + shellprefix.Word(bootTokenFile) + providerEnv +
 		" -- " + inner

@@ -1,0 +1,469 @@
+package gitx_test
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+)
+
+func open(t *testing.T, dir string) *gitx.Repo {
+	t.Helper()
+	r, err := gitx.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// EditTree moves a file, deletes one and adds a new blob through a temporary index, and leaves
+// the checkout's own index and work tree as they were.
+func TestEditTreeMovesAndDeletes(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n", "a/y.txt": "y\n", "b.txt": "b\n"})
+	r := open(t, dir)
+	tree := testrepo.Git(t, dir, "rev-parse", "HEAD^{tree}")
+	indexBefore := testrepo.Git(t, dir, "ls-files", "-s")
+
+	entries, err := r.LsTree(ctx, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var x gitx.Entry
+	for _, e := range entries {
+		if e.Path == "a/x.txt" {
+			x = e
+		}
+	}
+	if x.OID == "" || x.Mode != "100644" || x.Type != "blob" {
+		t.Fatalf("LsTree did not list a/x.txt as a 100644 blob: %+v", entries)
+	}
+	added, err := r.HashBlob(ctx, []byte("d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.EditTree(ctx, tree, []gitx.Edit{
+		{Path: "a/x.txt", Delete: true},
+		{Path: "c/x.txt", Mode: x.Mode, OID: x.OID},
+		{Path: "b.txt", Delete: true},
+		{Path: "d.txt", Mode: "100644", OID: added},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := testrepo.Paths(t, dir, got); !slices.Equal(paths, []string{"a/y.txt", "c/x.txt", "d.txt"}) {
+		t.Fatalf("edited tree holds %v, want [a/y.txt c/x.txt d.txt]", paths)
+	}
+	if moved := testrepo.Git(t, dir, "rev-parse", got+":c/x.txt"); moved != x.OID {
+		t.Fatalf("c/x.txt is %s, want the moved blob %s", moved, x.OID)
+	}
+	if content, err := r.Blob(ctx, added); err != nil || string(content) != "d\n" {
+		t.Fatalf("Blob(%s) = %q, %v; want \"d\\n\"", added, content, err)
+	}
+	if paths := testrepo.Paths(t, dir, tree); !slices.Equal(paths, []string{"a/x.txt", "a/y.txt", "b.txt"}) {
+		t.Fatalf("the original tree changed: %v", paths)
+	}
+	if after := testrepo.Git(t, dir, "ls-files", "-s"); after != indexBefore {
+		t.Fatalf("the checkout's index changed:\nbefore %s\nafter  %s", indexBefore, after)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("the work tree changed: %s", status)
+	}
+}
+
+// A bare store, as jj keeps when not colocated, has no work tree, and EditTree's deletions and
+// additions work there as in a checkout.
+func TestEditTreeInABareStore(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n", "b.txt": "b\n"})
+	bare := t.TempDir()
+	testrepo.Git(t, bare, "clone", "-q", "--bare", dir, ".")
+	r := &gitx.Repo{Dir: bare, GitDir: bare}
+	tree := testrepo.Git(t, bare, "rev-parse", "HEAD^{tree}")
+	x := testrepo.Git(t, bare, "rev-parse", "HEAD:a/x.txt")
+	got, err := r.EditTree(ctx, tree, []gitx.Edit{{Path: "a/x.txt", Delete: true}, {Path: "c/x.txt", Mode: "100644", OID: x}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := testrepo.Paths(t, bare, got); !slices.Equal(paths, []string{"b.txt", "c/x.txt"}) {
+		t.Fatalf("edited tree holds %v, want [b.txt c/x.txt]", paths)
+	}
+}
+
+// MergeTree runs the one merge-tree of the carry and reads every unmerged entry from its output:
+// three stages for a two-sided content conflict, one for a directory-rename conflict, none for a
+// clean merge. Base and theirs are given as trees, as the carry gives T(B) and T(H).
+func TestMergeTreeReportsConflicts(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("two-sided content conflict gives stages 1, 2 and 3 with diff3 markers", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		ours := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nU\nl3\n"}, nil, "ours")
+		testrepo.Git(t, dir, "checkout", "-q", base)
+		theirs := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nH\nl3\n"}, nil, "theirs")
+		got, err := r.MergeTree(ctx, base+"^{tree}", ours, theirs+"^{tree}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Clean || !slices.Equal(got.Conflicted, []string{"f.txt"}) {
+			t.Fatalf("MergeTree = clean %v, conflicted %v; want a conflict on f.txt", got.Clean, got.Conflicted)
+		}
+		want := []gitx.Stage{
+			{Mode: "100644", OID: testrepo.Git(t, dir, "rev-parse", base+":f.txt"), Number: 1, Path: "f.txt"},
+			{Mode: "100644", OID: testrepo.Git(t, dir, "rev-parse", ours+":f.txt"), Number: 2, Path: "f.txt"},
+			{Mode: "100644", OID: testrepo.Git(t, dir, "rev-parse", theirs+":f.txt"), Number: 3, Path: "f.txt"},
+		}
+		if !slices.Equal(got.Stages, want) {
+			t.Fatalf("stages = %+v\nwant     %+v", got.Stages, want)
+		}
+		merged := testrepo.Show(t, dir, got.Tree, "f.txt")
+		for _, marker := range []string{"<<<<<<< ", "||||||| ", "=======", ">>>>>>> "} {
+			if !strings.Contains(merged, marker) {
+				t.Fatalf("the merged f.txt has no %q marker:\n%s", marker, merged)
+			}
+		}
+	})
+
+	t.Run("directory-rename conflict gives one stage, at the path git suggests", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"old/a.txt": "a\n", "old/b.txt": "b\n", "keep.txt": "k\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		testrepo.Git(t, dir, "mv", "old", "new")
+		ours := testrepo.Commit(t, dir, nil, nil, "rename old to new")
+		testrepo.Git(t, dir, "checkout", "-q", base)
+		theirs := testrepo.Commit(t, dir, map[string]string{"old/c.txt": "c\n"}, nil, "add under old")
+		got, err := r.MergeTree(ctx, base, ours, theirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Clean || len(got.Stages) != 1 || got.Stages[0].Path != "new/c.txt" || got.Stages[0].Number != 3 {
+			t.Fatalf("MergeTree = clean %v, stages %+v; want one stage-3 entry for new/c.txt", got.Clean, got.Stages)
+		}
+		if !slices.Equal(got.Conflicted, []string{"new/c.txt"}) {
+			t.Fatalf("conflicted = %v, want [new/c.txt]", got.Conflicted)
+		}
+	})
+
+	t.Run("clean merge gives no stage", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		ours := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nU\nl3\n"}, nil, "ours")
+		testrepo.Git(t, dir, "checkout", "-q", base)
+		theirs := testrepo.Commit(t, dir, map[string]string{"g.txt": "G\n"}, nil, "theirs")
+		got, err := r.MergeTree(ctx, base, ours, theirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Clean || len(got.Stages) != 0 || len(got.Conflicted) != 0 {
+			t.Fatalf("MergeTree = %+v, want clean", got)
+		}
+		if f, g := testrepo.Show(t, dir, got.Tree, "f.txt"), testrepo.Show(t, dir, got.Tree, "g.txt"); f != "l1\nU\nl3" || g != "G" {
+			t.Fatalf("merged tree holds f.txt %q and g.txt %q", f, g)
+		}
+	})
+}
+
+// In a jj checkout that is not colocated, git cannot find a repository from the checkout's root,
+// and Open takes the store jj names.
+func TestOpenNonColocatedJJ(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
+	testrepo.Write(t, dir, map[string]string{"f.txt": "f\n"})
+	testrepo.JJ(t, dir, "describe", "-m", "one")
+	testrepo.JJ(t, dir, "new")
+	commit := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	if _, err := testrepo.Try(dir, "git", "rev-parse", "--git-dir"); err == nil {
+		t.Fatal("git finds a repository from the root of a --no-colocate jj checkout, so this test proves nothing")
+	}
+
+	r := open(t, dir)
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Dir != root {
+		t.Fatalf("Dir = %s, want the workspace root %s", r.Dir, root)
+	}
+	if store := testrepo.JJ(t, dir, "git", "root"); r.GitDir != store {
+		t.Fatalf("GitDir = %s, want jj's store %s", r.GitDir, store)
+	}
+	out, err := r.Run(ctx, nil, "cat-file", "-t", commit)
+	if err != nil || strings.TrimSpace(string(out)) != "commit" {
+		t.Fatalf("Run(cat-file -t %s) = %q, %v; want commit", commit, out, err)
+	}
+}
+func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing checkout", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "checkout-水")
+
+		_, err := gitx.Open(ctx, dir)
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) || !errors.Is(err, os.ErrNotExist) || pathErr.Path != dir {
+			t.Fatalf("Open error = %v, want the missing checkout path error for %q", err, dir)
+		}
+		if got := err.Error(); strings.Contains(got, "checkout-水") || !strings.Contains(got, `checkout-\u6c34`) {
+			t.Fatalf("Open error = %q, want the checkout path escaped throughout", got)
+		}
+	})
+
+	t.Run("checkout and Git stderr", func(t *testing.T) {
+		checkout := filepath.Join(t.TempDir(), "checkout-水")
+		if err := os.Mkdir(checkout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeProgram(t, "git", "#!/bin/sh\nprintf 'git stderr: café\\n' >&2\nexit 1\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := gitx.Open(ctx, checkout)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("Open error = %v, want the Git exit status 1", err)
+		}
+		if got := err.Error(); strings.Contains(got, "checkout-水") || strings.Contains(got, "café") || !strings.Contains(got, `checkout-\u6c34`) || !strings.Contains(got, `"git stderr: caf\u00e9"`) {
+			t.Fatalf("Open error = %q, want quoted checkout and git stderr", got)
+		}
+	})
+
+	t.Run("Jujutsu arguments and stderr", func(t *testing.T) {
+		checkout := filepath.Join(t.TempDir(), "checkout-水")
+		if err := os.Mkdir(checkout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(t.TempDir(), "jj-root-水")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeProgram(t, "jj", "#!/bin/sh\nif [ \"$1\" = root ]; then\n\tprintf '%s\\n' \"$FAKE_JJ_ROOT\"\n\texit 0\nfi\nprintf 'jj stderr: café\\n' >&2\nexit 1\n")
+		t.Setenv("FAKE_JJ_ROOT", root)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := gitx.Open(ctx, checkout)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("Open error = %v, want the Jujutsu exit status 1", err)
+		}
+		if got := err.Error(); strings.Contains(got, "jj-root-水") || strings.Contains(got, "café") || !strings.Contains(got, `jj-root-\u6c34`) || !strings.Contains(got, `jj "git", "root"`) || !strings.Contains(got, `"jj stderr: caf\u00e9"`) {
+			t.Fatalf("Open error = %q, want quoted Jujutsu directory, arguments, and stderr", got)
+		}
+	})
+
+	t.Run("Git argument", func(t *testing.T) {
+		testrepo.Isolate(t)
+		r := open(t, testrepo.Init(t, map[string]string{"f.txt": "f\n"}))
+
+		_, err := r.Run(ctx, nil, "show", "missing-水")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() == 0 {
+			t.Fatalf("Run error = %v, want the failed Git command's exit status", err)
+		}
+		if got := err.Error(); strings.Contains(got, "missing-水") || !strings.Contains(got, `missing-\u6c34`) {
+			t.Fatalf("Run error = %q, want quoted Git argument", got)
+		}
+	})
+}
+
+func TestRunReportsTerminatingSignal(t *testing.T) {
+	testrepo.Isolate(t)
+	r := open(t, testrepo.Init(t, nil))
+	bin := fakeProgram(t, "git", "#!/bin/sh\nkill -TERM \"$$\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err := r.Run(context.Background(), nil, "status")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("Run error = %v, want a terminated process error", err)
+	}
+	status := exit.Sys().(syscall.WaitStatus)
+	if !status.Signaled() || status.Signal() != syscall.SIGTERM || !strings.Contains(err.Error(), exit.ProcessState.String()) {
+		t.Fatalf("Run error = %v, want the reported termination signal", err)
+	}
+}
+
+func TestLsTreeEscapesMalformedOutput(t *testing.T) {
+	testrepo.Isolate(t)
+	r := open(t, testrepo.Init(t, nil))
+	bin := fakeProgram(t, "git", "#!/bin/sh\nprintf 'not an entry: café\\000'\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err := r.LsTree(context.Background(), "HEAD")
+	if err == nil || strings.Contains(err.Error(), "café") || !strings.Contains(err.Error(), `caf\u00e9`) {
+		t.Fatalf("LsTree error = %v, want malformed output with an escaped path", err)
+	}
+}
+
+func fakeProgram(t *testing.T, name, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
+	r := open(t, dir)
+	if next := r.HistoryRecovery(ctx); strings.Contains(next, "`") {
+		t.Fatalf("the checkout without a remote cannot recover by running %q", next)
+	}
+
+	remote := testrepo.Init(t, map[string]string{"remote.txt": "remote history\n"})
+	remoteHead := testrepo.Git(t, remote, "rev-parse", "HEAD")
+	if _, err := r.Commit(ctx, remoteHead); err == nil {
+		t.Fatalf("workspace already holds remote commit %s", remoteHead)
+	}
+	testrepo.JJ(t, dir, "git", "remote", "add", "recovery", remote)
+	_, command, hasStart := strings.Cut(r.HistoryRecovery(ctx), "`")
+	command, _, hasEnd := strings.Cut(command, "`")
+	args := strings.Fields(command)
+	if !hasStart || !hasEnd || len(args) == 0 || args[0] != "jj" {
+		t.Fatalf("recovery did not provide a Jujutsu command: %q", command)
+	}
+	testrepo.JJ(t, dir, args[1:]...)
+	if got, err := r.Commit(ctx, remoteHead); err != nil || got != remoteHead {
+		t.Fatalf("workspace resolves remote commit to %q, %v; want %s after recovery", got, err, remoteHead)
+	}
+
+	t.Run("a shallow non-colocated store needs a complete checkout", func(t *testing.T) {
+		src := testrepo.Init(t, map[string]string{"f.txt": "first\n"})
+		old := testrepo.Git(t, src, "rev-parse", "HEAD")
+		testrepo.Git(t, src, "commit", "--allow-empty", "-m", "second")
+		clone := filepath.Join(t.TempDir(), "shallow")
+		u := url.URL{Scheme: "file", Path: src}
+		testrepo.JJ(t, filepath.Dir(clone), "git", "clone", "--no-colocate", "--depth", "1", u.String(), clone)
+		shallow := open(t, clone)
+		if next := shallow.HistoryRecovery(ctx); strings.Contains(next, "`") {
+			t.Fatalf("the shallow store cannot recover by running %q", next)
+		}
+		testrepo.JJ(t, clone, "git", "fetch", "--all-remotes")
+		if got, err := shallow.Line(ctx, "rev-parse", "--is-shallow-repository"); err != nil || got != "true" {
+			t.Fatalf("shallow state after fetch = %q, %v; want true", got, err)
+		}
+		if _, err := shallow.Commit(ctx, old); err == nil {
+			t.Fatalf("fetch unexpectedly recovered shallow history at %s", old)
+		}
+	})
+}
+
+func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("unrelated complete histories", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		unrelated, err := r.CommitTree(ctx, nil, base+"^{tree}", nil, "unrelated root\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, base, unrelated); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else if refusal := mergeBaseRefusal(t, err, "no-merge-base"); !strings.Contains(refusal.Next, "rerun this command with a target") {
+			t.Fatalf("the no-merge-base recovery is not an edit to this command: %q", refusal.Next)
+		}
+	})
+
+	t.Run("unreadable history", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+		if got, err := r.SingleMergeBase(ctx, strings.Repeat("0", 40), base); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else {
+			_ = mergeBaseRefusal(t, err, "cannot-read-merge-base")
+		}
+	})
+
+	t.Run("multiple bases", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		root := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		first, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{root}, "first\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{root}, "second\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{first, second}, "left\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		right, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{second, first}, "right\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, left, right); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else {
+			_ = mergeBaseRefusal(t, err, "multiple-merge-bases")
+		}
+	})
+
+	t.Run("shallow hidden base without a remote", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		target := testrepo.Commit(t, dir, map[string]string{"f.txt": "target\n"}, nil, "target")
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		head := testrepo.Commit(t, dir, map[string]string{"f.txt": "branch\n"}, nil, "branch")
+		shallow := testrepo.Git(t, dir, "rev-parse", "--git-path", "shallow")
+		if !filepath.IsAbs(shallow) {
+			shallow = filepath.Join(dir, shallow)
+		}
+		if err := os.WriteFile(shallow, []byte(head+"\n"+target+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := testrepo.Git(t, dir, "rev-parse", "--is-shallow-repository"); got != "true" {
+			t.Fatalf("shallow state = %q, want true", got)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, head, target); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else if refusal := mergeBaseRefusal(t, err, "incomplete-history"); !strings.Contains(refusal.Next, "checkout with complete history") || strings.Contains(refusal.Next, "origin") {
+			t.Fatalf("the no-remote recovery invents a remote or lacks a concrete checkout recovery: %q", refusal.Next)
+		}
+	})
+}
+
+func mergeBaseRefusal(t *testing.T, err error, kind string) *refuse.Refusal {
+	t.Helper()
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != kind {
+		t.Fatalf("SingleMergeBase = %T %v, want %s refusal", err, err, kind)
+	}
+	if refusal.Next == "" {
+		t.Fatalf("%s refusal has no recovery: %+v", kind, refusal)
+	}
+	return refusal
+}

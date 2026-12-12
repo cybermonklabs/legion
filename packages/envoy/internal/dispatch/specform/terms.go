@@ -9,11 +9,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// The rules of R50, by the ids of the refusal, beside term-line (rules.go), the rule of a line
-// under a heading Terms that is no term line: terms-heading is the rule of a heading that reads as
-// Terms in another form, a text of Kind heading, and term-name the rule of a name of a term that
-// holds a character other than the letters a to z, the digits, a space and a hyphen, or that holds
-// no letter and no digit.
 const (
 	ruleDefinitionSentences  Rule = "definition-sentences"
 	ruleTermSecondDefinition Rule = "term-second-definition"
@@ -21,8 +16,6 @@ const (
 	ruleTermName             Rule = "term-name"
 )
 
-// termsHeadingDetail is the detail of a heading that reads as Terms in another form: it shows the
-// one form of the heading Terms.
 const termsHeadingDetail = `it is no Terms heading, and a Terms heading has the form "## Terms" at any level`
 
 // lineDetail is the detail of a line in the form of a term line outside Terms that names a
@@ -33,11 +26,8 @@ const termsHeadingDetail = `it is no Terms heading, and a Terms heading has the 
 const lineDetail = "%s defines this term. This line has the form of a definition, but it is not under a heading Terms. " +
 	"If it is no definition, change its form. If it is a definition, use the definition there, or change that definition and request approval of its document"
 
-// emptyNameDetail is the detail of the rule term-name for a name that holds no letter and no digit.
 const emptyNameDetail = "the name holds no letter from a to z and no digit. A term name holds at least one letter or digit"
 
-// termNameDetail is the detail of the rule term-name: the characters of the name outside the
-// alphabet of a term, each as the writer typed it and with its code point.
 func termNameDetail(held []rune) string {
 	named := make([]string, len(held))
 	for index, r := range held {
@@ -109,9 +99,6 @@ func defaultIgnorable(r rune) bool {
 	return !(r >= 0xfff9 && r <= 0xfffb) && !(r >= 0x13430 && r <= 0x1343f)
 }
 
-// termIndex is what the rules of R50 compare a definition with: the first term of each name that
-// the list holds, the index of each proposed definition of each name, and the definition of each
-// name that a line in the form of a term line outside Terms is judged against (lineBreaks).
 type termIndex struct {
 	listed   map[string]Term
 	proposed map[string][]int
@@ -143,18 +130,10 @@ func indexTerms(in Input) termIndex {
 	return index
 }
 
-// holdsLetterOrDigit reports whether key, a TermKey, holds a letter from a to z or a digit.
 func holdsLetterOrDigit(key string) bool {
 	return strings.ContainsFunc(key, func(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') })
 }
 
-// breaks is each rule of R50 that the proposed definition at of term breaks: a name with a
-// character outside the alphabet of a term (outsideAlphabet), or with no letter and no digit; a
-// definition of other than one sentence, counted as the rules of R49 count one (sentencesOf), so a
-// definition with no word that has a letter has no sentence, and the sentences of its footnotes
-// count with it (noted, footnoteJudge.sentences); a second definition of a term the list holds,
-// which names where the list defines it; and the second definition of a term the document defines
-// more than once under Terms, which counts its definitions.
 func (index termIndex) breaks(at int, term Term, noted footnotesHeld) []broken {
 	var found []broken
 	key := TermKey(term.Name)

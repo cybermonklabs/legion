@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,7 +52,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // process restart between the close and the reopen, where the old service's room state is
 // unavailable. The restarted service's resumption settles the document on the closed issue, unless
 // the old service's shutdown drain already did: either way the block gets no ask, the version
-// holds it with no state, as a fleet of one build saves every ask block, and
+// holds it with no state, as a fleet of one build saves an ask block that has no ask, and
 // doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
 // document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
 // credited to that recorded author.
@@ -467,13 +468,19 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	select {
-	case <-browser.Answers:
-	case <-browser.Ended:
-		t.Fatalf("%s's connection closed before the room sent the document", login)
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the room did not send %s the document within roomWait", login)
-	}
+	testwait.Until(t, "the room's document answer for "+login, func() (string, bool) {
+		select {
+		case <-browser.Answers:
+			return "the browser received the document", true
+		default:
+		}
+		select {
+		case <-browser.Ended:
+			t.Fatalf("%s's connection closed before the room sent the document", login)
+		default:
+		}
+		return "the browser has no document answer", false
+	})
 	return browser
 }
 
@@ -491,11 +498,7 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
 	defer unsubscribe()
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	testwait.Receive(t, "the room to record the browser's edit", recorded)
 }
 
 // sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
@@ -538,10 +541,8 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// roomWait bounds a wait on a document room's own work - sending a browser the document,
-// recording an edit, landing an append, finishing an eviction - which takes as long as the loaded
-// machine takes. It is the smaller of roomWaitCap and what the test binary's deadline leaves after
-// roomWaitMargin (testwait.Remaining), so a room that never finishes fails the test by name, and
+// roomWait is the smaller of roomWaitCap and what the binary's deadline leaves after
+// roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
 // leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
 // roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
 // the tests before used it up.
@@ -810,18 +811,23 @@ func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *htt
 	return newTestServiceInstanceTo(t, database, nil)
 }
 
-// newTestServiceInstanceTo is newTestServiceInstance writing its lines to logger (Deps.Logger);
-// nil writes them where the default logger points as each is written.
+// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
 func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
 	t.Helper()
-	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
-		Logger:   logger,
-	})
+	return newTestServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -968,19 +974,18 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 	}
 }
 
-// A browser's edit is credited when another drainer of the room's update log reaches it first.
-// ygo runs a transaction's update observers after it has released the document's lock, so the
-// observers of a browser's edit and of an agent's write published beside it run in either order.
-// Here the browser's observer is held before it classifies anything. A published write's observer
-// running first used to catch the room's rendered replica up past both commits, count the browser's
-// change in its own, and credit no one, as a published write is credited when it commits; the
-// browser's own observer then found the rendering unchanged and credited no one either. The browser
-// was on no version and in no pending row, which is how the concurrent rounds above lost
-// round1-browser once in CI. The room's update log now hands the first drainer every commit in
-// commit order, each measured against the room the commit before it left: the agent's write's own
-// read when the browser's edit came before it, which stores the edit ahead of the write's own
-// update and lists its author on the write's version, and the published write's observer when the
-// edit came after the write committed.
+// A browser's edit is credited whichever drainer of the room's update log reaches it first. ygo
+// runs a transaction's update observers after it has released the document's lock, so the observers
+// of a browser's edit and of an agent's write published beside it run in either order. The room's
+// commit note classifies each commit under the document's lock, and a drainer only delivers each
+// commit's class, in commit order. Here the browser's observer is held before it delivers anything,
+// so another drainer reaches the edit first: the agent's write's own read when the edit came before
+// the write forked the room, which stores the edit ahead of the write's own update and lists its
+// author on the write's version, and the published write's observer when the edit came after the
+// write committed. With the browser's own observer still held, the browser is credited, on a
+// version or owed, exactly when its edit changes something a version records; once that observer is
+// released, it is in one of the two places for such an edit and in neither for any other, and the
+// agent is listed on the one version its write committed.
 //
 // Each row is one shape of the browser's edit: a paragraph added before the agent's write forks
 // the room, one added after the write commits and before it is published (the agent's version

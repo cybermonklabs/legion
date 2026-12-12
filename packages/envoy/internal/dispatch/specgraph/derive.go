@@ -7,8 +7,6 @@ import (
 	"slices"
 )
 
-// State is the state of each check and each statement at one subject (R10: "A page says which
-// subject it shows"): Checks as deriveChecks gives them, and Statements in the order of Derive.
 type State struct {
 	Subject    Point            `json:"subject"`
 	Checks     []CheckState     `json:"checks"`

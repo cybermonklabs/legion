@@ -58,6 +58,13 @@ func documentSubscriberBase(project, slug string) string {
 	return "notifications.dispatch.document." + project + "." + slug
 }
 
+// subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
+const subscriberSubjectSuffix = ".marker"
+
+func topicMatchesSubject(topic, subject string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+}
+
 // matchingTopics returns the subset of topics that would actually deliver an
 // event published under base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
@@ -68,10 +75,10 @@ func documentSubscriberBase(project, slug string) string {
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
 func matchingTopics(topics []string, base string) []string {
-	candidate := base + ".marker"
+	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, candidate) }) {
+		if topicMatchesSubject(topic, candidate) {
 			matched = append(matched, topic)
 		}
 	}
@@ -95,11 +102,15 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
+// listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
+// issue's project, an agent's that holds no person scope among them; an issue of a project the
+// caller does not read answers 404 NOT_FOUND, as one that does not exist (readsProjectOf).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	key := r.PathValue("key")
+	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.NotFound, "no issue %s", key)) {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(r.PathValue("key")))
+	s.writeSubscribers(w, r, issueSubscriberBase(key))
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +142,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false
 	}
-	interests, err := s.deps.Envoy.ListInterests(r.Context())
+	interests, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
 		return nil, false

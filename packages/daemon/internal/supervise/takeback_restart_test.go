@@ -176,7 +176,7 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the re-send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil { // the notice's turn
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
 	if before := h.store.load(h.token); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {

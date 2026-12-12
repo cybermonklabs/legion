@@ -49,7 +49,7 @@ func TestAReadingThatPanicsNowAndThenWithReadingsBetweenLeavesTheTrimmerOn(t *te
 			panic(fmt.Sprintf("the volume reader fell over on call %d", call))
 		}
 	})
-	f.useVolume(steady(50)) // below the high mark: every interval only reads the volume
+	f.useVolume(steady(50))
 	f.setSettings(trimSettings())
 	_, done := f.start(f.trimmer())
 
@@ -91,7 +91,7 @@ func TestAReadingThatPanicsNowAndThenWithReadingsBetweenLeavesTheTrimmerOn(t *te
 func TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow(t *testing.T) {
 	t.Parallel()
 	const fell = "the connection fell over sending the report"
-	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	// Two sweeps and their pauses are this many readings, and every reading after them panics.
@@ -166,7 +166,7 @@ func TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow(t *test
 func TestTwoReadingPanicsAfterAReportsPanicAreCountedInTheReadingRow(t *testing.T) {
 	t.Parallel()
 	const fell = "the connection fell over sending the report"
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	// The sweep's reading is the first, and the first two of its pause, the second and the third, panic.
@@ -194,7 +194,7 @@ func TestTwoReadingPanicsAfterAReportsPanicAreCountedInTheReadingRow(t *testing.
 			t.Fatalf("the trimmer switched itself off at panic %d, want it on: neither row holds three", at+1)
 		}
 	}
-	f.tick("no sweep for another") // the third reading of the pause, which runs to its end
+	f.tick("no sweep for another")
 	select {
 	case <-done:
 		t.Fatal("the trimmer's loop returned, want it still reading the volume")
@@ -219,7 +219,7 @@ func TestTwoReadingPanicsAfterAReportsPanicAreCountedInTheReadingRow(t *testing.
 func TestAReadingPanicAfterAReportsPanicCountsInTheReadingRowThoughEveryFaultLinePanics(t *testing.T) {
 	t.Parallel()
 	const fell = "the connection fell over sending the report"
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	// The sweep's reading is the first, and the first of its pause, the second, panics.
@@ -246,14 +246,14 @@ func TestAReadingPanicAfterAReportsPanicCountsInTheReadingRowThoughEveryFaultLin
 	_, done := f.start(tr)
 	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the interval loop to start", func() bool { return f.logged("started:") == 1 })
 
-	f.tick("started:") // the report's panic and its line's, after which the loop starts again
+	f.tick("started:")
 	for _, row := range []string{"(1 in a row of sweeps and reports)", "(2 in a row of sweeps and reports)"} {
 		if f.logged(row) != 1 {
 			t.Fatalf("after the report's panic the trimmer wrote %q, want it or its line's panic counted %s", f.linesWritten(), row)
 		}
 	}
 
-	f.tick("recovered a panic") // the reading's panic, then its line's
+	f.tick("recovered a panic")
 	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the loop to start again or the trimmer to switch itself off", func() bool {
 		return f.logged("started:") == 3 || f.logged("off for the life of this launcher process") != 0
 	})
@@ -266,7 +266,7 @@ func TestAReadingPanicAfterAReportsPanicCountsInTheReadingRowThoughEveryFaultLin
 	if f.logged("off for the life of this launcher process") != 0 {
 		t.Fatalf("the trimmer switched itself off, want its loop started again from the wait for settings: neither row holds three")
 	}
-	f.tick("no sweep for another") // the next reading, the pause's, which runs to its end
+	f.tick("no sweep for another")
 	select {
 	case <-done:
 		t.Fatal("the trimmer's loop returned, want it still reading the volume")
@@ -288,7 +288,7 @@ func TestAReadingPanicAfterAReportsPanicCountsInTheReadingRowThoughEveryFaultLin
 func TestASweepTheSettingsStoppedEndsTheSweepRow(t *testing.T) {
 	t.Parallel()
 	const fell = "the connection fell over sending the report"
-	f := newTrimFixture(t, 0) // no entry it may delete: every sweep frees nothing and takes no reading of its own
+	f := newTrimFixture(t, 0)
 	for _, root := range f.roots {
 		if root.Entry == ImmediateChildren {
 			// One entry too young to delete: the listing asks the settings before it reads an
@@ -338,7 +338,7 @@ func TestASweepTheSettingsStoppedEndsTheSweepRow(t *testing.T) {
 	if first := f.logged("(1 in a row of sweeps and reports)"); first != 2 {
 		t.Fatalf("the trimmer wrote %q, want the panic of the report after the stopped sweep counted as the first of a new sweep row, as the first report's was", f.linesWritten())
 	}
-	f.tick("no sweep for another") // the first interval of its pause: the trimmer is still on
+	f.tick("no sweep for another")
 	if f.logged("off for the life of this launcher process") != 0 {
 		t.Errorf("the trimmer switched itself off, want it on: the sweep the settings stopped ended the row of the two report panics before it")
 	}
@@ -496,7 +496,7 @@ func TestARefusedProcReadReachesTheNextReportThoughItsSweepPanicsAfterIt(t *test
 func TestAReportedSweepWhoseFirstLineAfterItPanicsHasBeenReadForARise(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing the line of a sweep"
-	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing and takes no reading of its own
+	f := newTrimFixture(t, 0)
 	f.useVolume(script(86, 91, 92))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
@@ -520,8 +520,8 @@ func TestAReportedSweepWhoseFirstLineAfterItPanicsHasBeenReadForARise(t *testing
 	}
 
 	assertReportEpisodes(t, f, []reportEpisode{
-		{1, shimwire.VolumeEpisodeFirst}, // from 86%: anchors episode 1 at 86%
-		{2, shimwire.VolumeEpisodeRise},  // from 92%, after the 91% whose line panicked: a floor of 91%, the rise
+		{1, shimwire.VolumeEpisodeFirst},
+		{2, shimwire.VolumeEpisodeRise},
 	})
 	assertRises(t, f, "the floor of the last two reported sweep starts, 91.0% and 92.0%, is 91.0%, 5.0 points above the 86.0%")
 	if faults := f.reports()[1].Faults; len(faults) != 1 || !strings.HasPrefix(faults[0], fell) {
@@ -542,7 +542,7 @@ func TestAReportedSweepWhoseFirstLineAfterItPanicsHasBeenReadForARise(t *testing
 func TestARiseWhoseLinePanicsHasRecordedItsStartForTheNextRise(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing the line of a rise"
-	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing and takes no reading of its own
+	f := newTrimFixture(t, 0)
 	f.useVolume(script(86, 91, 97, 97, 97))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
@@ -565,10 +565,10 @@ func TestARiseWhoseLinePanicsHasRecordedItsStartForTheNextRise(t *testing.T) {
 	}
 
 	assertReportEpisodes(t, f, []reportEpisode{
-		{1, shimwire.VolumeEpisodeFirst}, // from 86%: anchors episode 1 at 86%
-		{1, shimwire.VolumeEpisodeFirst}, // from 91%, after the 86%: a floor of 86%, no rise
-		{3, shimwire.VolumeEpisodeRise},  // from 97%, after the 97% whose rise line panicked: a floor of 97%, the next rise
-		{3, shimwire.VolumeEpisodeRise},  // from 97%, after the 97%: a floor of 97%, no rise
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{3, shimwire.VolumeEpisodeRise},
+		{3, shimwire.VolumeEpisodeRise},
 	})
 	assertRises(t, f, "the floor of the last two reported sweep starts, 97.0% and 97.0%, is 97.0%, 6.0 points above the 91.0%")
 	if faults := f.reports()[2].Faults; len(faults) != 1 || !strings.HasPrefix(faults[0], fell) {
@@ -590,16 +590,16 @@ func TestASweepWhoseLinePanicsStillPausesTheNextTenIntervals(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		line   string // what the format of the line that panics holds
+		line   string
 		volume func(int) volumeUsage
-		before int // the sweeps before the one whose line panics
+		before int
 	}{
 		{"its sweep ended line", "the sweep ended", steady(90), 0},
 		{"its rise line", "the floor of the last two reported sweep starts", script(86, 91, 97), 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fell := "the log fell over writing " + tc.name
-			f := newTrimFixture(t, 0) // no entry: every sweep frees nothing and takes no reading of its own
+			f := newTrimFixture(t, 0)
 			f.useVolume(tc.volume)
 			f.setSettings(trimSettings())
 			tr := f.trimmer()
@@ -724,11 +724,11 @@ func TestASweepWhoseLinePanicsOnceItsOutcomeIsSettledStillPausesOrRecovers(t *te
 	}
 	for _, tc := range []struct {
 		name     string
-		line     string // what the line that panics holds, as written
-		perRoot  int    // the fixture's entries in each root
+		line     string
+		perRoot  int
 		volume   func(int) volumeUsage
 		stage    func(*testing.T, *trimFixture, *trimmer)
-		recovery bool // the sweep's last reading is at the low mark or under it, where the others pause
+		recovery bool
 	}{
 		{"the passed-over count of a sweep that pauses", "more entries of the reclaimable root", 0, steady(90), passOver, false},
 		{"the passed-over count of a sweep that recovers", "more entries of the reclaimable root", 1, script(90, 65), passOver, true},
@@ -820,7 +820,7 @@ func TestASweepWhoseLinePanicsOnceItsOutcomeIsSettledStillPausesOrRecovers(t *te
 // trimmer, and the switched-off report is never tried (INFRA-2009, tester's round 36).
 func TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86% and sets no pause
+	f := newTrimFixture(t, 10)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	f.refuseSends(errors.New("no daemon connection is up to carry it"))
@@ -886,7 +886,7 @@ func TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent(t *testing.T
 // round 38: no case failed without flush's "t.doing = was").
 func TestAReadingPanicAfterAHeldReportsResendCountsInTheReadingRow(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	// The sweep's reading is the first, and the first of its pause, the second, panics.
@@ -933,7 +933,7 @@ func TestARefusalWhoseLinePanicsIsWrittenAgainAndTriesTheHeldReport(t *testing.T
 	const fell = "the log fell over writing a refusal"
 
 	t.Run("one panic of its first line", func(t *testing.T) {
-		f := newTrimFixture(t, 25) // a hundred entries, ten points: the sweep ends above the low mark and reports
+		f := newTrimFixture(t, 25)
 		f.useVolume(f.modelled(90))
 		f.setSettings(trimSettings())
 		f.refuseSends(errors.New("no daemon connection is up to carry it"))
@@ -1038,7 +1038,7 @@ func TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal(t *testi
 	refused.HighPercent, refused.LowPercent = 70, 80
 	const refusal = "refusing the settings: low_percent is 80 and high_percent is 70"
 	const fell = "the connection fell over resending the held report"
-	f := newTrimFixture(t, 25) // a hundred entries, ten points: the sweep ends above the low mark and reports
+	f := newTrimFixture(t, 25)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	f.refuseSends(errors.New("no daemon connection is up to carry it"))
@@ -1108,7 +1108,7 @@ func TestASwitchOffWhoseLinePanicsStillSendsTheLastReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		refused bool // the connection refuses the first send of the last report
+		refused bool
 	}{
 		{"the connection takes the report", false},
 		{"the connection refuses it at first", true},
@@ -1190,7 +1190,7 @@ func TestASwitchedOffReportWhoseLinePanicsOnceItIsHeldIsStillSent(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		line string // what the format of the line that panics holds
+		line string
 	}{
 		{"the line that holds it", "holding it for the next attempt"},
 		{"the line of what it leaves out", "leaves out"},
@@ -1198,7 +1198,7 @@ func TestASwitchedOffReportWhoseLinePanicsOnceItIsHeldIsStillSent(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTrimFixture(t, 0)
 			f.setOnRead(func(call int) {
-				if call != 2 { // the second reading runs to its end, which ends the reading row
+				if call != 2 {
 					panic(fmt.Sprintf("the volume reader fell over on call %d", call))
 				}
 			})
@@ -1353,7 +1353,7 @@ func TestASwitchedOffReportWhoseFailedAttemptsLinePanicsIsStillSent(t *testing.T
 func TestAPauseLineThatPanicsStillSpendsItsReading(t *testing.T) {
 	t.Parallel()
 	const fell = "the log fell over writing a line of the pause"
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
@@ -1411,7 +1411,7 @@ func TestAPauseLineThatPanicsStillSpendsItsReading(t *testing.T) {
 func TestAPauseIsSpentByAnIntervalWhoseReadingFailsOrPanics(t *testing.T) {
 	t.Parallel()
 	const fell = "the volume reader fell over in the pause"
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	// The case calls tick itself, on its own goroutine, so these need no lock.
@@ -1525,7 +1525,7 @@ func TestAPauseIsSpentByAnIntervalThatPanicsBeforeItsReading(t *testing.T) {
 
 	t.Run("the held report's resend", func(t *testing.T) {
 		const fell = "the connection fell over resending the held report"
-		f := newTrimFixture(t, 0) // no entry: the sweep frees nothing, reports and pauses
+		f := newTrimFixture(t, 0)
 		f.useVolume(steady(90))
 		f.setSettings(trimSettings())
 		f.refuseSends(errors.New("no daemon connection is up to carry it"))
@@ -1551,7 +1551,7 @@ func TestAPauseIsSpentByAnIntervalThatPanicsBeforeItsReading(t *testing.T) {
 
 	t.Run("the line of new settings", func(t *testing.T) {
 		const fell = "the log fell over writing the line of new settings"
-		f := newTrimFixture(t, 0) // no entry: the sweep frees nothing and pauses
+		f := newTrimFixture(t, 0)
 		f.useVolume(steady(90))
 		f.setSettings(trimSettings())
 		tr := f.trimmer()
@@ -1666,7 +1666,7 @@ func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 	})
 
 	t.Run("the line of a sweep that returned", func(t *testing.T) {
-		f := newTrimFixture(t, 0) // no entry: the sweep frees nothing, reports and pauses
+		f := newTrimFixture(t, 0)
 		f.useVolume(steady(90))
 		f.setSettings(trimSettings())
 		tr := f.trimmer()
@@ -1680,12 +1680,12 @@ func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 	})
 
 	t.Run("a sweep whose own reading panics", func(t *testing.T) {
-		f := newTrimFixture(t, 3) // entries the sweep deletes, so it reads the volume after them
+		f := newTrimFixture(t, 3)
 		f.useVolume(steady(90))
 		f.setSettings(trimSettings())
 		const reader = "the volume reader fell over in the sweep"
 		f.setOnRead(func(call int) {
-			if call >= 2 { // the first reading is the interval's, every later one the sweep's own
+			if call >= 2 {
 				panic(reader)
 			}
 		})
@@ -1717,7 +1717,7 @@ func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 	})
 
 	t.Run("the line of a sweep the settings stopped", func(t *testing.T) {
-		f := newTrimFixture(t, 0) // no entry it may delete
+		f := newTrimFixture(t, 0)
 		for _, root := range f.roots {
 			if root.Entry == ImmediateChildren {
 				// One entry too young to delete: the listing asks the settings before it reads an
@@ -1760,7 +1760,7 @@ func TestATickWhoseLinePanicsKeepsWhatItDecidedBeforeIt(t *testing.T) {
 func TestASwitchOffWhoseBoundPanicsSendsNoOlderReportInItsPlace(t *testing.T) {
 	t.Parallel()
 	const fell = "the bound fell over on the last report"
-	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86% and sets no pause
+	f := newTrimFixture(t, 10)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	var up atomic.Bool

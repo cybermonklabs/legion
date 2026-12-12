@@ -41,17 +41,20 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -67,7 +70,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -215,10 +217,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	// verifies one in production.
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
-	accountTokens, err := oidc.New(context.Background(), issuer.URL(), dispatchAudience)
-	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
-	}
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: current,
@@ -227,10 +225,10 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 
 	api.Register(mux, api.Deps{
-		PublicURL:     srv.URL,
-		APIAccounts:   map[string]api.Account{dispatchAccount: ciphertest.Caller(t, "dispatch")},
-		AccountTokens: enroll.K8sPodVerifier{Verifier: accountTokens},
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
+		PublicURL:   srv.URL,
+		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
+		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
+		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
@@ -471,6 +469,35 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	return da
 }
 
+// deviceToken is one token request for da's device code (RFC 8628 section 3.4), sent and read by
+// x/oauth2 itself: clientcredentials' token source posts the device-code grant (its grant_type
+// overridden through EndpointParams, which that package allows), the scope and, as
+// AuthStyleInParams puts it, the client_id, through the DPoP client ctx carries, and reads the
+// answer with the reader each tick of DeviceAccessToken's poll uses. A status outside 200-299, a
+// body naming an error, or one with no access_token fails t, and the token keeps the body's fields
+// as its extras and dates its expiry from expires_in.
+// It exists because the step approves the code before it asks for the token, so
+// DeviceAccessToken's poll would only wait out its first interval, a real second on a ticker no
+// clock of Envoy's reaches; what the step proves is the broker's answer to a real device-code
+// grant, which this request still asks for.
+func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *oauth2.DeviceAuthResponse) *oauth2.Token {
+	t.Helper()
+	tok, err := (&clientcredentials.Config{
+		ClientID:  config.ClientID,
+		TokenURL:  config.Endpoint.TokenURL,
+		Scopes:    config.Scopes,
+		AuthStyle: config.Endpoint.AuthStyle,
+		EndpointParams: url.Values{
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+			"device_code": {da.DeviceCode},
+		},
+	}).Token(ctx)
+	if err != nil {
+		t.Fatalf("POST /v1/oauth/token (device code): %v", err)
+	}
+	return tok
+}
+
 // --- the test ---
 
 func TestEndToEnd(t *testing.T) {
@@ -486,9 +513,9 @@ func TestEndToEnd(t *testing.T) {
 
 	// Step 1: machine login through the device grant (device authorization -> user code -> UI
 	// lookup by code -> approve by the operator's login with the code -> credential id -> the
-	// machine's token poll and a refresh, each naming that credential), then prove the enrollment
-	// routes accept a launcher proof ("lid") signed by the machine's own key by creating the box
-	// enrollment the later steps reuse.
+	// machine's device-code token request and a refresh, each naming that credential), then prove
+	// the enrollment routes accept a launcher proof ("lid") signed by the machine's own key by
+	// creating the box enrollment the later steps reuse.
 	t.Run("1_MachineLoginMintsCredentialAcceptedByEnrollmentRoutes", func(t *testing.T) {
 		machineKey := ciphertest.NewSigningKey(t)
 		da := ts.deviceLogin(t, machineKey, testApprover, "e2e-agents")
@@ -518,13 +545,7 @@ func TestEndToEnd(t *testing.T) {
 		launcherCredentialID := *approved.CredentialID
 
 		config, ctx := ts.deviceClient(machineKey)
-		// x/oauth2's own poll interval between token requests, which no clock of Envoy's
-		// reaches: the code is already approved, so the first poll is the only one.
-		da.Interval = 1
-		tok, err := config.DeviceAccessToken(ctx, da)
-		if err != nil {
-			t.Fatalf("POST /v1/oauth/token (device code): %v", err)
-		}
+		tok := deviceToken(ctx, t, config, da)
 		if got, _ := tok.Extra("credential_id").(string); got != launcherCredentialID || tok.RefreshToken == "" {
 			t.Fatalf("token = credential_id %v, refresh token %t; want %s and a refresh token", tok.Extra("credential_id"), tok.RefreshToken != "", launcherCredentialID)
 		}

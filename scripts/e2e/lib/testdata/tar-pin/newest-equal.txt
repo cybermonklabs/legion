@@ -1,0 +1,3 @@
+# The answer of tar-pin.sh's dpkg_answer, run by dpkg --compare-versions in Ubuntu 26.04 for the pin 1.35+dfsg-4ubuntu0.4 and the version of sources-tar.txt, captured as newest.txt from the evidence of https://github.com/cybermonklabs/legion/actions/runs/46685542027/job/142782768856
+newest 1.35+dfsg-4ubuntu0.4
+against-pin equal

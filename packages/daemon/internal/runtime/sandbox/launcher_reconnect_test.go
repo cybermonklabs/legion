@@ -103,7 +103,7 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 	}))
 	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
 		if armed.CompareAndSwap(true, false) {
-			if session := launcherOf(g, workerToken); session != nil {
+			if session := launcherSessionOf(g, workerToken); session != nil {
 				session.close()
 			}
 			close(dropped)
@@ -236,7 +236,7 @@ func awaitLaunch(t *testing.T, result <-chan launched) launched {
 // says hello again.
 func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	t.Helper()
-	session := launcherOf(g, token)
+	session := launcherSessionOf(g, token)
 	if session == nil {
 		t.Fatalf("no launcher of %s is connected to drop", token)
 	}
@@ -261,7 +261,8 @@ type redialedLauncher struct {
 // the test when the resolver refuses the hello.
 func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool) *redialedLauncher {
 	t.Helper()
-	_, role, ok := token.Cut()
+	_, agent, ok := token.Cut()
+	role := claim.Role(agent)
 	if !ok {
 		t.Fatalf("%s names no role", token)
 	}
@@ -271,6 +272,34 @@ func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool
 		t.Fatalf("%s has no pod or no launcher Secret to say hello from", token)
 	}
 	handler, _, reason := g.r.LauncherResolver()(rigLauncherHello(g, name, string(pod.UID), role))
+	if handler == nil {
+		t.Fatalf("the resolver refused %s's launcher saying hello again from pod %s: %s", token, pod.UID, reason)
+	}
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	l := &redialedLauncher{hungUp: make(chan struct{})}
+	go l.serve(client, running, hangUp)
+	return l
+}
+
+// redialWaiting is redial whose launcher hello advertises CredentialWait = waits, so the launch
+// writes its slot's credential and the launcher waits for it before starting a child.
+func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hangUp, waits bool) *redialedLauncher {
+	t.Helper()
+	_, agent, ok := token.Cut()
+	role := claim.Role(agent)
+	if !ok {
+		t.Fatalf("%s names no role", token)
+	}
+	name := SandboxName(token)
+	pod := g.pod(name)
+	if pod == nil || g.secret(roleSecretName(name, role)) == nil {
+		t.Fatalf("%s has no pod or no launcher Secret to say hello from", token)
+	}
+	hello := rigLauncherHello(g, name, string(pod.UID), role)
+	hello.CredentialWait = waits
+	handler, _, reason := g.r.LauncherResolver()(hello)
 	if handler == nil {
 		t.Fatalf("the resolver refused %s's launcher saying hello again from pod %s: %s", token, pod.UID, reason)
 	}

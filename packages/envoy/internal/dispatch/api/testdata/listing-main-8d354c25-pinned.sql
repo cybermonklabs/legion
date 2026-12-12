@@ -86,7 +86,7 @@ with recursive advances_relations as (
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))
 	), filtered as (
 		select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at
 		from (select array_agg(address) as addresses from matched) m
 		cross join generate_subscripts(m.addresses, 1) as place(n)
@@ -176,6 +176,7 @@ with recursive advances_relations as (
 	       i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0),
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at
 	from filtered i
 	left join (

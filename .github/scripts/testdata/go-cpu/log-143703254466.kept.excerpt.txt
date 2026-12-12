@@ -1,0 +1,534 @@
+2026-12-02T19:21:39.7417493Z ##[group].github/scripts/go_cpu_record.test.sh: exit 0, 8.3 s, 6.2 s of CPU, after 0.2 s waiting for a slot
+2026-12-02T19:21:39.7418413Z   PASS: four runs exit 2
+2026-12-02T19:21:39.7418644Z   PASS: saying it needs five
+2026-12-02T19:21:39.7418889Z   PASS: before any call to gh
+2026-12-02T19:21:39.7419184Z   PASS: five ids, one of them twice, exit 2 naming it
+2026-12-02T19:21:39.7419965Z   PASS: it exits 2
+2026-12-02T19:21:39.7420192Z   PASS: naming 46084080784 and its sha
+2026-12-02T19:21:39.7420469Z   PASS: and each other run with its own
+2026-12-02T19:21:39.7420743Z   PASS: having read no run's jobs
+2026-12-02T19:21:39.7421343Z   PASS: it exits 2
+2026-12-02T19:21:39.7421572Z   PASS: naming the run and its attempt
+2026-12-02T19:21:39.7421847Z   PASS: having read no run's jobs
+2026-12-02T19:21:39.7422167Z   PASS: and a run gh cannot read exits 2 with gh's reason
+2026-12-02T19:21:39.7423152Z   PASS: leg 1: 6 job-runs, 713, 715 and 732 s, 2.7 %
+2026-12-02T19:21:39.7423459Z   PASS: leg 4: 302, 328 and 348 s, 14.0 %
+2026-12-02T19:21:39.7423770Z   PASS: envoy-go-checks: 403, 525.5 and 650 s, 47.0 %
+2026-12-02T19:21:39.7424112Z   PASS: with the job ids of each one's min and max
+2026-12-02T19:21:39.7425024Z   PASS: leg 4's min job-run is listed with its wall, which is completed_at − started_at of its job id in the fixture
+2026-12-02T19:21:39.7425632Z   PASS: every job-run listed: the 11 counted jobs of each of the six runs
+2026-12-02T19:21:39.7426689Z   PASS: the skip counter: no successful job-run and no spread, six failures
+2026-12-02T19:21:39.7427067Z   PASS: the aggregator the same
+2026-12-02T19:21:39.7427768Z   PASS: each of their six job-runs is listed with its conclusion
+2026-12-02T19:21:39.7428252Z   PASS: the aggregator of run 46040397906 is 140656851170, on page 4 of its jobs
+2026-12-02T19:21:39.7428780Z   PASS: it read pages 1 to 4 of each run's jobs, 30 to a page, once each, and no fifth
+2026-12-02T19:21:39.7429156Z   PASS: it exits 1
+2026-12-02T19:21:39.7429517Z   PASS: naming the two jobs with fewer than five successful job-runs, and no other
+2026-12-02T19:21:39.7430543Z   PASS: it exits 0
+2026-12-02T19:21:39.7430959Z   PASS: job 140647302858: centralus, its worker, and the image's version, not the provisioner's
+2026-12-02T19:21:39.7431554Z   PASS: the job served 140585658657's excerpt: northcentralus and that job's worker
+2026-12-02T19:21:39.7432084Z   PASS: a job whose log gh does not have: each of its log's factors UNKNOWN
+2026-12-02T19:21:39.7432864Z   PASS: job 140647302858's wall and d: 448 s over leg 2's median of 459 s, less 1
+2026-12-02T19:21:39.7433434Z   PASS: its queue time: its started_at less its run's created_at, 17:23:04 less 17:15:33
+2026-12-02T19:21:39.7434027Z   PASS: it read the log of each of the 66 counted job-runs, each with --allow-escape-sequences
+2026-12-02T19:21:39.7434458Z   PASS: and of no other job
+2026-12-02T19:21:39.7434749Z   PASS: it says which logs it could not read, and why
+2026-12-02T19:21:39.7435103Z   PASS: and leaves nothing in its temporary directory
+2026-12-02T19:21:39.7435590Z   PASS: the stand-in refuses a log read without --allow-escape-sequences with gh's message
+2026-12-02T19:21:39.7436620Z   PASS: job 140647302858: a restore-key hit, and the key it restored
+2026-12-02T19:21:39.7437034Z   PASS: the hand-made log: a miss, which restored no key
+2026-12-02T19:21:39.7437668Z   PASS: the probe job's excerpt, which restored no cache: UNKNOWN
+2026-12-02T19:21:39.7438227Z   PASS: the restore step's seconds are those of the jobs fixture's Run actions/cache/restore step
+2026-12-02T19:21:39.7438832Z   PASS: the region's statistic over all job-runs leaves out the 63 whose log gave none
+2026-12-02T19:21:39.7439284Z   PASS: and over the successful ones, the 51 of 54
+2026-12-02T19:21:39.7439641Z   PASS: every branch has its statistics and a verdict
+2026-12-02T19:21:39.7440146Z   PASS: a Go job-run whose artifact gh does not have: each of its six per-package ratios UNKNOWN
+2026-12-02T19:21:39.7440676Z   PASS: and it is listed under artifacts not read, with what gh said
+2026-12-02T19:21:39.7441224Z   PASS: it downloaded, by its name, the artifact of each Go job-run that ran, and of no other job
+2026-12-02T19:21:39.7441861Z   PASS: each into its temporary directory, which it leaves empty, and read no list of artifacts
+2026-12-02T19:21:39.7442928Z   PASS: factors over the five runs of its commit exits 0
+2026-12-02T19:21:39.7443679Z   PASS: leg 5's excerpt prints these runner and usage lines, between which its job line stands
+2026-12-02T19:21:39.7444446Z   PASS: leg 5: the runner line's model, cpus and probes, and the usage line's busy, steal, iowait, new cache entries and Postgres CPU
+2026-12-02T19:21:39.7445019Z   PASS: the skip counter's, from its own lines
+2026-12-02T19:21:39.7445290Z   PASS: alone's
+2026-12-02T19:21:39.7445989Z   PASS: envoy-go-checks, whose log prints no job line and a usage line without the cache entries and the Postgres CPU: its x64 model, spaces and all, and those two UNKNOWN
+2026-12-02T19:21:39.7446914Z   PASS: and leg 5's Set up job and cache lines: centralus, its worker, the arm image's version, a restore-key hit
+2026-12-02T19:21:39.7448109Z   PASS: a numeric factor that tracks d is named with its rho and effect
+2026-12-02T19:21:39.7448633Z   PASS: a factor of one value is excluded with that value, its unknown row left out
+2026-12-02T19:21:39.7449080Z   PASS: a factor of one job-run a value is not named
+2026-12-02T19:21:39.7449393Z   PASS: it exits 0, and called no gh
+2026-12-02T19:21:39.7449818Z   PASS: a categorical factor with eta2 at least 0.5 and two job-runs a value is named
+2026-12-02T19:21:39.7450364Z   PASS: one with a value of a single job-run is not, though its eta2 is higher
+2026-12-02T19:21:39.7450816Z   PASS: where no factor meets its bar: cause: not separated
+2026-12-02T19:21:39.7451269Z   PASS: steady's rho is 1.000, and its effect of 0.2000 is under the bar of 0.5
+2026-12-02T19:21:39.7451687Z   PASS: with Pearson in place of Spearman, the same
+2026-12-02T19:21:39.7452034Z   PASS: the Pearson branch names its statistic r
+2026-12-02T19:21:39.7452393Z   PASS: where two meet, each is printed with its numbers
+2026-12-02T19:21:39.7452745Z   PASS: the one of the larger effect is the cause
+2026-12-02T19:21:39.7453357Z   PASS: and its statistic within each value of the second
+2026-12-02T19:21:39.7454248Z   PASS: a package whose test imports storetest uses Postgres
+2026-12-02T19:21:39.7454656Z   PASS: so does one whose test names BROKER_TEST_DATABASE_URL
+2026-12-02T19:21:39.7455088Z   PASS: and one whose test imports testpg/testdb under another name
+2026-12-02T19:21:39.7455630Z   PASS: a package that names the variable only in a comment of a file that is no test does not
+2026-12-02T19:21:39.7456261Z   PASS: nor one whose import only ends in the same letters, under a comment that names storetest
+2026-12-02T19:21:39.7456704Z   PASS: nor one with no test file
+2026-12-02T19:21:39.7457037Z   PASS: and a directory go ignores, testdata, is no package
+2026-12-02T19:21:39.7457841Z   PASS: nor is a nested module, a directory with its own go.mod, which go test ./... here does not walk
+2026-12-02T19:21:39.7458282Z   PASS: it exits 0
+2026-12-02T19:21:39.7459624Z   PASS: the second run's leg 5: its Postgres packages' wall ratio 1.5 and CPU ratio 1, its other packages' both 1, and over all nine, five of them Postgres ones, CPU 1 and wall 1.5
+2026-12-02T19:21:39.7460503Z   PASS: each other run's leg 5, whose packages' seconds are each package's median: every ratio 1
+2026-12-02T19:21:39.7461301Z   PASS: leg 2 of run 46131638614, whose packages have no directory under --root: its ratios over all its packages, and none in either group
+2026-12-02T19:21:39.7462132Z   PASS: leg 2 of the second run, which kept no artifact: every ratio UNKNOWN, and listed under artifacts not read
+2026-12-02T19:21:39.7462725Z   PASS: envoy-go-checks, which keeps no artifact, is not listed there
+2026-12-02T19:21:39.7463328Z   PASS: postgres_package_wall is a numeric factor of the decision rule, which the five leg 5 job-runs give
+2026-12-02T19:21:39.7465014Z   PASS: it exits 0, and prints nothing on stderr
+2026-12-02T19:21:39.7465596Z   PASS: the skip counter's ./internal/cipher/api: its two test rows' user_s + sys_s, self, children and wall_s added up
+2026-12-02T19:21:39.7466184Z   PASS: leg 5's ./clitest, whose CPU is nearly all its children's
+2026-12-02T19:21:39.7466710Z   PASS: leg 2's ./cmd/cipher: its test row's numbers alone, without the two nested rows under it
+2026-12-02T19:21:39.7467355Z   PASS: which are counted apart
+2026-12-02T19:21:39.7467942Z   PASS: the skip counter's run row is listed apart and out of the total, its list and outside rows apart and in it
+2026-12-02T19:21:39.7468663Z   PASS: the skip counter: five test rows, a list, an outside and a run row, and 12.32 s, as its log says
+2026-12-02T19:21:39.7469193Z   PASS: a Go job the cut page does not hold is listed as absent
+2026-12-02T19:21:39.7469805Z   PASS: it downloaded each of the four artifacts once, by its name, read each one's log, and read no list of artifacts
+2026-12-02T19:21:39.7470325Z   PASS: and it leaves no download behind
+2026-12-02T19:21:39.7471357Z   PASS: over the whole jobs page and alone's artifact without its rows, cpu exits 1
+2026-12-02T19:21:39.7471873Z   PASS: leg 1, whose artifact gh does not have: UNKNOWN, with what gh said
+2026-12-02T19:21:39.7472340Z   PASS: alone, whose artifact holds cpu/runner/ and no row: UNKNOWN
+2026-12-02T19:21:39.7472867Z   PASS: stderr names each of the six: legs 1, 3 and 4, race-impossible, natslive and alone
+2026-12-02T19:21:39.7473366Z   PASS: the jobs that have rows are printed still, and agree
+2026-12-02T19:21:39.7473713Z   PASS: and it leaves no download behind
+2026-12-02T19:21:39.7474816Z   PASS: each of the four jobs' total is its log's cpu=, and agrees
+2026-12-02T19:21:39.7475152Z   PASS: leg 5's is 124.42
+2026-12-02T19:21:39.7475488Z   PASS: without leg 5's row of internal/pgmigrate, 97.89 s, cpu exits 1
+2026-12-02T19:21:39.7475936Z   PASS: naming leg 5, its total and its log's, and no other job
+2026-12-02T19:21:39.7477680Z   PASS: leg 5's ten files in cpu/ are its rows, nine test and one run, and none of the files in cpu/runner/ counts, as a row or as a file that is no row
+2026-12-02T19:21:39.7478468Z   PASS: each kept artifact holds the runner's files in cpu/runner/ and events beside cpu/
+2026-12-02T19:21:39.7479059Z   PASS: with cpu/runner/ and the events taken out of every artifact, cpu prints the same
+2026-12-02T19:21:39.7479728Z   PASS: a file in cpu/ that is no row counts as bad, and a dot file is skipped, so the total and its agreement stand
+2026-12-02T19:21:39.7480854Z   PASS: it exits 0, and prints nothing on stderr
+2026-12-02T19:21:39.7481168Z   PASS: each of the four jobs is covered
+2026-12-02T19:21:39.7481590Z   PASS: leg 5: two events files, nine packages that ran a test binary, nine covered
+2026-12-02T19:21:39.7482020Z   PASS: its internal/pgmigrate, with its one row
+2026-12-02T19:21:39.7482386Z   PASS: the skip counter's internal/cipher/api, with its two
+2026-12-02T19:21:39.7482947Z   PASS: alone's internal/dispatch/docs, whose test binary's build printed a line, ran one all the same
+2026-12-02T19:21:39.7483434Z   PASS: and it leaves no download behind
+2026-12-02T19:21:39.7484593Z   PASS: without leg 5's row of clitest, coverage exits 1
+2026-12-02T19:21:39.7485342Z   PASS: naming leg 5 and github.com/sjawhar/envoy/clitest, and nothing else
+2026-12-02T19:21:39.7485750Z   PASS: whose line in leg 5's table is MISSING
+2026-12-02T19:21:39.7486061Z   PASS: and the other jobs are covered still
+2026-12-02T19:21:39.7486883Z   PASS: leg 5's internal/testpg, which has no test files
+2026-12-02T19:21:39.7487508Z   PASS: the hand-made internal/webhook, which failed to build
+2026-12-02T19:21:39.7488138Z   PASS: the control: without FailedBuild and [build failed], its fail says it ran one, and coverage exits 1 naming it
+2026-12-02T19:21:39.7488735Z   PASS: with [setup failed] in their place it needs no row again
+2026-12-02T19:21:39.7489235Z   PASS: and a package-level pass whose output says [no test files] needs none either
+2026-12-02T19:21:39.7490733Z   PASS: the skip counter's list and outside rows of internal/dispatch/api, and its test row of a control run, have no events, and need none
+2026-12-02T19:21:39.7491434Z   PASS: nor do leg 2's nested rows, or any job's run row, of the module's root
+2026-12-02T19:21:39.7491839Z   PASS: without alone's events, coverage exits 1
+2026-12-02T19:21:39.7492213Z   PASS: printing alone UNKNOWN, and naming it alone on stderr
+2026-12-02T19:21:39.7493235Z   PASS: factors with a --root that holds no go.mod exits 2
+2026-12-02T19:21:39.7493553Z   PASS: naming that --root
+2026-12-02T19:21:39.7493792Z   PASS: and prints no decision
+2026-12-02T19:21:39.7494420Z PASS: go_cpu_record.py
+2026-12-02T19:21:39.7494801Z ##[endgroup]
+2026-12-02T19:21:40.1840153Z ##[group].github/scripts/ci-router-outputs.test.sh: exit 0, 136.4 s, 138.9 s of CPU, after 198.0 s waiting for a slot
+2026-12-02T19:21:40.1850614Z case: exactly the sixteen slow suites' outputs are held back
+2026-12-02T19:21:40.1851634Z   PASS: the reader finds 16: test daemon_go_tests step_models_chain pi_legion dispatch_browser envoy_go envoy_go_checks envoy_infra_go envoy_go_race envoy_go_race_api envoy_go_claim_model envoy_go_race_docs dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_smoke
+2026-12-02T19:21:40.1851762Z   PASS: and they are the sixteen
+2026-12-02T19:21:40.1851981Z case: each of them is on for a merge group and for a push, where no label is read
+2026-12-02T19:21:40.1852102Z   PASS: a merge group leaves none off
+2026-12-02T19:21:40.1852213Z   PASS: a push leaves none off
+2026-12-02T19:21:40.1852370Z case: each of them is held off on an unlabelled pull request
+2026-12-02T19:21:40.1852461Z   PASS: none is on
+2026-12-02T19:21:40.1852558Z case: full-ci turns each of them on
+2026-12-02T19:21:40.1852679Z   PASS: no one stays off under full-ci
+2026-12-02T19:21:40.1852824Z case: a lane label turns on its own output and no other
+2026-12-02T19:21:40.1852928Z   PASS: lane:test turns test on
+2026-12-02T19:21:40.1853194Z   PASS: lane:test leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1853355Z   PASS: lane:daemon_go_tests turns daemon_go_tests on
+2026-12-02T19:21:40.1853662Z   PASS: lane:daemon_go_tests leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1854339Z   PASS: lane:step_models_chain turns step_models_chain on
+2026-12-02T19:21:40.1854696Z   PASS: lane:step_models_chain leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1854822Z   PASS: lane:pi_legion turns pi_legion on
+2026-12-02T19:21:40.1855234Z   PASS: lane:pi_legion leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1855402Z   PASS: lane:dispatch_browser turns dispatch_browser on
+2026-12-02T19:21:40.1855715Z   PASS: lane:dispatch_browser leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1855840Z   PASS: lane:envoy_go turns envoy_go on
+2026-12-02T19:21:40.1856119Z   PASS: lane:envoy_go leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1856274Z   PASS: lane:envoy_go_checks turns envoy_go_checks on
+2026-12-02T19:21:40.1856581Z   PASS: lane:envoy_go_checks leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1856738Z   PASS: lane:envoy_infra_go turns envoy_infra_go on
+2026-12-02T19:21:40.1857041Z   PASS: lane:envoy_infra_go leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1857381Z   PASS: lane:envoy_go_race turns envoy_go_race on
+2026-12-02T19:21:40.1857703Z   PASS: lane:envoy_go_race leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1857868Z   PASS: lane:envoy_go_race_api turns envoy_go_race_api on
+2026-12-02T19:21:40.1858182Z   PASS: lane:envoy_go_race_api leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1858369Z   PASS: lane:envoy_go_claim_model turns envoy_go_claim_model on
+2026-12-02T19:21:40.1858695Z   PASS: lane:envoy_go_claim_model leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1858875Z   PASS: lane:envoy_go_race_docs turns envoy_go_race_docs on
+2026-12-02T19:21:40.1859195Z   PASS: lane:envoy_go_race_docs leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1859614Z   PASS: lane:dispatch_memory turns dispatch_memory on
+2026-12-02T19:21:40.1859934Z   PASS: lane:dispatch_memory leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1860136Z   PASS: lane:dispatch_multiprocess turns dispatch_multiprocess on
+2026-12-02T19:21:40.1860477Z   PASS: lane:dispatch_multiprocess leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1860670Z   PASS: lane:dispatch_two_builds turns dispatch_two_builds on
+2026-12-02T19:21:40.1860997Z   PASS: lane:dispatch_two_builds leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1861136Z   PASS: lane:envoy_smoke turns envoy_smoke on
+2026-12-02T19:21:40.1861429Z   PASS: lane:envoy_smoke leaves every unrelated output as an unlabelled pull request has it
+2026-12-02T19:21:40.1861551Z case: two lane labels turn on their two outputs
+2026-12-02T19:21:40.1861643Z   PASS: test is true
+2026-12-02T19:21:40.1861749Z   PASS: envoy_smoke is true
+2026-12-02T19:21:40.1861856Z   PASS: and nothing else moves
+2026-12-02T19:21:40.1862007Z case: a lane label still needs its paths, as full-ci does
+2026-12-02T19:21:40.1862149Z   PASS: test stays false when its filter says no
+2026-12-02T19:21:40.1862258Z   PASS: and so it does under full-ci
+2026-12-02T19:21:40.1862420Z case: a label that names no held-back output turns on nothing
+2026-12-02T19:21:40.1862689Z   PASS: lane:no_such_output leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1862937Z   PASS: lane:typecheck leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1863183Z   PASS: lane:envoy-go leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1863413Z   PASS: lane:testx leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1863626Z   PASS: test leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1864011Z   PASS: lane: leaves every output as an unlabelled pull request has it
+2026-12-02T19:21:40.1864237Z case: the full browser lane replaces its pull-request subset on the same head
+2026-12-02T19:21:40.1864354Z   PASS: full-ci selects the full lane
+2026-12-02T19:21:40.1864528Z   PASS: full-ci does not run the pull-request subset twice
+2026-12-02T19:21:40.1864750Z   PASS: full-ci keeps the subset when the full lane's filter did not match
+2026-12-02T19:21:40.1864905Z   PASS: lane:dispatch_browser selects the full lane
+2026-12-02T19:21:40.1865128Z   PASS: lane:dispatch_browser does not run the pull-request subset twice
+2026-12-02T19:21:40.1865407Z   PASS: lane:dispatch_browser keeps the subset when the full lane's filter did not match
+2026-12-02T19:21:40.1865558Z   PASS: LANE:DISPATCH_BROWSER selects the full lane
+2026-12-02T19:21:40.1865780Z   PASS: LANE:DISPATCH_BROWSER does not run the pull-request subset twice
+2026-12-02T19:21:40.1866054Z   PASS: LANE:DISPATCH_BROWSER keeps the subset when the full lane's filter did not match
+2026-12-02T19:21:40.1866247Z   PASS: lane:dispatch_ui keeps the ordinary pull-request lane
+2026-12-02T19:21:40.1866465Z   PASS: lane:dispatch_browser_pr keeps the ordinary pull-request lane
+2026-12-02T19:21:40.1866688Z   PASS: lane:dispatch_browser_extra keeps the ordinary pull-request lane
+2026-12-02T19:21:40.1866849Z   PASS: the full lane does not need the subset's filter
+2026-12-02T19:21:40.1867111Z   PASS: neither lane runs when neither filter matches
+2026-12-02T19:21:40.1867369Z   PASS: nor does the subset
+2026-12-02T19:21:40.1867625Z case: a verdict for a filter the computed filters do not hold is refused, naming their file
+2026-12-02T19:21:40.1867710Z   PASS: exits 2
+2026-12-02T19:21:40.1867832Z   PASS: names the verdict and the file
+2026-12-02T19:21:40.1868082Z case: an output whose full-ci literal is broken stays in the set and fails the full-ci case
+2026-12-02T19:21:40.1868196Z   PASS: the copy differs from ci.yaml
+2026-12-02T19:21:40.1868300Z   PASS: the set keeps all 16
+2026-12-02T19:21:40.1868461Z   PASS: full-ci leaves exactly envoy_go_race_api off
+2026-12-02T19:21:40.1868821Z case: an output whose lane literal is broken fails its lane row
+2026-12-02T19:21:40.1868927Z   PASS: the set keeps all 16
+2026-12-02T19:21:40.1869045Z   PASS: lane:envoy_smoke leaves it off
+2026-12-02T19:21:40.1869152Z   PASS: full-ci still turns it on
+2026-12-02T19:21:40.1869328Z case: each suite's line is its output, on each run this file starts
+2026-12-02T19:21:40.1869494Z   PASS: a pull request with no label: the script exits 0
+2026-12-02T19:21:40.1869604Z   PASS:   every line is its output
+2026-12-02T19:21:40.1869847Z   PASS:   and all 16 say their paths matched and that they do not run on this head
+2026-12-02T19:21:40.1869954Z   PASS:   in the queue's own words
+2026-12-02T19:21:40.1870130Z   PASS:   naming no full-ci, which runs nothing a need names
+2026-12-02T19:21:40.1870246Z   PASS:   and it writes no annotation
+2026-12-02T19:21:40.1870463Z   PASS: a pull request with lane:envoy_go_race: every line is its output
+2026-12-02T19:21:40.1870640Z   PASS:   and the race suite's says it runs under that label
+2026-12-02T19:21:40.1870824Z   PASS: a pull request with full-ci: every line is its output
+2026-12-02T19:21:40.1870933Z   PASS:   and all 16 run on this head
+2026-12-02T19:21:40.1871076Z   PASS: a merge group: every line is its output
+2026-12-02T19:21:40.1871180Z   PASS:   and all 16 run there
+2026-12-02T19:21:40.1871386Z   PASS: a pull request whose filters say no: every line is its output
+2026-12-02T19:21:40.1871500Z   PASS:   and all 16 are not selected
+2026-12-02T19:21:40.1871653Z   PASS: a dispatch of main: every line is its output
+2026-12-02T19:21:40.1871811Z   PASS:   and all 16 run since the run selects every job
+2026-12-02T19:21:40.1871959Z   PASS: a scheduled run: every line is its output
+2026-12-02T19:21:40.1872122Z   PASS:   and all 16 run since the run selects every job
+2026-12-02T19:21:40.1872337Z   PASS: a dispatch of a branch given every-job: every line is its output
+2026-12-02T19:21:40.1872735Z   PASS: a dispatch of a branch whose filters match: every line is its output
+2026-12-02T19:21:40.1872983Z   PASS: a dispatch of a branch whose filters say no: every line is its output
+2026-12-02T19:21:40.1873270Z case: a filters file whose widening cannot be read is an ::error::, never paths that matched
+2026-12-02T19:21:40.1873384Z   PASS: no file: the script exits 1
+2026-12-02T19:21:40.1873514Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1873653Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1873781Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1873924Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1874044Z   PASS: a directory: the script exits 1
+2026-12-02T19:21:40.1874219Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1874354Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1874483Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1874626Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1874794Z   PASS: a FORCED line in other words: the script exits 1
+2026-12-02T19:21:40.1874930Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1875069Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1875191Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1875335Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1875547Z   PASS: an every-filter FORCED line in other words: the script exits 1
+2026-12-02T19:21:40.1875676Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1875816Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1875941Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1876087Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1876302Z   PASS: the computed header with its tail changed: the script exits 1
+2026-12-02T19:21:40.1876430Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1876573Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1876706Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1877030Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1877497Z   PASS: a first line that starts with bytes that are not UTF-8: the script exits 1
+2026-12-02T19:21:40.1877648Z   PASS:   with one ::error:: naming the file
+2026-12-02T19:21:40.1877787Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1877915Z   PASS:   all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1878060Z   PASS:   and each still says what its output does
+2026-12-02T19:21:40.1878316Z case: a statement step that reads another file than the paths filter is refused by the case
+2026-12-02T19:21:40.1878430Z   PASS: statement_of stops with 3
+2026-12-02T19:21:40.1878527Z   PASS:   naming both files
+2026-12-02T19:21:40.1878678Z   PASS:   which lines_hold reports as the harness's
+2026-12-02T19:21:40.1878789Z   PASS:   and not as the script's
+2026-12-02T19:21:40.1878979Z case: a byte that is not UTF-8 after a good first line does not refuse it
+2026-12-02T19:21:40.1879085Z   PASS: the script exits 0
+2026-12-02T19:21:40.1879195Z   PASS:   every line is its output
+2026-12-02T19:21:40.1879321Z   PASS:   and all 16 say their paths matched
+2026-12-02T19:21:40.1879567Z case: a step handed the wrong facts says what the outputs do not, and the case fails on it
+2026-12-02T19:21:40.1879845Z   PASS: a step reading another step's outputs: lines that are not their outputs are named
+2026-12-02T19:21:40.1880136Z   PASS: a step told every job runs on a pull request: lines that are not their outputs are named
+2026-12-02T19:21:40.1880465Z   PASS: an output whose label term is misspelt: the line its label then cannot turn on is an ::error::
+2026-12-02T19:21:40.1880601Z   PASS:   and the script exits non-zero on it
+2026-12-02T19:21:40.1880770Z   PASS: a script that cannot read its input exits non-zero
+2026-12-02T19:21:40.1880864Z   PASS:   and says why
+2026-12-02T19:21:40.1881241Z   PASS:   which lines_hold reads as a line that does not hold
+2026-12-02T19:21:40.1881458Z case: a run over the computed header leaves no bytecode beside the script
+2026-12-02T19:21:40.1881884Z   PASS: a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exits 0 and leaves no __pycache__ beside it
+2026-12-02T19:21:40.1882135Z case: an output whose event term is broken stays in the set and fails the merge-group case
+2026-12-02T19:21:40.1882249Z   PASS: the copy differs from ci.yaml
+2026-12-02T19:21:40.1882352Z   PASS: the set keeps all 16
+2026-12-02T19:21:40.1882509Z   PASS: a merge group leaves exactly envoy_go_race off
+2026-12-02T19:21:40.1882773Z case: an output that reads the labels through the whole pull request is refused, never missed
+2026-12-02T19:21:40.1882891Z   PASS: the copy differs from ci.yaml
+2026-12-02T19:21:40.1882973Z   PASS: exits 2
+2026-12-02T19:21:40.1883118Z   PASS: names envoy_smoke and the read
+2026-12-02T19:21:40.1883305Z case: a dispatch of main selects every job, whatever each filter says
+2026-12-02T19:21:40.1883455Z   PASS: it reads all 52 outputs that select a job
+2026-12-02T19:21:40.1883572Z   PASS: every one of them is true
+2026-12-02T19:21:40.1883674Z   PASS: ref_is_main is true
+2026-12-02T19:21:40.1883834Z   PASS: filter_verdicts is {}, the filter step skipped
+2026-12-02T19:21:40.1884017Z case: a scheduled run selects every job, whatever each filter says
+2026-12-02T19:21:40.1884167Z   PASS: it reads all 52 outputs that select a job
+2026-12-02T19:21:40.1884275Z   PASS: every one of them is true
+2026-12-02T19:21:40.1884379Z   PASS: ref_is_main is true
+2026-12-02T19:21:40.1884539Z   PASS: filter_verdicts is {}, the filter step skipped
+2026-12-02T19:21:40.1884717Z case: a dispatch of a branch selects nothing when no filter matches
+2026-12-02T19:21:40.1884865Z   PASS: it reads all 52 outputs that select a job
+2026-12-02T19:21:40.1884967Z   PASS: none of them is true
+2026-12-02T19:21:40.1885205Z case: a dispatch of a branch selects what a merge group with the same verdicts selects
+2026-12-02T19:21:40.1885360Z   PASS: the computed filters hold filters to try
+2026-12-02T19:21:40.1885671Z   PASS: filters 0: the same outputs, value for value
+2026-12-02T19:21:40.1885779Z   PASS: filters 0: all 52 read
+2026-12-02T19:21:40.1885945Z   PASS: filters 0: some jobs selected and some left off
+2026-12-02T19:21:40.1886095Z   PASS: filters 1: the same outputs, value for value
+2026-12-02T19:21:40.1886199Z   PASS: filters 1: all 52 read
+2026-12-02T19:21:40.1886361Z   PASS: filters 1: some jobs selected and some left off
+2026-12-02T19:21:40.1886515Z   PASS: filters all: the same outputs, value for value
+2026-12-02T19:21:40.1886623Z   PASS: filters all: all 52 read
+2026-12-02T19:21:40.1886848Z   PASS: filters all: every output that selects a job is true on the branch
+2026-12-02T19:21:40.1887010Z   PASS: filters none: the same outputs, value for value
+2026-12-02T19:21:40.1887319Z   PASS: filters none: all 52 read
+2026-12-02T19:21:40.1887466Z case: a round-trips mode changes no router output
+2026-12-02T19:21:40.1887641Z   PASS: plain with filters true keeps the default outputs
+2026-12-02T19:21:40.1887823Z   PASS: plain with filters false keeps the default outputs
+2026-12-02T19:21:40.1888013Z   PASS: delay-0.5ms with filters true keeps the default outputs
+2026-12-02T19:21:40.1888210Z   PASS: delay-0.5ms with filters false keeps the default outputs
+2026-12-02T19:21:40.1888394Z   PASS: delay-1ms with filters true keeps the default outputs
+2026-12-02T19:21:40.1888577Z   PASS: delay-1ms with filters false keeps the default outputs
+2026-12-02T19:21:40.1888776Z   PASS: sample-alone with filters true keeps the default outputs
+2026-12-02T19:21:40.1888976Z   PASS: sample-alone with filters false keeps the default outputs
+2026-12-02T19:21:40.1889092Z case: every-job selects every job on a branch
+2026-12-02T19:21:40.1889201Z   PASS: every one of them is true
+2026-12-02T19:21:40.1889309Z   PASS: ref_is_main stays false
+2026-12-02T19:21:40.1889434Z   PASS: every-job=false selects by the diff
+2026-12-02T19:21:40.1890050Z case: a dispatch of a ref that is no branch selects every job
+2026-12-02T19:21:40.1890234Z   PASS: a tag named main: every one of them is true
+2026-12-02T19:21:40.1890346Z   PASS:   and ref_is_main is false
+2026-12-02T19:21:40.1890649Z   PASS: another tag: every one of them is true
+2026-12-02T19:21:40.1891095Z case: the filter step diffs a dispatched branch's own commit with main, and reads a merge group's and a pull request's own event
+2026-12-02T19:21:40.1891319Z   PASS: a dispatch of a branch: base main, ref its commit
+2026-12-02T19:21:40.1891449Z   PASS: a dispatch of main skips the step
+2026-12-02T19:21:40.1891563Z   PASS: every-job skips the step
+2026-12-02T19:21:40.1891793Z   PASS: a dispatch of a tag skips the step
+2026-12-02T19:21:40.1892051Z   PASS: a merge group: neither input, so its own base_sha..head_sha
+2026-12-02T19:21:40.1892280Z   PASS: a pull request: neither input, so the API's file list
+2026-12-02T19:21:40.1892560Z case: a dispatch that names two-builds-previous selects the two-build job and its Go step alone
+2026-12-02T19:21:40.1892777Z   PASS: refs/tags/legion-envoy-v1.2.3, filters true: exactly the two
+2026-12-02T19:21:40.1892973Z   PASS: refs/tags/legion-envoy-v1.2.3, filters true: all 52 read
+2026-12-02T19:21:40.1893188Z   PASS: refs/tags/legion-envoy-v1.2.3, filters false: exactly the two
+2026-12-02T19:21:40.1893385Z   PASS: refs/tags/legion-envoy-v1.2.3, filters false: all 52 read
+2026-12-02T19:21:40.1893549Z   PASS: refs/heads/feature, filters true: exactly the two
+2026-12-02T19:21:40.1893702Z   PASS: refs/heads/feature, filters true: all 52 read
+2026-12-02T19:21:40.1893873Z   PASS: refs/heads/feature, filters false: exactly the two
+2026-12-02T19:21:40.1894028Z   PASS: refs/heads/feature, filters false: all 52 read
+2026-12-02T19:21:40.1894143Z   PASS: the filter step is skipped
+2026-12-02T19:21:40.1894318Z   PASS: an empty two-builds-previous selects by the diff
+2026-12-02T19:21:40.1894455Z   PASS:   and a tag then still selects every job
+2026-12-02T19:21:40.1894575Z   PASS: --ref refs/heads/main: refused
+2026-12-02T19:21:40.1894698Z   PASS: --ref refs/heads/main: naming why
+2026-12-02T19:21:40.1895139Z   PASS: --ref refs/heads/feature --input every-job=true: refused
+2026-12-02T19:21:40.1895343Z   PASS: --ref refs/heads/feature --input every-job=true: naming why
+2026-12-02T19:21:40.1895767Z case: a two-build output without its term, a scope step that selects every job beside it, or a filter step that runs, fails the two-build case
+2026-12-02T19:21:40.1895949Z   PASS: no term on the Go output: the Go step's output is off
+2026-12-02T19:21:40.1896242Z   PASS: a scope step that selects every job beside it: a release's tag then selects every job
+2026-12-02T19:21:40.1896502Z   PASS: a filter step that runs: a branch whose filters all say yes then selects all 52
+2026-12-02T19:21:40.1896723Z case: the filter generation measures a change against the commit it lands onto
+2026-12-02T19:21:40.1896925Z   PASS: a dispatch of a branch: the merge base the base step finds
+2026-12-02T19:21:40.1897028Z   PASS: a merge group: its base
+2026-12-02T19:21:40.1897535Z   PASS: a pull request: the first parent the base step finds, not the event's own base
+2026-12-02T19:21:40.1897887Z   PASS: an approval's run (pull_request_review, large-pr-lanes.yaml's call): the same first parent
+2026-12-02T19:21:40.1898063Z   PASS: a dispatch of main: none, since it selects every job
+2026-12-02T19:21:40.1898162Z   PASS: every-job: none
+2026-12-02T19:21:40.1898273Z   PASS: a dispatch of a tag: none
+2026-12-02T19:21:40.1898500Z case: a newer dispatch of a branch cancels the older one; a dispatch of main never is
+2026-12-02T19:21:40.1898656Z   PASS: a pull request keys on its number and cancels
+2026-12-02T19:21:40.1898847Z   PASS: a merge group keys on its commit and is never cancelled
+2026-12-02T19:21:40.1899050Z   PASS: a dispatch of main keys on its commit and is never cancelled
+2026-12-02T19:21:40.1899289Z   PASS:   so a second dispatch of main at another commit is a group of its own
+2026-12-02T19:21:40.1899462Z   PASS: a dispatch of a branch keys on the branch and cancels
+2026-12-02T19:21:40.1899868Z   PASS:   and a newer dispatch of it at another commit joins that group
+2026-12-02T19:21:40.1900020Z   PASS:   while another branch is another group
+2026-12-02T19:21:40.1900365Z   PASS: a branch spelled Main keys on its commit, since the expression ignores case, and is never cancelled
+2026-12-02T19:21:40.1900599Z case: a scheduled run is a group of its own, keyed on its run id, and is never cancelled
+2026-12-02T19:21:40.1900724Z   PASS: a scheduled run keys on its run id
+2026-12-02T19:21:40.1900928Z   PASS:   so a second scheduled run at the same commit is another group
+2026-12-02T19:21:40.1901159Z case: two-build dispatches share a group only with the same ref and previous build
+2026-12-02T19:21:40.1901421Z   PASS: refs/tags/legion-envoy-v1.2.3 without a previous build keeps its group
+2026-12-02T19:21:40.1901682Z   PASS: refs/tags/legion-envoy-v1.2.3 with an empty previous build keeps its group
+2026-12-02T19:21:40.1902264Z   PASS: refs/tags/legion-envoy-v1.2.3 with previous 1111111111111111111111111111111111111111 at 1111111111111111111111111111111111111111 uses the same separate group
+2026-12-02T19:21:40.1902835Z   PASS: refs/tags/legion-envoy-v1.2.3 with previous 1111111111111111111111111111111111111111 at 2222222222222222222222222222222222222222 uses the same separate group
+2026-12-02T19:21:40.1903102Z   PASS: refs/tags/legion-envoy-v1.2.3 with another previous build uses another group
+2026-12-02T19:21:40.1903309Z   PASS: refs/heads/feature without a previous build keeps its group
+2026-12-02T19:21:40.1903530Z   PASS: refs/heads/feature with an empty previous build keeps its group
+2026-12-02T19:21:40.1904050Z   PASS: refs/heads/feature with previous 1111111111111111111111111111111111111111 at 1111111111111111111111111111111111111111 uses the same separate group
+2026-12-02T19:21:40.1904571Z   PASS: refs/heads/feature with previous 1111111111111111111111111111111111111111 at 2222222222222222222222222222222222222222 uses the same separate group
+2026-12-02T19:21:40.1904802Z   PASS: refs/heads/feature with another previous build uses another group
+2026-12-02T19:21:40.1905471Z   PASS: a dispatch of main that names a previous build, which the scope step refuses, is a group of its own at its commit, never cancelled
+2026-12-02T19:21:40.1905913Z   PASS: a group that reads no previous build fails it: a tag's two-build run and one beside another release then share the tag's group
+2026-12-02T19:21:40.1906098Z case: a scope step that reads no main fails the dispatch-of-main case
+2026-12-02T19:21:40.1906234Z   PASS: a dispatch of main then selects nothing
+2026-12-02T19:21:40.1906427Z case: a scope step without its schedule arm fails the scheduled-run case
+2026-12-02T19:21:40.1906558Z   PASS: a scheduled run then selects nothing
+2026-12-02T19:21:40.1906718Z case: a scope step that reads no branch test fails the tag case
+2026-12-02T19:21:40.1906890Z   PASS: a dispatch of a tag named main then selects nothing
+2026-12-02T19:21:40.1907069Z case: a scope step that writes every_job=false fails the branch case
+2026-12-02T19:21:40.1907497Z   PASS: a dispatch of a branch then selects every job
+2026-12-02T19:21:40.1907714Z   PASS:   and so does a pull request with every filter saying no
+2026-12-02T19:21:40.1907973Z case: an output that lost its filter fails the all-filters case, which equality alone misses
+2026-12-02T19:21:40.1908187Z   PASS: every filter true: the branch then leaves exactly typecheck off
+2026-12-02T19:21:40.1908399Z   PASS:   while a merge group leaves it off too, so the two still agree
+2026-12-02T19:21:40.1908583Z case: an output still forced on every dispatch fails the branch case
+2026-12-02T19:21:40.1908761Z   PASS: a dispatch of a branch then selects exactly typecheck
+2026-12-02T19:21:40.1908938Z   PASS:   which a merge group with the same verdicts does not
+2026-12-02T19:21:40.1909112Z case: a cancel key without the dispatch arm fails the branch case
+2026-12-02T19:21:40.1909266Z   PASS: a dispatch of a branch then keys on its commit
+2026-12-02T19:21:40.1909718Z case: a cancel key without the schedule arm fails the scheduled-run case
+2026-12-02T19:21:40.1910103Z   PASS: a scheduled run then keys on its commit, the group a dispatch of main at that commit joins
+2026-12-02T19:21:40.1910347Z case: a generation step handed no merge base fails the branch and pull-request cases
+2026-12-02T19:21:40.1910541Z   PASS: a dispatch of a branch then hands the generation no base
+2026-12-02T19:21:40.1910652Z   PASS:   nor does a pull request
+2026-12-02T19:21:40.1910789Z   PASS:   while a merge group still hands its own
+2026-12-02T19:21:40.1911049Z case: a generation step that reads the pull request event's base fails the pull-request case
+2026-12-02T19:21:40.1911259Z   PASS: a pull request then hands the generation the event's older base
+2026-12-02T19:21:40.1911453Z case: a base step that runs on no pull request fails the pull-request case
+2026-12-02T19:21:40.1911616Z   PASS: a pull request then hands the generation no base
+2026-12-02T19:21:40.1911804Z case: a base step that runs on no approval's run fails the approval case
+2026-12-02T19:21:40.1911981Z   PASS: an approval's run then hands the generation no base
+2026-12-02T19:21:40.1912191Z case: a base step that runs on every dispatch fails the dispatch-of-main case
+2026-12-02T19:21:40.1912337Z   PASS: a dispatch of main then runs the base step
+2026-12-02T19:21:40.1912555Z case: a generation step that starts before the base step is handed no merge base
+2026-12-02T19:21:40.1912814Z   PASS: ci.yaml's order: a dispatch of a branch hands the generation the merge base
+2026-12-02T19:21:40.1913070Z   PASS: the base step after the generation: a dispatch of a branch hands it no base
+2026-12-02T19:21:40.1913308Z   PASS:   while a merge group, whose base no step writes, still hands its own
+2026-12-02T19:21:40.1913523Z case: an expression this reader does not model is refused, never read as false
+2026-12-02T19:21:40.1913605Z   PASS: exits 2
+2026-12-02T19:21:40.1913727Z   PASS: names the output and the context
+2026-12-02T19:21:40.1914014Z case: format() writes its values in, reads a doubled brace as one, and refuses a brace it cannot read
+2026-12-02T19:21:40.1914330Z   PASS: each value written in, each doubled brace one brace
+2026-12-02T19:21:40.1914476Z   PASS: a number past the values given exits 2
+2026-12-02T19:21:40.1914598Z   PASS:   naming the output and the brace
+2026-12-02T19:21:40.1914750Z case: the test job's step gates are read out of the one list
+2026-12-02T19:21:40.1914917Z   PASS: it finds every step whose if: names the list (80)
+2026-12-02T19:21:40.1915027Z   PASS: each of them names a filter
+2026-12-02T19:21:40.1915190Z   PASS: with no step's filter matched, none of them runs
+2026-12-02T19:21:40.1915363Z case: each filter, matched alone, runs exactly the steps it gates
+2026-12-02T19:21:40.1915521Z   PASS: all 78 filters run their own steps and no other
+2026-12-02T19:21:40.1915766Z case: the step that fetches the computed filters runs for either harness that reads them
+2026-12-02T19:21:40.1915928Z   PASS: check_ci_filters_test matched: the fetch runs
+2026-12-02T19:21:40.1916085Z   PASS: ci_router_outputs_test matched: the fetch runs
+2026-12-02T19:21:40.1916315Z case: a harness whose filter matched runs, and one whose filter did not is skipped
+2026-12-02T19:21:40.1916479Z   PASS: release_push_test matched: its step alone runs
+2026-12-02T19:21:40.1916622Z   PASS: ci_tools_test matched: its step alone runs
+2026-12-02T19:21:40.1916958Z   PASS: mirror_ci_tools_test matched: its step alone runs, not ci_tools_test's, whose name its own holds
+2026-12-02T19:21:40.1917421Z case: every gated step runs on a run that selects every job and when changes did not succeed
+2026-12-02T19:21:40.1917551Z   PASS: a dispatch of main runs all 80
+2026-12-02T19:21:40.1917727Z   PASS: a dispatch of a branch given every-job runs all 80
+2026-12-02T19:21:40.1917840Z   PASS: a scheduled run runs all 80
+2026-12-02T19:21:40.1917972Z   PASS: a run whose changes failed runs all 80
+2026-12-02T19:21:40.1918601Z case: a dispatch of a branch hands on the filter step's list; a dispatch of main, a tag, every-job and a scheduled run hand on all
+2026-12-02T19:21:40.1918878Z   PASS: a dispatch of a branch: the list a merge group with the same verdicts hands on
+2026-12-02T19:21:40.1919155Z   PASS:   which names the filters that matched, test, release_push_test and ci_tools_test
+2026-12-02T19:21:40.1919327Z   PASS:   and the test job runs that filter's step alone
+2026-12-02T19:21:40.1919431Z   PASS: a dispatch of main: all
+2026-12-02T19:21:40.1919580Z   PASS: a dispatch of a branch given every-job: all
+2026-12-02T19:21:40.1919690Z   PASS: a dispatch of a tag: all
+2026-12-02T19:21:40.1919790Z   PASS: a scheduled run: all
+2026-12-02T19:21:40.1920026Z case: a step whose list read drops its quotes runs on a filter whose name holds its own
+2026-12-02T19:21:40.1920214Z   PASS: ci_tools_test's step runs on mirror_ci_tools_test alone
+2026-12-02T19:21:40.1920427Z case: a step whose list read names another filter is skipped when its own matched
+2026-12-02T19:21:40.1920553Z   PASS: Test release scripts stays skipped
+2026-12-02T19:21:40.1920805Z case: tooling-checks, the file's other caller, runs its guides step on guide_layout alone
+2026-12-02T19:21:40.1920914Z   PASS: it reads one gated step
+2026-12-02T19:21:40.1921057Z   PASS: skipped when guide_layout did not match
+2026-12-02T19:21:40.1921159Z   PASS: and run when it did
+2026-12-02T19:21:40.1921363Z   PASS: while the test job runs none of its harnesses on guide_layout
+2026-12-02T19:21:40.1921605Z case: a list that is not all on a run that selects every job skips every step it gates there
+2026-12-02T19:21:40.1921750Z   PASS: a dispatch of main then runs none of them
+2026-12-02T19:21:40.1921909Z case: a list still all on every dispatch fails the branch case
+2026-12-02T19:21:40.1922055Z   PASS: a dispatch of a branch then hands on all
+2026-12-02T19:21:40.1922232Z   PASS:   and runs all 80 gated steps, not its filter's alone
+2026-12-02T19:21:40.1922459Z case: on a merge group whose filters fell open, every step gated on the list runs
+2026-12-02T19:21:40.1922587Z   PASS: the script wrote a fail-open file
+2026-12-02T19:21:40.1922846Z   PASS: it holds no filter named changes, under which the paths filter writes no list
+2026-12-02T19:21:40.1923115Z   PASS: and its step output says so
+2026-12-02T19:21:40.1923212Z   PASS: the list is all
+2026-12-02T19:21:40.1923316Z   PASS: the test job is selected
+2026-12-02T19:21:40.1923463Z   PASS: the test job runs all 80 of its gated steps
+2026-12-02T19:21:40.1923590Z   PASS: and tooling-checks its guides step
+2026-12-02T19:21:40.1923786Z   PASS: and so does a dispatch of a branch whose filters fell open
+2026-12-02T19:21:40.1924015Z case: a list that reads no fall-open term skips every step it gates on a fallback file
+2026-12-02T19:21:40.1924114Z   PASS: none of them runs
+2026-12-02T19:21:40.1924232Z case: an approval's run evaluates every output
+2026-12-02T19:21:40.1924356Z   PASS: as many outputs as a merge group's
+2026-12-02T19:21:40.1924454Z   PASS: and more than fifty
+2026-12-02T19:21:40.1924662Z case: an approval's run selects, value for value, what a merge group selects
+2026-12-02T19:21:40.1924759Z   PASS: every filter yes
+2026-12-02T19:21:40.1924853Z   PASS: every filter no
+2026-12-02T19:21:40.1924967Z   PASS: the halves name every filter
+2026-12-02T19:21:40.1925073Z   PASS: every other filter yes
+2026-12-02T19:21:40.1925167Z   PASS: the other half yes
+2026-12-02T19:21:40.1925331Z   PASS: one slow suite's paths alone turn on that suite
+2026-12-02T19:21:40.1925436Z   PASS: and no other slow suite
+2026-12-02T19:21:40.1925670Z   PASS: full-ci on the pull request turns on no suite its paths did not select
+2026-12-02T19:21:40.1925897Z case: an output whose event term admits only the merge group fails the approval case
+2026-12-02T19:21:40.1926017Z   PASS: the copy differs from ci.yaml
+2026-12-02T19:21:40.1926132Z   PASS: a merge group still turns it on
+2026-12-02T19:21:40.1926366Z   PASS: an approval's run differs from the merge group's on exactly pi_legion
+2026-12-02T19:21:40.1926717Z case: a filter the generator widened is named as widened, never as paths that matched
+2026-12-02T19:21:40.1926990Z   PASS: filters that fell open (the generator's fail-open file): the script exits 0
+2026-12-02T19:21:40.1927104Z   PASS:   every line is its output
+2026-12-02T19:21:40.1927493Z   PASS:   and all 16 say their filter was widened
+2026-12-02T19:21:40.1927767Z case: an engine that does not import still has its fail-open file read, and its header is refused
+2026-12-02T19:21:40.1927914Z   PASS: the fresh copy imports ci_filter_coverage
+2026-12-02T19:21:40.1928035Z   PASS: the copied engine does not import
+2026-12-02T19:21:40.1928179Z   PASS:   on its fail-open file the script exits 0
+2026-12-02T19:21:40.1928288Z   PASS:   every line is its output
+2026-12-02T19:21:40.1928424Z   PASS:   and all 16 say their filter was widened
+2026-12-02T19:21:40.1928652Z   PASS:   on the computed header, which it cannot check, the script exits 1
+2026-12-02T19:21:40.1928817Z   PASS:   with one ::error:: naming the import
+2026-12-02T19:21:40.1928953Z   PASS:   no suite's line says its paths matched
+2026-12-02T19:21:40.1929096Z   PASS:   and all 16 say the widening is UNKNOWN
+2026-12-02T19:21:40.1929341Z   PASS: the script wrote an every-filter FORCED file for a base it cannot read
+2026-12-02T19:21:40.1929449Z   PASS:   on it the script exits 0
+2026-12-02T19:21:40.1929558Z   PASS:   every line is its output
+2026-12-02T19:21:40.1929813Z   PASS:   and all 16 say their filter was widened and that they do not run on this head
+2026-12-02T19:21:40.1930055Z   PASS: the script wrote a FORCED file naming envoy_go_race, whose base differs
+2026-12-02T19:21:40.1930167Z   PASS:   on it the script exits 0
+2026-12-02T19:21:40.1930273Z   PASS:   every line is its output
+2026-12-02T19:21:40.1930449Z   PASS:   the race suite's line says its filter was widened
+2026-12-02T19:21:40.1930594Z   PASS:   and the other 15 say their paths matched
+2026-12-02T19:21:40.1931810Z PASS: ci.yaml's changes outputs turn on what full-ci, the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name
+2026-12-02T19:21:40.1932272Z ##[endgroup]

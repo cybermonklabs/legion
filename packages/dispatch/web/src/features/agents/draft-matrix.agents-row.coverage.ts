@@ -19,6 +19,10 @@ const REASONS = {
   7: "7. The windowed list draws a group's heading for an item of kind `group` and a row for one of kind `row` (`renderItem`), and each item's kind is fixed where `items` builds it under a key of its own (`group:<name>` or the session), so no row is ever drawn as a heading in its place.",
   8: "8. The layout changes one thing in a row: from `md` its directory shows the path's last segment and below it the whole path (`mdViewport`). The row, its details and its composer are drawn the same at every width, so a phone makes the rows above as they are. The app shell's forms are the sign-in file's.",
   9: "9. A refused or stopped reply is never kept away from the field, so Cancel reply takes nothing of it to the row's own address for Use it here: the field holds it there as it does on Message B in the row above, with Send saying its message is no longer listed (`elsewhere`), and Discard draft beside its note.",
+  10: "10. Inbox Compose draws this composer for one recipient and writes a new message, not a reply. ComposeDialog.test.tsx drives no recipients, one recipient, two recipients, and back. The dialog keeps the text and its refused sends across those changes, and the recipient picker holds while a send is out. It retries an unchanged unconfirmed request under its own key. Either Discard prompt drops only the dialog's own sends. A fresh dialog stays independent of a resumed direct refusal, which the session row shows with Retry and Discard.",
+  11: "11. The Agents row and the Inbox's thread box pass no `hostDraft`, so their composers keep their drafts under their send names as before; only the Inbox's compose dialog passes it (10).",
+  12: "12. The compose dialog stands over the Inbox, outside its list and its loading line and error (`Inbox`), and mounts only while it is open (`composing`). Its one-recipient composer and held-send behavior are covered by (10).",
+  13: "13. Only the Inbox dialog supplies `hostIssue`. It holds the address across recipient changes; ComposeDialog.test.tsx reads the carried address and draft from one recipient to two and back, then clears the issue.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -141,4 +145,36 @@ export const coverage: readonly CoverageEntry[] = [
     "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | lifetime | <MentionComposer mutationKey={sendKey}>",
     cells(`${HOST} · the page reloaded, then back`)
   ),
+  ...answers(
+    "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | address prop | hostDraft={keptDraft}",
+    { reason: REASONS[11] }
+  ),
+  ...answers("ComposeDialog | AgentMessageComposer | key | <AgentMessageComposer key={one}>", {
+    reason: REASONS[10],
+  }),
+  ...answers(
+    "ComposeDialog | AgentMessageComposer | conditional | if (one !== undefined && oneAgent !== undefined)",
+    { reason: REASONS[10] }
+  ),
+  ...answers(
+    "ComposeDialog | AgentMessageComposer | conditional | else of if (recipients.length === 0)",
+    { reason: REASONS[10] }
+  ),
+  ...answers("ComposeDialog | AgentMessageComposer | address prop | agent={oneAgent}", {
+    reason: REASONS[10],
+  }),
+  ...answers("ComposeDialog | AgentMessageComposer | address prop | hostDraft={hostDraft}", {
+    reason: REASONS[10],
+  }),
+  ...answers(
+    "ComposeDialog | AgentMessageComposer | address prop | hostIssue={{ key: issueKey, onPick: pickIssue }}",
+    { reason: REASONS[13] }
+  ),
+  ...answers("ComposeDialog | AgentMessageComposer | address prop | replyTo={null}", {
+    reason: REASONS[10],
+  }),
+  ...answers("ComposeDialog | AgentMessageComposer | address prop | sendKey={oneSendKey}", {
+    reason: REASONS[10],
+  }),
+  ...answers("Inbox | ComposeDialog | conditional | (composing) ? …", { reason: REASONS[12] }),
 ];

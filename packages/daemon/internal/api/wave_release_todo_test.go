@@ -39,12 +39,12 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	statuses := &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, admit.New(records, engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: statuses,
-	}).Handler
+	})
 	root, child := "LEGION-208", "LEGION-209"
 	approved := 1
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
@@ -88,11 +88,11 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 }
 
 // A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads Dispatch's issue detail, the repository's Apps and its default branch from GitHub) is not
-// released: the answer names the read that failed, whatever answered it, and records nothing, so
-// the architect's retry of release_children records it. A child held back for GitHub's rate limit
-// on its repository's default-branch read (intake.RetryLater) is answered the release's backoff,
-// naming the wait.
+// reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
+// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
+// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
+// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
+// backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, want string

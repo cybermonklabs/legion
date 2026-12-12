@@ -40,7 +40,8 @@ func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httpte
 	return server, &forms, &proofs
 }
 
-// placeholderClient is a client of broker trading the run's token held in a file.
+// placeholderClient is a client of broker trading the run's token held in a file, on a transport
+// of the test's own.
 func placeholderClient(t *testing.T, broker string) *Client {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -51,7 +52,7 @@ func placeholderClient(t *testing.T, broker string) *Client {
 	if err := os.WriteFile(path, []byte("the-runs-oidc-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client, err := New(Config{BrokerURL: cipheraddr.New(broker), Key: key, Subject: NewWorkflowRunTokenFile(path), NoLauncherCredential: true})
+	client, err := New(Config{BrokerURL: cipheraddr.New(broker), Key: key, Subject: NewWorkflowRunTokenFile(path), NoLauncherCredential: true, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,7 @@ func c8Answer(held string) map[string]any {
 // the grant it reads back is the placeholder, its grant, its end and the release. A refusal is a
 // RefusedError, and an answer that is no placeholder - an access token - is refused.
 func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.T) {
+	t.Parallel()
 	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	broker, forms, proofs := placeholderBroker(t, http.StatusOK, c8Answer(held))
 	asked := time.Now()

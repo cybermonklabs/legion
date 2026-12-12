@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "duration": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "duration"
+  ],
+  "type": "object"
+}

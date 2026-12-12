@@ -163,8 +163,8 @@ var codePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 // NewAnswers registers broker_answers_total on r and answers it, for Middleware, which serves the
 // API port, EdgeMiddleware, which serves the edge, and the airlock's proxy port, which count their
-// answers on the one counter (Count, CountCarried); its HELP names the three ports and the port
-// label the edge's samples alone carry (PortEdge).
+// answers on the one counter (Count, CountCarried, CountCallerEnded); its HELP names the three
+// ports and the port label the edge's samples alone carry (PortEdge).
 func NewAnswers(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_answers_total",
 		"Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.")
@@ -434,9 +434,11 @@ func (n *SecretNames) AppendFields(fields []any) []any {
 }
 
 // RefusalLine is the fields a refusal's line names on every port of the broker that answers a
-// caller, which a reader of the log filters and alerts on by name: Middleware writes the line of
-// the API port and of the edge by it and the airlock's proxy port its own, so each names each
-// field alike and in one order.
+// caller, which a reader of the log filters on by name: Middleware writes the line of the API port
+// and of the edge by it and the airlock's proxy port its own, so each names each field alike and
+// in one order. No alert this repository describes reads the line: the operate guide's alert on
+// refusals reads broker_answers_total{outcome="refused",port!="edge"}, which counts each answer the
+// line records on the private ports; the edge also counts the refusals it writes no line for.
 type RefusalLine struct {
 	// ID is the answer's id, which the answer carries in its X-Broker-Answer-Id header.
 	ID string
@@ -682,8 +684,8 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 // of class. Its outcome is read from the two (outcomeOf). It is the one rule of
 // broker_answers_total's labels: Middleware counts by it each answer a handler of the API port or
 // of the edge writes but one whose caller had gone (NoteCallerEnded), and the airlock's proxy port
-// each answer it writes itself. An answer net/http writes before any handler runs is counted by
-// neither.
+// each answer it writes itself but one of 500 and above whose caller had gone (CountCallerEnded).
+// An answer net/http writes before any handler runs is counted by neither.
 func Count(answers *metrics.Counter, status int, answerCode, class string) {
 	countAt(answers, status, answerCode, class, "")
 }
@@ -691,9 +693,7 @@ func Count(answers *metrics.Counter, status int, answerCode, class string) {
 // countAt is Count for the port port names, whose samples carry it as their port label when it
 // is not empty (PortEdge).
 func countAt(answers *metrics.Counter, status int, answerCode, class, port string) {
-	if !codePattern.MatchString(answerCode) {
-		answerCode = httpCode(status)
-	}
+	answerCode = countedCode(status, answerCode)
 	labels := [][2]string{outcome(outcomeOf(status, answerCode)), code(answerCode), callerClass(class)}
 	if port != "" {
 		labels = append(labels, portLabel(port))
@@ -726,6 +726,25 @@ func (rec *Recorder) unrouted(r *http.Request) bool {
 // HTTP_<status>.
 func CountCarried(answers *metrics.Counter, status int, class string) {
 	answers.Inc(outcome(outcomeServed), code(httpCode(status)), callerClass(class))
+}
+
+// CountCallerEnded counts one answer the broker wrote to a caller that had already gone: outcome
+// cancelled, as Middleware counts an answer whose caller ended (NoteCallerEnded), under answerCode,
+// which is HTTP_<status> when it names none codePattern accepts, for a caller of class. The
+// airlock's proxy port counts by it each answer of 500 and above it writes itself whose request's
+// context ended with context.Canceled: a command that closed its connection or ended its request
+// before the proxy answered, whom nobody's answer reaches.
+func CountCallerEnded(answers *metrics.Counter, status int, answerCode, class string) {
+	answers.Inc(outcome(outcomeCancelled), code(countedCode(status, answerCode)), callerClass(class))
+}
+
+// countedCode is the code label an answer of status naming answerCode is counted under:
+// answerCode, or HTTP_<status> when it names none codePattern accepts.
+func countedCode(status int, answerCode string) string {
+	if !codePattern.MatchString(answerCode) {
+		return httpCode(status)
+	}
+	return answerCode
 }
 
 // The labels of broker_answers_total, in the order every sample names them: outcome, code and

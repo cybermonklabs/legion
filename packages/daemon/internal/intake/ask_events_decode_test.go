@@ -30,7 +30,7 @@ func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string
 func decodeEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	event := dispatchEventJSON(t, eventType, actor, payload)
-	decoded, err := decodeMessage("notifications.dispatch.issue.LEGION-7."+eventType, "LEGION", nil, envelopeJSON(t, "dispatch-40", "dispatch", string(event)))
+	decoded, err := decodeMessage("notifications.dispatch.issue.LEGION-7."+eventType, "LEGION", nil, nil, envelopeJSON(t, "dispatch-40", "dispatch", string(event)), nil)
 	if err != nil {
 		t.Fatalf("decode %s: %v, want no poison", eventType, err)
 	}
@@ -120,7 +120,7 @@ func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 	}
 }
 
-// Settlement restoring a decision block it retracted appends the ask's event again — ask.answered
+// Settlement restoring an ask block it retracted appends the ask's event again — ask.answered
 // with the answer given before the retraction, or ask.opened with the block's original author —
 // marked restored: nobody asked or answered anything, so each decodes to the ask's state alone,
 // never the act the same event without the mark decodes as.
@@ -352,8 +352,8 @@ func TestADispatchIssueEventCarriesItsClaimHolder(t *testing.T) {
 		{name: "a claim naming no actor", claim: `,\"claim\":{\"actor\":{\"kind\":\"user\",\"id\":\"\"}}`, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories,
-				[]byte(strings.Replace(original, anchor, anchor+tc.claim, 1)))
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil,
+				[]byte(strings.Replace(original, anchor, anchor+tc.claim, 1)), nil)
 			if err != nil {
 				t.Fatalf("decode: %v, want no poison", err)
 			}

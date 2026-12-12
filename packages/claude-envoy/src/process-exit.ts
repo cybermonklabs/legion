@@ -12,7 +12,6 @@ export async function exitProcess(code: number): Promise<never> {
   process.exit(code)
 }
 
-/** Ends `stream` and settles once every byte written to it has been handed on, or it failed. */
 function ended(stream: NodeJS.WriteStream): Promise<void> {
   return new Promise((settle) => {
     if (stream.destroyed || stream.writableFinished) return settle()

@@ -27,7 +27,7 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		if err := engine.store.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, stepClock)
+		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock)
 	})
 }
 

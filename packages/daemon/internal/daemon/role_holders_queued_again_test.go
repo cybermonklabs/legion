@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -50,6 +51,12 @@ func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string,
 		}
 	}
 	return d.Client.PutRoleHolders(ctx, key, holders)
+}
+
+// IssueEvent reads back through the client the fake wraps: a real Dispatch's, or a stand-in's with
+// an IssueEvent of its own, never none (newHeldRoleHoldersPublish).
+func (d *heldRoleHoldersPublish) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.Client.IssueEvent(ctx, key, id)
 }
 
 // inFlight waits until the held publication is inside its PUT and answers the set it carries.
@@ -148,8 +155,9 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 }
 
 // A role-holder publication whose issue's set changes while it is inside its PUT keeps its lease
-// until its run ends, renewed as any running row's is, so a second daemon's sweep (two run side by
-// side through a rolling restart) claims nothing while it runs. So the older set it carries lands
+// until its run ends, renewed as any running row's is, so another daemon's sweep (a daemon of an
+// earlier release, which takes no project hold, runs beside this one during an upgrade) claims
+// nothing while it runs. So the older set it carries lands
 // first, and the newer set the change queued lands after it, run by the same lane as soon as the
 // first run ends. The PUT is held past the moment the row's first lease would have lapsed, which
 // the client's own request timeout keeps a real PUT short of, so the renewed lease alone is what
@@ -192,7 +200,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 
 	want := []roleHoldersPublished{
 		{Issue: issue, Holders: []dispatch.RoleHolder{}},
-		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect"}}},
+		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect", Claim: heldClaim(t, issue, claim.RoleArchitect), WorksStep: true}}},
 	}
 	if landed := r.client.taken(); !reflect.DeepEqual(landed, want) {
 		t.Fatalf("Dispatch took %+v in that order, want %+v: the older set first and the newer one last", landed, want)

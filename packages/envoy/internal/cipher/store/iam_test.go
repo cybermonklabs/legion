@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -10,8 +11,10 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -153,7 +156,10 @@ func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 // before, longer than an RDS token lasts. Here the role's password moves on after the migration's
 // connection signed in, as a token's expiry would: a watch that reused that connection's token is
 // refused and cannot say which lock the migration waited for, while one that mints its own names
-// the lock and its holder.
+// the lock and its holder. The Store migrates under a 200 ms lock_timeout of its Locking, on the
+// real clock, so the row waits out none of production's 5 s, and the watch, which reads every 8 ms
+// (a 25th of the Timeout), still dials and reads within the wait; the error's Timeout says the
+// bound was the Store's.
 func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 	ctx := context.Background()
 	role, adminURL, databaseURL := passwordRole(t, "fake-iam-token-1")
@@ -164,6 +170,7 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatalf("Open with the token minter: %v", err)
 	}
 	t.Cleanup(s.Pool.Close)
+	s.locking = pgmigrate.Locking{Timeout: 200 * time.Millisecond}
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
@@ -194,6 +201,13 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatal("migrate applied a migration whose lock another transaction held")
 	}
 	t.Logf("migrate gave up: %v", err)
+	var lockTimeout *pgmigrate.LockTimeoutError
+	switch {
+	case !errors.As(err, &lockTimeout):
+		t.Errorf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout of the Store's Locking", err, s.locking.Timeout)
+	case lockTimeout.Timeout != s.locking.Timeout:
+		t.Errorf("migrate gave up under a lock_timeout of %s; want %s, the Timeout of the Store's Locking", lockTimeout.Timeout, s.locking.Timeout)
+	}
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
 	for _, want := range []string{"AccessExclusiveLock", "guard_held", "pid " + holderPID} {
 		if !strings.Contains(err.Error(), want) {

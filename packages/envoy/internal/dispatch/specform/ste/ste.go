@@ -123,7 +123,6 @@ func compileRules(raw []byte) compiled {
 	return rule
 }
 
-// verbCount is how many members the groups hold.
 func verbCount(groups [][]string) int {
 	count := 0
 	for _, group := range groups {
@@ -435,7 +434,6 @@ func NoFences(text string) string {
 	return string(written)
 }
 
-// blank writes each byte of b as a space.
 func blank(b []byte) {
 	for index := range b {
 		b[index] = ' '
@@ -485,9 +483,6 @@ func withoutCuts(text string, cuts [][]int) string {
 	return kept.String()
 }
 
-// Word is one word of Words: its characters, with inline code removed, and the bytes of the text
-// that Words reads that it takes, from its first character to the end of its last (Start, End),
-// so inline code inside the word stands between them.
 type Word struct {
 	Text       string
 	Start, End int
@@ -577,8 +572,6 @@ func LintVerbs(text string) ([]Finding, Verbs) {
 	return lint(text, false)
 }
 
-// lint is Lint, and the verbs of LintVerbs, of text, with a line that starts with a fence marker
-// opening or closing a fence where fences is set.
 func lint(text string, fences bool) ([]Finding, Verbs) {
 	lines, starts := splitLines(text)
 	var found []located
@@ -609,9 +602,6 @@ func lint(text string, fences bool) ([]Finding, Verbs) {
 			}
 		}
 	})
-	// A synonym rotation is each member of a group after the first one to stand in the text, at
-	// its first place, in ste-lint's order of the places (hit.less). Each member that stands in the
-	// text is one of its verbs.
 	var verbs Verbs
 	present := make([][]hit, len(rules.synonyms))
 	for _, place := range hits {
@@ -638,9 +628,6 @@ func lint(text string, fences bool) ([]Finding, Verbs) {
 	return findings, verbs
 }
 
-// hit is the first place of a member of a synonym group in a text, as LintVerbs reads it for the
-// rule synonym-rotation: the group and the member, in the order of rules.json, the line and the
-// column that ste-lint orders it by, and its words there (Match).
 type hit struct {
 	Group, Member, Line, Column int
 	Match                       string
@@ -660,10 +647,6 @@ func (h hit) less(other hit) bool {
 	return h.Match < other.Match
 }
 
-// firstHits is the first place in kept, the text of a segment of line without its inline code,
-// of each member of a synonym group that seen does not hold yet, in the order of the segment; it
-// puts each such member in seen. It is the one scan of the synonym groups: LintVerbs reads the
-// members through it alone.
 func firstHits(kept string, line int, column *columns, seen map[[2]int]bool) []hit {
 	type first struct {
 		member [2]int
@@ -690,7 +673,6 @@ func firstHits(kept string, line int, column *columns, seen map[[2]int]bool) []h
 	return hits
 }
 
-// verb is the member of h in Verbs.
 func (h hit) verb() Verbs {
 	return 1 << (rules.first[h.Group] + h.Member)
 }
@@ -714,7 +696,6 @@ func Rotations(own Verbs, held []Verbs) Verbs {
 	return rotated
 }
 
-// Rotated is the verbs of v of each synonym group of which v uses two verbs or more.
 func (v Verbs) Rotated() Verbs {
 	var rotated Verbs
 	for _, group := range rules.groups {
@@ -725,7 +706,6 @@ func (v Verbs) Rotated() Verbs {
 	return rotated
 }
 
-// Groups is each verb of each synonym group of which v uses a verb.
 func (v Verbs) Groups() Verbs {
 	var all Verbs
 	for _, group := range rules.groups {
@@ -736,8 +716,6 @@ func (v Verbs) Groups() Verbs {
 	return all
 }
 
-// Words is the word of each verb of v, as rules.json writes it: one list for each synonym group of
-// which v uses a verb, in the order of rules.json.
 func (v Verbs) Words() [][]string {
 	var words [][]string
 	for group, members := range rules.members {
@@ -792,7 +770,6 @@ func listContinuation(line string, contentIndent int) bool {
 	return len(line)-len(strings.TrimLeft(line, " ")) >= contentIndent
 }
 
-// itemLine is one line of a list item and its index in the text's lines.
 type itemLine struct {
 	index int
 	text  string

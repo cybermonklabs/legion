@@ -24,7 +24,8 @@ type introspectionResponse = oauthwire.Introspection
 // names the access token to read back, answered with what the broker knows about it — whether it
 // is live and, when it is, the session, the person and the projects it carries, the Google
 // account the credential behind a person's token records, the scope it was granted, when it
-// expires and the key it is bound to.
+// expires, the key it is bound to, and how long the answer holds (valid_for, at most
+// oauthwire.MaxValidFor), which the provider counts after the token's checks and the hold's.
 //
 // A token the broker does not know, one it has revoked and one that has expired are all answered
 // with active false (RFC 7662 Section 2.2), so the answer discloses nothing to a caller holding a
@@ -34,8 +35,11 @@ type introspectionResponse = oauthwire.Introspection
 // session and launcher credential whose token it is, so an operator looks at that row and not at
 // the database. A live token whose person Dispatch holds is answered active and held; one whose
 // person's hold the gate cannot tell is 503 HOLD_UNCHECKABLE, naming the person and why in fixed
-// words, with the gate's own error in the log alone. Dispatch answers either 503 as
-// BROKER_UNAVAILABLE, and the Envoy listener answers it with a 503.
+// words, with the gate's own error in the log alone. A caller's own token whose issuer's
+// discovery document or key set could not be read is answered before this runs, by
+// authenticate: 503 ISSUER_UNAVAILABLE with Retry-After, the key set's spacing of its reads
+// (refuseIssuerUnavailable), since the check reached no verdict on that token. Dispatch answers
+// each of these 503s as BROKER_UNAVAILABLE, and the Envoy listener answers it with a 503.
 //
 // It spends no bucket of its own: authenticate has already spent its source address's bucket
 // (DefaultAccountLimit), the one every accountAuth route shares, before the caller's token was

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A command's call to `agent-secrets-helper` no longer fails with `i/o timeout` when the command was held up for more than 2 seconds inside its dial of the helper's socket while its call still had time. The caller's timeout or context now bounds the dial without a separate fixed 2 s limit. The helper retains its five-second default exchange bound.
+time: 2026-11-27T12:56:54Z
+custom:
+    Issue: pr8257

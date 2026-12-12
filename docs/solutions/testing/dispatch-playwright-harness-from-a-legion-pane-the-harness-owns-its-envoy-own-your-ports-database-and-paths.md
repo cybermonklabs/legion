@@ -176,7 +176,7 @@ absolute path is a shared resource, and a shared resource is someone else's on a
 
 Playwright 1.63 refuses Node 18 (`Playwright requires Node.js 20 or higher`); this box's pane
 user had only `/usr/bin/node` 18 on `PATH`, and mise's Go was installed but not on the login-shell
-`PATH`. Nothing may be installed on the box (operator rule), so the run used an ephemeral Node 22
+`PATH`. Nothing may be installed on the box, so the run used an ephemeral Node 22
 extracted under `/tmp` and `~/.local/share/mise/installs/go/<version>/bin`, both prepended to
 `PATH` for the run only. `bun run e2e:install` (Chromium) is per-user and had to be run once for
 this user even though another user's Chromium was present.

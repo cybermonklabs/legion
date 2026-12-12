@@ -27,14 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// stepLine is one line workspace-init's step clock (workspace.Steps) writes to its log: a step
-// that ended and how long it took, the step a failure ended and how long it ran, or the run of
-// every step, each in seconds with one decimal.
 var stepLine = regexp.MustCompile(`^workspace-init: (?:step ([a-z]+(?:-[a-z]+)*) (took|failed after) ([0-9]+\.[0-9])s|steps took ([0-9]+\.[0-9])s)$`)
 
-// withoutStepLines is stdout, workspace-init's log, without the step clock's lines (stepLine): the
-// log of every other line, for a reader that reads which lines come first, how many there are, or
-// which come next to each other.
 func withoutStepLines(stdout string) string {
 	var kept strings.Builder
 	for _, line := range strings.SplitAfter(stdout, "\n") {
@@ -45,7 +39,6 @@ func withoutStepLines(stdout string) string {
 	return kept.String()
 }
 
-// stepTenths is a step line's duration in tenths of a second.
 func stepTenths(t *testing.T, seconds string) int {
 	t.Helper()
 	tenths, err := strconv.Atoi(strings.Replace(seconds, ".", "", 1))
@@ -69,13 +62,6 @@ func (v *issueVolume) provisionLog(t *testing.T, issue string) (code int, log st
 	return code, output.String(), time.Since(started)
 }
 
-// requireSteps fails the test unless log, the whole log of one provision, holds one line for each
-// of the steps names in that order, each of stepLine's form: on success the last of them took its
-// time, `steps took <seconds>s` follows, and then last, the provision's own last line; on a failure
-// (failed) the last of them failed after its time, and the provision's error follows and ends the
-// log. The steps' durations add up to the total within 0.1 s for each step, each being rounded
-// to a tenth, and neither the total nor, on a failure, their sum is more than wall, the time the
-// test measured around the run, but for that rounding.
 func requireSteps(t *testing.T, log string, wall time.Duration, names []string, last string, failed bool) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
@@ -134,20 +120,15 @@ func requireSteps(t *testing.T, log string, wall time.Duration, names []string, 
 	}
 }
 
-// wallClockWithNoWaits is a provision's clock that reads the wall clock and whose waits pass at
-// once: a fetch's backoff between its retries costs the run nothing, and each step's time is the
-// test's own wall time.
 type wallClockWithNoWaits struct{}
 
 func (wallClockWithNoWaits) Now() time.Time { return time.Now() }
 
 func (wallClockWithNoWaits) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
-// bucketFault is what the bucket of bucketCacheServer's repository cache does wrong.
 type bucketFault int
 
 const (
-	// bucketWhole serves every object as the manifest states it.
 	bucketWhole bucketFault = iota
 	// bucketRefusesDownloads answers every download 403, as Cloud Storage answers an address it
 	// does not take.
@@ -157,11 +138,6 @@ const (
 	bucketDamagedPack
 )
 
-// bucketCacheServer is a repository cache of the volume's remote's default branch that keeps its
-// packs in a bucket, with fault, and answers its address. Its /packs answers the cache's token with
-// a manifest of a bare clone of the remote: its refs, and its pack and index, each at an address of
-// this server's own under cmdTestBucket, where it serves them. Its /healthz and /tar are
-// narrowedCacheTarServer's, which it passes them to.
 func (v *issueVolume) bucketCacheServer(t *testing.T, fault bucketFault) string {
 	t.Helper()
 	tarCache, _ := v.narrowedCacheTarServer(t)
@@ -247,36 +223,15 @@ func (v *issueVolume) bucketCacheServer(t *testing.T, fault bucketFault) string 
 	return server.URL
 }
 
-// The steps of a fresh clone's provision after its history is in the clone: the delta from
-// GitHub, the clone's jj, the workspace and its checkout.
 var freshCloneSteps = []string{
 	"github-delta", "ref-pruning", "jj-init", "jj-clone-working-copy", "jj-track", "jj-configuration",
 	"workspace-registration", "configuration", "checkout",
 }
 
-// The steps of a provision onto a kept clone from its jj configuration to its tracking of the
-// default branches, before its workspace's checkout-check and registration.
 var keptCloneSteps = []string{"jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track"}
 
-// `provision` logs one line for each step it runs, `workspace-init: step <name> took <seconds>s`,
-// as the step ends, and then `workspace-init: steps took <seconds>s` before its last line; a
-// provision that fails logs `workspace-init: step <name> failed after <seconds>s` for the step it
-// failed in, and its error follows as the last line of its log. Each row is one path through the
-// provision and names its steps in the order it runs them: a new clone from GitHub alone (a), from
-// a repository cache's /tar where it serves no /packs (b), from its bucket (c), from /tar after the
-// bucket's download failed (d) or after the bucket's pack failed its check (d2); a new clone on a
-// volume where a stopped removal left the issue's workspace directory renamed aside (a2), which is
-// deleted before anything else of the provision (workspace-delete); a kept clone with no workspace
-// of the issue's (e0, another issue's provision on the volume), with the issue's workspace checked
-// out (e), with that workspace's sparse patterns cleared and no marker (e1), and with a checkout
-// Legion started and that was cut short (f), whose workspace is taken away and added again
-// (workspace-reset), its old directory deleted before the checkout (workspace-delete); and a fetch
-// from GitHub that fails after its retries (g). The steps' durations add up to the total within
-// 0.1 s for each, and the total is no more than the run's wall time. A refusal before the volume (h)
-// prints nothing on stdout.
 func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 	t.Parallel()
-	// fromCache names the repository cache at cache to the volume's provision, with its token.
 	fromCache := func(t *testing.T, v *issueVolume, cache string) {
 		v.env[cacheURLEnv] = cache
 		v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
@@ -346,7 +301,6 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 			path: "e1. a kept clone with the issue's workspace not checked out",
 			prepare: func(t *testing.T, v *issueVolume) {
 				v.provisioned(t, "LEGION-42")
-				// An agent cleared the workspace's sparse patterns, leaving no marker.
 				v.jj(t, "sparse", "set", "--clear", "-R", v.workspace("LEGION-42"))
 			},
 			steps: slices.Concat([]string{"inputs", "stale-locks", "update-stale"}, keptCloneSteps, []string{"checkout-check", "workspace-registration", "configuration", "checkout"}),

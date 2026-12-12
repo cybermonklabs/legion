@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -17,9 +18,6 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
-// graphWrite is what one record states about the store: the nodes of the roles, sessions and
-// pages it reached, the delivered_to tuples of what it delivered, and the claims - each role's
-// holder and what hangs under what - which are written only where they change (graphstore.Claim).
 type graphWrite struct {
 	nodes  []graphstore.Node
 	tuples []graphstore.Tuple
@@ -376,7 +374,7 @@ func sessionsInARole(ctx context.Context, deps Deps, events []*batchEvent) (map[
 
 // claimedARole reports whether the store holds session in a role now: a role's held_by into it,
 // or its part_of a role.
-func claimedARole(ctx context.Context, q graphstore.Queryer, session string) (bool, error) {
+func claimedARole(ctx context.Context, q store.Queryer, session string) (bool, error) {
 	held, err := graphstore.CurrentIn(ctx, q, graphstore.KindSession, session, []string{graphstore.TupleHeldBy})
 	if err != nil {
 		return false, err

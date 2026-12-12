@@ -10,10 +10,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,18 +51,6 @@ func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err e
 const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
-
-// legionLabel is the label that hands an issue's status to the Legion daemon. The daemon holds
-// its own copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two
-// are separate constants in separate Go modules that have to be changed together, not one shared
-// value. This label also selects the issues whose spec and Verification writers are checked
-// (spec_writer.go). The daemon publishes a separate design-gate record (issue_design_gates.go)
-// for the advice that names which gates a document write made stale.
-// With DISPATCH_LEGION_STATUS_SCOPE on, a credential needs the person scope or the legion-status
-// scope to write the status of an issue that this label makes a Legion issue, to take this label
-// off an issue, or to move a Legion issue out from under every labelled issue, but for the status
-// write of the architect of an issue above.
-const legionLabel = "legion"
 
 // legionManagedStatusSQL answers whether the Legion daemon owns the status of the issue keyed by
 // $1: whether that issue, or any issue of its own project on its parent chain, carries the legion
@@ -116,17 +104,10 @@ func legionWalkSQL(start string) string {
 	return `with recursive ` + issueChainSQL(start) + ` select ` + legionOnChainSQL
 }
 
-// legionLabelSQL is the match of one label, named label in the statement that splices it, with the
-// label legion, in any ASCII case: lower(label) in the "C" collation. Every answer
-// to "Legion runs" reads this one match - the walk up a chain (legionOnChainSQL) and the labelled
-// issues of a moved subtree (labelledIssuesSQL, spec_writer.go) - so no answer folds the case
-// another way.
-const legionLabelSQL = `lower(label collate "C") = '` + legionLabel + `'`
-
 // legionOnChainSQL answers whether a row of issueChainSQL's chain carries the label legion, in any
-// case it was typed in (legionManagedStatusSQL, legionLabelSQL).
+// case it was typed in (legionManagedStatusSQL, legion.LabelSQL).
 const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legionLabelSQL + `
+		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	)`
 
 // legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the
@@ -136,8 +117,15 @@ const legionOnChainSQL = `exists (
 // The document-writer guard also checks whether a write takes the issue out of Legion
 // (spec_writer.go). Neither check locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
+}
+
+// legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as
+// legionManagedStatusSQL does, in its place: the claim's walk runs the one its server names, which
+// only a test makes another (server.claimWalkStatement).
+func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, legionManagedStatusSQL, key).Scan(&managed); err != nil {
+	if err := tx.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil
@@ -153,14 +141,6 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil
-}
-
-func normalizeIssueBlockers(targets []string) ([]string, error) {
-	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, "blocked_by", len(targets), contracts.MaxIssueBlockers)
-	}
-	slices.Sort(targets)
-	return slices.Compact(targets), nil
 }
 
 // lockProjectIssueDependencies serializes blocker and parent changes before any owner, row or rank
@@ -248,11 +228,11 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
+// does not exist (parentNotFound, issueWaitsInput.notFound). The write reads each key again under the
 // locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
 // create's own read for the parent.
-func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, targets []string, parent string) error {
-	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, targets, parent)
+func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
+	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
 	if err != nil {
 		return err
 	}
@@ -280,16 +260,16 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // project access.CredentialCovers covers, before anything else is read. It is refused the first
 // key that no issue holds or that is of a private project the credential does not name, with the
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
-// parent first (parentNotFound), then the targets in key order (blockedByNotFound). So such a
+// parent first (parentNotFound), then the targets in key order (issueWaitsInput.notFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
 // caller that names no project is refused nothing here: the write's own read refuses a key that
 // no issue holds, inside the transaction. The lock step, a create's check before its near-copy
 // gate and a PATCH's check before a close's settlement all run it, so each refuses the same key
 // in the same words.
-func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, targets []string, parent string) ([]dependencyKey, error) {
-	keys := targets
+func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
+	keys := waits.targets
 	if parent != "" {
-		keys = append([]string{parent}, targets...)
+		keys = append([]string{parent}, waits.targets...)
 	}
 	named, err := readDependencyKeys(ctx, q, keys)
 	if err != nil {
@@ -306,7 +286,7 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if caller != "" {
 		for _, target := range namedTargets {
 			if target.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
-				return nil, blockedByNotFound(target.key)
+				return nil, waits.notFound(target.key)
 			}
 		}
 	}
@@ -328,7 +308,7 @@ type dependencyKey struct {
 
 // readDependencyKeys reads each key of keys, in the order of keys, with the project of the issue
 // that holds it and whether that project is private, in one statement: a key that no issue holds
-// reads with no project. A blocked_by list is in key order (normalizeIssueBlockers), which is the
+// reads with no project. A dependency list is in key order (resolveIssueWaits), which is the
 // order writeBlockedBy reads its targets in.
 func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
@@ -356,14 +336,6 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 // its parent), so the two answers cannot drift.
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
-}
-
-// blockedByNotFound is the 400 BLOCKED_BY_INPUT of a blocked_by target that does not exist. A
-// credential that names one project gets it too for a target of a private project that it does
-// not name, at each step that asks about a target (foreignDependencyTargets and writeBlockedBy),
-// so the two answers cannot drift.
-func blockedByNotFound(target string) error {
-	return errorf(apicode.BlockedByInput, "blocked_by issue %s not found", target)
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the
@@ -644,12 +616,13 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
 // that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (blockedByNotFound). writeBlockedBy asks
+// such a target answers as a target that does not exist (issueWaitsInput.notFound). writeBlockedBy asks
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+	targets := waits.targets
 	if slices.Contains(targets, issue) {
-		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
+		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
@@ -657,11 +630,11 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 			return err
 		}
 		if targetProject == "" {
-			return blockedByNotFound(target)
+			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
 			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
-			return blockedByNotFound(target)
+			return waits.notFound(target)
 		}
 	}
 	from := make([]waitNode, len(targets))

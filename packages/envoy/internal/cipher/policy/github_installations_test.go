@@ -122,7 +122,10 @@ func TestALoadOfAValueOfAnotherShapeVersionNamesTheVersionItReadAndTheOnesItKnow
 // stored secret here is a github-app key, the profile the github-installations tokens a minter
 // mints with that key: the cutover from the one to the other under one name. The tag is honoured
 // while the key is refused too, its value unreadable or its version gone, so retiring the key
-// leaves the profile served.
+// leaves the profile served. The same holds under dotted names, whose ids in the store hold an
+// underscore for each dot: a stored token of alice's, github.alice.pat, and the tokens that
+// replace it, github.alice.tokens, where the stored token is served and where it is refused for
+// having no value, so the store is read by its id.
 //
 // The named reverts: drop the superseded-by arm, and the exact value is refused profile-name-taken;
 // read the tag of a served key alone, and the two retired keys' rows are refused.
@@ -161,6 +164,48 @@ func TestAProfileTakesAStoredSecretsNameOnlyWhereThatSecretIsSupersededByItsSour
 				t.Fatalf("%s = %+v; want the profile of APP_TOKENS, a github-installations secret", appSourceName, served)
 			}
 			if refusal, refused := set.Refused[policytest.ID(appSourceName)]; refused && (row.value == nil || refusal.Reason == policy.ReasonProfileNameTaken) {
+				t.Errorf("the superseded stored secret is refused %+v; want it out of the way, its name the profile's", refusal)
+			}
+		})
+	}
+
+	const (
+		dottedName     = "github.alice.pat"
+		dottedSource   = "github.alice.tokens"
+		dottedTakeover = `{"name": "github.alice.pat", "source": "github.alice.tokens", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}}`
+	)
+	for _, row := range []struct {
+		name       string
+		annotation string // the stored token's superseded-by tag, "" for none
+		value      string // the stored token's value, "" for none
+		served     bool
+	}{
+		{"a dotted name superseded-by the profile's own dotted source", dottedSource, "pat-v1", true},
+		{"a dotted name with no superseded-by", "", "pat-v1", false},
+		{"a dotted name superseded-by the source, of a token with no current value", dottedSource, "", true},
+		{"a dotted name superseded-by another name, of a token with no current value", "github.alice.other", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored := policytest.Secret(dottedName, alice, policy.TierAgent, row.value)
+			if row.annotation != "" {
+				stored.Tags[policy.TagSupersededBy] = row.annotation
+			}
+			tokens := policytest.TypeSecret(dottedSource, alice, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
+			cur, _ := profiled(t, []memory.Secret{stored, tokens}, dottedTakeover)
+			set := cur.Get()
+			refusal, refused := set.Refused[policytest.Prefix+"github_alice_pat"]
+			if !row.served {
+				refusedProfile(t, set, dottedName, policy.ReasonProfileNameTaken)
+				if !refused {
+					t.Errorf("the stored secret whose name the profile may not take is refused under no id; want it under its own, %s", policytest.Prefix+"github_alice_pat")
+				}
+				return
+			}
+			served := servedProfile(t, set, dottedName)
+			if served.Type() != policy.TypeGitHubInstallations || served.Profile.Source != dottedSource {
+				t.Fatalf("%s = %+v; want the profile of %s, a github-installations secret", dottedName, served, dottedSource)
+			}
+			if refused && (row.value != "" || refusal.Reason == policy.ReasonProfileNameTaken) {
 				t.Errorf("the superseded stored secret is refused %+v; want it out of the way, its name the profile's", refusal)
 			}
 		})

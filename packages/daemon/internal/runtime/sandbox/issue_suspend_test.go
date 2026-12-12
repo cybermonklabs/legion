@@ -22,6 +22,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -153,10 +154,12 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if _, err := st.OpenTreeLifecycle(g.ctx, testProject, testTree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
+			// The root's tree run is its generation, as PutIssue records a root: the column's
+			// default serves only an insert that names none.
 			if _, err := st.Pool().Exec(g.ctx, `insert into issues
-				(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-				values ($1, $1, 'LEGION', 'root', 'implementing', 7, 'in_progress', 'A', 1),
-					($2, $1, 'LEGION', 'child', 'done', 2, 'done', 'B', 1)`, testTree, childIssue); err != nil {
+				(key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+				values ($1, $1, 'LEGION', 'root', 'implementing', 7, 7, 'in_progress', 'A', 1),
+					($2, $1, 'LEGION', 'child', 'done', 2, 2, 'done', 'B', 1)`, testTree, childIssue); err != nil {
 				t.Fatal(err)
 			}
 			parent := g.spawn(rootSpec(t))
@@ -224,8 +227,8 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 // authorized, not the store's check.
 func authorized(context.Context) (bool, error) { return true, nil }
 
-// issueSecrets are the seven Secrets an issue's Sandbox owns: its provisioning Secret and the role
-// Secret of each of the issue's six roles.
+// issueSecrets are the Secrets an issue's Sandbox owns under a runtime whose deployment defines no
+// role of its own: its provisioning Secret and the role Secret of each of Legion's six roles.
 func issueSecrets(sandbox string) []string {
 	secrets := []string{secretName(sandbox)}
 	for _, role := range claim.Roles {
@@ -448,7 +451,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			}
 			g.setHold(true)
 			var timedOut atomic.Bool
-			apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+			apply := applySandboxPatches(g.dyn.Tracker())
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 				patch := a.(k8stesting.PatchAction)
 				if patch.GetName() != name || !modePatched(t, string(patch.GetPatch()), modeRunning) || !timedOut.CompareAndSwap(false, true) {
@@ -622,7 +625,7 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	spec := childSpec(t)
 	loc := g.spawn(spec)
 
-	apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+	apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 	bound := testwait.Remaining(t)
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
@@ -673,6 +676,115 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	}
 	if pod := g.pod(name); pod == nil || string(pod.UID) != next.Sandbox.PodUID {
 		t.Fatalf("after the relaunch the issue's pod is %+v, want the relaunch's %s", pod, next.Sandbox.PodUID)
+	}
+}
+
+// A Pod GET can report NotFound while an older Running reconcile is about to create a pod.
+// The relaunch stays Suspended until the controller removes that late pod and acknowledges this
+// generation. The late pod is live in the API when created, unlike the informer-only stale pod
+// in TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds.
+func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T) {
+	t.Parallel()
+	name := SandboxName(childToken)
+	var evicting, holdCreate, premature atomic.Bool
+	creating, create := make(chan struct{}), make(chan struct{})
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), func(g *rig, _ *Options) {
+		g.beforePodCreate = func(s *sandbox) {
+			if s.Name == name && holdCreate.CompareAndSwap(true, false) {
+				close(creating)
+				select {
+				case <-create:
+				case <-g.ctx.Done():
+				}
+			}
+		}
+		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			patch := a.(k8stesting.PatchAction)
+			if !evicting.Load() || patch.GetName() != name || !modePatched(t, string(patch.GetPatch()), modeRunning) {
+				return false, nil, nil
+			}
+			if s := g.sandbox(name); s != nil && s.mode() == modeSuspended {
+				if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
+					return false, nil, nil
+				}
+			}
+			premature.Store(true)
+			return true, nil, errors.New("Running patch before the controller acknowledged this suspension")
+		})
+	})
+	spec := childSpec(t)
+	prev := g.spawn(spec)
+	running := g.sandbox(name)
+	pods, err := g.kube.Tracker().Watch(podsGVR, testNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pods.Stop)
+
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	evicting.Store(true)
+	holdCreate.Store(true)
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the old Running pass to choose to recreate the evicted pod", creating)
+	g.eventually("the pod store to lose the evicted pod", func() bool { return g.r.storedPod(name) == nil })
+
+	type result struct {
+		loc runtime.Locator
+		err error
+	}
+	resumed := make(chan result, 1)
+	spec = nextGeneration(spec, spec.Generation+1)
+	spec.ResumeSessionFile = resumeSession
+	go func() {
+		loc, err := g.r.Resume(g.ctx, &prev, spec)
+		resumed <- result{loc, err}
+	}()
+	g.eventually("the new Suspended generation in the Sandbox store", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeSuspended && s.Generation > running.Generation
+	})
+	// Require a wait check made with the new spec already in the store and no pod anywhere.
+	g.step(fc, premature.Load)
+	if premature.Load() {
+		t.Fatal(testwait.Receive(t, "the premature launch result", resumed).err)
+	}
+	close(create)
+
+	// The pod watch opened before eviction and sees that delete, then the old pass's create.
+	testwait.Receive(t, "the eviction event", pods.ResultChan())
+	late := testwait.Receive(t, "the old pass's pod creation", pods.ResultChan())
+	latePod, ok := late.Object.(*corev1.Pod)
+	if late.Type != watch.Added || !ok || latePod.Name != name {
+		t.Fatalf("after eviction got a %s event for %T, want the old pass's pod creation", late.Type, late.Object)
+	}
+	// The fake's spec patches do not move resourceVersion, so the Pod add can wake the waiter
+	// before the Sandbox store has processed the Running patch. Recheck once both stores agree
+	// and the launcher is ready, which also has no informer event of its own.
+	g.eventually("the new Running generation, its pod and its launcher", func() bool {
+		s, err := g.r.storedSandbox(name)
+		pod := g.r.storedPod(name)
+		if err != nil || s == nil || s.mode() != modeRunning || s.Generation <= running.Generation ||
+			!ownedBy(pod, running.UID) || pod.UID == latePod.UID {
+			return false
+		}
+		_, ready := g.r.launchers.state(spec.Claim, string(pod.UID))
+		return ready
+	})
+	fc.Advance(recheckInterval)
+	done := testwait.Receive(t, "the resumed launch", resumed)
+	if done.err != nil {
+		t.Fatal(done.err)
+	}
+	pod := g.pod(name)
+	if pod == nil {
+		t.Fatalf("relaunch returned uid %s but the tracker holds no pod", done.loc.Sandbox.PodUID)
+	}
+	if string(pod.UID) != done.loc.Sandbox.PodUID || pod.UID == latePod.UID || !ownedBy(pod, running.UID) {
+		t.Fatalf("relaunch returned uid %s, tracker holds %s; want a new pod of Sandbox %s, not late pod %s",
+			done.loc.Sandbox.PodUID, pod.UID, running.UID, latePod.UID)
 	}
 }
 

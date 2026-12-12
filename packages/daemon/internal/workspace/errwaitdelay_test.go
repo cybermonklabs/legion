@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // procgroup.Err is execRunner's one classification of a command's error: nil for an ordinary exit
@@ -26,13 +27,13 @@ func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputO
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "sleep.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + pidFile + "\nexit 0\n"
+	script := "#!/bin/sh\necho done\nsleep 3 & echo $! >" + shellprefix.Literal(pidFile) + "\nexit 0\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
 
-	run := NewRunner(5*time.Second, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, 5*time.Second, map[string]string{"git": fakeGit})
 
 	result, err := RunChecked(context.Background(), run, []string{"git"}, nil, dir)
 	if err != nil {
@@ -55,13 +56,13 @@ func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastT
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "sleep.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho 'fatal: unable to access' >&2\nsleep 30 & echo $! >" + pidFile + "\nexit 128\n"
+	script := "#!/bin/sh\necho 'fatal: unable to access' >&2\nsleep 30 & echo $! >" + shellprefix.Literal(pidFile) + "\nexit 128\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
 	timeout := procgroup.WaitDelay - 100*time.Millisecond
-	run := NewRunner(timeout, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit})
 
 	started := time.Now()
 	result, err := run.Run(context.Background(), Command{Dir: dir, Argv: []string{"git"}, Timeout: timeout})
@@ -87,11 +88,11 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\n: >" + started + "\nexec sleep 30\n"
+	script := "#!/bin/sh\n: >" + shellprefix.Literal(started) + "\nexec sleep 30\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
-	run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go cancelOnceExists(ctx, cancel, started)
@@ -213,7 +214,7 @@ func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 		if err := execfile.Write(fakeGit, []byte("#!/bin/sh\n"+strings.ReplaceAll(script, "$1", lock)+"\n"), 0o700); err != nil {
 			t.Fatalf("write the fake git: %v", err)
 		}
-		run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+		run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 		if _, err := run.Run(context.Background(), Command{Dir: dir, Argv: []string{"git"}, Timeout: time.Minute}); err == nil || err.Error() != "signal: killed" {
 			t.Errorf("Run = %v, want the signal alone: the runner's error carries no stderr a caller has not scrubbed", err)
 		}

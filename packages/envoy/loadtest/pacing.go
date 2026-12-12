@@ -57,14 +57,11 @@ const minJudgedSchedule = 10
 // seconds long, as the failing 10x step's were.
 const lateTolerance = 100 * time.Millisecond
 
-// The two kinds of arrival the rule judges, as summary.json and arrivals.json name them.
 const (
 	paceRequests = "requests"
 	paceEvents   = "events"
 )
 
-// secondCount is one second's arrivals of one generator: those its schedule put in that second,
-// and those it sent in it.
 type secondCount struct {
 	scheduled, sent int
 }
@@ -84,8 +81,6 @@ type pacer struct {
 	warmupLatest, windowLatest latest
 }
 
-// latest is the largest lateness, sent minus scheduled, of the arrivals of one span; ok is false
-// while the span has none.
 type latest struct {
 	lateness time.Duration
 	ok       bool
@@ -103,7 +98,6 @@ func newPacer(start, winStart, winEnd time.Time) *pacer {
 		window: make([]secondCount, wholeSeconds(winEnd.Sub(winStart)))}
 }
 
-// wholeSeconds is how many seconds, the last one perhaps partial, d spans.
 func wholeSeconds(d time.Duration) int {
 	if d <= 0 {
 		return 0
@@ -111,7 +105,6 @@ func wholeSeconds(d time.Duration) int {
 	return int((d + time.Second - 1) / time.Second)
 }
 
-// slot is the count of the second t falls in, nil outside [start, winEnd).
 func (p *pacer) slot(t time.Time) *secondCount {
 	var secs []secondCount
 	var from time.Time
@@ -129,9 +122,6 @@ func (p *pacer) slot(t time.Time) *secondCount {
 	return nil
 }
 
-// record counts one arrival the schedule put at scheduled and the generator sent at sent: as
-// scheduled in scheduled's second, and as sent there too unless it was sent more than
-// lateTolerance late, when it counts as sent in sent's second.
 func (p *pacer) record(scheduled, sent time.Time) {
 	lateness := sent.Sub(scheduled)
 	c := p.slot(scheduled)
@@ -154,9 +144,6 @@ func (p *pacer) record(scheduled, sent time.Time) {
 	}
 }
 
-// arrivalSecond is one second of arrivals.json: the requests and event writes the schedule put
-// in it and those the generators sent in it, every population and every generator of each kind
-// summed.
 type arrivalSecond struct {
 	Second            int `json:"second"`
 	RequestsScheduled int `json:"requests_scheduled"`
@@ -165,10 +152,6 @@ type arrivalSecond struct {
 	EventsSent        int `json:"events_sent"`
 }
 
-// arrivalsFile is arrivals.json: the step's arrivals per second of the warm-up and of the window,
-// those sent once the window had ended, and each kind's largest lateness (sent minus scheduled,
-// in ms) of the arrivals the warm-up's schedule held and of the window's, null for a span that
-// held none.
 type arrivalsFile struct {
 	Warmup                      []arrivalSecond `json:"warmup"`
 	Window                      []arrivalSecond `json:"window"`
@@ -204,7 +187,6 @@ func arrivalsOf(requests, events []*pacer) arrivalsFile {
 	return f
 }
 
-// laterMs is the larger of ms and l, in ms; nil while neither holds a lateness.
 func laterMs(ms *float64, l latest) *float64 {
 	if !l.ok {
 		return ms
@@ -216,7 +198,6 @@ func laterMs(ms *float64, l latest) *float64 {
 	return &v
 }
 
-// addSeconds adds one pacer's seconds of kind into rows.
 func addSeconds(rows []arrivalSecond, secs []secondCount, kind string) []arrivalSecond {
 	for len(rows) < len(secs) {
 		rows = append(rows, arrivalSecond{Second: len(rows)})
@@ -233,7 +214,6 @@ func addSeconds(rows []arrivalSecond, secs []secondCount, kind string) []arrival
 	return rows
 }
 
-// of is the second's count of kind.
 func (s arrivalSecond) of(kind string) secondCount {
 	if kind == paceRequests {
 		return secondCount{scheduled: s.RequestsScheduled, sent: s.RequestsSent}
@@ -241,16 +221,11 @@ func (s arrivalSecond) of(kind string) secondCount {
 	return secondCount{scheduled: s.EventsScheduled, sent: s.EventsSent}
 }
 
-// overSchedule is how far a second ran over its schedule, sent / max(scheduled,
-// minJudgedSchedule), and whether that breaks the set-aside rule: more than overScheduleLimit
-// over.
 func (c secondCount) overSchedule() (ratio float64, breaks bool) {
 	base := max(c.scheduled, minJudgedSchedule)
 	return float64(c.sent) / float64(base), float64(c.sent-base) > overScheduleLimit*float64(base)
 }
 
-// pacingSummary is summary.json's pacing: what the generators delivered against their schedule,
-// per kind, and the rule's three constants.
 type pacingSummary struct {
 	OverScheduleLimit float64    `json:"over_schedule_limit"`
 	MinJudgedSchedule int        `json:"min_judged_schedule"`
@@ -259,11 +234,6 @@ type pacingSummary struct {
 	Events            pacingKind `json:"events"`
 }
 
-// pacingKind is one kind's arrivals: the window's scheduled and sent counts and those sent after
-// it, the second of the window, and of the warm-up, that ran furthest over its schedule
-// (overSchedule's ratio), and the largest lateness of the arrivals each span's schedule held
-// (arrivals.json). A kind that had nothing scheduled or sent in a span has no such second, and
-// one whose span held no arrival no lateness: those fields are null.
 type pacingKind struct {
 	Scheduled           int      `json:"scheduled"`
 	Sent                int      `json:"sent"`
@@ -276,18 +246,12 @@ type pacingKind struct {
 	WarmupMaxLatenessMs *float64 `json:"warmup_max_lateness_ms"`
 }
 
-// setAsideSummary is summary.json's set_aside: why the step is set aside, every second of the
-// window that broke the rule, in order, and the kinds the rule refused to judge (paceTargets:
-// a target above zero, nothing scheduled recorded). It is absent for a step that kept to its
-// schedule.
 type setAsideSummary struct {
 	Why        string       `json:"why"`
 	Seconds    []overSecond `json:"seconds"`
 	Unrecorded []string     `json:"unrecorded,omitempty"`
 }
 
-// overSecond is one second of the window, counted from its start, in which one kind's sent
-// arrivals broke the rule: its schedule, what was sent and how far over (overSchedule's ratio).
 type overSecond struct {
 	Second    int     `json:"second"`
 	Kind      string  `json:"kind"`
@@ -370,8 +334,6 @@ func judgePacing(f arrivalsFile, targets paceTargets) (pacingSummary, *setAsideS
 	return sum, &setAsideSummary{Why: strings.Join(why, "; "), Seconds: over, Unrecorded: unrecorded}
 }
 
-// maxOver is the second of secs that ran furthest over kind's schedule, nil for a span with
-// nothing of kind scheduled or sent, and every second of it that broke the rule.
 func maxOver(secs []arrivalSecond, kind string) (*float64, *int, []overSecond) {
 	var best *float64
 	var at *int
@@ -392,16 +354,12 @@ func maxOver(secs []arrivalSecond, kind string) (*float64, *int, []overSecond) {
 	return best, at, breaks
 }
 
-// percent is a share as a percentage, to a tenth of a percent: 0.1 is "10%".
 func percent(share float64) string { return fmt.Sprintf("%g%%", math.Round(share*1000)/10) }
 
-// sentCell is the window's "sent / scheduled".
 func (k pacingKind) sentCell() string {
 	return num(float64(k.Sent), 0) + " / " + num(float64(k.Scheduled), 0)
 }
 
-// overCell is a span's second furthest over its schedule, "1.04x (s 17)", or "-" for a span with
-// nothing scheduled or sent.
 func overCell(ratio *float64, second *int) string {
 	if ratio == nil || second == nil {
 		return "-"
@@ -409,7 +367,6 @@ func overCell(ratio *float64, second *int) string {
 	return fmt.Sprintf("%sx (s %d)", num(*ratio, 2), *second)
 }
 
-// latenessCell is a span's largest lateness in ms, "12", or "-" for a span that held no arrival.
 func latenessCell(ms *float64) string {
 	if ms == nil {
 		return "-"
@@ -417,15 +374,12 @@ func latenessCell(ms *float64) string {
 	return num(*ms, 0)
 }
 
-// text is the kind's pacing as run.log writes it.
 func (k pacingKind) text() string {
 	return fmt.Sprintf("sent %s scheduled in the window, most over schedule %s (warm-up %s), latest %s ms (warm-up %s ms), %d sent after the window",
 		k.sentCell(), overCell(k.MaxOver, k.MaxOverSecond), overCell(k.WarmupMaxOver, k.WarmupMaxOverSecond),
 		latenessCell(k.MaxLatenessMs), latenessCell(k.WarmupMaxLatenessMs), k.SentAfterWindow)
 }
 
-// cell is the pacing table's set-aside cell: "no", or "yes:" with the seconds that broke the rule
-// and each kind the rule refused to judge.
 func (a *setAsideSummary) cell() string {
 	if a == nil {
 		return "no"
@@ -440,11 +394,8 @@ func (a *setAsideSummary) cell() string {
 	return "yes: " + strings.Join(parts, ", ")
 }
 
-// setAsideMark marks the step's name in every table of TABLES.md when the step is set aside.
 const setAsideMark = "(set aside)"
 
-// setAsideWord is what a set-aside step reads as where another step reads pass or fail: the
-// curves' Pass table and curves.csv, and loadgen step-check's clause.
 const setAsideWord = "set aside"
 
 // setAsideNote is TABLES.md's first lines when a step is set aside: each such step, why, and what

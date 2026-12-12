@@ -17,7 +17,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -74,7 +77,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			client := githubStream(t)
-			handler := GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
 			second := withInstallation(t, row.body, 2002)
 			if bytes.Equal(first, second) {
@@ -104,7 +107,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 
 	t.Run("one body under two GUIDs", func(t *testing.T) {
 		client := githubStream(t)
-		handler := GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
 		postDelivery(t, handler, "push", sharedDelivery, body, appDelivery("5341240"))
 		postDelivery(t, handler, "push", "9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", body, appDelivery("5341240"))
@@ -203,14 +206,41 @@ func envelopeTopics(items []contracts.Envelope) []string {
 	return topics
 }
 
-// githubStream is a bus client that owns a notification stream of this test's own.
+// connectOwningStream is bus.ConnectOwningStream for a test of this package, with the client's
+// lines written to a buffer of its own rather than to slog.Default(), the standard log these tests
+// read. A client can write after its test has ended: Close returns before nats.go runs the
+// connection's close callback, and the recovery that callback starts logs `envoy nats recovery
+// cancelled` once it finds the client stopped, so on the standard log that line could land in a
+// later test's captured log. The logger goes after the caller's options, so it is the one the client
+// writes to. A failed start and a failed test log what the client wrote, so a failure still shows
+// the client's lines.
+func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectOption) (*bus.Client, error) {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	dump := func() { t.Logf("the bus client's log:\n%s", logs.String()) }
+	own := bus.WithLogger(logging.NewWithWriter("test", logs).Slog())
+	client, err := bus.ConnectOwningStream(servers, append(slices.Clone(options), own)...)
+	if err != nil {
+		dump()
+		return nil, err
+	}
+	t.Cleanup(func() {
+		bustest.Close(t, client)
+		if t.Failed() {
+			dump()
+		}
+	})
+	return client, nil
+}
+
+// githubStream is a bus client that owns a notification stream of this test's own
+// (connectOwningStream).
 func githubStream(t *testing.T) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
-	t.Cleanup(client.Close)
 	return client
 }
 

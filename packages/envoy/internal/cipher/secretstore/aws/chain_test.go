@@ -1,6 +1,3 @@
-// A Secrets Manager call's failure and a sign-in's are printed by one chain (awsWords), so a call
-// that failed for a reason of its sign-in's says it as the sign-in would.
-
 package aws_test
 
 import (
@@ -22,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// TestAStoreCallFailsInTheSignInsWords: a Secrets Manager call whose failure is one of its
-// sign-in's - a shared config file the credential refresh could not load, a container token file
-// it could not read, an SDK error that quotes a setting's value - prints it in the words the
-// sign-in's own failure prints it in, naming the setting and never the path or the value, since
-// both read one chain. Control: an API error the call met prints AWS's code, as before.
 func TestAStoreCallFailsInTheSignInsWords(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (its t.Setenv calls of AWS_CONFIG_FILE, AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE and AWS_MAX_ATTEMPTS).
 	planted := "hunter2pw-" + "storechain-" + "7b0d"
@@ -67,11 +59,6 @@ func TestAStoreCallFailsInTheSignInsWords(t *testing.T) {
 	}
 }
 
-// TestASignInThatTimedOutNamesTheAddressSettings: a sign-in whose STS call ran out of time, at an
-// AWS_ENDPOINT_URL_STS that takes the connection and never answers, names that setting beside
-// "context deadline exceeded", since the address may be why, and never prints its value, which
-// carries a made-up secret. Control: the call ran out of its own deadline, so the row read a real
-// timeout.
 func TestASignInThatTimedOutNamesTheAddressSettings(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (its t.Setenv of AWS_ENDPOINT_URL_STS).
 	planted := "hunter2pw-" + "stsdeadline-" + "1c4f"

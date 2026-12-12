@@ -1,0 +1,343 @@
+"""Run the frozen queries and store ranked answers without query or item text."""
+
+import gzip
+import http.client
+import io
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from quality_set import jsonl_object_lines
+
+MODES = ("full", "keywords_only")
+
+
+class RunRefused(ValueError):
+    """A run or its input does not have the required shape."""
+
+
+@dataclass
+class SavedRun:
+    header: dict
+    lines: list[dict]
+
+    @property
+    def mode(self):
+        return self.header["mode"]
+
+
+def standing_request(line):
+    """Return the last successful request, if any."""
+    return next((request for request in reversed(line["requests"]) if request["status"] == 200), None)
+
+
+def _valid_last_status(status):
+    return type(status) is int and (status == 200 or 500 <= status < 600)
+
+
+def _gzip_rows(path, label):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            yield from jsonl_object_lines(stream, label, RunRefused)
+    except (EOFError, zlib.error, gzip.BadGzipFile, UnicodeError):
+        raise RunRefused(f"{label}: invalid gzipped JSON Lines") from None
+
+
+def write_saved_run(path, header, lines):
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        stream.write(json.dumps({"saved_run": header}) + "\n")
+        for line in lines:
+            stream.write(json.dumps(line) + "\n")
+
+
+def read_saved_run(path) -> SavedRun:
+    rows = _gzip_rows(path, "saved run")
+    header = next(rows, (0, {}))[1].get("saved_run")
+    if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
+        raise RunRefused("saved run header: expected a saved_run object with a mode and set_version")
+    lines = []
+    seen = set()
+    invalid_statuses = []
+    for number, line in rows:
+        qid = line.get("id")
+        if not isinstance(qid, str) or not qid or qid in seen:
+            raise RunRefused(f"saved run line {number}: expected a unique query id")
+        requests, results = line.get("requests"), line.get("results")
+        if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
+                or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
+            raise RunRefused(f"saved run query {qid}: expected one or two requests with statuses")
+        seen.add(qid)
+        last = requests[-1]
+        status = last["status"]
+        if not _valid_last_status(status):
+            if status is None:
+                failure = last.get("error") or "transport error (null status)"
+            else:
+                failure = f"HTTP status {status}"
+            invalid_statuses.append(f"saved run query {qid}: last try {failure}")
+            continue
+        if (not isinstance(results, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not isinstance(row.get("kind"), str) or row.get("rank") != rank
+                for rank, row in enumerate(results, 1))):
+            raise RunRefused(f"saved run query {qid}: expected results in rank order")
+        if results and standing_request(line) is None:
+            raise RunRefused(f"saved run query {qid}: results without a 200 answer")
+        lines.append(line)
+    if invalid_statuses:
+        raise RunRefused("\n".join(invalid_statuses))
+    return SavedRun(header, lines)
+
+
+def baseline_label(mode):
+    return f"baseline-{mode}"
+
+
+def read_baseline_answers(path) -> dict[str, SavedRun]:
+    return _read_baseline(path)
+
+
+def read_baseline_data(data):
+    """Read the baseline directly from a downloaded artifact."""
+    return _read_baseline(io.BytesIO(data))
+
+
+def _read_baseline(path):
+    by_query = {}
+    for number, row in _gzip_rows(path, "baseline"):
+        qid, mode = row.get("id"), row.get("mode")
+        if not isinstance(qid, str) or not qid or mode not in (*MODES, "full_rerun"):
+            raise RunRefused(f"baseline line {number}: expected a query id and mode")
+        if (not {"ts", "status", "took_ms", "degraded"} <= row.keys()
+                or (row["status"] is not None and type(row["status"]) is not int)):
+            raise RunRefused(f"baseline query {qid} ({mode}): invalid answer")
+        attempts = by_query.setdefault(qid, {})
+        if mode in attempts:
+            raise RunRefused(f"baseline query {qid}: duplicate {mode} answer")
+        attempts[mode] = row
+
+    runs = {mode: SavedRun({"label": baseline_label(mode), "mode": mode, "set_version": 1}, []) for mode in MODES}
+    for qid, attempts in by_query.items():
+        for mode, run in runs.items():
+            first = attempts.get(mode)
+            if first is None:
+                continue
+            rows = [first]
+            if mode == "full" and first["status"] != 200 and "full_rerun" in attempts:
+                rows.append(attempts["full_rerun"])
+            line = {"id": qid, "results": [], "requests": [
+                {"at": row["ts"], "status": row["status"], "took_ms": row["took_ms"],
+                 "wall_ms": None, "degraded": row["degraded"], "error": None}
+                for row in rows
+            ]}
+            if standing_request(line) is not None:
+                hits = rows[-1].get("results")
+                if not isinstance(hits, list) or any(
+                        not isinstance(hit, list) or len(hit) != 2 or not isinstance(hit[0], str)
+                        or (hit[1] is not None and not isinstance(hit[1], str)) for hit in hits):
+                    raise RunRefused(f"baseline query {qid} ({mode}): invalid results")
+                for rank, (key, owner) in enumerate(hits, 1):
+                    kind, _, item_id = key.partition(":")
+                    line["results"].append({"kind": "document" if kind == "doc" else kind,
+                                            "id": item_id, "owner": owner, "rank": rank,
+                                            "score": None, "block_id": None})
+            run.lines.append(line)
+    return runs
+
+
+def check_search_query(qid, text, filters):
+    if not qid:
+        raise RunRefused("set: query id is empty")
+    if not isinstance(text, str) or not isinstance(filters, dict):
+        raise RunRefused(f"query {qid}: expected text and filters")
+    unknown = filters.keys() - {"project"}
+    if unknown:
+        raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
+    project = filters.get("project")
+    if project is not None and not isinstance(project, str):
+        raise RunRefused(f"query {qid}: expected a project string")
+    try:
+        text.encode("utf-8")
+        if project is not None:
+            project.encode("utf-8")
+    except UnicodeError as error:
+        raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
+
+
+def _run_input(path):
+    rows = _gzip_rows(path, "set")
+    meta = next(rows, (0, {}))[1].get("meta")
+    version = meta.get("version") if isinstance(meta, dict) else None
+    if type(version) is not int or version < 1:
+        raise RunRefused("set header: expected a positive integer meta.version")
+    queries = []
+    seen = set()
+    for number, row in rows:
+        qid, text, filters = row.get("id"), row.get("text"), row.get("filters")
+        if not isinstance(qid, str) or not qid or qid in seen:
+            raise RunRefused(f"set line {number}: expected a unique query id")
+        check_search_query(qid, text, filters)
+        seen.add(qid)
+        queries.append((qid, text, filters))
+    return version, queries
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class _SearchDispatch(ReadOnlyDispatch):
+    """One GET per call: the runner owns retries so it can record every attempt."""
+
+    def __init__(self, base, token):
+        super().__init__(base=base, token=token, user_agent=SEARCH_USER_AGENT)
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def search(self, parameters):
+        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        request = urllib.request.Request(self.base + path, method="GET", headers={
+            "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
+        })
+        at, started = _now(), time.monotonic()
+        status, error_name, body = None, None, None
+        try:
+            with self.opener.open(request, timeout=self.timeout) as answer:
+                status = answer.status
+                if status == 200:
+                    body = json.load(answer)
+        except urllib.error.HTTPError as error:
+            status, error_name = error.code, f"{type(error).__name__} {error.code}"
+            error.close()
+        except (OSError, http.client.HTTPException) as error:
+            status, error_name = None, type(error).__name__
+        except (ValueError, RecursionError):
+            raise RunRefused("search answered 200 with invalid JSON") from None
+        wall_ms = (time.monotonic() - started) * 1000
+        if status == 200 and not isinstance(body, dict):
+            raise RunRefused("search answered 200 without an object")
+        body = body or {}
+        return started, {
+            "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
+            "degraded": body.get("degraded"), "error": error_name,
+        }, [_result(row, rank) for rank, row in enumerate(body.get("results") or [], 1)]
+
+
+def _result(row, rank):
+    owner = row.get("owner") or {}
+    return {"id": str(row["id"]), "kind": row["kind"],
+            "owner": owner.get("key") or (owner.get("project") if row["kind"] == "document" else None),
+            "rank": rank, "score": row.get("rank"), "block_id": row.get("block_id")}
+
+
+def valid_server_url(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return (parts.scheme in ("http", "https") and bool(parts.hostname)
+                and parts.username is None and parts.password is None
+                and "?" not in url and "#" not in url
+                and (parts.port is None or parts.port > 0)
+                and all("!" <= character <= "~" for character in url))
+    except ValueError:
+        return False
+
+
+def check_search_url(url, label):
+    if not valid_server_url(url):
+        raise RunRefused(f"{label}: expected an HTTP(S) server URL")
+
+
+def read_search_token(path, label):
+    try:
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        raise RunRefused(f"{label}: cannot read bearer file {path}") from error
+    if not token:
+        raise RunRefused(f"{label}: bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise RunRefused(f"{label}: invalid bearer file contents")
+    return token
+
+
+def _check_output(path):
+    path = Path(path).resolve()
+    if not path.parent.is_dir():
+        raise RunRefused(f"--out: parent directory does not exist: {path.parent}")
+    if path.exists() and (not path.is_file() or not os.access(path, os.W_OK)):
+        raise RunRefused(f"--out: not a writable file: {path}")
+    if not path.exists() and not os.access(path.parent, os.W_OK | os.X_OK):
+        raise RunRefused(f"--out: cannot write to {path.parent}")
+
+
+def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
+            limit=50, retry_wait_s=10.0):
+    if mode not in MODES:
+        raise RunRefused(f"mode: expected one of {', '.join(MODES)}")
+    if not all(math.isfinite(wait) and wait >= 0 for wait in (pace_s, retry_wait_s)):
+        raise RunRefused("pace and retry wait must be finite nonnegative seconds")
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise RunRefused("limit must be an integer from 1 to 50")
+    if settings is not None and not isinstance(settings, dict):
+        raise RunRefused("settings: expected a JSON object")
+    check_search_url(base_url, "--url")
+    token = read_search_token(bearer_file, "--bearer-file")
+    _check_output(out_path)
+    version, queries = _run_input(set_path)
+    dispatch = _SearchDispatch(base_url, token)
+    header = {"label": label, "set_version": version, "mode": mode,
+              "program_version": SEARCH_QUALITY_VERSION, "started_at": _now(),
+              "limit": limit, "pace_s": float(pace_s)}
+    if commit is not None:
+        header["commit"] = commit
+    if settings is not None:
+        header["settings"] = settings
+    lines = []
+    last_start = None
+    for qid, text, filters in queries:
+        parameters = {"q": text, "limit": limit}
+        if filters.get("project") is not None:
+            parameters["project"] = filters["project"]
+        if mode == "keywords_only":
+            parameters["keywords_only"] = "true"
+        requests = []
+        for attempt in range(2):
+            # Searches start at least pace_s apart; a retry also waits retry_wait_s after the
+            # failed request ended, so a request that ran into the server's own bound is not
+            # sent again at once.
+            ready = last_start + pace_s if last_start is not None else 0.0
+            if attempt:
+                ready = max(ready, last_end + retry_wait_s)
+            remaining = ready - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            try:
+                last_start, request, results = dispatch.search(parameters)
+            except RunRefused as error:
+                raise RunRefused(f"query {qid}: {error}") from None
+            last_end = last_start + request["wall_ms"] / 1000
+            requests.append(request)
+            if request["status"] == 200:
+                break
+        status = request["status"]
+        if not _valid_last_status(status):
+            failure = request["error"] or f"HTTP status {status}"
+            raise RunRefused(f"query {qid}: last try {failure}")
+        lines.append({"id": qid, "requests": requests, "results": results})
+        if len(lines) % 25 == 0 or len(lines) == len(queries):
+            # A production run lasts hours and writes its file only at the end: say how far it is,
+            # with counts alone, since a query's text must not reach a log.
+            unanswered = sum(line["requests"][-1]["status"] != 200 for line in lines)
+            print(f"{label}: {len(lines)} of {len(queries)} queries, {unanswered} with no 200 answer",
+                  file=sys.stderr, flush=True)
+    header["ended_at"] = _now()
+    write_saved_run(out_path, header, lines)
+    return SavedRun(header, lines)

@@ -15,6 +15,9 @@ import (
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // Awareness - each reader's cursor and presence - crosses processes through Postgres, as every
@@ -124,7 +127,6 @@ const (
 	maxAwarenessBytesPerRoom = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
 )
 
-// awarenessMessage is one documentAwarenessChannel notification (see the wire format above).
 type awarenessMessage struct {
 	Sender string `json:"s"`
 	Room   string `json:"r"`
@@ -132,7 +134,6 @@ type awarenessMessage struct {
 	Query  bool   `json:"q,omitempty"`
 }
 
-// awarenessEntry is one client's entry in a y-protocols awareness update.
 type awarenessEntry struct {
 	client uint64
 	// clock is the clock the entry stands at: the one a receiver compares what it holds of that
@@ -145,8 +146,6 @@ type awarenessEntry struct {
 	removed bool
 }
 
-// decodeAwarenessEntries splits a y-protocols awareness update into its clients' entries, each
-// a slice of update.
 func decodeAwarenessEntries(update []byte) ([]awarenessEntry, error) {
 	decoder := encoding.NewDecoder(update)
 	count, err := decoder.ReadVarUint()
@@ -174,7 +173,6 @@ func decodeAwarenessEntries(update []byte) ([]awarenessEntry, error) {
 	return entries, nil
 }
 
-// encodeAwarenessEntries joins raw entries into one y-protocols awareness update.
 func encodeAwarenessEntries(entries [][]byte) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(uint64(len(entries)))
@@ -200,22 +198,21 @@ func varUintLen(v uint64) int {
 // goings is a host of its own, which needs neither a database nor a ygo server
 // (awareness_relay_schedule_test.go).
 type awarenessHost interface {
-	// roomAwareness is room's awareness, while room is resident on this process
-	// (Server.GetAwareness).
 	roomAwareness(room string) (*awareness.Awareness, bool)
 	// injectAwareness applies another process's awareness update to this process's room of the
 	// document (Server.Inject).
 	injectAwareness(ctx context.Context, room string, update []byte) error
 	// notifyAwareness sends one notification on documentAwarenessChannel.
 	notifyAwareness(ctx context.Context, payload string) error
+	// relayClock is the clock the bound on each send through notifyAwareness is armed on
+	// (roomSyncSendTimeout).
+	relayClock() clock.Clock
 	// relaySender names this process in what it sends, which is what the other processes drop
 	// their own notifications by (received).
 	relaySender() string
 	// hasLocalConnection reports whether a reader of this process is connected to room, or is
 	// being admitted to it.
 	hasLocalConnection(room string) bool
-	// holdsRoomForReaders reports whether room is one another process's awareness is to be
-	// applied to here.
 	holdsRoomForReaders(room string) bool
 	// coalesceAwareness runs a room's flush once the coalescing window has passed
 	// (awarenessCoalesceWindow).
@@ -318,10 +315,10 @@ type awarenessRelay struct {
 	// state is what the other processes are to hold, and the list is what the client's next
 	// departure builds its removal from (resolve, touched).
 	local map[string]map[uint64]uint64
-	// closed refuses every later send; Close sets it.
-	closed bool
 	// sends counts the batches and queries on their way to the sender, which Close waits for.
-	sends sync.WaitGroup
+	// Close stops it under mu: no record changes a pending batch after that (record reads
+	// Stopped), and no batch or query is armed or started.
+	sends duty.Work
 	// oversized counts the client states dropped for being too large for a notification.
 	oversized atomic.Uint64
 }
@@ -382,14 +379,14 @@ func (r *awarenessRelay) RoomDeactivated(room string) {
 
 // Close sends every batch still pending and waits for every send under way, then refuses any
 // more. Service.Shutdown calls it after ygo's server has shut down, and before it closes the
-// sender these sends go through.
+// sender these sends go through. A Close after the first returns at once.
 func (r *awarenessRelay) Close() error {
 	r.mu.Lock()
-	if r.closed {
+	if r.sends.Stopped() {
 		r.mu.Unlock()
 		return nil
 	}
-	r.closed = true
+	r.sends.Stop()
 	rooms := slices.Collect(maps.Keys(r.pending))
 	r.mu.Unlock()
 	for _, room := range rooms {
@@ -480,7 +477,7 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.sends.Stopped() {
 		return
 	}
 	batch, armed := r.pending[room]
@@ -522,11 +519,10 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	if len(clients) == 0 {
 		delete(r.local, room)
 	}
-	if len(batch) == 0 || armed {
+	if len(batch) == 0 || armed || !r.sends.Begin(1) {
 		return
 	}
 	r.pending[room] = batch
-	r.sends.Add(1)
 	r.host.coalesceAwareness(func() {
 		defer r.sends.Done()
 		r.flush(room)
@@ -582,9 +578,6 @@ func (r *awarenessRelay) flush(room string) {
 	}
 }
 
-// takeBatch is the batch a flush of room is to send: what is pending, or nil where nothing is -
-// and nil where another flush of that room is sending, which is left to take this flush's batch
-// too (nextBatch).
 func (r *awarenessRelay) takeBatch(room string) map[uint64]awarenessEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -601,10 +594,6 @@ func (r *awarenessRelay) takeBatch(room string) map[uint64]awarenessEntry {
 	return batch
 }
 
-// nextBatch is what a flush is to send after the batch it has just sent: what is pending, where
-// another flush of the room stepped aside while this one sent, and nil otherwise - which gives
-// the room's turn back. A room whose next change is recorded after that arms a window of its own
-// (record), as the first change of any room does.
 func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -624,7 +613,7 @@ func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 // the room.
 func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
 	payloads := r.awarenessNotifications(room, batch)
-	ctx, cancel := context.WithTimeout(context.Background(), roomSyncSendTimeout)
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.host.notifyAwareness(ctx, payload); err != nil {
@@ -824,27 +813,21 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 }
 
 // query asks every other process holding room for its local clients' awareness states, on a
-// goroutine of its own: its callers run inside ygo's room load and a socket's admission.
+// goroutine of its own: its callers run inside ygo's room load and a socket's admission. Once
+// Close has stopped the relay it starts none (sends).
 func (r *awarenessRelay) query(room string) {
 	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return
-	}
-	r.sends.Add(1)
-	go func() {
-		defer r.sends.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), roomSyncSendTimeout)
+	r.sends.Go(func() {
+		ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 		defer cancel()
 		if err := r.host.notifyAwareness(ctx, string(payload)); err != nil {
 			r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 		}
-	}()
+	})
 }
 
 // localClients is which of room's local clients aw, the room's awareness, holds a state of now,
@@ -880,9 +863,6 @@ func awarenessRemoval(client, clock uint64) []byte {
 	})
 }
 
-// localRemoval is the awareness update that removes room's local clients from aw, the room's
-// awareness, or nil when it holds none. Each removal stands at its client's current clock
-// (awarenessRemoval).
 func (r *awarenessRelay) localRemoval(room string, aw *awareness.Awareness) []byte {
 	clients := r.localClients(room, aw)
 	if len(clients) == 0 {
@@ -1206,8 +1186,6 @@ func (s *Service) holdsRoomForReaders(room string) bool {
 // under this process's id, and what the other processes send is applied to this process's rooms.
 var _ awarenessHost = (*Service)(nil)
 
-// roomAwareness is the awareness of this process's room of a document, while the room is
-// resident.
 func (s *Service) roomAwareness(room string) (*awareness.Awareness, bool) {
 	return s.srv.GetAwareness(room)
 }
@@ -1218,15 +1196,19 @@ func (s *Service) injectAwareness(ctx context.Context, room string, update []byt
 	return s.srv.Inject(ctx, cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
 }
 
-// notifyAwareness sends one awareness notification to the other processes, on
-// documentAwarenessChannel through this process's NOTIFY connection.
 func (s *Service) notifyAwareness(ctx context.Context, payload string) error {
 	return s.roomSyncSender.Notify(ctx, documentAwarenessChannel, payload)
 }
 
-// relaySender names this process in what its relay sends (Service.processID).
 func (s *Service) relaySender() string {
 	return s.processID
+}
+
+// relayClock is the service's clock (Deps.Clock), which the relay arms the bound on each of its
+// sends on (roomSyncSendTimeout): the real clock in production, and in a test a fake, on which
+// the bound ends only where the test moves the fake past it.
+func (s *Service) relayClock() clock.Clock {
+	return s.clock
 }
 
 // countAwarenessChange counts, where the test hooks are on, a change of client in this process's

@@ -14,12 +14,15 @@ type Requester struct {
 	// pod it is the person a person's pod login carried, while BROKER_POD_OPERATORS still maps the
 	// pod's account to that person (requests.Machine.requester), and empty for any other pod.
 	Operator string
-	// Service is the service of the machine login that enrolled the session, set only when the
-	// session is a pod whose verified service account is one of the accounts BROKER_SERVICES maps
-	// to that same service (requests.Machine.requester); empty otherwise. A service may list
-	// several accounts, but each account is listed once and proves exactly one service, since a
-	// machine login's service is its own claim and only the pod's account can prove it: an
-	// account listed for another service, or for none, proves nothing here.
+	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
+	// the service BROKER_SERVICES binds the pod's verified service account to, while that service
+	// is the service of the login that enrolled the pod or one BROKER_SERVICE_ENROLLERS lists for
+	// that login's service (enroll.PodService): a pod a legion-daemon login enrolled under
+	// legion-daemon=legion-worker asks as legion-worker. For a machine's own session it is its
+	// credential's service, while BROKER_VM_SERVICES lists the machine's account for that service.
+	// Empty otherwise: the account proves the service, and the login's service alone proves none,
+	// so an account bound or listed for no service, or for a service other than those above,
+	// proves nothing here.
 	Service string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,

@@ -681,7 +681,8 @@ test("a reference answers the edit and the deletion of the post it names, or who
 // keep what it answered through any failure, so a post's correction writes its own facts into
 // each read the cache holds (`markCorrectedPost`). After refetches that all fail, a comment, a
 // message and a block of the comment read as edited, then as deleted, and none gives a word of
-// what it said.
+// what it said. A link that writes its address names each by its citation, never by its words,
+// which stay the title its cards draw.
 const CITED_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d";
 const CITED_MESSAGE = "1b2c3d4e-5f6a-4b7c-9d8e-9f0a1b2c3d4e";
 const CITATIONS = {
@@ -690,12 +691,12 @@ const CITATIONS = {
   message: { id: CITED_MESSAGE, key: "CORE-1", kind: "message" },
 } satisfies Record<string, DispatchReferenceRoute>;
 
-/** What a link to `route` and its cards read: the target's marks, the words the link writes and
- *  the title it is drawn with. */
+/** What a link that writes the address `route` and its cards read: the target's marks, the
+ *  words the link writes and the title it is drawn with. */
 function useCitation(route: DispatchReferenceRoute) {
   const target = useReferenceTarget(route, { text: false });
   const { deleted, edited, title } = target;
-  return { deleted, edited, label: useReferenceLabel(route, target).text, title };
+  return { deleted, edited, label: useReferenceLabel(route, target, true).text, title };
 }
 
 test("a post's reference whose refetch fails after its edit and delete reads as edited, then deleted", async () => {
@@ -771,10 +772,10 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     }
   );
   const commentReads = [["comment"], ["references", "to"]];
-  const edited = (words: string) => ({
+  const edited = (words: string, citation: string) => ({
     deleted: null,
     edited: EDITED_AT,
-    label: `${words} · edited`,
+    label: `${citation} · edited`,
     title: words,
   });
   const deleted = (label: string | undefined) => ({
@@ -785,12 +786,20 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
   });
 
   try {
+    // Each read has answered: the comment and the message name their author, and the block,
+    // whose node names none, holds its words.
     await waitFor(() =>
       expect([
         hook.result.current.comment.label,
         hook.result.current.message.label,
         hook.result.current.block.label,
-      ]).toEqual(["Hold the deploy.", "Ship on Friday.", "Beta as written."])
+        hook.result.current.block.title,
+      ]).toEqual([
+        "CORE-1 · comment by alice",
+        "CORE-1 · message by alice",
+        "CORE-1 · block of a comment",
+        "Beta as written.",
+      ])
     );
     feed.start();
     failing = true;
@@ -798,9 +807,9 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     await feed.deliver(correction("comment", CITED_COMMENT, true), commentReads);
     await feed.deliver(correction("message", CITED_MESSAGE, true), [["issue-message"]]);
     expect(hook.result.current).toEqual({
-      block: edited("Beta as written."),
-      comment: edited("Hold the deploy."),
-      message: edited("Ship on Friday."),
+      block: edited("Beta as written.", "CORE-1 · block of a comment"),
+      comment: edited("Hold the deploy.", "CORE-1 · comment by alice"),
+      message: edited("Ship on Friday.", "CORE-1 · message by alice"),
     });
 
     await feed.deliver(correction("comment", CITED_COMMENT, false), commentReads);
@@ -809,8 +818,8 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     await waitFor(() =>
       expect(hook.result.current).toEqual({
         block: deleted(undefined),
-        comment: deleted("Deleted by alice"),
-        message: deleted("Deleted by alice"),
+        comment: deleted("CORE-1 · comment by alice · Deleted by alice"),
+        message: deleted("CORE-1 · message by alice · Deleted by alice"),
       })
     );
   } finally {

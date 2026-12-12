@@ -45,6 +45,7 @@ const (
 // service's refusal of such an exchange prints its status and registered code, read from the text
 // of the library's error (libraryAnswer), and never the rest of its body.
 func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
+	t.Parallel()
 	if path := os.Getenv(x509ChildCredential); path != "" {
 		mintAsX509Child(t, path)
 		return

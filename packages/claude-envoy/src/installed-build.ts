@@ -7,8 +7,6 @@
 import { dirname, join, sep } from "node:path"
 import { clientBuild, clientConnectionName } from "@legion/envoy-client/nats-connection"
 
-/** The segments after `…/plugins/cache/` in a plugin install path, or undefined for any other
- *  path: a source checkout, `--plugin-dir`, or a bare server config. */
 function pluginCacheSegments(bundlePath: string): string[] | undefined {
   const parts = bundlePath.split(sep)
   for (let index = 0; index + 1 < parts.length; index++) {

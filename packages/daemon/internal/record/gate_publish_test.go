@@ -99,7 +99,7 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 	attempt := claim(now, time.Minute)
 	retried := now.Add(5 * time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, attempt.LeaseToken, retried, "Dispatch is down"))
+		must(t, records.RetryOutbox(ctx, tx, id, attempt.LeaseToken, retried, "Dispatch is down", nil))
 	})
 
 	// A gate change while the row waits replaces what it carries, and leaves the row itself alone:

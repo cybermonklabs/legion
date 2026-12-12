@@ -1,3 +1,5 @@
+/** @stack real it stalls the disk of the harness's Postgres while a read-mark write commits, and
+ *  the next row's reset must empty the table while the disk stays silent */
 import { existsSync } from "node:fs";
 
 import { createIssue, createProject } from "./api";

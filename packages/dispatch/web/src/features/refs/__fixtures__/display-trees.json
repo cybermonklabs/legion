@@ -2318,5 +2318,2083 @@
         }
       ]
     }
+  },
+  {
+    "name": "a-document-with-a-footer",
+    "markdown": "Notes on the relay\n\n\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Notes on the relay"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Notes on the relay"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Notes on the "
+            },
+            {
+              "type": "text",
+              "text": "relay",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-mid-line",
+    "markdown": "zq one \u003c!-- gone --\u003e two",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq one "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- gone --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " two"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq one "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- gone --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " two"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " one  two"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-unclosed-comment",
+    "markdown": "zq unclosed \u003c!-- gone to the end",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq unclosed \u003c!-- gone to the end"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq unclosed \u003c!-- gone to the end"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " unclosed \u003c!-- gone to the end"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-empty-comment",
+    "markdown": "zq \u003c!--\u003eshown",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!--\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "shown"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!--\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "shown"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " shown"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-empty-comment-with-a-dash",
+    "markdown": "zq \u003c!---\u003eshown",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!---\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "shown"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!---\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "shown"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " shown"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-closed-by-a-bang",
+    "markdown": "zq a \u003c!--b--!\u003ec",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq a \u003c!--b--!\u003ec"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq a \u003c!--b--!\u003ec"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " a \u003c!--b--!\u003ec"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-in-a-fence",
+    "markdown": "zq fence\n\n```\n\u003c!-- kept --\u003e\n```",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq fence"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- kept --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq fence"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- kept --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " fence"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- kept --\u003e"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-in-indented-code",
+    "markdown": "zq \u003c!-- a --\u003e\n\n    \u003c!-- indented kept --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a --\u003e"
+              }
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- indented kept --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a --\u003e"
+              }
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- indented kept --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- indented kept --\u003e"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-in-a-code-span",
+    "markdown": "zq x \u003c!-- a --\u003e `\u003c!-- span kept --\u003e` y",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!-- span kept --\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " y"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!-- span kept --\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " y"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " x  "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!-- span kept --\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " y"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-tag",
+    "markdown": "zq \u003cimg src=x\u003e kept",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cimg src=x\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " kept"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cimg src=x\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " kept"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cimg src=x\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " kept"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-comments-in-a-quote",
+    "markdown": "\u003e a \u003c!-- x --\u003e b\n\u003e     c \u003c!-- y --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "\u003c!-- x --\u003e"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": " b c "
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "\u003c!-- y --\u003e"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a "
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "\u003c!-- x --\u003e"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": " b c "
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "\u003c!-- y --\u003e"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a",
+                  "marks": [
+                    {
+                      "type": "searchHighlight"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "  b c "
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-comments-in-a-list-item",
+    "markdown": "- a\n  - b \u003c!-- c --\u003e\n\n    para \u003c!-- d --\u003e e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": true
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b "
+                            },
+                            {
+                              "type": "html",
+                              "attrs": {
+                                "value": "\u003c!-- c --\u003e"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "para "
+                            },
+                            {
+                              "type": "html",
+                              "attrs": {
+                                "value": "\u003c!-- d --\u003e"
+                              }
+                            },
+                            {
+                              "type": "text",
+                              "text": " e"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": true
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b "
+                            },
+                            {
+                              "type": "html",
+                              "attrs": {
+                                "value": "\u003c!-- c --\u003e"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "para "
+                            },
+                            {
+                              "type": "html",
+                              "attrs": {
+                                "value": "\u003c!-- d --\u003e"
+                              }
+                            },
+                            {
+                              "type": "text",
+                              "text": " e"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": true
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b "
+                            }
+                          ]
+                        },
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "para",
+                              "marks": [
+                                {
+                                  "type": "searchHighlight"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "text": "  e"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-opener-before-a-code-block",
+    "markdown": "Use \u003c!-- to open a comment:\n\n```html\n\u003c!-- note --\u003e\n```",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Use \u003c!-- to open a comment:"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "html"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- note --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Use \u003c!-- to open a comment:"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "html"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- note --\u003e"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Use",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " \u003c!-- to open a comment:"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "html"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!-- note --\u003e"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-opener-in-a-code-block",
+    "markdown": "zq block\n\n```\n\u003c!--\n```\n\nwords after",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq block"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!--"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "words after"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq block"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!--"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "words after"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "zq",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " block"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\u003c!--"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "words after"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-opener-in-a-code-span",
+    "markdown": "Write `\u003c!--` to open a comment and `--\u003e` to close it",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a comment and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a comment and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a "
+            },
+            {
+              "type": "text",
+              "text": "comment",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-an-opener-in-a-code-span-and-a-footer",
+    "markdown": "Write `\u003c!--` to open a comment and `--\u003e` to close it\n\n\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a comment and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a comment and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write "
+            },
+            {
+              "type": "text",
+              "text": "\u003c!--",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to open a "
+            },
+            {
+              "type": "text",
+              "text": "comment",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "--\u003e",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to close it"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-tag-in-a-sentence",
+    "markdown": "Fix \u003cSuspense\u003e fallback",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Fix "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cSuspense\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " fallback"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Fix "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cSuspense\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " fallback"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Fix "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cSuspense\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "fallback",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-code-span-in-a-comment",
+    "markdown": "x \u003c!-- see `y` --\u003e z",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- see `y` --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " z"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- see `y` --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " z"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "  z"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-backtick-in-a-comment",
+    "markdown": "x \u003c!-- a ` --\u003e `b \u003c!-- c` d",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a ` --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "b \u003c!-- c",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " d"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- a ` --\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "b \u003c!-- c",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " d"
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "  "
+            },
+            {
+              "type": "text",
+              "text": "b \u003c!-- c",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " d"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-comment-with-a-footer",
+    "markdown": "I saw the relay drop one\n\n\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "I saw the relay drop one"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "I saw the relay drop one"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "I saw the "
+            },
+            {
+              "type": "text",
+              "text": "relay",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " drop one"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "body-a-message-with-a-footer",
+    "markdown": "The relay is back\n\n\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The relay is back"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The relay is back"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} --\u003e"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "body_snippet": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "relay",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " is back"
+            }
+          ]
+        }
+      ]
+    }
   }
 ]

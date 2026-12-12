@@ -70,9 +70,9 @@ type TargetCall struct {
 	Argv     []string
 	Env      map[string]string
 	EditedAs string
-	Owner    string // "" with no refusal: not named
-	Repo     string // "" where the selectors name no one repository
-	Err      string // a refusal containing this
+	Owner    string
+	Repo     string
+	Err      string
 }
 
 // Help is the help the call is read under: saved as it is where EditedAs is "", else saved with
@@ -605,8 +605,8 @@ func RoutedPane(root string) map[string]string {
 type RoutedCall struct {
 	Argv []string
 	Env  map[string]string
-	Dir  string // the directory the command runs with, where it is not refused
-	Err  string // a refusal containing this
+	Dir  string
+	Err  string
 }
 
 // RoutedCalls are the bundle table's rows that read no git remote, over the bundle at root: reads

@@ -76,7 +76,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 	`, source, target, actor.Kind, actor.ID).Scan(&recorded); err != nil {
 		t.Fatalf("seed the issue suggestion: %v", err)
 	}
-	awaitDatabaseClockPast(t, database, recorded)
+	awaitDatabasePast(t, database, recorded)
 }
 
 // sweepSuggestionOutcomes judges everything there is to judge at the server's page size, holding
@@ -301,20 +301,6 @@ func ageSuggestionLog(t *testing.T, database *store.Store, by time.Duration) {
 	}
 }
 
-// awaitDatabaseClockPast waits until the database's clock reads past at, so a write the test makes
-// next is stamped after it on the clock a pass compares every created_at by.
-func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the database's clock to read past "+at.Format(time.RFC3339Nano), func() (time.Time, bool) {
-		var now time.Time
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
-			t.Fatalf("read the database's clock: %v", err)
-		}
-		return now, now.After(at)
-	})
-}
-
 // A suggestion younger than settle is not judged, whatever older event a page carries: here
 // another person's message on the suggested issue, written before the suggestion, is settle old at
 // a pass while the suggestion is not. The agent comments on what it filed and, moments later,
@@ -412,7 +398,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 		t.Fatalf("read the suggestion's transaction's start: %v", err)
 	}
 	// The event must postdate the suggestion's created_at, its transaction's start.
-	awaitDatabaseClockPast(t, database, began)
+	awaitDatabasePast(t, database, began)
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {

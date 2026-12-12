@@ -25,6 +25,7 @@ const ISSUE = {
   components: { mode: "inherit", ids: null, unknown: null, reason: null, inherited_from: null },
   repo: null,
   resolved_repo: null,
+  due_date: null,
   closed_at: null,
   external_links: [],
   artifacts: [],

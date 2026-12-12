@@ -1,11 +1,13 @@
-/** What the project page draws over one fixed answer: the fit and the touch targets a phone
+/** @stack stub
+ *  What the project page draws over one fixed answer: the fit and the touch targets a phone
  *  gives it, a filter chip too long for its row, the strip a cleared search leaves open, the
  *  reference closure an issue's Artifacts tab lists, the status groups and the header's key,
  *  and the width a table row gives a long title.
  *
  *  Each reads what the browser does, so each runs against a recording rather than against a
- *  harness (packages/dispatch/README.md, "The stubbed layer"). The walk that seeds nine issues,
- *  presses eight filters and creates a document in its editor stayed in `project.e2e.ts`.
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The walk that seeds nine
+ *  issues, presses eight filters and creates a document in its editor stayed in
+ *  `project.e2e.ts`.
  */
 import { expect, type Locator } from "@playwright/test";
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sdkconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -25,7 +26,13 @@ type STSAPI interface {
 	GetCallerIdentity(ctx context.Context, in *sts.GetCallerIdentityInput, o ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
 }
 
-// loadClients loads the AWS sign-in the command's environment gives it, pinned to the broker's
+// loadClients is the AWS SDK's own loading, its container-credentials endpoint client on the SDK's
+// own retryer (loadClientsWith, with none). It is Options.Clients's production default.
+func loadClients(ctx context.Context, region string) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
+	return loadClientsWith(ctx, region, nil)
+}
+
+// loadClientsWith loads the AWS sign-in the command's environment gives it, pinned to the broker's
 // region, and answers the credential sources the SDK resolved it from
 // (aws.CredentialProviderSource, read without asking for a credential): the SDK reads every
 // source from the environment itself, in its own order (awsSourceOf), so this takes none. A
@@ -39,10 +46,11 @@ type STSAPI interface {
 // naming the variable, never the path the SDK's own error quotes. The SDK's own log lines go
 // nowhere (logging.Nop): it writes them to the process's stderr with no redaction - a response's
 // Date header it cannot parse, quoted whole, which whoever answers at the store's or STS's address
-// writes, among them - as the GCP writer discards Secret Manager's. It is Options.Clients's
-// production default.
-func loadClients(ctx context.Context, region string) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
-	options := []func(*sdkconfig.LoadOptions) error{sdkconfig.WithRegion(region), sdkconfig.WithLogger(logging.Nop{})}
+// writes, among them - as the GCP writer discards Secret Manager's. The SDK's container-credentials
+// endpoint client takes the retryer endpointRetryer answers, and its own where endpointRetryer is
+// nil (sdkLoadOptions).
+func loadClientsWith(ctx context.Context, region string, endpointRetryer func() aws.Retryer) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
+	options := sdkLoadOptions(region, endpointRetryer)
 	if file := awsWebIdentityTokenFile(); file != "" {
 		if _, err := file.GetIdentityToken(); err != nil {
 			return nil, nil, nil, fmt.Errorf("load your AWS sign-in: %w", err)
@@ -68,6 +76,25 @@ func loadClients(ctx context.Context, region string) (WriterAPI, STSAPI, []aws.C
 	}
 	writer, caller := writerClientsOn(cfg)
 	return writer, caller, sources, nil
+}
+
+// sdkLoadOptions are the options loadClientsWith loads the SDK's config with, to which it adds the
+// web identity token's: pinned to region, the SDK's own log lines discarded, and, where
+// endpointRetryer is set, the retryer it answers given to the container-credentials endpoint
+// client alone (sdkconfig.WithEndpointCredentialOptions, which the SDK applies after its own
+// options for that client, and only where it signs in at that endpoint:
+// AWS_CONTAINER_CREDENTIALS_FULL_URI, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or a profile's
+// credential_source = EcsContainer). Never sdkconfig.WithRetryer: the SDK then skips
+// AWS_MAX_ATTEMPTS (config's resolveRetryer returns before resolveRetryMaxAttempts), and every STS
+// and Secrets Manager client takes that retryer.
+func sdkLoadOptions(region string, endpointRetryer func() aws.Retryer) []func(*sdkconfig.LoadOptions) error {
+	options := []func(*sdkconfig.LoadOptions) error{sdkconfig.WithRegion(region), sdkconfig.WithLogger(logging.Nop{})}
+	if endpointRetryer != nil {
+		options = append(options, sdkconfig.WithEndpointCredentialOptions(func(o *endpointcreds.Options) {
+			o.Retryer = endpointRetryer()
+		}))
+	}
+	return options
 }
 
 // writerClientsOn is the Secrets Manager and STS clients over cfg that the writer writes and signs

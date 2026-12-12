@@ -1,4 +1,3 @@
-// Package outbox publishes durable Dispatch events to NATS.
 package outbox
 
 import (
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -27,7 +27,6 @@ import (
 )
 
 const (
-	// batchSize is the most events a batch sends, and the most it reads of one owner.
 	batchSize = 100
 	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
 	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
@@ -36,10 +35,6 @@ const (
 	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
-	// maxCommentThreadDepth bounds the reply_to walks in loadRootCommentAuthors and
-	// loadCommentRecipients so a malformed cycle (comments.reply_to has no acyclicity constraint)
-	// cannot spin the recursive query and stall the outbox scan.
-	maxCommentThreadDepth = 32
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
 	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
@@ -64,7 +59,6 @@ const (
 	claimTimeout = recordTimeout
 )
 
-// Publisher is the NATS client the outbox publishes through (bus.Client).
 type Publisher interface {
 	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
 	// one connection or not at all, in no order of its own, and none written at or past deadline,
@@ -80,7 +74,6 @@ type Publisher interface {
 	ConnectionChanged() <-chan struct{}
 }
 
-// Deps are the durable state and delivery dependencies for the outbox.
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
@@ -93,6 +86,9 @@ type Deps struct {
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
+	// StoodBy runs each time a standby tries to take the publisher hold and finds it
+	// held by another process. Nil calls nothing.
+	StoodBy func()
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
@@ -130,6 +126,18 @@ type Deps struct {
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
+	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
+	// arms to the earliest back-off of an unpublished event or of a held fallback copy
+	// (Outbox.nextRetry), the NATS-loss grace (natsLossGrace), the standby's wait for the
+	// current hold to lapse, and the kept lanes' probes: the bound of each read through
+	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
+	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
+	// it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
+	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
+	// clock below).
+	Clock clock.Clock
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -200,7 +208,6 @@ type fence interface {
 	Deadline() time.Time
 }
 
-// failedAnswer is a send's answer already decided: err.
 func failedAnswer(err error) <-chan error {
 	answer := make(chan error, 1)
 	answer <- err
@@ -581,14 +588,12 @@ type settlement struct {
 	released, holds bool
 }
 
-// outcomeState is what an event of a batch came to.
 type outcomeState string
 
 const (
 	// published: every destination of the event is reached, or refused for good (sendState
 	// refused), so no retry is left to make.
 	published outcomeState = "published"
-	// backedOff: the event failed, and waits retry.Delay of its attempts before it is tried again.
 	backedOff outcomeState = "backed_off"
 	// blocked: the event reached what it could, and a destination of it waits on an earlier event
 	// of its owner that has not reached it, or a copy of it was held back for a mention still
@@ -616,7 +621,6 @@ const (
 	owedAgain outcomeState = "owed_again"
 )
 
-// outcome is what one event of a batch came to, as recordBatch writes it.
 type outcome struct {
 	id    int64
 	state outcomeState
@@ -698,8 +702,6 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	return owed
 }
 
-// refusedDestination is a destination NATS refused for good (sendState refused): its subject,
-// and the error the last send to it was refused with.
 type refusedDestination struct {
 	subject string
 	err     string
@@ -785,7 +787,6 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-// backOff reports item's failure under what, at ERROR, and backs it off (backOffAttempt).
 func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
 	slog.Error(what, "event_id", item.event.ID, "error", cause)
 	return backOffAttempt(result, item, cause)
@@ -1139,23 +1140,16 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-// destinations collects an event's destinations, each subject once: a subject an earlier route
-// already reaches is not added again, and neither is one a fallback row owns
-// (mentionDeliveries.held), which the fallback pass publishes or settles (publishFallbackCopies).
-// comment is the new comment whose mention attempts a settle or a hold of one of its copies writes
-// through, and delivered the destinations the event reached, or NATS refused for good, before
-// this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
-// alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, which
-// end no list: each backs the event off once the destinations the list does name are sent (err).
+// destinations separates selection from mention effects, so a write answer cannot settle an
+// attempt or keep a fallback copy. Each subject is selected once, excluding copies already
+// owned by the fallback pass.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
-	comment        mentionComment
+	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
-	failed         []error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1243,21 +1237,10 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 	})
 }
 
-// addSessions adds each session's own subject, named by label and the session.
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
 		d.addSession(sessionID, label, sessionID)
 	}
-}
-
-// err joins cause, the lookup or the route failure that ended the list, with the settles and the
-// holds of held-back copies that failed (destinations.failed): each of those backs the event off
-// once the destinations the list names are sent, and holds none of them back.
-func (d *destinations) err(cause error) error {
-	if len(d.failed) == 0 {
-		return cause
-	}
-	return errors.Join(append([]error{cause}, d.failed...)...)
 }
 
 // eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
@@ -1275,18 +1258,62 @@ func (d *destinations) err(cause error) error {
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first. A settle
 // or a hold of a held-back copy that failed ends no list and is returned with the whole of it
-// (destinations.err).
+// (eventDestinations).
 //
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
+	var failed []mentionAction
+	var failures []error
+	for {
+		selected, err := selectEventDestinations(item, look)
+		performed := false
+		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
+		for _, action := range selected.actions {
+			repeated := false
+			for _, prior := range failed {
+				repeated = repeated || action.same(prior)
+			}
+			if repeated {
+				continue
+			}
+			performed = true
+			if action.state == mentionAbandoned {
+				settled, settleErr := comment.settleAbandoned(action.outcomes.kind, action.key)
+				if settleErr != nil {
+					action.outcomes.states[action.key] = mentionSending
+					failures, failed = append(failures, settleErr), append(failed, action)
+					continue
+				}
+				action.outcomes.states[action.key] = settled
+			} else {
+				if holdErr := comment.holdFallbackCopy(action.outcomes.kind, action.key, action.destination); holdErr != nil {
+					failures, failed = append(failures, holdErr), append(failed, action)
+					continue
+				}
+				selected.mentions.held[action.destination] = struct{}{}
+			}
+		}
+		if !performed {
+			if len(failures) == 0 {
+				return selected, err
+			}
+			return selected, errors.Join(err, errors.Join(failures...))
+		}
+		// A sender may have claimed the attempt while settlement waited on its owner.
+		// Select again from the state the transaction actually committed.
+	}
+}
+
+// selectEventDestinations reads routing and attempt state without settling attempts or keeping
+// fallback copies. The publisher executes actions and selects again. Write answers do neither.
+func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}
@@ -1299,23 +1326,23 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	if event.Notify && !targeted {
 		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
-				return d, d.err(err)
+				return d, err
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
-		return d, d.err(err)
+		return d, err
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, d.err(nil)
+	return d, nil
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1349,9 +1376,6 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-// addRole adds role's topic, which the batch forwards to the role's holder (resolveRoleHolders),
-// named by label and id, with the mentions of a new comment its copy is keyed by, as addRoute
-// states. Every other event has no mention to key by, and its copy carries none.
 func (d *destinations) addRole(role, label, id string) {
 	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
@@ -1572,20 +1596,12 @@ func eventThread(event model.Event) string {
 	return ""
 }
 
-// threadLeave is who left the thread of one comment event, and what keeps such a session's copy
-// all the same: a mention of the comment that decides it, the exemption the claim's left-out
-// credits take (addAuthorRoutes) - one whose mention failed before the batch read it, which takes
-// the copy under that mention's key, and one a mention of a new comment still decides, which the
-// mention rule then holds back or keeps as a fallback row (destinations.addSession,
-// destinations.leftTo). The zero value is an event of no thread, which leaves nobody out.
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
 	mentions       mentionDeliveries
 }
 
-// keeps reports whether the event still reaches sessionID by a route that leaving the thread
-// stops: it did not leave the thread, or a mention of the comment decides its copy.
 func (leave threadLeave) keeps(sessionID string) bool {
 	if !leave.left[sessionID] {
 		return true
@@ -2012,8 +2028,6 @@ func payloadBool(payload any, key string) bool {
 	return value
 }
 
-// payloadStrings is the strings of an event payload's list under key, in its order, leaving out
-// an item that is no string; none for a payload that holds no list there.
 func payloadStrings(payload any, key string) []string {
 	values, _ := payload.(map[string]any)
 	items, _ := values[key].([]any)

@@ -73,6 +73,10 @@ func TradeSession(getenv func(string) string, own string) string {
 // HTTPClient forwards to internal/cipherclient.HTTPClient.
 func HTTPClient() *http.Client { return internal.HTTPClient() }
 
+// SetTransport forwards to internal/cipherclient.SetTransport: every client HTTPClient answers
+// from then on sends over rt, nil for http.DefaultTransport.
+func SetTransport(rt http.RoundTripper) { internal.SetTransport(rt) }
+
 // NewDPoPTransport forwards to internal/cipherclient.NewDPoPTransport: a RoundTripper that signs
 // a DPoP proof of key for each request it sends through base, carrying ath beside an
 // `Authorization: DPoP` token, which is how a caller presents a Client's token to Dispatch or the

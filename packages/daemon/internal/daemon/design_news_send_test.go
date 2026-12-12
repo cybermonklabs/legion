@@ -70,11 +70,11 @@ func newNewsRig(t *testing.T) *newsRig {
 			{newsReviewed, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}},
 			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}},
 		} {
-			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, raisedTo(told.versions), time.Now()); err != nil {
+			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
 			}
 		}
-		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, true); err != nil {
+		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, "", true); err != nil {
 			return err
 		}
 		// What changed in the spec from version 3 to 5 is recorded; from 4 to 5 is not yet.
@@ -325,7 +325,7 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
 	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {
@@ -431,7 +431,7 @@ func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *te
 	}
 }
 
-// A member whose owed news is decision blocks alone is told nothing, and the summary says so: the
+// A member whose owed news is ask blocks alone is told nothing, and the summary says so: the
 // reconcile raises what its holder took and sends nothing. A member whose holder row also owes the
 // opening is sent a task with it, which says nothing its issue holds changed, so the summary names
 // that member as owed and how its holder is told, never as told nothing.
@@ -442,10 +442,10 @@ func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold(t 
 		DecisionOnly: true, ReadAt: time.Now()})
 }
 
-// A member whose owed version holds the same text as the one it took is told nothing, as a
-// decision-only one is, and the summary says so in words true of it: the approved version holds
-// the same text, and no decision block is said to have changed. A member whose holder row also owes
-// the opening is named as owed and how its holder is told, as a decision-only one is.
+// A member whose owed version holds the same text as the one it took is told nothing, as an
+// ask-only one is, and the summary says so in words true of it: the approved version holds
+// the same text, and no ask block is said to have changed. A member whose holder row also owes
+// the opening is named as owed and how its holder is told, as an ask-only one is.
 func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
@@ -477,12 +477,12 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	}
 
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-	if got, want := line(task), tested+"told nothing: the approved version holds the same text as the one it took, apart from decision blocks."; got != want {
+	if got, want := line(task), tested+"told nothing: the approved version holds the same text as the one it took, apart from ask blocks."; got != want {
 		t.Fatalf("the tester's line, owed no opening = %q, want %q", got, want)
 	}
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, true)
+		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, "", true)
 	})
 	task, _ = r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 	if got, want := line(task), tested+"owed version 5 of the spec document, since version 4, which its phase last took; "+

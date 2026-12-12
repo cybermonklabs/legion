@@ -13,10 +13,6 @@ import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { configuredValue } from "./claude-session"
 
-/**
- * Write a private state file atomically: a 0700 directory, a 0600 temporary file
- * unique to this process, then a rename onto `file`.
- */
 export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
@@ -34,18 +30,8 @@ export async function touchStateFile(file: string): Promise<void> {
   await utimes(file, now, now)
 }
 
-/** Whether an entry of a state directory may go, given its path. */
 export type StaleStateEntry = (file: string) => boolean | Promise<boolean>
 
-/**
- * Remove every entry of `directory` that `isStale` gives up, directories and all. A directory
- * that does not exist holds nothing stale: nothing here has run yet, or the sweep before this one
- * emptied it.
- *
- * The one sweep behind all three state directories, each of which differs only in what it calls
- * stale: a handoff whose Claude process is gone, a title or a role nothing has touched in
- * `STATE_FILE_MAX_AGE_MS`.
- */
 export async function pruneStateDirectory(
   directory: string,
   isStale: StaleStateEntry,
@@ -81,8 +67,6 @@ export async function writtenLongAgo(file: string): Promise<boolean> {
   return modified !== undefined && Date.now() - modified > STATE_FILE_MAX_AGE_MS
 }
 
-/** The directory the title records live in, named once for the writer, the reader and the
- *  sweep. */
 const TITLES_DIRECTORY = "titles"
 
 /** Title state is keyed by session id, like role state, so `claude --resume <id>` finds the name
@@ -136,7 +120,6 @@ export async function recordChosenTitle(
   else await writeChosenTitle(file, chosen)
 }
 
-/** Drop `titles/` records nothing has touched in `STATE_FILE_MAX_AGE_MS`. */
 export async function pruneStaleSessionTitles(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, TITLES_DIRECTORY), writtenLongAgo)
 }

@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * Every row here reads what Dispatch's outbox published on each session's agent subject, which
  * the fake Envoy listener reads off its stack's own JetStream server (`GET /__fixture/bus-frames`),
  * and the outbox runs only for a server that has that bus; so these rows run in `chromium-bus`

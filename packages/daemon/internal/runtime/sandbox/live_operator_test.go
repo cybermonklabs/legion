@@ -173,7 +173,7 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil {
 		return err
 	}
-	stateHome := roleStateHome(claim.RoleArchitect)
+	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
 		ompsessions.StorageVariable: ompsessions.SQLStorage,
@@ -202,7 +202,7 @@ func (r *liveRig) checkPodBaseline() error {
 	note("operator", "exec test -d %s: a directory, made by the shim before Oh My Pi started", profileDir)
 	tmp := want["TMPDIR"]
 	if _, err := r.exec(root, "test", "-d", tmp); err != nil {
-		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since nothing else creates the temporary directory a role is told and a role told one that does not exist fails its first mktemp", tmp, err)
+		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
 	if shim["PI_CONFIG_FILES"] != operatorOverlays {
@@ -295,7 +295,7 @@ func (r *liveRig) checkProviderKey() error {
 	}
 	value, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(value) == 0 {
-		return fmt.Errorf("secret %s's key %s reads %q (%v), want the value the script wrote", secret, liveProvidersSecretKey, encoded, err)
+		return fmt.Errorf("secret %s's key %s reads %q (%v), want the value the caller wrote", secret, liveProvidersSecretKey, encoded, err)
 	}
 	pid, err := r.agentPid(root)
 	if err != nil {
@@ -330,7 +330,7 @@ func (r *liveRig) checkProviderKey() error {
 	}
 	anthropicValue, err := base64.StdEncoding.DecodeString(anthropicEncoded)
 	if err != nil || len(anthropicValue) == 0 {
-		return fmt.Errorf("secret %s's key %s reads %q (%v), want the placeholder the script wrote", secret, liveAnthropicKeyVariable, anthropicEncoded, err)
+		return fmt.Errorf("secret %s's key %s reads %q (%v), want the placeholder the caller wrote", secret, liveAnthropicKeyVariable, anthropicEncoded, err)
 	}
 	if agent[liveAnthropicKeyVariable] != string(anthropicValue) {
 		return fmt.Errorf("the agent (pid %s) has %s of %d bytes, want secret %s's key %s (%d bytes)", pid, liveAnthropicKeyVariable, len(agent[liveAnthropicKeyVariable]), secret, liveAnthropicKeyVariable, len(anthropicValue))

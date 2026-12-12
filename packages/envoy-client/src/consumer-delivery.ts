@@ -7,6 +7,7 @@ import {
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
+import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
@@ -25,30 +26,6 @@ export const DELIVER_SUBJECT_PREFIX = "notifications.envoy.deliver.";
 export function deliverSubject(sessionID: string): string {
   return `${DELIVER_SUBJECT_PREFIX}${sessionID}`;
 }
-
-/** The headers of a relay frame, and of the listener's connection probe. */
-export const RelayHeader = {
-  /** The subject the stream stored the message on. */
-  subject: "Envoy-Subject",
-  /** The stream sequence, decimal. */
-  streamSeq: "Envoy-Stream-Seq",
-  /** The stream's `envoy_stream_id`. */
-  streamID: "Envoy-Stream-Id",
-  /** JetStream's delivery count, decimal; 1 is the first delivery. */
-  delivered: "Envoy-Delivered",
-  /** When the stream stored the message: RFC 3339 with nanoseconds, UTC. */
-  storedAt: "Envoy-Stored-At",
-  /** `true` only on the first frame after the relay restarted below the stream's first sequence. */
-  gap: "Envoy-Gap",
-  /**
-   * `1` on the listener's connection probe, which is no frame: a core request on this session's
-   * relay subject with this header alone and no body, sent when someone sends to the session. Any
-   * answer, or none within the listener's second, reads connected; NATS no-responders reads
-   * stopped. It never carries a frame header, so it can never decode as a frame and move the
-   * resume point (`receive` answers it before the decode).
-   */
-  probe: "Envoy-Probe",
-} as const;
 
 /**
  * A session's answers on a frame's reply subject, each exactly one ASCII word. `received`: the
@@ -85,92 +62,6 @@ export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
  * that decides the next one.
  */
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
-
-/** What `decodeRelayFrame` reads headers through; a NATS message's `headers` is one. */
-export interface RelayHeaders {
-  get(name: string): string | null | undefined;
-}
-
-/** A message received on the relay subject, as any NATS client hands it over. */
-export interface RelayMessage {
-  readonly data: Uint8Array | string;
-  readonly headers?: RelayHeaders | undefined;
-  readonly reply?: string | undefined;
-}
-
-/** A decoded relay frame. */
-export interface RelayFrame {
-  /** The subject the stream stored the message on. */
-  readonly subject: string;
-  readonly streamSeq: number;
-  readonly streamID: string;
-  /** JetStream's delivery count; 1 is the first delivery. */
-  readonly delivered: number;
-  /** The stored time as the header carries it (RFC 3339, UTC). */
-  readonly storedAt: string;
-  /** The stored time in milliseconds since the epoch. */
-  readonly storedAtMs: number;
-  /** The relay restarted below the stream's first sequence just before this frame. */
-  readonly gap: boolean;
-  /** The stored message's bytes as text: the Envoy envelope JSON. */
-  readonly data: string;
-  /** The listener's inbox for this frame's replies. */
-  readonly reply: string;
-}
-
-type DecodedRelayFrame = { readonly frame: RelayFrame } | { readonly error: string };
-
-const decoder = new TextDecoder();
-const DECIMAL = /^[0-9]+$/;
-// RFC 3339 with up to nine fractional digits. `Date.parse` reads at most milliseconds portably,
-// so the fraction is cut to three digits first.
-const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
-
-function positiveInteger(text: string | null | undefined): number | undefined {
-  if (text === null || text === undefined || !DECIMAL.test(text)) return undefined;
-  const value = Number(text);
-  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function parseStoredAt(text: string): number | undefined {
-  const match = RFC3339.exec(text);
-  if (match === null) return undefined;
-  const fraction = (match[2] ?? "").padEnd(3, "0").slice(0, 3);
-  const ms = Date.parse(`${match[1]}.${fraction}${match[3]}`);
-  return Number.isNaN(ms) ? undefined : ms;
-}
-
-/** Reads a relay frame's headers; any header missing or malformed, or no reply, is an error. */
-export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
-  const reply = message.reply ?? "";
-  if (reply === "") return { error: "no reply subject" };
-  const headers = message.headers;
-  if (headers === undefined) return { error: "no headers" };
-  const subject = headers.get(RelayHeader.subject) ?? "";
-  if (subject === "") return { error: `no ${RelayHeader.subject}` };
-  const streamSeq = positiveInteger(headers.get(RelayHeader.streamSeq));
-  if (streamSeq === undefined) return { error: `bad ${RelayHeader.streamSeq}` };
-  const streamID = headers.get(RelayHeader.streamID) ?? "";
-  if (streamID === "") return { error: `no ${RelayHeader.streamID}` };
-  const delivered = positiveInteger(headers.get(RelayHeader.delivered));
-  if (delivered === undefined) return { error: `bad ${RelayHeader.delivered}` };
-  const storedAt = headers.get(RelayHeader.storedAt) ?? "";
-  const storedAtMs = parseStoredAt(storedAt);
-  if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
-  return {
-    frame: {
-      subject,
-      streamSeq,
-      streamID,
-      delivered,
-      storedAt,
-      storedAtMs,
-      gap: headers.get(RelayHeader.gap) === "true",
-      data: typeof message.data === "string" ? message.data : decoder.decode(message.data),
-      reply,
-    },
-  };
-}
 
 /** A random string per plugin NATS connection: the registration's `delivery.epoch`. */
 function newEpoch(): string {
@@ -209,6 +100,8 @@ const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
  * so does `deliver` returning. Each is idempotent; nothing is answered after `done` or `nak`.
  */
 export interface ConsumerFrame extends RelayFrame {
+  /** The first arrival of this held frame on the host's monotonic clock, before the queue. */
+  readonly receivedAtMonotonicMs: number;
   /**
    * Delivered before (`delivered` > 1) or stored before the current epoch began: a late side
    * question never starts a side turn, it is shown as a card.
@@ -290,9 +183,9 @@ export interface ConsumerDelivery {
    */
   registration(): DeliveryRequest;
   /**
-   * Takes the registration's answer. An answer that
-   * reports a gap, or names another stream than the resume the registration sent, tells the
-   * session once. Persists the snapshot when it changed.
+   * Takes the registration's answer. An answer that reports a gap, or names another stream than
+   * the resume the registration sent, tells the session once. Persists the snapshot when it
+   * changed.
    */
   answered(answer: DeliveryAnswer): void;
   /**
@@ -370,6 +263,7 @@ function every(ms: number, callback: () => void): () => void {
 
 interface Entry {
   readonly frame: RelayFrame;
+  readonly receivedAtMonotonicMs: number;
   /** The frame's event identity, parsed once as it arrived. */
   readonly identity: DedupeIdentity | undefined;
   readonly late: boolean;
@@ -584,6 +478,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const handOff = (entry: Entry) => {
     const handle: ConsumerFrame = {
       ...entry.frame,
+      receivedAtMonotonicMs: entry.receivedAtMonotonicMs,
       late: entry.late,
       done: () => settle(entry, "done"),
       nak: () => settle(entry, "nak"),
@@ -639,6 +534,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;
     }
+    const receivedAtMonotonicMs = performance.now();
     const decoded = decodeRelayFrame(message);
     if ("error" in decoded) {
       // Redelivery cannot fix a frame that does not decode, so it is acked away.
@@ -690,6 +586,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     held.add(frame.streamSeq);
     const entry: Entry = {
       frame,
+      receivedAtMonotonicMs,
       identity,
       late: frame.delivered > 1 || frame.storedAtMs < currentEpoch.startedAt,
       replies: [frame.reply],

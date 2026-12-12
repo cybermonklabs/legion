@@ -1,0 +1,16 @@
+{"Time":"2026-12-02T18:19:57.397845613Z","Action":"start","Package":"github.com/sjawhar/envoy/cmd/cipherd"}
+{"Time":"2026-12-02T18:19:57.443086549Z","Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:19:57.443145306Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== RUN   TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443178735Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== PAUSE TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443180943Z","Action":"pause","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:19:57.443183807Z","Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestPlantedSkip"}
+{"Time":"2026-12-02T18:19:57.443186655Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443195022Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443200262Z","Action":"skip","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestPlantedSkip","Elapsed":0}
+{"Time":"2026-12-02T18:19:57.443208974Z","Action":"cont","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:19:57.44321063Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== CONT  TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443442415Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"--- PASS: TestBootBindsOnlyAfterTheCatchUp (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.443448847Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Elapsed":0}
+{"Time":"2026-12-02T18:19:57.443451991Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:57.446819718Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Output":"ok  \tgithub.com/sjawhar/envoy/cmd/cipherd\t0.049s\n"}
+{"Time":"2026-12-02T18:19:57.446844085Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipherd","Elapsed":0.049}

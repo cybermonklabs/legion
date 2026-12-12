@@ -1,3 +1,5 @@
+/** @stack real every row reads the Agents list, which folds a session unseen for ten minutes
+ *  against the clock, and a recording freezes last_seen */
 import {
   agentFilter,
   agentGroupToggle,
@@ -11,6 +13,7 @@ import {
   toggleAgentGroup,
 } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
+import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -65,8 +68,7 @@ async function seed(): Promise<string> {
   return issue.key;
 }
 
-// @pr: The Agents search box's only row: every typed word must match, in the title, directory, machine, session id or issue key.
-test("the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session @pr", async ({
+test("the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session", async ({
   browser,
 }, testInfo) => {
   const issueKey = await seed();
@@ -148,7 +150,7 @@ test("the query survives a reload through the page's address, / focuses the box 
     await expect(page.getByRole("searchbox", { name: "Search agents" })).toHaveValue("scrum");
     await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
     // The page's actions and Dispatch-wide hits stay one key away.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
   } finally {
     await alice.close();

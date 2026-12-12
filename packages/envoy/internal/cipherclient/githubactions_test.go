@@ -175,9 +175,10 @@ func (s *stubGitHub) seen() ([]actionsRequest, []string) {
 }
 
 // actionsIdentity is the identity of a job GitHub gave requestToken, whose request URL is
-// requestURL, for the fixture's audience.
-func actionsIdentity(fixture actionsFixture, requestURL, requestToken string) *GitHubActionsIdentity {
-	return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: fixture.Audience, HTTP: HTTPClient()}
+// requestURL, for the fixture's audience, asking on HTTPClient's timeout with a transport of t's
+// own (ownHTTPClient).
+func actionsIdentity(t *testing.T, fixture actionsFixture, requestURL, requestToken string) *GitHubActionsIdentity {
+	return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: fixture.Audience, HTTP: ownHTTPClient(t)}
 }
 
 // TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken: the job asks GitHub once per
@@ -185,6 +186,7 @@ func actionsIdentity(fixture actionsFixture, requestURL, requestToken string) *G
 // with the request token as its bearer, and the broker is shown the token GitHub answered as a
 // workflow run's.
 func TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	github := newStubGitHub(t, fixture)
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -195,7 +197,8 @@ func TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken(t *testing.T
 	})
 	client, err := New(Config{
 		BrokerURL: broker.Address(), Key: testKey(t),
-		Subject: actionsIdentity(fixture, github.requestURL, actionsRequestToken),
+		Subject: actionsIdentity(t, fixture, github.requestURL, actionsRequestToken),
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -240,9 +243,10 @@ func TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken(t *testing.T
 // TestGitHubActionsIdentityAsksAgainForEveryToken: the broker takes a GitHub token once, so every
 // token the identity answers is one GitHub has just answered, and none is kept for the next.
 func TestGitHubActionsIdentityAsksAgainForEveryToken(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	github := newStubGitHub(t, fixture)
-	identity := actionsIdentity(fixture, github.requestURL, actionsRequestToken)
+	identity := actionsIdentity(t, fixture, github.requestURL, actionsRequestToken)
 	var got []string
 	for range 2 {
 		token, tokenType, err := identity.Token(context.Background())
@@ -268,13 +272,14 @@ func TestGitHubActionsIdentityAsksAgainForEveryToken(t *testing.T) {
 // GitHub's status, and holds neither the request token nor any text of GitHub's answer; and the
 // broker is asked nothing. A request that got no answer names its class, and not the URL.
 func TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	github := newStubGitHub(t, fixture)
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "never", "token_type": "DPoP", "expires_in": 60}
 	})
 	wrong := fixture.Refused.RequestToken + "-" + printedSecret
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: actionsIdentity(fixture, github.requestURL, wrong)})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: actionsIdentity(t, fixture, github.requestURL, wrong), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -300,7 +305,7 @@ func TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent(t *testin
 		t.Errorf("the broker saw %d trades with no run token to show it, want none", n)
 	}
 
-	lost := actionsIdentity(fixture, "http://"+testport.Refused(t)+"/idtoken?sig="+printedSecret, actionsRequestToken)
+	lost := actionsIdentity(t, fixture, "http://"+testport.Refused(t)+"/idtoken?sig="+printedSecret, actionsRequestToken)
 	_, _, err = lost.Token(context.Background())
 	if err == nil {
 		t.Fatal("Token answered with no GitHub to ask")
@@ -312,6 +317,7 @@ func TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent(t *testin
 // TestGitHubActionsIdentityFollowsNoRedirect: the request carries the job's request token, so an
 // answer that names another place to ask is the refusal it is, and that place is asked nothing.
 func TestGitHubActionsIdentityFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	for _, status := range []int{
 		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
@@ -324,7 +330,7 @@ func TestGitHubActionsIdentityFollowsNoRedirect(t *testing.T) {
 				asked.Add(1)
 				http.Redirect(w, r, elsewhere.requestURL, status)
 			})
-			_, _, err := actionsIdentity(fixture, moving+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
+			_, _, err := actionsIdentity(t, fixture, moving+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
 			if err == nil {
 				t.Fatal("Token took a redirect for a token")
 			}
@@ -344,6 +350,7 @@ func TestGitHubActionsIdentityFollowsNoRedirect(t *testing.T) {
 // is sent, unless it is on this machine's loopback, as a stub GitHub is. The refusal names the
 // variable, and none of its value.
 func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	var sent atomic.Int64
 	recording := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -359,7 +366,7 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 		"http://[::1/idtoken?api-version=" + printedSecret,
 	} {
 		t.Run(requestURL, func(t *testing.T) {
-			identity := actionsIdentity(fixture, requestURL, actionsRequestToken)
+			identity := actionsIdentity(t, fixture, requestURL, actionsRequestToken)
 			identity.HTTP = recording
 			_, _, err := identity.Token(context.Background())
 			if err == nil {
@@ -374,7 +381,7 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 	}
 	// Control: plain http to this machine's loopback is asked.
 	github := newStubGitHub(t, fixture)
-	if _, _, err := actionsIdentity(fixture, github.requestURL, actionsRequestToken).Token(context.Background()); err != nil {
+	if _, _, err := actionsIdentity(t, fixture, github.requestURL, actionsRequestToken).Token(context.Background()); err != nil {
 		t.Fatalf("Token at %s: %v; want a loopback request URL asked", github.requestURL, err)
 	}
 }
@@ -383,6 +390,7 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 // before the broker is asked, and an answer that is not JSON is named without its text, which can
 // be a token.
 func TestGitHubActionsIdentityRefusesAnAnswerWithNoValue(t *testing.T) {
+	t.Parallel()
 	fixture := readActionsFixture(t)
 	for _, row := range []struct{ name, body, says string }{
 		{"no value", `{}`, "no value"},
@@ -394,7 +402,7 @@ func TestGitHubActionsIdentityRefusesAnAnswerWithNoValue(t *testing.T) {
 				w.Header().Set("Content-Type", fixture.Answer.ContentType)
 				_, _ = w.Write([]byte(row.body))
 			})
-			_, _, err := actionsIdentity(fixture, github+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
+			_, _, err := actionsIdentity(t, fixture, github+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
 			if err == nil {
 				t.Fatalf("Token took %s for a token", row.body)
 			}

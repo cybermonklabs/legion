@@ -228,8 +228,6 @@ function RouteForm({
         saveLabel={CONTROL_LABELS.save_route}
         saving={isClosed || !drafts.routeIsValid || saving}
       />
-      {/* What the box takes, in words (`HELP_LINES.route_shape`): a refusal while the draft is
-          one Dispatch would not take, and the box's description otherwise. */}
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
         id="issue-route-help"

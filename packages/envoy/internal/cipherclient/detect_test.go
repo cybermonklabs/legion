@@ -295,6 +295,7 @@ func reasons(skipped []Skipped) []string {
 }
 
 func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
+	// Not parallel: t.Setenv of GOOGLE_APPLICATION_CREDENTIALS and GCE_METADATA_HOST, directly and through externalAccountFile and startDetectMetadata
 	t.Run("external_account", func(t *testing.T) {
 		sts, exchange := federatedExchange(t)
 		impersonation, impersonated := impersonationStandIn(t)

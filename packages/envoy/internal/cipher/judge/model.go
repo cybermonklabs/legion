@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The two words the model may answer with, and the only two verdicts this package records.
@@ -107,6 +108,10 @@ type Data struct {
 type Model struct {
 	Endpoint agentloop.Endpoint
 	ID       string
+	// clock is the time a call's bounds run on (agentloop.Request.Clock): the Runner's clock,
+	// which Runner.askEachKey sets on its copy of Options.Model, so Options.Clock stays the one
+	// clock a run takes. A Model no Runner set it on, nil, runs on the wall clock.
+	clock clock.Clock
 }
 
 // NewModel builds the judge's model from the broker's configured URL, model id and wire protocol,
@@ -181,7 +186,8 @@ var finalSchema = json.RawMessage(`{
 // Ask makes one model call, for the one key data holds (Runner.askEachKey makes one for each key a
 // request asks the judge to decide): one agentloop.Run with no tools, one call, 20 seconds, 1024
 // output tokens and no cache marks, since a single call that is never re-sent would pay a cache
-// write's premium and read nothing back (D5).
+// write's premium and read nothing back (D5). The run's waits, its 20 seconds and its one retry's
+// pause, run on the Model's clock.
 //
 // Every outcome is a verdict. A fault of any kind, an answer outside the two words and an error
 // all come back as Deny with the error beside them, for the row and the log, and the run hands
@@ -204,6 +210,7 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: modelBound, Calls: 1, OutputTokens: 1024},
 		Final:   finalSchema,
+		Clock:   m.clock,
 	})
 	switch {
 	case err != nil:

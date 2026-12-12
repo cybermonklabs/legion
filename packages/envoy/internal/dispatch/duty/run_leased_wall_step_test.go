@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// wallStepTick pairs the wall reading at a fire with what its process handed the gate.
 type wallStepTick struct {
 	wall time.Time
 	leasedTick
@@ -59,8 +58,6 @@ func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wal
 	return ticks
 }
 
-// requireWallPeriods checks that each process hands the gate the stepped wall reading at the fire.
-// A period runs on the first fire into it and is refused on each later fire, from either process.
 func requireWallPeriods(t *testing.T, ticks []wallStepTick) {
 	t.Helper()
 	seen := make(map[time.Time]bool)

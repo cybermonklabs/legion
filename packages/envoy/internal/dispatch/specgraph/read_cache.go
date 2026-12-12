@@ -44,7 +44,6 @@ const fileReadsBound = 32 * notes.MaxFileSize
 // file held 22.8 bytes for each byte counted and 1 MB of documents that are no node 28.8.
 const fileReadEntryCharge, fileReadProblemCharge = 512, 192
 
-// fileReadCache keeps the read of each file, up to bound as fileReadCharge counts it.
 type fileReadCache struct {
 	mu    sync.Mutex
 	bound int
@@ -59,15 +58,12 @@ type fileKey struct {
 	sum  [sha256.Size]byte
 }
 
-// fileRead is what readFile gave for one file.
 type fileRead struct {
 	documents []Document
 	problems  []Problem
 	uncounted string
 }
 
-// read is readFile's read of the file name with the content data: the kept read when the cache
-// holds one for that name and content, else a new read, which it keeps.
 func (c *fileReadCache) read(name string, data []byte) ([]Document, []Problem, string) {
 	key := fileKey{name: name, sum: sha256.Sum256(data)}
 	c.mu.Lock()
@@ -81,16 +77,10 @@ func (c *fileReadCache) read(name string, data []byte) ([]Document, []Problem, s
 	return documents, problems, uncounted
 }
 
-// fileReadCharge is what a kept read of the file name with the content data counts against the
-// bound: fileReadEntryCharge, the bytes of the name and the content, and fileReadProblemCharge
-// for each problem of the read.
 func fileReadCharge(name string, data []byte, problems []Problem) int {
 	return fileReadEntryCharge + len(name) + len(data) + fileReadProblemCharge*len(problems)
 }
 
-// keep keeps read under key, counted as size. A read the cache already holds is kept as it is
-// held, so when two readers missed the same key, the first to keep its read wins. A read over the
-// bound alone is not kept; one that would take the cache past its bound empties it first.
 func (c *fileReadCache) keep(key fileKey, size int, read fileRead) {
 	if size > c.bound {
 		return

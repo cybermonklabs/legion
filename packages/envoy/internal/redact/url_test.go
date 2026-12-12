@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -161,6 +162,7 @@ func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 	refused := &net.OpError{Op: "dial", Net: "tcp", Err: &net.AddrError{Err: "x", Addr: "tokuser9f3"}}
 	refusedErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	retrieve := &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}, Body: []byte("tokuser9f3")}
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	want := func(class string) string { return `Get "` + NotPrinted + `": ` + class }
 	for _, row := range []struct {
 		name, raw string
@@ -171,6 +173,7 @@ func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 		{"name resolution", raw, urlErr(dns), want("name resolution failed"), nil},
 		{"a refused connection", raw, urlErr(refusedErr), want("connection refused"), syscall.ECONNREFUSED},
 		{"a timeout", raw, urlErr(leakyTimeout{}), want("timed out"), nil},
+		{"a read timeout wrapped by the transport's read loop", raw, urlErr(fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)), want("timed out"), nil},
 		{"a deadline", raw, urlErr(context.DeadlineExceeded), want("timed out"), context.DeadlineExceeded},
 		{"TLS", raw, urlErr(tls.RecordHeaderError{Msg: "tokuser9f3"}), want("TLS failed"), nil},
 		{"an HTTP status", raw, urlErr(retrieve), want("the broker answered HTTP 429"), nil},

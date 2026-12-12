@@ -60,8 +60,6 @@ import (
 // growth is what one write leaves a document, as refuseGrowth weighs it. The live state it leaves
 // is checked apart (refuseUndecodable), once the write has let go of the tree before it.
 type growth struct {
-	// before and after are the document's renderings before the write and after it, and unchanged
-	// whether they are the same.
 	before, after string
 	unchanged     bool
 	// margin is the margin records the write changed, and anchors the actor ids its anchor marks
@@ -97,14 +95,10 @@ func refuseGrowth(g growth) error {
 	return nil
 }
 
-// weighRendering is the refusal of after, a document's rendering once a write has run, against
-// before, its rendering until then (weigh).
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))
 }
 
-// rendering is a document's rendering as weigh judges it: its length, and what an upload's parse
-// measures of it (pmdoc.MeasureDocument), which is measured only when a judgement turns on it.
 type rendering struct {
 	bytes    int
 	measured func() pmdoc.DocumentSize
@@ -145,11 +139,17 @@ func weigh(before, after rendering) error {
 // cold reads at once to 1,223 MiB, past the production task's 1,024 MiB.
 const maxMarginBytes = pmdoc.MaxDocumentBytes
 
+// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
+func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
+
 // maxMarginRecordBytes is the most text one margin record may hold: a comment's body and its
 // replies, or a suggestion's and the replacement it proposes. A record is written whole every time
 // it changes - a reply, an edit, a resolve, an accept - so it also bounds what each of those writes
 // adds to the document's stored history.
 const maxMarginRecordBytes = 256 << 10
+
+// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
+func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 // marginWatch is the margin records one write changes on its transaction's fork, each as it was
 // before the write. A comment's or suggestion's projection (ProjectMark) is the only server write
@@ -161,7 +161,6 @@ type marginWatch struct {
 	was   map[string]any
 }
 
-// watchMargin records the margin records the writes fork takes next change, until stop.
 func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
 	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
@@ -178,9 +177,6 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	return watch, stop
 }
 
-// refusal is the refusal of a write that leaves a margin record it changed holding more than
-// maxMarginRecordBytes of text and more than it held, or the margin holding more than
-// maxMarginBytes and more than it held, or nil. A write that changes no record weighs nothing here.
 func (w *marginWatch) refusal() error {
 	grew := 0
 	for key, was := range w.was {
@@ -211,13 +207,14 @@ func (w *marginWatch) refusal() error {
 // live document. It is as much as the margin may hold.
 const maxAnchorBytes = maxMarginBytes
 
+// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
+func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
+
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks
 // are weighed as a new document's would be: against none.
 type anchorWatch struct{ before, after *pmdoc.Node }
 
-// refusal is the refusal of a write that leaves the anchor marks of the document holding more than
-// maxAnchorBytes of text and more than they held, or nil.
 func (w anchorWatch) refusal() error {
 	held := anchorText(w.after)
 	if held <= maxAnchorBytes {
@@ -231,9 +228,6 @@ func (w anchorWatch) refusal() error {
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
 }
 
-// anchorText is the text the anchor marks on tree's text carry: every string in each comment's,
-// suggestion's and ask's mark, counted once however many texts the mark covers. No tree carries
-// none.
 func anchorText(tree *pmdoc.Node) int {
 	seen := map[string]bool{}
 	text := 0
@@ -244,10 +238,12 @@ func anchorText(tree *pmdoc.Node) int {
 			default:
 				continue
 			}
-			id, _ := mark.Attrs["id"].(string)
+			id := mark.Attrs.ID().Value()
 			if key := mark.Type + "\x00" + id; !seen[key] {
 				seen[key] = true
-				text += textIn(map[string]any(mark.Attrs))
+				for value := range mark.Strings() {
+					text += len(value)
+				}
 			}
 		}
 		return true
@@ -255,8 +251,6 @@ func anchorText(tree *pmdoc.Node) int {
 	return text
 }
 
-// binarySize is bytes as a refusal names a bound: in mebibytes or kibibytes where it is a whole
-// number of them.
 func binarySize(bytes int) string {
 	switch {
 	case bytes%(1<<20) == 0:
@@ -286,7 +280,6 @@ func marginText(record any) int {
 	return text
 }
 
-// textIn is the length of every string in value, at any depth.
 func textIn(value any) int {
 	text := 0
 	switch value := value.(type) {
@@ -304,9 +297,6 @@ func textIn(value any) int {
 	return text
 }
 
-// heavier reports whether after makes more elements than before, as an upload's parse counts them.
-// Markdown whose parse stopped at the guard makes more than any the parse read whole, and two that
-// both stopped are compared by their bytes, all either measure says of them.
 func heavier(before, after pmdoc.DocumentSize) bool {
 	switch {
 	case after.Counted && before.Counted:
@@ -320,8 +310,6 @@ func heavier(before, after pmdoc.DocumentSize) bool {
 	}
 }
 
-// elements is how many elements size names: its count, or more than the limit where the parse
-// stopped at the guard.
 func elements(size pmdoc.DocumentSize) string {
 	if size.Counted {
 		return fmt.Sprint(size.Elements)
@@ -334,8 +322,9 @@ func elements(size pmdoc.DocumentSize) string {
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
 // grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap is stored as a fresh history instead, unless a room of the document may be open in a
-// case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
+// the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh history
+// instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {

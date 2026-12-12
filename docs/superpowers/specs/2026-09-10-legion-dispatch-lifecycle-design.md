@@ -3,7 +3,9 @@
 **Status:** approved (decisions below); implementation plan in `docs/plans/2026-09-10-legion-dispatch-lifecycle.md`. Supersedes the GitHub Projects v2 board as
 Legion's issue lifecycle. Tracked on Dispatch issue `LEGION-4` (mirror of sjawhar/legion#808).
 
-## Decisions (settled by Sami on LEGION-4, 2026-09-10 01:14–01:29 UTC)
+## Decisions
+
+The [review of the original design](https://github.com/cybermonklabs/legion/pull/843#pullrequestreview-5164980250) says the design drew on three answers from LEGION-4.
 
 - **D1 — The Dispatch issue is the work item.** GitHub issues are not involved in the Legion
   lifecycle at all: the daemon never creates, mirrors, links, labels, comments on, or closes a GitHub
@@ -22,12 +24,12 @@ Legion's issue lifecycle. Tracked on Dispatch issue `LEGION-4` (mirror of sjawha
   `actor: {kind: "session", id: "legion-daemon:<project>"}` and
   `origin.session_title: "Legion daemon · <project>"`; session-authored events carry `notify=false`,
   which is right for lifecycle status writes (confirmed by the dispatch owner).
-- **Process (Sami, same thread):** a reviewer reads each implementer's transcript for silent struggle
+- **Process:** a reviewer reads each implementer's transcript for silent struggle
   before any PR goes READY; the reviewer + thermonuclear pair gate stays.
 
 ## Settled (from conversation and code)
 
-- Dispatch replaces the board; T20 lands before T18 (Sami, LEGION-4, 2026-09-10 01:14Z).
+- Dispatch replaces the board; T20 lands before T18.
 - Dispatch's `IssueStatuses` is Legion's lifecycle verbatim: `triage, icebox, backlog, todo,
   in_progress, testing, needs_review, retro, done` (`packages/envoy/internal/dispatch/model/model.go:204-220`).
 - Legion has no merge gate of its own. Whether a human must approve a PR before merge is the

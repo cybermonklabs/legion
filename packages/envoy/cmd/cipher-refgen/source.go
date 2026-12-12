@@ -213,6 +213,58 @@ func strLit(e ast.Expr) (string, bool) {
 	return s, err == nil
 }
 
+// constOf is the string an expression naming another package's constant, pkg.Name, is set to, as
+// that package declares it; it answers false for anything else.
+func constOf(src *source, file *ast.File, e ast.Expr) (string, bool) {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	dir, ok := importDir(file, pkg.Name)
+	if !ok {
+		return "", false
+	}
+	other, err := parseDir(src.root, dir)
+	if err != nil {
+		return "", false
+	}
+	return other.stringConst(sel.Sel.Name)
+}
+
+// stringValue is the string an expression spells: a string literal, a string constant of src, or
+// another of the broker's packages' string constant (pkg.Name). It answers false for anything
+// else.
+func stringValue(src *source, file *ast.File, e ast.Expr) (string, bool) {
+	if s, ok := strLit(e); ok {
+		return s, true
+	}
+	if id, ok := e.(*ast.Ident); ok {
+		return src.stringConst(id.Name)
+	}
+	return constOf(src, file, e)
+}
+
+// qualifiedType is a type expression of another package as pkg.Type, a pointer to one included,
+// and "" for any other type expression.
+func qualifiedType(e ast.Expr) string {
+	if star, ok := e.(*ast.StarExpr); ok {
+		e = star.X
+	}
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	return pkg.Name + "." + sel.Sel.Name
+}
+
 func intLit(e ast.Expr) (int, bool) {
 	lit, ok := e.(*ast.BasicLit)
 	if !ok || lit.Kind != token.INT {

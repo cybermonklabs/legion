@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch logs the artifact ID and version for a signed-in person's successful v1 conversation upload marked `file-picker`.
+  A successful same-key replay logs the original identifiers if Dispatch kept the upload's log metadata.
+  A successful direct message response logs its Dispatch message ID and can report the `live-view` marker.
+  The markers come from the client and do not prove a person used the controls.
+  The action fields do not include filenames or message text.
+  Reloading the live view keeps unsent drafts for the same signed-in person and agent session.
+  If you reload while a file is uploading, the live view tells you to attach any missing files again.
+  Signing out clears your live drafts.
+time: 2026-12-03T05:17:35Z
+custom:
+    Issue: agent-action-telemetry

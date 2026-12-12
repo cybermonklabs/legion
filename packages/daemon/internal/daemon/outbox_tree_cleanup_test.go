@@ -150,7 +150,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err != nil || opened.Epoch != 2 {
 				t.Fatalf("re-admission after the closes = %+v, %v; want the tree's epoch 2 opened", opened, err)
 			}
-			claims, err := st.Claims(ctx)
+			claims, err := st.EveryClaimOfProject(ctx, "legion")
 			if err != nil {
 				t.Fatalf("read claims: %v", err)
 			}
@@ -542,8 +542,9 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 }
 
 // A left-tree stop waits only when its claim still may run in that tree. A stored claim with no
-// machine can belong to another daemon during a rolling restart, a machine can already stand in a
-// third tree, and an old close with no claim has nothing to stop.
+// machine here can be one a stopped daemon, or a daemon of an earlier release during an upgrade,
+// left in the store, a machine can already stand in a third tree, and an old close with no claim
+// has nothing to stop.
 func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey, thirdTree = "LEGION-207", "LEGION-208", "LEGION-999"
@@ -573,7 +574,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 			ctx, pool, records, sup, rt, runner := fixture.ctx, fixture.pool, fixture.records, fixture.sup, fixture.rt, fixture.runner
 			planner := mustClaimToken(t, childKey, claim.RolePlanner)
 			if tc.tree != "" {
-				// Stored, as another daemon of a rolling restart stored it, with no machine here.
+				// Stored, as a stopped daemon or an earlier release's daemon left it, with no machine here.
 				if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0, 0, 0)`,
@@ -759,5 +760,76 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		if call.Spec.Tree == childKey {
 			t.Errorf("the child's new tree launched %s while the child waits on %s; want nothing launched", call.Spec.Claim, blockerKey)
 		}
+	}
+}
+
+// A tree_close that names a second agent `…-implementer-2` closes that agent's claim, by
+// record.SuperviseRequest.ClaimOf and not the role's own token (claim.NewToken). It is the tree's
+// only claim, so the cleanup, which waits on every claim of the tree, confirms and the tree opens
+// its next epoch. The control: reservedTreeClose takes claim.NewToken(r.project, row.Issue,
+// payload.Role), which closes `…-implementer`, finds no machine, and leaves the cleanup waiting on
+// `…-implementer-2` forever (CleanupReservedTree).
+func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	putOutboxIssue(t, pool, records, root)
+	trees := outboxTreeStore(t, pool, root.Key)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Store = trees
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
+		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+	second, err := claim.AgentToken("legion", root.Key, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer-2", second)
+
+	// The tree lingers and a tree_close names implementer-2: it closes that claim, the tree's only
+	// one, so the cleanup confirms and the tree opens epoch 2.
+	until := time.Now().Add(-time.Minute)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	putOutboxIssue(t, pool, records, root)
+	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleImplementer, Claim: second, Generation: 1, Linger: 1}, time.Now())
+	if err := runner.execute(ctx, closeRow); err != nil {
+		t.Fatalf("the tree_close naming %s = %v, want it to close that claim and confirm the cleanup", second, err)
+	}
+	if got := machine.Claim().State; got != supervise.StateRetired {
+		t.Fatalf("implementer-2 after the close = %s, want retired: the close reached its claim", got)
+	}
+	opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+	if err != nil || opened.Epoch != 2 {
+		t.Fatalf("re-admission after the close = %+v, %v; want the tree's epoch 2 opened: the cleanup confirmed", opened, err)
+	}
+}
+
+// A left-tree suspend that names a second agent `…-implementer-2` suspends that agent's claim where
+// it still stands in the tree the issue has left (stopInLeftTree over ClaimOf, stopCarried), not
+// the role's own `…-implementer`. The control is stopInLeftTree taking claim.NewToken(payload.Role).
+func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
+	t.Parallel()
+	const rootKey, childKey = "LEGION-207", "LEGION-208"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	until := now.Add(-time.Minute)
+	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until}
+	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: childKey, Title: "child", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "B", HandedOver: true}
+	fixture := newCarryFixture(t, now, root, child, rootKey, childKey)
+	ctx, sup, runner := fixture.ctx, fixture.sup, fixture.runner
+	second, err := claim.AgentToken("legion", childKey, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
+	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
+		Generation: 1, Reason: childKey + " left tree " + rootKey}, now)
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("the left-tree suspend naming %s: %v", second, err)
+	}
+	if got := machine.View().Claim.State; got != supervise.StateSuspended {
+		t.Fatalf("implementer-2 after the left-tree suspend = %s, want suspended: the suspend reached its claim", got)
 	}
 }

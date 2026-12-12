@@ -237,9 +237,8 @@ func (p *Pool) logger() *slog.Logger {
 // held every connection, so any other read of the pool queued behind the whole burst. With it, at
 // most one fact applied through ApplyFact on each pool waits on the lock: a second daemon process
 // on the same database holds a pool and a turn of its own, and so at most one more. The turn is
-// for facts: the seven other transactions of the daemon that take the fact lock (the boot's
-// listing reconcile and the like, each calling SerializeFacts in its own transaction) take no
-// turn, and each still holds a connection while it waits on the lock.
+// also taken by listing reconciliation, so its admission pass reports before another fact begins.
+// Other transactions that take the fact lock still hold a connection while waiting on it.
 func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
 	select {
 	case p.factTurn <- struct{}{}:
@@ -360,10 +359,11 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 }
 
 // acquire hands out one of the pool's connections to a caller that must run its own work on the
-// connection after its transaction ends and before the connection returns to the pool. Store.apply
-// is the one such caller: it resets the session of the connection that a migration ran on
-// (releaseMigrationConn). A transaction from BeginTx cannot serve it, because pgx returns that
-// transaction's connection to the pool as the transaction ends. acquire runs the guard first, as
+// connection outside a transaction, before the connection returns to the pool. It has two such
+// callers. Store.apply resets the session of the connection that a migration ran on
+// (releaseMigrationConn). TakeMergeReadSlot holds the merge read's session advisory lock on its
+// connection (MergeReadSlot). A transaction from BeginTx cannot serve either, because pgx returns
+// that transaction's connection to the pool as the transaction ends. acquire runs the guard first, as
 // every other way this pool hands out a connection does. Then it marks the caller as holding a
 // connection, as BeginTx does. The caller runs release only once the connection is back in the pool
 // or closed, so the guard sees the connection for as long as the caller holds it. release is never

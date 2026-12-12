@@ -58,9 +58,9 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 // cap's slots where that phase keeps one (record.KeepsSlot, seedQuietRoot), with that worker's
 // claim up and between turns (supervise.StateReady) holding no task, and the moment its agent
 // last stepped. That is every term of the rule but the one each case varies, which is how old
-// the step is (workflow.SilentPhaseWorker). A root in merging holds no slot, as an issue past its
-// review holds none: seeded with one, the pass would free it and tell the controller so in a
-// second notice beside the tick these cases read.
+// the step is (workflow.SilentPhaseWorker). A root seeded in merging has no live binding.
+// If it had a slot, the pass would release it and send a second notice beside the tick these
+// cases read.
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)
@@ -102,6 +102,7 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 // record with nothing silent carries no list at all, as a tick with nothing blocked carries
 // none.
 func TestControllerTickNamesTheSilentIssues(t *testing.T) {
+	t.Parallel()
 	silentStep := fixedNow.Add(-2 * time.Hour)
 	healthyStep := fixedNow.Add(-5 * time.Minute)
 	t.Run("a silent worker beside a healthy one", func(t *testing.T) {
@@ -181,10 +182,11 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 			t.Fatalf("the tick names %#v as silent, want no list at all: every worker of this record stepped inside the bound", silent)
 		}
 	})
-	// A merged root stands in merging until the rest of its tree leaves the workflow, and its
-	// merger, its phase over by the merge (workflow.PhaseFinished), is owed no turn however long
-	// it is quiet. Both roots here stand in merging with a merger silent as long; they differ in
-	// the state of their pull request alone, and the tick names the one whose merge is not done.
+	// A merge moves its issue on to verifying (closeMerged), and a merger whose issue still stands
+	// in merging on a merged pull request, its phase over by the merge (workflow.PhaseFinished), is
+	// owed no turn however long it is quiet. Both roots here stand in merging with a merger silent
+	// as long; they differ in the state of their pull request alone, and the tick names the one
+	// whose merge is not done.
 	t.Run("a merged root's merger beside an unmerged one", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)

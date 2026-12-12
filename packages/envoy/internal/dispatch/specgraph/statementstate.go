@@ -23,7 +23,6 @@ type StatementState struct {
 	PartlyChecked bool   `json:"partly_checked"`
 }
 
-// The states of a statement (R10).
 const (
 	statementNotBuilt = "not_built"
 	statementMet      = "met"
@@ -31,8 +30,6 @@ const (
 	statementUnknown  = "unknown"
 )
 
-// The reason codes of a statement state, beside ReasonNotBuilt and reasonRefused, each the rule of
-// Derive that gives it; the command names each but reasonStatementRefused.
 const (
 	ReasonCheckFalse        = "check_false"
 	ReasonSupporterNotMet   = "supporter_not_met"
@@ -44,8 +41,6 @@ const (
 	ReasonChecksTrue        = "checks_true"
 )
 
-// statementJudge derives the state of each statement of the approved spec at one subject from the
-// states of the checks that read the subject.
 type statementJudge struct {
 	approved   Approved
 	holds      map[string]Holding        // which approved text of each node the files hold
@@ -58,9 +53,6 @@ type statementJudge struct {
 	states     map[string]StatementState // each state derived so far, by id
 }
 
-// newStatementJudge is the judge of the statements of current, the current text of each node of
-// approved, at a subject where the files hold holds, the tree rules refuse refused (refusals) and
-// the checks read checks.
 func newStatementJudge(current Tree, approved Approved, holds map[string]Holding, refused map[string]string, checks []CheckState) *statementJudge {
 	j := &statementJudge{approved: approved, holds: holds, refused: refused, checks: make(map[string]CheckState, len(checks)),
 		statements: make(map[string]bool, len(current.Statements)), children: map[string][]string{},
@@ -112,8 +104,6 @@ func (j *statementJudge) inPreorder(current Tree) []string {
 	return order
 }
 
-// preorder appends to order id and each statement under it that seen does not hold, in preorder,
-// and adds each to seen.
 func (j *statementJudge) preorder(id string, seen map[string]bool, order []string) []string {
 	if seen[id] {
 		return order
@@ -126,7 +116,6 @@ func (j *statementJudge) preorder(id string, seen map[string]bool, order []strin
 	return order
 }
 
-// state is the state of the statement id, in the order of Derive.
 func (j *statementJudge) state(id string) StatementState {
 	if st, derived := j.states[id]; derived {
 		return st
@@ -198,24 +187,16 @@ func (j *statementJudge) byChecks(id string) (state, reason, detail string) {
 	return statementMet, ReasonChecksTrue, ""
 }
 
-// finding is the first reason of one state that the search order meets, and the id it names.
 type finding struct {
 	reason, detail string
 }
 
-// keep sets the finding unless it has one.
 func (f *finding) keep(reason, detail string) {
 	if f.reason == "" {
 		f.reason, f.detail = reason, detail
 	}
 }
 
-// ownFindings is the first finding of each state that id itself and its own checks that read the
-// subject give, in the search order of byChecks: no_check when id lacks a check that the tree rules
-// ask for (lacksCheck), else refused with the rule when the tree rules refuse it (refusals), each
-// unknown; then each own check by id, check_false a not met and check_unknown an unknown. A check
-// that does not read the subject gives none. byChecks goes on from them, and ownState reads them
-// alone.
 func (j *statementJudge) ownFindings(id string) (notMet, unknown finding) {
 	rule, refused := j.refused[id]
 	switch {
@@ -265,7 +246,6 @@ func (j *statementJudge) ownState(id string) string {
 	return statementMet
 }
 
-// notBuilt is whether the files do not hold the current approved text of the statement id.
 func (j *statementJudge) notBuilt(id string) bool {
 	return !j.holds[id].holdsCurrent()
 }

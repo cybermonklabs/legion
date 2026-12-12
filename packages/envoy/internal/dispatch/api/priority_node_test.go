@@ -1,5 +1,5 @@
 // priority_node_test.go drives the four routes of a priority (priorities.go) against the
-// database store/storetest's Open clones from this package's migrated template, through the
+// database store/storetest's Open clones from the server's migrated template, through the
 // handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
 //
 // What it reads, beside the writes and the refusals, is the two tables' own shape: a priority
@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -242,7 +243,7 @@ func TestPriorityNode(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the shared token writing a priority: status=%d body=%s", written.Code, written.Body.String())
 	}
-	if pod := decodeBody[model.Priority](t, written); pod.MadeBy.Kind != "session" || pod.MadeBy.ID != "ses_pod_one" {
+	if pod := decodeBody[displaymodel.Priority](t, written); pod.MadeBy.Kind != "session" || pod.MadeBy.ID != "ses_pod_one" {
 		t.Fatalf("the pod's priority was recorded under %+v, want the session its body named", pod.MadeBy)
 	}
 	if order := listedPriorityIDs(t, handler); !slices.Contains(order, "hold-the-line") {
@@ -444,7 +445,7 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a create of the title %q: status=%d body=%s, want 201 under %q", title, response.Code, response.Body.String(), id)
 		}
-		if made := decodeBody[model.Priority](t, response); made.ID != id {
+		if made := decodeBody[displaymodel.Priority](t, response); made.ID != id {
 			t.Fatalf("the title %q is written under the id %q, want %q", title, made.ID, id)
 		}
 	}
@@ -570,33 +571,33 @@ func refuseScopedCredentials(t *testing.T) {
 
 // createTestPriority writes one priority through POST /api/v1/priorities and answers the row the
 // route hands back.
-func createTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) model.Priority {
+func createTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", body, login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create priority %v: status=%d body=%s", body["id"], response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priority](t, response)
+	return decodeBody[displaymodel.Priority](t, response)
 }
 
 // patchTestPriority writes one priority through PATCH /api/v1/priorities/{id}.
-func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) model.Priority {
+func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priority](t, response)
+	return decodeBody[displaymodel.Priority](t, response)
 }
 
 // listTestPriorities reads GET /api/v1/priorities: every live priority, in the one order.
-func listTestPriorities(t *testing.T, handler http.Handler) []model.PriorityRow {
+func listTestPriorities(t *testing.T, handler http.Handler) []displaymodel.PriorityRow {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the priorities: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response).Priorities
+	return decodeBody[displaymodel.Priorities](t, response).Priorities
 }
 
 // listedPriorityIDs is the ids of the live priorities, in the order they are drawn.
@@ -611,7 +612,7 @@ func listedPriorityIDs(t *testing.T, handler http.Handler) []string {
 }
 
 // readTestPriority answers one live priority as the listing draws it.
-func readTestPriority(t *testing.T, handler http.Handler, id string) model.Priority {
+func readTestPriority(t *testing.T, handler http.Handler, id string) displaymodel.Priority {
 	t.Helper()
 	for _, row := range listTestPriorities(t, handler) {
 		if row.ID == id {
@@ -619,7 +620,7 @@ func readTestPriority(t *testing.T, handler http.Handler, id string) model.Prior
 		}
 	}
 	t.Fatalf("no live priority %q is listed", id)
-	return model.Priority{}
+	return displaymodel.Priority{}
 }
 
 // tableColumnNames reads one table's own columns out of the catalogue, in the order the table

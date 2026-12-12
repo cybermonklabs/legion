@@ -307,6 +307,12 @@ expect_status 0
 expect_labels "$FAKE/created-job.json" alice globex
 done_case
 
+new_case "--project takes precedence over LEGION_PROJECT on the Job"
+LEGION_PROJECT=globex purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice --project acme
+expect_status 0
+expect_labels "$FAKE/created-job.json" alice acme
+done_case
+
 new_case "a run with no --owner calls nothing and creates no Job"
 purge_bare --context example-cluster --reading "$FAKE/reading.json" --project acme
 expect_status 2
@@ -339,10 +345,6 @@ expect_line "LEGION_PROJECT=Acme breaks the rule of a label value: "
 [ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
 done_case
 
-# A value that the rule above admits and the syntax of a Kubernetes label value refuses: a label
-# value ends in a letter or a digit, so the server would refuse alice- or alice_ only at the create
-# (INFRA-7081's spec, Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$). The driver refuses
-# it first, as it is, by the input that gave it, and calls and creates nothing.
 new_case "an owner or a project that ends in - or _ calls nothing and creates no Job"
 for value in alice- alice_; do
   purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner "$value" --project acme

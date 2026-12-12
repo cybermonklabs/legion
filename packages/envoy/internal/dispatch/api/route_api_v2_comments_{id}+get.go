@@ -11,8 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/comments/{id}"),
 		Description: "Read one comment: its own fields at top level, " +
-			"and replies, every comment replying to it, oldest first (a reply or an ask thread's " +
-			"comment has none of its own; an ask's thread is read on GET /api/v2/asks/{id}?include=thread). include=blocks " +
+			"and replies, oldest first. A thread head lists the whole thread. A reply or an ask thread's comment lists " +
+			"the replies below it. Read the whole ask thread on GET /api/v2/asks/{id}?include=thread. include=blocks " +
 			"adds blocks, the comment's current blocks in body order, " +
 			"from and to UTF-16 code units into its stored body; " +
 			"a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written " +

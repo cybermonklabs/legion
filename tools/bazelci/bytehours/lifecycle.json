@@ -1,0 +1,36 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-ac",
+      "Filter": { "Prefix": "ac/" },
+      "Status": "Enabled",
+      "Expiration": { "Days": 30 }
+    },
+    {
+      "ID": "expire-cas",
+      "Filter": { "Prefix": "cas/" },
+      "Status": "Enabled",
+      "Expiration": { "Days": 31 }
+    },
+    {
+      "ID": "expire-index-pass",
+      "Filter": {
+        "And": { "Prefix": "index/", "Tags": [{ "Key": "legion-expire", "Value": "yes" }] }
+      },
+      "Status": "Enabled",
+      "Expiration": { "Days": 45 }
+    },
+    {
+      "ID": "expire-scratch",
+      "Filter": { "Prefix": "scratch/" },
+      "Status": "Enabled",
+      "Expiration": { "Days": 7 }
+    },
+    {
+      "ID": "abort-multipart",
+      "Filter": { "Prefix": "" },
+      "Status": "Enabled",
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    }
+  ]
+}

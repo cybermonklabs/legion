@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -465,10 +466,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 // claimEvent is the issue.claimed or issue.released record: what the claim became, whose claim
-// it replaced or cleared, and why.
+// it replaced or cleared, why, and the issue's ancestors, which the caller read in the write's
+// own transaction with issueAncestors.
 func claimEvent(
 	eventType string, key string, actor model.Actor, after model.Issue,
-	previous *model.IssueClaim, reason string,
+	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
 	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
 		Key:          key,
@@ -478,6 +480,7 @@ func claimEvent(
 		Claim:        after.Claim,
 		Previous:     previous,
 		Reason:       reason,
+		Ancestors:    ancestors,
 	})
 }
 
@@ -521,6 +524,25 @@ type claimAnswer struct {
 	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
 }
 
+// claimWalkTimeout bounds the claim's Legion-managed walk, as the statement_timeout of the
+// savepoint it runs in (claimLegionManagedStatus): the 500 ms the advice path bounds the same
+// predicate with (writeAdvice, write_advice.go).
+const claimWalkTimeout = 500 * time.Millisecond
+
+// boundClaimWalk is the statement the claim's walk opens its savepoint with: the walk is bounded
+// by claimWalkTimeout, unless a test set a bound of its own (server.claimWalkBound).
+//
+// The bound is written rounded up to whole milliseconds. Postgres counts statement_timeout in
+// whole milliseconds and reads 0 as no timeout at all, so a bound under a millisecond truncated
+// to 0 would let the walk it was set to cut off run to its end; rounded up, every bound stays a
+// bound, at most a millisecond longer. A unit finer than ms does not help: the server rounds a
+// '500us' to the nearest millisecond, which is 0 again. claimWalkTimeout is whole milliseconds,
+// so it is written exactly.
+func (s *server) boundClaimWalk() string {
+	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
+	return fmt.Sprintf("set local statement_timeout = '%dms'", int64((bound+time.Millisecond-1)/time.Millisecond))
+}
+
 // claimLegionManagedStatus answers whether Legion owns key's status for a claim answer, or nil
 // when the walk failed. It runs in a savepoint of the claim's own transaction rather than on it
 // directly, because a failed statement aborts the transaction it ran in: on the transaction
@@ -533,10 +555,11 @@ type claimAnswer struct {
 // connection are not statement failures, and they used to be the claim's: a context cancelled
 // under the walk left the savepoint open and made the claim's COMMIT fail. So the walk runs on
 // a context no cancellation reaches (context.WithoutCancel), and what bounds it once
-// cancellation cannot is the 500 ms statement timeout below - the same bound, for the same
-// reason, as the one writeAdvice puts on this very predicate (write_advice.go). A connection
-// that dies under the walk still fails the claim, as it fails every other statement in it.
-func claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
+// cancellation cannot is the 500 ms statement timeout below (claimWalkTimeout) - the same bound,
+// for the same reason, as the one writeAdvice puts on this very predicate (write_advice.go). A
+// connection that dies under the walk still fails the claim, as it fails every other statement
+// in it.
+func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
 	// Detached from the caller's cancellation, so a client hang-up or a write deadline landing
 	// here cannot skip the savepoint's rollback and leave the claim's transaction holding an
 	// aborted savepoint that its COMMIT would then refuse.
@@ -546,15 +569,17 @@ func claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool 
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
 		return nil
 	}
-	// Healthy walks complete in single-digit milliseconds. Bound this one at 500 ms, as the
-	// advice path bounds the same predicate, so neither a future plan regression nor the
+	// Healthy walks complete in single-digit milliseconds. Bound this one at claimWalkTimeout, as
+	// the advice path bounds the same predicate, so neither a future plan regression nor the
 	// detached context above can hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := walk.Exec(walkCtx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := walk.Exec(walkCtx, s.boundClaimWalk()); err != nil {
 		_ = walk.Rollback(walkCtx)
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
 		return nil
 	}
-	managed, err := legionManagedStatus(walkCtx, walk, key)
+	// The walk is legionManagedStatusSQL, unless a test stood a statement of its own in for it
+	// (server.claimWalkStatement).
+	managed, err := legionManagedStatusBy(walkCtx, walk, cmp.Or(s.claimWalkStatement, legionManagedStatusSQL), key)
 	if err != nil {
 		_ = walk.Rollback(walkCtx)
 		slog.Warn("dispatch: claim legion_managed_status omitted", "issue", key, "error", err)
@@ -582,10 +607,10 @@ func claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool 
 // held across one. A decision the judgement cannot make is errHolderUnjudged, which this
 // reports as errStaleResolution once the rollback has run, for the cycle to redo.
 //
-// Everything it reads - the issue, the Legion-managed walk, the moment the claim is stamped
-// with - is read before its first write, so the transaction holds a transaction id only for the
-// claim's update, the event's append and the commit, which go to the server as one batch
-// (INFRA-636). The issue the answer and the event's payload carry is the read issue with the
+// Everything it reads - the issue, the Legion-managed walk, the issue's ancestors, the moment the
+// claim is stamped with - is read before its first write, so the transaction holds a transaction
+// id only for the claim's update, the event's append and the commit, which go to the server as one
+// batch. The issue the answer and the event's payload carry is the read issue with the
 // claim this write gives it, not a second read of the row: a claim change moves nothing else in
 // the row, and every other writer of the row takes the issue's owner lock, which this
 // transaction holds. Only updated_at can move under a writer that takes the row alone, so it
@@ -627,7 +652,7 @@ func (s *server) claimWrite(
 	// claimLegionManagedStatus runs it in a savepoint, on a context no cancellation reaches,
 	// bounded by its own statement timeout, and a claim is what stops two sessions working one
 	// issue.
-	managed := claimLegionManagedStatus(ctx, tx, key)
+	managed := s.claimLegionManagedStatus(ctx, tx, key)
 	applied := claimApplied{issue: before, legionManagedStatus: managed}
 	if change.changed {
 		// The moment the claim is stamped with, read where the update's own now() would have
@@ -643,6 +668,13 @@ func (s *server) claimWrite(
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			return claimApplied{}, err
 		}
+		// The event names the issue's ancestors, as issue.created, issue.updated and issue.closed do
+		// (newIssueEventPayload). A claim moves no parent_key, and the walk reads the chain as it
+		// stands in this transaction, before the write, so it takes no transaction id either.
+		ancestors, err := issueAncestors(ctx, tx, before)
+		if err != nil {
+			return claimApplied{}, err
+		}
 		var claim *model.IssueClaim
 		if change.holder != nil {
 			claim = &model.IssueClaim{Actor: *change.holder, At: now}
@@ -651,7 +683,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason)
+		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err

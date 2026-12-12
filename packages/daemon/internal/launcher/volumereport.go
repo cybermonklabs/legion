@@ -67,7 +67,7 @@ func (t *trimmer) flush() {
 // twice, once where it is made and once with the held one's faults and refused reads in it, and
 // its line is written once, with the counts of the second.
 func (t *trimmer) deliver(report shimwire.LauncherVolumeReport) {
-	carried := false // the report was sent, or it or its replacement is held
+	carried := false
 	defer func() {
 		if !carried {
 			t.takeBack(report)

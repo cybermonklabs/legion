@@ -7,9 +7,9 @@ import { keptTab } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import type { HeldSends } from "./held-sends";
+import type { HeldSend, HeldSends } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
-import { requestFor, type SentRequest } from "./send-request";
+import { requestFor, SendMovedError, type SentRequest } from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -186,15 +186,18 @@ test("a refused reply the reader carries off its comment goes from where they to
   }
 });
 
-/** What a stopped direct message says once the reader has carried its draft elsewhere. */
+/** What a stopped direct message says once the reader has carried its draft elsewhere: what it
+ *  was where it went, a message, and no kind for what a send from here makes - on CORE-1, the
+ *  draft goes as a comment. */
 const STOPPED_AS_DIRECT_MESSAGE =
   "Dispatch has not confirmed this message, sent as a direct message: it may have been delivered there. " +
-  "Sending it from here is a new message, which can be delivered a second time if the first one was.";
+  "Sending from here is a new write. Your text may appear twice.";
 
 // A send the reader stopped may have been delivered where it went, so its key is used only there.
-// Carried by the reader's own move to another address, it goes on under a key nothing has gone
-// out under, its refusal says the first may have been delivered, and a reload keeps all of it;
-// carried back, it is the stopped send again, under its own key and in its own words.
+// Carried by the reader's own move to another address - here, from the session to CORE-1, where
+// the draft goes as a comment - it goes on under a key nothing has gone out under, its refusal
+// says the first, a message, may have been delivered, and a reload keeps all of it; carried back,
+// it is the stopped send again, under its own key and in its own words.
 test("a stopped send carried away goes on under a new key, and carried back is its own again", async () => {
   const tab = keptTab();
   await onFakeClock(async () => {
@@ -279,14 +282,15 @@ test("a refused reply carried into another composer goes from there", async () =
   }
 });
 
-/** What a stopped reply says once the reader has carried its draft into another composer. */
+/** What a stopped reply to a comment - a comment itself - says once the reader has carried its
+ *  draft into another composer. */
 const STOPPED_AS_REPLY =
-  "Dispatch has not confirmed this message, sent as a reply: it may have been delivered there. " +
-  "Sending it from here is a new message, which can be delivered a second time if the first one was.";
+  "Dispatch has not confirmed this comment, sent as a reply: it may have been posted there. " +
+  "Sending from here is a new write. Your text may appear twice.";
 
-// A stopped reply may have been delivered where it went, whichever composer shows its draft next:
+// A stopped reply may have been posted where it went, whichever composer shows its draft next:
 // carried into another composer, it goes on there under a key nothing has gone out under, and its
-// refusal says the first may have been delivered.
+// refusal says the first, a comment, may have been posted.
 test("a stopped reply carried into another composer goes on there under a new key", async () => {
   await onFakeClock(async () => {
     const createComment = spyOn(api, "createComment").mockRejectedValue(
@@ -315,4 +319,122 @@ test("a stopped reply carried into another composer goes on there under a new ke
       createComment.mockRestore();
     }
   });
+});
+
+/** The margin's compose on CORE-1's spec, and the name the margin sets a stopped compose aside
+ *  under once a newer compose on that document takes its place (`HeldSends.setAside`), until the
+ *  reader's Use my draft takes it into the newer one (`HeldSends.carryInto`). */
+const composeKey: MutationKey = ["margin-composer", "core-1-spec"];
+const asideKey: MutationKey = ["margin-composer-kept", "core-1-spec"];
+
+/** A comment on words of CORE-1's spec, as the margin's compose on a closed issue's document sends
+ *  it: by the quote and which reading of it the reader selected, with no mark (`quoteAnchor`). */
+const quoteSend: SentRequest = {
+  ...request,
+  anchor: { artifact: "core-1-spec", occurrence: 0, quote: "the outline scrolls" },
+  draft: { body: "Even on a phone?", replacement: "" },
+  sendKey: "send-quote",
+};
+
+/** What became of `quoteSend` once the reader stopped it, a newer compose at `at` - its words and
+ *  its kind - took its place, and the reader pressed Use my draft there: the send that compose
+ *  holds then, and each request that compose's Retry made with the draft unedited, with its key. */
+async function retriedAfterUseMyDraft(at: Pick<SentRequest, "anchor" | "kind">): Promise<{
+  held: HeldSend | undefined;
+  retried: { anchor: unknown; issue: string; key: string; suggestion: unknown }[];
+}> {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+  );
+  const { held } = heldOf();
+  let taken: HeldSend | undefined;
+  let before = 0;
+  try {
+    await onFakeClock(async () => {
+      held.send(composeKey, quoteSend);
+      for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
+        jest.advanceTimersByTime(500);
+        await settle();
+      }
+      expect(held.stop(composeKey)).toBe(true);
+      await settle();
+      jest.advanceTimersByTime(60_000);
+      await settle();
+
+      held.setAside(composeKey, asideKey);
+      held.carryInto(asideKey, composeKey, { owner: quoteSend.owner, replyTo: null }, at);
+      taken = held.get(composeKey);
+      before = createComment.mock.calls.length;
+      createComment.mockResolvedValue({} as never);
+      expect(pressOver(held, composeKey, shownAs(quoteSend, at))).toBe(true);
+      await settle();
+    });
+    expect(held.get(composeKey)).toBeUndefined();
+    return {
+      held: taken,
+      retried: createComment.mock.calls.slice(before).map(([issue, input, bounds]) => ({
+        anchor: input.anchor,
+        issue,
+        key: bounds.key,
+        suggestion: input.suggestion,
+      })),
+    };
+  } finally {
+    createComment.mockRestore();
+  }
+}
+
+/** Which key a request went under: the stopped send's, or one nothing had gone out under. */
+function keyName(key: string): string {
+  return key === quoteSend.sendKey ? "the stopped send's key" : "a new key";
+}
+
+// A stopped margin send may have been posted at its own words, so its key is used only there. Once
+// the reader takes its draft with Use my draft into a newer compose at other words of the same
+// document, it goes from there as the offer says: the Retry, with the draft unedited, sends the new
+// quote under a key nothing has gone out under.
+test("unsent work: a stopped margin send that Use my draft takes to other words sends the new quote under a new key", async () => {
+  const at = { artifact: "core-1-spec", occurrence: 0, quote: "the box stays at the foot" };
+  const { held, retried } = await retriedAfterUseMyDraft({ anchor: at, kind: "comment" });
+  expect(retried.map(({ anchor, issue, key }) => [issue, anchor, keyName(key)])).toEqual([
+    ["CORE-1", at, "a new key"],
+  ]);
+  expect(held?.status === "refused" && held.refusal).toBeInstanceOf(SendMovedError);
+});
+
+// Taken to a newer compose at the very words it went out at, in the same kind, the stopped send is
+// at its own address again: its Retry is that send, under its own key, which Dispatch takes once.
+test("unsent work: a stopped margin send that Use my draft takes to the same words sends them under its own key", async () => {
+  const at = { artifact: "core-1-spec", occurrence: 0, quote: "the outline scrolls" };
+  const { held, retried } = await retriedAfterUseMyDraft({ anchor: at, kind: "comment" });
+  expect(retried).toEqual([
+    { anchor: at, issue: "CORE-1", key: quoteSend.sendKey, suggestion: undefined },
+  ]);
+  expect(held?.request).toEqual(quoteSend);
+  expect(held?.status === "refused" && held.refusal).not.toBeInstanceOf(SendMovedError);
+});
+
+// The same words at another reading of them in the document are other words: the Retry sends that
+// occurrence, under a new key.
+test("unsent work: a stopped margin send that Use my draft takes to another occurrence of its words sends that occurrence under a new key", async () => {
+  const at = { artifact: "core-1-spec", occurrence: 1, quote: "the outline scrolls" };
+  const { held, retried } = await retriedAfterUseMyDraft({ anchor: at, kind: "comment" });
+  expect(retried.map(({ anchor, issue, key }) => [issue, anchor, keyName(key)])).toEqual([
+    ["CORE-1", at, "a new key"],
+  ]);
+  expect(held?.status === "refused" && held.refusal).toBeInstanceOf(SendMovedError);
+});
+
+// A newer compose at the same words in another kind is another write there: the send it holds is
+// in that kind under a new key, saying the stopped one may have been posted, and its Retry sends a
+// suggestion under that key.
+test("unsent work: a stopped margin send that Use my draft takes to its words in another kind goes in that kind under a new key", async () => {
+  const at = { artifact: "core-1-spec", occurrence: 0, quote: "the outline scrolls" };
+  const { held, retried } = await retriedAfterUseMyDraft({ anchor: at, kind: "suggestion" });
+  expect(
+    retried.map(({ anchor, issue, key, suggestion }) => [issue, anchor, suggestion, keyName(key)])
+  ).toEqual([["CORE-1", at, { replace_with: "" }, "a new key"]]);
+  expect(held?.request.kind).toBe("suggestion");
+  expect(held?.request.sendKey).toBe(retried[0]?.key);
+  expect(held?.status === "refused" && held.refusal).toBeInstanceOf(SendMovedError);
 });

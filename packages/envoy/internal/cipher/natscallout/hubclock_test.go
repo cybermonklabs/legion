@@ -15,6 +15,7 @@ import (
 // nothing. Each row starts from one moment on this replica (arrived) and one second on the hub's
 // clock (hub); a request's lifetime there is two seconds, the hub's authorization timeout.
 func TestTheHubClockDropsOnlyRequestsTheHubHasGivenUpOn(t *testing.T) {
+	t.Parallel()
 	const lifetime = 2
 	arrived := time.Now()
 	for name, row := range map[string]struct {

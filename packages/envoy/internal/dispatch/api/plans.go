@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -22,10 +23,10 @@ import (
 // project's finished issues (GET /api/v1/projects/{key}/plans, and GET
 // /api/v2/projects/{key}/plans): each with its plan, the rating each retro gave it with the reason,
 // the time from the first start of its step records to the last end, its count of failed steps,
-// and the experiment and the variant the step records of its newest run name, null where they name
-// none. The read also counts each issue's step records that name an agent against their set model.
-// Both live in internal/dispatch/workflowstore, the one writer of the nodes and tuples that hold
-// the plans and the step records.
+// its count of fixes, and the experiment and the variant the step records of its newest run name,
+// null where they name none. The read also counts each issue's step records that name an agent
+// against their set model. Both live in internal/dispatch/workflowstore, the one writer of the
+// nodes and tuples that hold the plans and the step records.
 //
 // The write is the daemon's alone, as a step record's is (403 STEP_WRITER), appends no issue
 // event and reads the issue with no open check. The read writes nothing, reads the project, then
@@ -218,7 +219,7 @@ type finishedIssuesRead struct {
 // (workflowstore.ProjectPlans). Beside the issues it counts Total, every issue the window and
 // filter.PlannedOrRated keep, those the limit leaves out among them, and FinishedTotal, every
 // finished issue of the window.
-func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
 	if err != nil {
 		return finishedIssuesRead{}, err
@@ -234,6 +235,7 @@ func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
+			Fixes:         issue.Fixes,
 		}
 		if issue.Plan != nil {
 			plan := planRecord(*issue.Plan)

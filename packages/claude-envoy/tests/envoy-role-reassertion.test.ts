@@ -58,7 +58,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -79,7 +78,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -157,7 +155,6 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
       return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => {
-      // Healthy ticks see this session; the listener then loses the claim once.
       const answer = { role: "legion-claim", holder, last_seen: 1, state: "live" } as const
       if (holder === "ses_current" && regains.length === 0) holder = "ses_lost"
       return answer
@@ -331,7 +328,6 @@ test("a refusal naming this session under another process keeps the record, asks
       if (staleClaimLive) return { claimed: false, holder: "ses_current" }
       return { claimed: true, interest: interest(), warnings: [] }
     },
-    // The lookup names this session, under the process that claimed it: the other `claude`.
     getRole: async () => ({
       role: "legion-claim",
       holder: "ses_current",
@@ -505,7 +501,6 @@ test("the age sweep does not reach the record of a process still pressing its re
   try {
     await session.rememberRole("legion-claim")
     await waitFor(async () => claims.length >= 1, "the first refusal")
-    // Aged as a record would be whose role nothing confirmed for thirty days.
     const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(roleFile, past, past)
     await waitFor(
@@ -535,7 +530,6 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
   const stateDirectory = scratchState()
   const OLD = "reviewer"
   const NEW = "legion-claim"
-  // The heartbeat's soft claim of the old role, held until the test answers it.
   const oldClaim = Promise.withResolvers<{ claimed: false; holder: string }>()
   const oldClaimAsked = Promise.withResolvers<void>()
   let interestReads = 0

@@ -410,11 +410,11 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &logBuffer{}
 			g, _, _ := launched(t, kept, log)
-			if err := g.r.setMode(g.ctx, g.sandbox(name), modeSuspended); err != nil {
+			if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 				t.Fatal(err)
 			}
 			g.eventually("the pod of the Suspended Sandbox to go", func() bool { return g.pod(name) == nil && g.r.storedPod(name) == nil })
-			apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+			apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 			var lost atomic.Bool
 			made := ""
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {

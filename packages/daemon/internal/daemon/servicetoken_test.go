@@ -510,7 +510,7 @@ func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				cfg.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, tc.daemonSeed+"\n")
 			}
 
-			checked, err := CheckStart(cfg, lookup(tc.env))
+			checked, _, err := CheckStart(cfg, lookup(tc.env))
 
 			printed := fmt.Sprintf("%+v", checked)
 			for name, credential := range map[string]string{"the service token": token, "the daemon seed": daemonSeed, "the pane seed": paneSeed} {

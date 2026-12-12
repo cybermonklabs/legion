@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The workflow walks a step of a task whose role the deployment defines, once a task's plan
+  names one: the step starts that role, takes the report of that role alone, and moves the task
+  on by its verdict: a pass to the next step, a fail back to the implementer or to the earlier
+  step the report names, with the step's report in the next task. While such a step runs, the
+  admission's silence list, a pause's stop, the backstop a pod release arms after its teardown
+  takes the pod, the pod start gate, the catch-up and the CI wake each name the role of that step
+  as the open phase's worker, and the notice of the finished phase names it too. No task's plan
+  can name such a role in this release: `register_plan` and `default_steps` take Legion's roles
+  alone, and the completion route refuses a verdict from any role but the tester, until a later
+  release lets `register_plan` take a role of the deployment. A task with two such steps is
+  refused until a later release walks it.
+time: 2026-12-02T04:02:53Z
+custom:
+    Issue: pr6766

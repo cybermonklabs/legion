@@ -32,7 +32,7 @@ func TestAMemberKindReadTheCallerEndedIsNoDispatchFailure(t *testing.T) {
 			var records logtest.Recorder
 			s := &Server{log: slog.New(&records)}
 			uncheckable := &projectaccess.MemberKindUncheckable{Person: "uma@example.com", Err: row.failure}
-			status, code, words := s.grantRefusal("connection", uncheckable)
+			status, code, words := s.grantRefusal(t.Context(), "connection", uncheckable)
 			if status != http.StatusServiceUnavailable || code != projectaccess.UncheckableCode || words != uncheckable.Error() {
 				t.Fatalf("grantRefusal = %d %s %q; want 503 %s in the fixed words", status, code, words, projectaccess.UncheckableCode)
 			}

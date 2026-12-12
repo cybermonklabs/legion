@@ -53,7 +53,7 @@ func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	for _, c := range []struct{ binary, want string }{{stamped, "9.9.9\n"}, {local, "0.0.0-dev\n"}} {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.Command(c.binary, "--version")
-		cmd.Env = []string{"PATH=/usr/bin:/bin"} // no HOME, AWS_* or shared AWS files
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("%s --version: %v; stderr %q", c.binary, err, stderr.String())
@@ -110,7 +110,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render or routes, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes or topology, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -296,7 +296,7 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Versions": []}`))
 		case "secretsmanager.PutSecretValue":
 			close(putArrived)
-			select { // the write hangs until the client gives up on it, or the test ends
+			select {
 			case <-r.Context().Done():
 			case <-release:
 			}

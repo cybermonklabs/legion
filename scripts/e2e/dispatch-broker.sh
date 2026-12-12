@@ -20,10 +20,10 @@
 #     kind a role makes, through the dispatch command and through the plugin's client, three
 #     writes of the command on another project's issue, and with the daemon's token every method
 #     of the daemon's client, each answered 2xx; with a token of another project every write on
-#     the first project's objects is accepted too, but the daemon script's step record, its rating
-#     and its plan are refused 403 STEP_WRITER and its role holders 403 ROLE_HOLDER_FORBIDDEN,
-#     since that token's session is no daemon's, and an upload into another session's
-#     conversation 403 SESSION_SCOPE.
+#     the first project's objects is accepted too, but the daemon script's step record, its rating,
+#     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
+#     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
+#     session's conversation 403 SESSION_SCOPE.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is
@@ -37,11 +37,14 @@
 #     at the half life of the one before, and the proxy trades at most 1 + T / (L - 300) times,
 #     the count its exit line names; without DISPATCH_TOKEN_BROKER it exits 2 and runs nothing.
 #     It takes about nine minutes past the rig's start.
-# Each test writes its tables to TMPDIR and logs the file's path. go test's output reaches the
-# terminal and a file under TMPDIR whose path the script prints first. A go test that fails ends
-# the script with go test's status; one that exits 0 passes only when each test the mode selects
-# printed its own `--- PASS` line, which lib/go-tests-passed.sh reads, since a skipped test, and a
-# -run that matches no test, exit 0 too.
+#   - TestBrokerDaemonPublishesProjectController: the daemon publishes its registration with
+#     its broker token. Only the current controller's proven token can set P0. Replacements,
+#     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
+#     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+# When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
+# to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
+# lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
+# because a skip or a pattern that matches no test can also exit 0.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -50,10 +53,13 @@
 # the broker's schema (BROKER_TEST_DATABASE_URL, which this script sets to it) and Dispatch's
 # database (its role must be allowed to create and drop databases, and the server must offer the
 # pgvector extension, which Dispatch's migrations create). That server must be this machine's:
-# lib/loopback-dsn.sh's require_loopback_dsn refuses a host that is not 127.0.0.1, localhost or
-# ::1 with exit 2, before anything builds or starts. This script starts no database. It runs
-# `bun install` at the checkout's root when node_modules is missing, and builds with GOCACHE when
-# it is set, else a cache under TMPDIR. Nothing reaches a deployed broker, Dispatch or GitHub.
+# lib/loopback-dsn.sh's require_loopback_env refuses a host that is not 127.0.0.1, localhost or
+# ::1 with exit 2, before anything builds or starts. The DSN is read by name and exported with
+# scoped xtrace suppression: `bash -x` prints no credentials, and no child argv holds the DSN.
+# Ordinary tracing resumes after the export. This script starts no database. It runs
+# `bun install --ignore-scripts` at the checkout's root when node_modules is missing, and builds
+# with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a deployed broker,
+# Dispatch or GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -61,7 +67,7 @@ check=prerequisites
 refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-[ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
 for tool in bun go psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -75,24 +81,32 @@ done
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-# require_loopback_dsn assigns db_host the host libpq reads, or its own refusal line.
+# require_loopback_env assigns db_host the host libpq reads, or its own refusal line.
 db_host=''
-require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run creates and drops databases there" ||
+require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
   echo "$root/node_modules is missing; running bun install at the checkout's root"
-  (cd "$root" && bun install) || fail "bun install at $root failed"
+  (cd "$root" && bun install --ignore-scripts) || fail "bun install at $root failed"
 fi
 
-export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+export_broker_database_url() {
+  local -
+  set +x
+  export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+}
+export_broker_database_url
 # The tests the mode selects, and go test's -run for them.
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   tests=(TestTheProxyServesAToolRunWithOneTradeForEachRenewal)
+fi
+if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
+  tests=(TestBrokerDaemonPublishesProjectController)
 fi
 run="^($(IFS='|'; echo "${tests[*]}"))\$"
 log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")

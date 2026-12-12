@@ -10,6 +10,7 @@ package cipherclient
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,8 +19,12 @@ import (
 )
 
 // TestProjectedServiceAccountTokenIsTradedAndRenewed drives one client from its first trade
-// through one renewal, with nothing of the caller restarted in between.
+// through one renewal, with nothing of the caller restarted in between. The client reads a clock
+// of the test's own, which stands still, so the wait it takes before the renewal is exactly
+// RenewBefore ahead of the token's expiry, however long the trade and onToken took on the
+// machine's clock.
 func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
+	t.Parallel()
 	const (
 		firstProjected  = "projected.token.the.kubelet.wrote"
 		secondProjected = "projected.token.the.kubelet.rewrote"
@@ -39,6 +44,7 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 		}
 	})
 
+	landed := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
 	waits := make(chan time.Duration, 4)
 	client, err := New(Config{
 		BrokerURL:   broker.Address(),
@@ -46,6 +52,8 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 		Subject:     NewProjectedToken(path),
 		Session:     "example-worker-session",
 		RenewBefore: 5 * time.Minute,
+		HTTP:        &http.Client{Transport: ownTransport(t)},
+		Now:         func() time.Time { return landed },
 		After: func(d time.Duration) <-chan time.Time {
 			waits <- d
 			released := make(chan time.Time, 1)
@@ -107,8 +115,13 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 			t.Error("a trade carried a refresh token: this grant issues none, so a renewal is a fresh subject token traded again")
 		}
 	}
-	if wait := (<-waits).Round(time.Second); wait != (lifetime-300)*time.Second {
-		t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+	select {
+	case wait := <-waits:
+		if wait != (lifetime-300)*time.Second {
+			t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+		}
+	default:
+		t.Fatal("the client renewed with no wait: Run never called After")
 	}
 }
 
@@ -134,6 +147,7 @@ func writeProjected(t *testing.T, path, token string) {
 // a deployment's own fault, and the client says so rather than posting an empty subject token
 // for the broker to refuse.
 func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "never", "token_type": "DPoP", "expires_in": 60}
 	})
@@ -141,6 +155,7 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 		BrokerURL: broker.Address(),
 		Key:       testKey(t),
 		Subject:   NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
+		HTTP:      &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

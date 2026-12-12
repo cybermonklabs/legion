@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -93,9 +94,34 @@ const (
 // callTimeout bounds one call a client of this package makes to the broker, including the dial.
 const callTimeout = 30 * time.Second
 
+// clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
+// http.DefaultTransport.
+var clientTransport atomic.Pointer[http.RoundTripper]
+
+// SetTransport makes every client HTTPClient answers from then on send over rt, nil for
+// http.DefaultTransport, which is what a process that never calls it gets. agent-secrets' main
+// sets it once, to http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (cmd/cipher's recordTLSTimeouts), and `legion` sets it the same way, through the public
+// forwarder, in its two processes that trade at the broker, the daemon and `legion controller
+// start` (packages/daemon's daemon.RecordBrokerTLSTimeouts); every other process keeps the
+// default. It is safe for concurrent use: HTTPClient reads it once for each client it makes.
+func SetTransport(rt http.RoundTripper) {
+	if rt == nil {
+		clientTransport.Store(nil)
+		return
+	}
+	clientTransport.Store(&rt)
+}
+
 // HTTPClient is the client every caller of this package uses unless it has one of its own: a
-// timeout on each call, and the default transport.
-func HTTPClient() *http.Client { return &http.Client{Timeout: callTimeout} }
+// timeout on each call, and the transport SetTransport set, else the default transport.
+func HTTPClient() *http.Client {
+	client := &http.Client{Timeout: callTimeout}
+	if rt := clientTransport.Load(); rt != nil {
+		client.Transport = *rt
+	}
+	return client
+}
 
 // TradeSession is the session a trade writes under, which the broker records the minted token
 // against: own, the session the caller is acting as, where it acts as one, and otherwise

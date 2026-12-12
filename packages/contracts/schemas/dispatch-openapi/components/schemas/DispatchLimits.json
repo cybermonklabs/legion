@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "ask_options": {
+      "type": "integer"
+    },
+    "ask_units": {
+      "type": "integer"
+    },
+    "block_units": {
+      "type": "integer"
+    },
+    "document_bytes": {
+      "type": "integer"
+    },
+    "event_body_units": {
+      "type": "integer"
+    },
+    "handoff_bytes": {
+      "type": "integer"
+    },
+    "item_blocks": {
+      "type": "integer"
+    },
+    "request_bytes": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "block_units",
+    "item_blocks",
+    "ask_options",
+    "ask_units",
+    "event_body_units",
+    "request_bytes",
+    "document_bytes",
+    "handoff_bytes"
+  ],
+  "type": "object"
+}

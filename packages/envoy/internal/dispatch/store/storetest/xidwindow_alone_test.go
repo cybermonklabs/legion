@@ -15,7 +15,9 @@ import (
 // Measure in a test that no parallel test is above runs its operation. Every measuring test of the
 // api package was once made parallel, and a window then read a 9.857 ms sleep it could not place
 // while other tests ran beside it (envoy-go job 137701916089). This test runs in both builds: the
-// rule holds wherever Measure runs.
+// rule holds wherever Measure runs. A Record judges no window and claims nothing of the process,
+// so it needs no such rule and runs in a parallel test
+// (TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements).
 func TestAMeasureInAParallelTestStopsBeforeItMeasures(t *testing.T) {
 	database := Open(t)
 	tracer := NewXidTracer()

@@ -82,8 +82,14 @@ func LineWhere(lines []map[string]any, holds func(map[string]any) bool) (map[str
 // its attributes as the code logged them. It is a handler for SetDefault and Swap, and each
 // package reads Records back in its own vocabulary.
 //
-// Its zero value is ready, and the goroutines a package logs from may share it: Handle takes a
-// lock and clones the record, which slog requires of a handler that keeps one past the call.
+// A record logged through a logger's With or WithGroup keeps what those calls added, as slog's own
+// handlers do: a With's attributes come before the ones that follow it, a WithGroup's group holds
+// the attributes that follow it, those of later With calls and the record's own, and a group that
+// holds none is left out. Records holds those records too, beside the recorder's own.
+//
+// Its zero value is ready, and the goroutines a package logs from may share it and every handler
+// derived from it: Handle takes a lock and clones the record, which slog requires of a handler that
+// keeps one past the call.
 type Recorder struct {
 	mu      sync.Mutex
 	records []slog.Record
@@ -98,8 +104,82 @@ func (r *Recorder) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
-func (r *Recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-func (r *Recorder) WithGroup(string) slog.Handler      { return r }
+// WithAttrs is the handler that keeps each record it is handed in r, after attrs; with no attrs it
+// is r.
+func (r *Recorder) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return r
+	}
+	return derived{recorder: r}.then(step{attrs: attrs})
+}
+
+// WithGroup is the handler that keeps each record it is handed in r, with the record's attributes,
+// and those of later WithAttrs calls, in the group name; with no name it is r.
+func (r *Recorder) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return r
+	}
+	return derived{recorder: r}.then(step{group: name})
+}
+
+// derived is the handler a logger's With or WithGroup makes of a Recorder: it keeps each record in
+// its recorder, with the attributes and groups those calls added.
+type derived struct {
+	recorder *Recorder
+	// steps are the With and WithGroup calls that made the handler, first to last. A handler
+	// derived from this one shares none of the slice's room (then), so goroutines may use both.
+	steps []step
+}
+
+// step is one With or WithGroup call: group is WithGroup's name, and attrs, where group is "",
+// With's attributes.
+type step struct {
+	group string
+	attrs []slog.Attr
+}
+
+func (h derived) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle hands h's recorder a record with record's time, level, message and PC, and its attributes
+// folded into h's steps from the last to the first: a With's attributes go before those that
+// follow it, and a group holds those that follow it, or is left out where none do.
+func (h derived) Handle(ctx context.Context, record slog.Record) error {
+	attrs := make([]slog.Attr, 0, record.NumAttrs())
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs = append(attrs, attr)
+		return true
+	})
+	for _, s := range slices.Backward(h.steps) {
+		switch {
+		case s.group == "":
+			attrs = slices.Concat(s.attrs, attrs)
+		case len(attrs) > 0:
+			attrs = []slog.Attr{{Key: s.group, Value: slog.GroupValue(attrs...)}}
+		}
+	}
+	folded := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	folded.AddAttrs(attrs...)
+	return h.recorder.Handle(ctx, folded)
+}
+
+func (h derived) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return h
+	}
+	return h.then(step{attrs: attrs})
+}
+
+func (h derived) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	return h.then(step{group: name})
+}
+
+// then is h with next after its steps, in a slice of its own.
+func (h derived) then(next step) derived {
+	return derived{recorder: h.recorder, steps: append(slices.Clip(h.steps), next)}
+}
 
 // Records are the records kept so far, in the order they were written, as a slice of the
 // caller's own, so one written while the caller reads it changes nothing it holds.

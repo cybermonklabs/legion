@@ -66,7 +66,7 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}
@@ -81,6 +81,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
 	rig.t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
@@ -202,6 +203,21 @@ func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, 
 	return back
 }
 
+// crashDrain reads standIn's frames until none arrives for quiet. The late-forward rows of these
+// files read with it; no row of the crash rig's own files does since they read up to a marker
+// (crashRig.throughHandover), so it stands here beside its callers.
+func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
+	var got []relayedFrame
+	for {
+		select {
+		case frame := <-standIn.frames:
+			got = append(got, frame)
+		case <-time.After(quiet):
+			return got
+		}
+	}
+}
+
 // framesOf is the frames of got that carry message.
 func framesOf(got []relayedFrame, message string) []relayedFrame {
 	var of []relayedFrame
@@ -246,17 +262,18 @@ type sendCost struct {
 }
 
 // watchSendCost starts counting, as a session's connection, the stored-message reads of holder's
-// agent subject and of role's kept lane, which name the subject in their request
-// (bus.Client.NextStoredMessage), and the publishes on that lane, until the row ends.
+// agent subject and the kept lane or kept prefix, which name the subject in their request
+// (bus.Client.NextStoredMessage), and the publishes on the default kept lane, until the row ends.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
 	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
+	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
 		switch {
-		case strings.Contains(string(msg.Data), quotedLane):
+		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
 		case strings.Contains(string(msg.Data), agent):
 			cost.frameReads.Add(1)
@@ -277,12 +294,17 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	return cost
 }
 
-// counts is what the watch counted, once every message sent before it has reached it.
+// counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
 	if err := rig.lane.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	handled := make(chan struct{})
+	if err := rig.lane.Barrier(func() { close(handled) }); err != nil {
+		t.Fatalf("set a barrier behind the watch's messages: %v", err)
+	}
+	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
@@ -299,7 +321,7 @@ func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches fu
 	t.Helper()
 	count := 0
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(t.Context(), subject, next)
+		stored, err := rig.harness.client.NextStoredMessage(testwait.Context(t), subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return count
 		}

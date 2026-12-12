@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `MyReplyRow` carries the optional `ask_type` (`question`, `decision` or `approval`) on a thread
+  that starts from an ask, and `InboxTypedReadRequest` and `InboxTypedDismissRequest` are the
+  bodies of `POST /api/v1/me/inbox/read-by-type` and `POST /api/v1/me/inbox/dismiss-by-type`,
+  which take the required `type` list of thread types in place of `kind`: `INBOX_THREAD_TYPES`
+  and `InboxThreadType` name them.
+time: 2026-12-09T18:30:03Z
+custom:
+    Issue: inbox-thread-ask-type

@@ -1,5 +1,8 @@
+/** @stack real each form of a key is resolved by the server, and the row reads the rows it
+ *  answers */
 import { createIssue, createProject } from "./api";
-import { sql } from "./psql";
+import { searchable } from "./search";
+import { setNextIssueNumber } from "./seed";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -19,9 +22,12 @@ const decoyTitle = "Astrolabe 1042 calibration";
  *  to reach it would be the whole cost of the row. */
 async function seedProject(project: string): Promise<string> {
   await createProject({ key: project, name: `${project} work` });
-  await sql(`update projects set next_number = 1042 where key = '${project}'`);
+  await setNextIssueNumber(project, 1042);
   const target = await createIssue({ project, title: targetTitle });
-  await createIssue({ project, title: decoyTitle });
+  const decoy = await createIssue({ project, title: decoyTitle });
+  // The search finds the decoy by its words, so it is searchable before a row types the number.
+  // The issue the key names is read from the issues themselves.
+  await searchable("1042", "issue", decoy.key);
   return target.key;
 }
 
@@ -51,6 +57,9 @@ test("every form of an issue key puts that issue first on a page of its project"
   try {
     const page = await context.newPage();
     await page.goto("/projects/INFRA");
+    // The keymap binds only once sign-in resolves (`keyboard-palette.ts`); the page sets its
+    // title in an effect after the window listener attaches.
+    await expect(page).toHaveTitle("INFRA · INFRA work · Dispatch");
     await openSearch(page);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const search = page.getByRole("combobox", { name: "Search" });
@@ -92,6 +101,8 @@ test("on a page naming no project the bare number heads the list with every proj
   try {
     const page = await context.newPage();
     await page.goto("/");
+    // Wait for the authenticated Inbox title so the global `/` listener is attached.
+    await expect(page).toHaveTitle("Inbox · Dispatch");
     await openSearch(page);
     const dialog = page.getByRole("dialog", { name: "Search" });
     await expect(dialog.getByRole("button", { name: /^Remove Project/ })).toHaveCount(0);

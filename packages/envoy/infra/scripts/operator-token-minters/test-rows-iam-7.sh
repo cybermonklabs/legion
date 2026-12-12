@@ -13,11 +13,6 @@
 #   (vf) a member by UID of another pool, or of another project number, is not followed, as another
 #        pool's name member is not.
 
-# --- (vd) to (vf): the follow of a ServiceAccount of the pool named by its UID, each item run by
-# uid_follow_run and held against its control by uid_twin, which the test holds with what these rows
-# share with those of test-rows-iam-6.sh (uid_follow_world, uid_become, uid_wf and the rest). ---
-# uid_follow_unknown MEMBER REASON: the UNKNOWN grade-ci's minters step prints for MEMBER, a member by
-# UID whose ServiceAccount the run cannot tell, so who can become it is not followed.
 uid_follow_unknown() {
   printf '%s\n' "UNKNOWN live: minters of $grade_ci, which an RBAC finding names: $1 can act as $grade_ci through Workload Identity, and who can become the ServiceAccount it names is not followed: $2"
 }
@@ -50,9 +45,6 @@ if row vd; then
   passed "(vd) a member by a UID no listed ServiceAccount holds reads UNKNOWN on grade-ci's minters step, naming it and the UID, and nothing is followed from it, a member by UID 1e3 beside ci/runner's UID 1000 too"
 fi
 
-# --- (ve) The pool project's number unread: ci/runner's member by UID reads UNKNOWN naming that, and
-# nothing is followed; beside it the signing key's own UNKNOWN. Its control is the name member in the
-# same world, as in (vd). ---
 if row ve; then
   each uid_follow_run ve-name ve-uid
   uid_follow_load ve-name
@@ -68,8 +60,6 @@ if row ve; then
   passed "(ve) with the pool project's number unread, ci/runner's member by UID reads UNKNOWN naming that, and nothing is followed from it"
 fi
 
-# --- (vf) A member by UID of another pool, or of another project number, is not followed, as another
-# pool's name member (the control) is not: the three runs' lines are twins. ---
 if row vf; then
   each uid_follow_run vf-pool vf-number vf-name
   uid_follow_load vf-name

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // testdata/capture.sh writes both: the shape list, one row per event type and top-level key set
@@ -55,10 +56,9 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"message.created":          readMessageState,
 	"message.answered":         readMessageState,
 	"message.delivery":         readMessageDelivery,
-	"project.created":          readProjectSteps,
-	"project.updated":          readProjectSteps,
+	"project.created":          readProjectSettings,
+	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
-	"settings.repo_project.updated":             readRepoProject,
 }
 
 // Each shadow reads a table's past from the payloads of its events, and production's log holds
@@ -114,7 +114,7 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 }
 
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
-// underscores, joined by dots ('issue.created', 'settings.repo_project.updated').
+// underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
 // eventTypesTheShadowsName are the event types that the shadows' SQL names: the types whose events
@@ -592,6 +592,7 @@ var issueStateFields = []payloadField{
 	field("claimed_by", jsonbValue, "claim", "actor"),
 	field("claimed_at", timeValue, "claim", "at"),
 	field("repo", textValue, "repo"),
+	field("due_date", textValue, "due_date"),
 }
 
 // readIssueState: an issue.created, issue.updated or issue.closed payload is the whole issue. The
@@ -958,11 +959,22 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSteps: a project.created or project.updated payload is the project
-// (api/project_gated_steps.go), and the shadow takes its gated steps from the newest at the cut.
-func readProjectSteps(s *shapeSeed) {
+// readProjectSettings checks the project settings the shadows take from project.created and
+// project.updated: gated_steps on projects, and rank_order on project_rank_orders. The project
+// holds the row the create writes: null, or the other setting where the payload carries one, so a
+// shadow that read the row in place of the payload fails. A payload that omits rank_order, or
+// holds null, gives the column's default, null, which reads priority_first
+// (deliveryrank.SettingColumn). The captured events predate rank_order, so each omits it.
+func readProjectSettings(s *shapeSeed) {
+	var present *string
+	if carried := s.optionalString("rank_order"); carried != "" {
+		other := otherThan([]string{string(deliveryrank.PriorityFirst), string(deliveryrank.BoardRankAlone)}, carried)
+		present = &other
+	}
+	s.exec(`insert into project_rank_orders (project_key, rank_order) values ('ACME', $1)`, present)
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
+	s.checkFields("project_rank_orders", []payloadField{field("rank_order", textValue, "rank_order")}, "project_key = $1", "ACME")
 }
 
 // readProjectDefault: a settings.project_default_assignee.updated payload names the project's
@@ -970,26 +982,4 @@ func readProjectSteps(s *shapeSeed) {
 func readProjectDefault(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("default_assignee", textValue, "assignee")}, "key = $1", "ACME")
-}
-
-// readRepoProject: a settings.repo_project.updated payload is a repository's mapping
-// ({"mapping": model.RepoProject, "deleted"}), which the shadow takes from the newest of the
-// repository's at the cut. A deleted mapping is no row.
-func readRepoProject(s *shapeSeed) {
-	s.appendCaptured()
-	mapping, _ := s.payload["mapping"].(map[string]any)
-	repo, _ := mapping["repo"].(string)
-	if deleted, _ := s.payload["deleted"].(bool); deleted {
-		if rows := s.read(`select repo from repo_projects where repo = $1`, repo); len(rows) != 0 {
-			s.t.Errorf("repo_projects at the cut holds the deleted mapping of the repository: %v", rows)
-		}
-		return
-	}
-	s.checkFields("repo_projects", []payloadField{
-		field("project", textValue, "mapping", "project"),
-		field("created_by", jsonbValue, "mapping", "created_by"),
-		field("created_at", timeValue, "mapping", "created_at"),
-		field("is_default", scalarValue, "mapping", "default"),
-		field("renamed_to", textValue, "mapping", "renamed_to"),
-	}, "repo = $1", repo)
 }

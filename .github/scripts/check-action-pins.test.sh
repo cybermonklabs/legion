@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-action-pins.sh`: every remote `uses:` in a workflow or composite action is
-# pinned to a 40-character commit SHA, and every actions/setup-go step carries
-# `go-download-base-url: https://go.dev/dl` and `token: ''`.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-action-pins.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,7 +17,6 @@ colon=':'
 
 SHA=fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-# fixture <name>: an empty tree with the script linked in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -70,6 +60,8 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
+check "and names no admitted call, with no such call in the tree" \
+  "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"
 root=$(fixture tag)
@@ -160,6 +152,66 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
 
+results_caller() {
+  local root=$1 file=$2 uses=$3
+  printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' "$uses" > "$root/.github/workflows/$file"
+}
+
+echo "case: ci-results-push.yaml's job calling ci-results.yaml at main, the one admitted call, passes"
+root=$(fixture results-call-main)
+results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "says what it covered" "$(contains "$out" 'every remote action across 1 files is pinned')"
+check "names the admitted call, its file and its uses" \
+  "$(contains "$out" "^every remote action across 1 files is pinned to a commit SHA but the one admitted call ('cybermonklabs/legion/.github/workflows/ci-results.yaml@main' in .github/workflows/ci-results-push.yaml), and no step uses actions/setup-go\$")"
+
+echo "case: another workflow file calling ci-results.yaml at main fails"
+root=$(fixture results-call-other-file)
+results_caller "$root" ci.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the uses" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
+
+echo "case: ci-results-push.yaml calling another file of this repository at main fails"
+root=$(fixture results-call-other-workflow)
+results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the uses" \
+  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
+
+for ref in develop v1; do
+  echo "case: ci-results-push.yaml calling ci-results.yaml at '$ref' fails"
+  root=$(fixture "results-call-at-$ref")
+  results_caller "$root" ci-results-push.yaml "cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "names the file and the uses" \
+    "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref' is pinned to '$ref', not a 40-character commit SHA")"
+done
+
+echo "case: a step of ci-results-push.yaml using another repository's action at a floating ref fails"
+root=$(fixture results-call-step)
+cat > "$root/.github/workflows/ci-results-push.yaml" <<'YAML'
+name: CI results push
+on: push
+jobs:
+  ci-results:
+    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+  other:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the uses" \
+  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}9: 'actions/checkout@v4' is pinned to 'v4', not a 40-character commit SHA")"
+check "counts that one alone" "$(contains "$out" '^1 remote action(s) not pinned to a commit SHA')"
+check "and not the admitted call" "$(is "$(contains "$out" 'ci-results.yaml@main')" false)"
+
 echo "case: a file that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
 printf 'name: CI\non: [push\n' > "$root/.github/workflows/ci.yaml"
@@ -168,9 +220,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file, without a traceback" "$(contains "$out" 'is not valid YAML')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
-# setup_go_workflow <root> <with: lines>: a workflow whose one step uses actions/setup-go on line
-# 7, with the given lines (each already indented under `with:`) as its inputs; no lines leaves the
-# step with no `with:` at all.
 setup_go_workflow() {
   local root=$1 inputs=$2
   {
@@ -320,5 +369,123 @@ YAML
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "reads no file there" "$(contains "$out" 'every remote action across 0 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
+
+# buildx_workflow <root> <inputs>: .github/workflows/ci.yaml with one job, build, whose one step
+# uses docker/setup-buildx-action, in the file's seventh line, with <inputs> under with: (and no
+# with: when empty).
+buildx_workflow() {
+  local root=$1 inputs=$2
+  {
+    printf 'name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n'
+    printf '      - uses: docker/setup-buildx-action@%s # v4.4.1\n' "$SHA"
+    if [ -n "$inputs" ]; then printf '        with:\n%s\n' "$inputs"; fi
+  } > "$root/.github/workflows/ci.yaml"
+}
+
+echo "case: a buildx step that leaves cleanup out is refused, naming the file and the job"
+root=$(fixture buildx-no-cleanup)
+buildx_workflow "$root" "          driver-opts: provenance-add-gha=false"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line, the step and the job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+check "says why" "$(contains "$out" "the Post step's builder teardown")"
+check "counts it" "$(contains "$out" '1 of 1 docker/setup-buildx-action step(s) not setting cleanup: false')"
+root=$(fixture buildx-no-with)
+buildx_workflow "$root" ""
+run_check "$root"
+check "a buildx step with no with: at all fails" "$(is "$status" 1)"
+check "  and is named" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+
+echo "case: a buildx step with cleanup: false passes"
+root=$(fixture buildx-cleanup-false)
+buildx_workflow "$root" "          cleanup: false
+          driver-opts: provenance-add-gha=false"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "counts the buildx step it held to the rule" "$(contains "$out" 'all 1 docker/setup-buildx-action steps set cleanup: false')"
+
+# GitHub hands every with: value to the action as a string, and the action reads cleanup through
+# core.getBooleanInput, which reads the string 'false' as false, as it reads YAML's false.
+echo "case: a buildx step with cleanup: 'false', a quoted string the action reads as false, passes"
+root=$(fixture buildx-cleanup-quoted-false)
+buildx_workflow "$root" "          cleanup: 'false'"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "counts the buildx step it held to the rule" "$(contains "$out" 'all 1 docker/setup-buildx-action steps set cleanup: false')"
+
+echo "case: a buildx step with cleanup: true is refused"
+root=$(fixture buildx-cleanup-true)
+buildx_workflow "$root" "          cleanup: true"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line, the step and the job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+
+# YAML 1.1 collapses plain no/off to False. The checker must require an accepted false literal.
+echo "case: a buildx step with cleanup: no is refused rather than treated as false"
+root=$(fixture buildx-cleanup-no)
+buildx_workflow "$root" "          cleanup: no"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line, the step and the job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+
+# buildx_alias_workflow <root> <inputs>: .github/workflows/ci.yaml whose job build holds the
+# buildx step as the anchor &image_buildx, its uses: in the file's eighth line, with <inputs>
+# under with:, and whose job merge-window runs it again as the alias *image_buildx, as
+# .github/workflows/release-envoy-listener.yaml does.
+buildx_alias_workflow() {
+  local root=$1 inputs=$2
+  {
+    printf 'name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n'
+    printf '      - &image_buildx\n        uses: docker/setup-buildx-action@%s # v4.4.1\n' "$SHA"
+    printf '        with:\n%s\n' "$inputs"
+    printf '  merge-window:\n    runs-on: ubuntu-24.04\n    steps:\n      - *image_buildx\n'
+  } > "$root/.github/workflows/ci.yaml"
+}
+
+echo "case: an anchored buildx step aliased in a second job is read in both"
+root=$(fixture buildx-alias)
+buildx_alias_workflow "$root" "          driver-opts: provenance-add-gha=false"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the anchor's job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}8: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+check "and the alias's job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}8: 'docker/setup-buildx-action@$SHA' in job merge-window lacks cleanup: false under with:")"
+check "counts both steps" "$(contains "$out" '2 of 2 docker/setup-buildx-action step(s) not setting cleanup: false')"
+root=$(fixture buildx-alias-cleanup-false)
+buildx_alias_workflow "$root" "          cleanup: false
+          driver-opts: provenance-add-gha=false"
+run_check "$root"
+check "with cleanup: false on the anchor it passes" "$(is "$status" 0)"
+check "  counting both steps" "$(contains "$out" 'all 2 docker/setup-buildx-action steps set cleanup: false')"
+
+# buildx_action <root> <inputs>: the composite action .github/actions/buildx/action.yml, whose one
+# step uses docker/setup-buildx-action, in the file's fifth line, with <inputs> under with:.
+buildx_action() {
+  local root=$1 inputs=$2
+  mkdir -p "$root/.github/actions/buildx"
+  {
+    printf 'name: Buildx\nruns:\n  using: composite\n  steps:\n'
+    printf '    - uses: docker/setup-buildx-action@%s # v4.4.1\n' "$SHA"
+    printf '      with:\n%s\n' "$inputs"
+  } > "$root/.github/actions/buildx/action.yml"
+}
+
+echo "case: a composite action's buildx step is held to the rule too"
+root=$(fixture buildx-composite)
+buildx_action "$root" "        driver-opts: provenance-add-gha=false"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the action file, the line and the step" \
+  "$(contains "$out" "^::error::.github/actions/buildx/action.yml${colon}5: 'docker/setup-buildx-action@$SHA' lacks cleanup: false under with:")"
+root=$(fixture buildx-composite-cleanup-false)
+buildx_action "$root" "        cleanup: false"
+run_check "$root"
+check "with cleanup: false it passes" "$(is "$status" 0)"
+check "  counting the step" "$(contains "$out" 'all 1 docker/setup-buildx-action steps set cleanup: false')"
 
 summary "check-action-pins.sh"

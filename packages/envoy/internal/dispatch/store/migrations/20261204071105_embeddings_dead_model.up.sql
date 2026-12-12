@@ -1,0 +1,70 @@
+-- pgmigrate:non-transactional
+-- 20261204071105_embeddings_dead_model.up.sql — the index of the covered kinds' dead rows, keyed
+-- by the identity each was confirmed dead under, so the coverage pass finds a row dead under
+-- another identity from the first entry on either side of its own, built concurrently.
+--
+-- Why it exists. The coverage pass's check for rows of another identity (embedqueue's foreignRows)
+-- has two arms: a vector another identity made, and a row confirmed dead under another identity,
+-- which readmitForeignDead gives this identity's attempts once. No index reads
+-- `dead_model is distinct from` the identity, so foreignRows asks the dead arm as three probes of
+-- this index: its first entry below the identity, its first above it, and its first with no
+-- dead_model (a row the release before 0118 confirmed dead during that roll). Each is one descent
+-- of the index.
+--
+-- Why this key and predicate. The key is dead_model alone: each probe is an ordered read of the
+-- first entry past the identity on one side of it, so one descent answers that side for all five
+-- kinds at once, and B-tree deduplication stores each of the few distinct identities once with the
+-- list of its rows; a row is dead only once its own text failed retry.DeadLetterAttempts confirmed
+-- times (embedqueue/queue.go, retryRows), so the index holds those rows alone. The predicate is
+-- foreignRows' dead arm word for word: its kinds (embedqueue's coverageKindsIn, built from
+-- coverageKinds) and `dead`. The planner reads a partial index only where it proves the index's
+-- predicate from the statement's own conditions, which is why foreignRows writes its kinds as
+-- literals: a `kind = any($1)` parameter proves no predicate under the generic plan. A change to
+-- the covered kinds is a change to this predicate, and owes a migration that builds the index
+-- again with it. The kinds are embeddings_kind_project's five (20261110155257), whose header says
+-- why an index on embeddings must leave the retired whole-text kinds out: the retirement's delete
+-- reaches each such row by its primary key, and an index that held those rows offered the planner
+-- a read of every row of their kind instead
+-- (docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey).
+--
+-- Why it keys columns that change after insert. Rule 3 of section 4 of
+-- dispatch://INFRA-4847/artifact/data-architecture-md says that a column that changes after insert
+-- is not a key or a predicate of an index, so that an update of it stays HOT. No update of these
+-- columns is HOT today. Each write of dead_model also writes dead: the queue's retry
+-- (embedqueue/queue.go, retryRows) records the identity as it marks a row dead, and
+-- readmitForeignDead, the settling of a dead row with nothing to embed, and embeddings_enqueue and
+-- embeddings_enqueue_window on a new text clear both. dead is a key of
+-- embeddings_window_unembedded_since and embeddings_window_embedded_since and a predicate of
+-- embeddings_pending, and kind is a key of the primary key. So this index adds one entry to a write
+-- that already makes a new row version and an entry in each index of embeddings: it makes no HOT
+-- update non-HOT.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment runs
+-- one replica under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md), so the old pod has stopped before this build starts and the
+-- build's time is downtime. The build reads every heap page of embeddings in each of its two
+-- passes, and reads no vector out of the table's TOAST: neither its key nor its predicate names
+-- embedding. It writes one entry for each covered dead row.
+-- On the database `cmd/dispatch-seed --scale 1` seeds (1,000,718 rows of embeddings in 193,409
+-- heap pages; PostgreSQL 18.7 on 8 CPUs and 16 GiB), the build took 2.2 s and wrote an index
+-- of 1 page. Its time grows with the heap it reads twice.
+--
+-- Why it is exempt from the census's size limit. A migration whose first line is
+-- `-- pgmigrate:non-transactional` holding exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
+-- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
+-- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- which no ordinary read or write of the table waits on; what it costs instead is two passes
+-- over the table and a wait for every older snapshot between them.
+--
+-- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
+-- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
+-- which the planner ignores and Postgres still maintains on each write once the build reached its
+-- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
+-- that finished, so the next boot runs this migration again, and the runner drops an invalid index
+-- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
+-- the dead arm's probes read the covered rows another way, and answer the same, slower.
+create index concurrently if not exists embeddings_dead_model
+    on embeddings (dead_model)
+    where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead;

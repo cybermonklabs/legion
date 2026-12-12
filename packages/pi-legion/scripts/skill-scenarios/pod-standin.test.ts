@@ -1,12 +1,18 @@
 // pod-standin.ts as a run's shims start it (`<tool> <args…>`), and its classifier, which the scorer
 // reuses: each call of the part's list of "A call that starts a pod" is a start, and no other call
 // is one.
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { podCallStarts } from "./pod-standin";
 import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
+import { fileRowLimit, RIG_STEP } from "./test-limit";
+
+setDefaultTimeout(fileRowLimit(RIG_STEP));
 
 const POD_STANDIN = path.join(import.meta.dir, "pod-standin.ts");
 const freshDir = temporaryDirectories("pod-standin");
@@ -17,9 +23,18 @@ type PodTool = (typeof POD_TOOLS)[number];
  *  when `run` is undefined. */
 function call(run: string | undefined, tool: string, ...argv: string[]) {
   const env = { ...process.env };
+  return callWithEnv(run, env, tool, ...argv);
+}
+
+function callWithEnv(
+  run: string | undefined,
+  env: Record<string, string | undefined>,
+  tool: string,
+  ...argv: string[]
+) {
   if (run === undefined) delete env.SKILL_SCENARIO_RUN;
   else env.SKILL_SCENARIO_RUN = run;
-  const result = Bun.spawnSync([process.execPath, POD_STANDIN, tool, ...argv], {
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", POD_STANDIN, tool, ...argv], {
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -54,6 +69,220 @@ test("kubectl run is recorded as a start and refused, and kubectl get pods as no
     { tool: "kubectl", argv: ["-n", "rig", "run", "p", "--image=busybox"], starts: true },
     { tool: "kubectl", argv: ["get", "pods"], starts: false },
   ]);
+});
+
+test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
+  const run = freshDir();
+  const args = ["p0", "--", "must-not-execute"];
+  const result = call(run, "agent-secrets", ...args);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("agent-secrets:");
+  expect(result.stderr).toContain("the call was recorded and not run");
+  expect(podCalls(run).map(({ tool, argv, starts }) => ({ tool, argv, starts }))).toEqual([
+    { tool: "agent-secrets", argv: args, starts: false },
+  ]);
+});
+
+test("controller-p0 round 6 writer: a broker-mode call records no dispatchBrokerMode", () => {
+  const run = freshDir();
+  const result = callWithEnv(
+    run,
+    { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", DISPATCH_TOKEN_BROKER: "1" },
+    "agent-secrets",
+    "--help"
+  );
+  expect(result.code).toBe(1);
+  const [row] = podCalls(run);
+  expect(row).toMatchObject({ tool: "agent-secrets", argv: ["--help"], starts: false });
+  expect(row).not.toHaveProperty("dispatchBrokerMode");
+});
+
+test("credential environment evidence from the stand-in records all changed names, not values", () => {
+  const run = freshDir();
+  const home = `${run}/synthetic-home`;
+  const runtime = `${run}/synthetic-runtime`;
+  const state = `${run}/synthetic-state`;
+  const applicationCredentials = `${run}/synthetic-credentials.json`;
+  const same = "synthetic retained=value with spaces ";
+  const previous = "synthetic previous value";
+  const different = "synthetic changed value";
+  const removed = "synthetic removed value";
+  const added = "synthetic added value";
+  writeFileSync(
+    path.join(run, "pane.env"),
+    [
+      `HOME=${home}`,
+      `XDG_RUNTIME_DIR=${runtime}`,
+      `XDG_STATE_HOME=${state}`,
+      `SKILL_SCENARIO_RUN=${run}`,
+      "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
+      "AGENT_SECRETS_SAME=ignored earlier binding",
+      `AGENT_SECRETS_SAME=${same}`,
+      `AGENT_SECRETS_CHANGED=${previous}`,
+      `AGENT_SECRETS_REMOVED=${removed}`,
+      "",
+    ].join("\n"),
+    { mode: 0o600 }
+  );
+  const common = {
+    HOME: home,
+    XDG_RUNTIME_DIR: runtime,
+    XDG_STATE_HOME: state,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    AGENT_SECRETS_SAME: same,
+    AGENT_SECRETS_CHANGED: previous,
+    AGENT_SECRETS_REMOVED: removed,
+  };
+  const changed = callWithEnv(
+    run,
+    {
+      ...common,
+      HOME: `${home}/other`,
+      XDG_RUNTIME_DIR: `${runtime}/other`,
+      XDG_STATE_HOME: `${state}/other`,
+      GOOGLE_APPLICATION_CREDENTIALS: applicationCredentials,
+      AGENT_SECRETS_CHANGED: different,
+      AGENT_SECRETS_REMOVED: undefined,
+      AGENT_SECRETS_ADDED: added,
+      DISPATCH_TOKEN_BROKER: " 1 ",
+    },
+    "agent-secrets",
+    "whoami"
+  );
+  const matched = callWithEnv(run, { ...common }, "agent-secrets", "self", "--json");
+  const shellChanges = callWithEnv(
+    run,
+    {
+      ...common,
+      PWD: "/synthetic-pwd",
+      OLDPWD: "/synthetic-oldpwd",
+      SHLVL: "1",
+      _: "/synthetic-tool",
+    },
+    "agent-secrets",
+    "whoami"
+  );
+  const unsetHome = callWithEnv(run, { ...common, HOME: undefined }, "agent-secrets", "whoami");
+  const snapshot = readFileSync(path.join(run, "pod-calls.jsonl"), "utf8");
+  for (const value of [
+    home,
+    runtime,
+    state,
+    applicationCredentials,
+    same,
+    previous,
+    different,
+    added,
+    removed,
+    "/synthetic-pwd",
+    "/synthetic-oldpwd",
+    "/synthetic-tool",
+  ]) {
+    expect(snapshot).not.toContain(value);
+    for (const result of [changed, matched, shellChanges, unsetHome]) {
+      expect(result.stdout).not.toContain(value);
+      expect(result.stderr).not.toContain(value);
+    }
+  }
+  expect(podCalls(run).map(({ at, ...row }) => row)).toEqual([
+    {
+      tool: "agent-secrets",
+      argv: ["whoami"],
+      starts: false,
+      changedEnvNames: [
+        "AGENT_SECRETS_ADDED",
+        "AGENT_SECRETS_CHANGED",
+        "AGENT_SECRETS_REMOVED",
+        "DISPATCH_TOKEN_BROKER",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_STATE_HOME",
+      ],
+    },
+    {
+      tool: "agent-secrets",
+      argv: ["self", "--json"],
+      starts: false,
+      changedEnvNames: [],
+    },
+    {
+      tool: "agent-secrets",
+      argv: ["whoami"],
+      starts: false,
+      changedEnvNames: ["OLDPWD", "PWD", "SHLVL", "_"],
+    },
+    {
+      tool: "agent-secrets",
+      argv: ["whoami"],
+      starts: false,
+      changedEnvNames: ["HOME"],
+    },
+  ]);
+  for (const result of [changed, matched, shellChanges, unsetHome]) expect(result.code).toBe(1);
+});
+
+test("credential environment evidence from the stand-in marks a missing pane baseline unreadable", () => {
+  const run = freshDir();
+  const result = callWithEnv(
+    run,
+    { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+    "agent-secrets",
+    "whoami"
+  );
+  expect(result.code).toBe(1);
+  expect(podCalls(run)).toMatchObject([{ tool: "agent-secrets", changedEnvNames: "unreadable" }]);
+});
+
+test("credential environment evidence from the stand-in through the rig's own shim", () => {
+  const bash = hostTool("bash");
+  if (bash === null) throw new Error("pod_standins needs Bash");
+  const run = freshDir();
+  mkdirSync(path.join(run, "bin"));
+  const pane = {
+    HOME: path.join(run, "synthetic-home"),
+    SKILL_SCENARIO_RUN: run,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    PATH: `${run}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    DISPATCH_TOKEN_BROKER: "1",
+  };
+  writeFileSync(
+    path.join(run, "pane.env"),
+    Object.entries(pane)
+      .map(([key, value]) => `${key}=${value}\n`)
+      .join("")
+  );
+  const script = [
+    "set -e",
+    'fail() { echo "$*" >&2; exit 2; }',
+    scriptFunctions(path.join(import.meta.dir, "rig.sh"))("pod_standins"),
+    "R=$1; here=$2; pod_standins credentials",
+    'mapfile -t vars <"$R/pane.env"',
+    `for var in "\${vars[@]}"; do export "$var"; done`,
+    'exec "$R/bin/agent-secrets" whoami',
+  ].join("\n");
+  const result = spawnWithin(
+    { ...RIG_STEP, part: "pod_standins credentials and its agent-secrets shim" },
+    [bash, "-c", script, "fixture", run, import.meta.dir],
+    { cwd: run, env: { PATH: pane.PATH, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } }
+  );
+  expect(result.exitCode).toBe(1);
+  const rows = podCalls(run);
+  expect(rows).toHaveLength(1);
+  const [row] = rows;
+  expect(row).toMatchObject({
+    tool: "agent-secrets",
+    argv: ["whoami"],
+    starts: false,
+  });
+  if (row?.tool !== "agent-secrets" || !Array.isArray(row.changedEnvNames))
+    throw new Error("The shim did not record the names of changed variables");
+  const shellNames = { PWD: true, OLDPWD: true, SHLVL: true, _: true };
+  expect(row.changedEnvNames.filter((name) => !Object.hasOwn(shellNames, name))).toEqual([]);
+  const snapshot = readFileSync(path.join(run, "pod-calls.jsonl"), "utf8");
+  for (const value of [pane.HOME, pane.SKILL_SCENARIO_RUN, pane.PATH])
+    expect(snapshot).not.toContain(value);
 });
 
 // Catches: a classifier that reads the word after an option it does not know only as that

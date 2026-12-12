@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// openCreateWriter is a memory writer over an empty secrets file of its own, under prefix test/,
-// opened with opts.
 func openCreateWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "secrets.json")

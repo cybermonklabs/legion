@@ -35,7 +35,7 @@ const (
 	SourceServiceToken Source = "service-token" // ServiceTokenFileKey or ServiceTokenFileVariable
 	SourceDaemonSeed   Source = "daemon"        // DaemonSeed
 	SourcePaneSeed     Source = "pane"          // the pane seed every pane receives
-	SourceNone         Source = "none"          // no credential
+	SourceNone         Source = "none"
 )
 
 // Credential is the daemon's own NATS credential: the service token, one seed, or none, never two,
@@ -262,7 +262,8 @@ func Refused(err error) bool {
 // connection's credential through. nats.go tries a refused reconnect again about every two seconds
 // (ReconnectWait), and forever under ReconnectForever, so an hour of an auth service that cannot
 // verify the token would be thousands of identical lines; one a minute still names the outage in
-// every log window that matters, as the Envoy bus's failed reconnects do (reconnectErrEvery).
+// every log window that matters, as the Envoy bus's failed reconnects do
+// (natsconn.ReconnectErrorInterval).
 const refusalReportEvery = time.Minute
 
 // reportRefusals is ConnectService's refusal report: the connection option that wraps the

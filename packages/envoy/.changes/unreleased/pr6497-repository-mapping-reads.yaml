@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves the two reads of its repository mapping (`repo_projects`). `GET /api/v1/settings/repo-projects` answers `404 NOT_FOUND`, and `GET /api/v2/repositories` answers `404 NO_ROUTE`, as a route that the process does not serve answers. `GET /api/v2/repositories/{owner}/{repo}/app-installation` stays, because it reads GitHub and not the mapping.
+
+  A read at a cut (`as_of`) no longer reads the repository mapping, and it builds no mapping from the stored `settings.repo_project.updated` events. Migration `20261119000230_projects_default_repo` filled each project's `default_repo` and wrote no event, so no record gives that value at an earlier cut. At a cut before that migration was applied, a project's default repository is unknown and null. It is also unknown and null at a later cut before the project's first `project.created` or `project.updated` after the migration. At such a cut, an issue that names no repository of its own, and has no issue above it that names one, answers `resolved_repo` null, which means unknown. Every other cut answers as before.
+
+  The `repo_projects` table, its rows, each project's `default_repo`, the stored `settings.repo_project.updated` events and the index `events_repo_project` stay for one release. This release adds no migration. The next release drops the table.
+
+  A Legion daemon older than `legion-v22.21.0` reads `GET /api/v1/settings/repo-projects` at boot, and it stops when that read fails. Such a daemon stops at boot against this release. Move every Legion daemon to `legion-v22.21.0` or later before you deploy this release.
+time: 2026-11-30T14:40:28.000000000Z
+custom:
+  Issue: pr6497

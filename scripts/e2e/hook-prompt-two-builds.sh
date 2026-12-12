@@ -29,9 +29,10 @@
 # databases there, and lib/loopback-dsn.sh's require_loopback_env refuses any other host with exit
 # 2 before the run takes or builds anything. The test is skipped without it, and a skipped test is
 # never read as a pass or a loss: each case reads the subtest's own `--- PASS` or `--- FAIL` line.
-# The test starts its nats-server as a container, so docker must answer. Each case's `go test -v`
-# output is kept in the work directory, under TMPDIR: removed when the run passes, kept and printed
-# when it fails.
+# By default the test starts its nats-server as a container, so Docker must answer. A run with
+# its own JetStream server may instead set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL
+# to its loopback sockets. The test empties that server's streams.
+# Each case writes its `go test -v` output under TMPDIR; a failed run keeps the work directory.
 #
 # The three cases, in the order the run makes them:
 #
@@ -47,6 +48,11 @@
 #   this-build              this checkout's daemon with this checkout's listener: this checkout's
 #                           test passes, so the rows waited and the woken session got each prompt
 #                           once.
+#
+# --legacy-case selects one proof with the daemon at 2326c5d65772d3fbd040d91e70b8c8c314f32a88
+# and this checkout's listener. Only the archived tests receive the fixture. The keep and
+# keep-with-stopped-agent cases require two 202s and delivery. The refuse control requires two
+# 404s and the old delivery failure. Each legacy case prints its complete Go test output.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -54,6 +60,7 @@ started=$SECONDS
 check=setup
 subtest='TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce'
 lost_line='timed out waiting for the message reaching the woken session'
+legacy_sha='2326c5d65772d3fbd040d91e70b8c8c314f32a88'
 
 begin() {
   check=$1
@@ -72,6 +79,7 @@ refuse() {
 
 base_commit=''
 base_given=false
+legacy_case=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-commit)
@@ -85,7 +93,15 @@ while [ $# -gt 0 ]; do
       base_given=true
       shift
       ;;
-    *) refuse "unknown argument '$1': this script takes --base-commit <rev> alone" ;;
+    --legacy-case)
+      [ -z "$legacy_case" ] || refuse "--legacy-case may be given only once"
+      case "${2:-}" in
+        keep|refuse|keep-with-stopped-agent) legacy_case=$2 ;;
+        *) refuse "--legacy-case takes keep, refuse or keep-with-stopped-agent" ;;
+      esac
+      shift 2
+      ;;
+    *) refuse "unknown argument '$1': use --base-commit <rev> [--legacy-case <mode>]" ;;
   esac
 done
 
@@ -99,6 +115,13 @@ cleanup() {
   local status=$?
   trap - EXIT
   set +e
+  local label="hook prompt two builds e2e" verdict=PASS
+  if [ -n "$legacy_case" ]; then
+    label+=" (legacy-case $legacy_case)"
+  fi
+  if [ "$legacy_case" = refuse ]; then
+    verdict="EXPECTED REFUSAL"
+  fi
   if [ -n "$work" ]; then
     if run_passed "$status"; then
       rm -rf -- "$work"
@@ -106,8 +129,8 @@ cleanup() {
       echo "the work directory is kept: $work" >&2
     fi
   fi
-  run_verdict "$status" "hook prompt two builds e2e: PASS in $((SECONDS - started))s" \
-    "hook prompt two builds e2e: FAIL at $check after $((SECONDS - started))s"
+  run_verdict "$status" "$label: $verdict in $((SECONDS - started))s" \
+    "$label: FAIL at $check after $((SECONDS - started))s"
 }
 trap cleanup EXIT
 
@@ -128,32 +151,94 @@ run_subtest() {
     LEGION_E2E_REPO_ROOT=$listener go test -v -count=1 -timeout 30m \
       -run "^TestIdleReleaseAndWake\$/^$subtest\$" ./internal/daemon/
   ) >"$log" 2>&1 || status=$?
-  if grep -q -E -- "--- SKIP: TestIdleReleaseAndWake( |/$subtest )" "$log"; then
+  if grep -q -E -- "^[[:blank:]]*--- SKIP: TestIdleReleaseAndWake( |/$subtest )" "$log"; then
     echo SKIP
-  elif [ "$status" -eq 0 ] && grep -q -- "--- PASS: TestIdleReleaseAndWake/$subtest " "$log"; then
+  elif [ "$status" -eq 0 ] && grep -q -E -- "^[[:blank:]]*--- PASS: TestIdleReleaseAndWake/$subtest " "$log"; then
     echo PASS
-  elif [ "$status" -ne 0 ] && grep -q -- "--- FAIL: TestIdleReleaseAndWake/$subtest " "$log"; then
+  elif [ "$status" -ne 0 ] && grep -q -E -- "^[[:blank:]]*--- FAIL: TestIdleReleaseAndWake/$subtest " "$log"; then
     echo FAIL
   else
     echo UNKNOWN
   fi
 }
 
+# Read the variable by name so an invalid URL with credentials is not echoed under bash -x.
+is_loopback_nats_url() {
+  local -
+  set +x
+  local name=$1 scheme=$2 host='(127\.0\.0\.1|\[::1\])'
+  [[ ${!name} =~ ^${scheme}://${host}:([1-9][0-9]{0,4})$ ]] && (( BASH_REMATCH[2] <= 65535 ))
+}
+
+run_legacy_case() {
+  begin "legacy-$legacy_case"
+  local archived_tests="$work/base/packages/daemon/internal/daemon"
+  local scenario="$archived_tests/idle_release_just_released_test.go"
+  # Keep Git from discovering the current checkout if TMPDIR is inside it.
+  GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply -- \
+    "$root/scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch" ||
+    fail "could not apply the archived test fixture"
+  if [ ! -s "$archived_tests/hook_listener_compat_test.go" ] ||
+    ! grep -Fxq $'\tprepareHookCompat(t, rig, issue, session)' "$scenario" ||
+    ! grep -Fxq $'\trequireHookCompatStatus(t, rig, issue)' "$scenario"; then
+    fail "the archived test fixture did not install both assertions"
+  fi
+
+  local keep=1 want_result=PASS want_status=202 outcome=accepted
+  if [ "$legacy_case" = refuse ]; then
+    keep=0 want_result=FAIL want_status=404 outcome=role_no_source_session
+  fi
+  local log="$work/legacy-$legacy_case.log" result
+  result=$(LEGION_TEST_HOOK_COMPAT_CASE=$legacy_case ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=$keep \
+    run_subtest "$work/base" "$root" "$log")
+  note "the earlier daemon with this checkout's listener: $result ($log)"
+  cat -- "$log"
+  [ "$result" = "$want_result" ] || fail "the archived subtest reported $result, expected $want_result"
+
+  local test_log='^[[:blank:]]+[^[:space:]]+\.go:[0-9]+: '
+  grep -Eq -- "${test_log}historical daemon hook replies: \\[$want_status $want_status\\] \\($outcome, no source session\\)$" "$log" ||
+    fail "the archived subtest did not record both expected HTTP $want_status replies"
+  if [ "$legacy_case" = keep-with-stopped-agent ]; then
+    grep -Eq -- "${test_log}stopped agent registry read: session=[^[:space:]]+ role_token=[^[:space:]]+ live=false answering=true$" "$log" ||
+      fail "the archived subtest did not confirm a matching stopped agent and answering project"
+  elif [ "$legacy_case" = refuse ]; then
+    grep -Fq -- "$lost_line" "$log" ||
+      fail "the archived subtest failed, but did not time out waiting for delivery to the woken session"
+  fi
+  pass
+}
+
 begin prerequisites
-[ "$base_given" = true ] && [ -n "$base_commit" ] ||
+if [ "$base_given" != true ] || [ -z "$base_commit" ]; then
   refuse "--base-commit is required: it names the commit of the earlier daemon, such as legion-v23.21.0"
+fi
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is unset: it names the loopback PostgreSQL the test creates its databases on"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
-for tool in go git tar docker grep; do
+for tool in go git tar grep; do
   command -v "$tool" >/dev/null || refuse "no $tool on PATH"
 done
-docker info >/dev/null 2>&1 || refuse "docker does not answer: the test starts its nats-server as a container"
+case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
+  :)
+    command -v docker >/dev/null || refuse "no docker on PATH"
+    docker info >/dev/null 2>&1 || refuse "docker does not answer: the test starts its nats-server as a container"
+    ;;
+  set:set)
+    is_loopback_nats_url LEGION_TEST_NATS_URL nats ||
+      refuse "LEGION_TEST_NATS_URL must be nats://127.0.0.1:<port> or nats://[::1]:<port>"
+    is_loopback_nats_url LEGION_TEST_NATS_MONITOR_URL http ||
+      refuse "LEGION_TEST_NATS_MONITOR_URL must be http://127.0.0.1:<port> or http://[::1]:<port>"
+    ;;
+  *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, or neither" ;;
+esac
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   refuse "--base-commit '$base_commit' names no commit of this repository"
+if [ -n "$legacy_case" ] && [ "$base_sha" != "$legacy_sha" ]; then
+  refuse "--legacy-case requires --base-commit $legacy_sha"
+fi
 note "PostgreSQL on $db_host; earlier daemon $base_sha; this checkout $(git -C "$root" rev-parse HEAD)"
 pass
 
@@ -165,6 +250,15 @@ grep -q "\"$subtest\"" "$work/base/packages/daemon/internal/daemon/idle_release_
   fail "the tree of $base_sha has no subtest $subtest to run"
 note "work directory $work"
 pass
+
+if [ -n "$legacy_case" ]; then
+  run_legacy_case
+  run_end
+  exit 0
+fi
+
+# The original comparison checks the listener's default behavior.
+unset ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
 
 begin base-alone
 result=$(run_subtest "$work/base" "$work/base" "$work/base-alone.log")

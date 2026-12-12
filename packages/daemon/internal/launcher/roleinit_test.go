@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
@@ -101,7 +102,15 @@ func TestRoleNamespaceProbeHelper(t *testing.T) {
 }
 
 // Every start of a role runs in namespaces of its own. The role reads its own gh bundle and its
-// generation's credentials at the fixed paths every role is told; a sibling role's directory and
+// generation's credentials at the fixed paths every role is told; the gh bundle is read-only, as
+// the roles container mounts it, so the deployment's trusted list in it is one the role reads and,
+// as its own user, can neither write, replace by a rename nor remove, from its own namespaces or a
+// further one of its own, and whose content no try changes. A change of its mode is refused there
+// too where the kernel refuses an owner's chmod through a read-only bind, as Linux does: gVisor
+// does not enforce a read-only mount on setattr, and the stage's role owns its files (the stage
+// maps one uid), so under gVisor the stage measures that (readOnlyBindChmod) and the mode row is
+// CI's Linux runner's to hold. In a pod the projected file is owned by a uid no role's namespace
+// maps, so a role's chmod of it answers EPERM there, gVisor or not; a sibling role's directory and
 // every launcher token, its own included, are gone; it reads the log of the pod's test database
 // at its fixed path, the one file from under the roles directory it sees, and can neither write
 // it nor, from a further namespace of its own, replace or remove it, and the launcher's file
@@ -142,6 +151,9 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent own-gh", "gh-a", "the role reads its own gh bundle at the fixed path every role is told"},
 		{"agent own-boot-token", "boot-a", "the role reads its generation's credentials at the fixed path the daemon names"},
 		{"agent own-state", "writable", "the role's own state directory is writable at the fixed path"},
+		{"agent prepush-list", "https://github.com/acme/a.git", "the role reads the deployment's trusted list in its own gh bundle at the fixed path the push step reads"},
+		{"agent prepush-list-after", "https://github.com/acme/a.git", "after every try the list is the one the stage wrote"},
+		{"agent-sibling prepush-list", "https://github.com/acme/b.git", "the sibling reads its own trusted list"},
 		{"agent sibling", "absent", "no sibling role's directory is reachable"},
 		{"agent own-launcher-token", "absent", "no launcher token is reachable, the role's own included"},
 		{"agent roles-entries", "0", "the roles directory is covered by an empty filesystem"},
@@ -238,6 +250,33 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		if got, ok := report[want.key]; !ok || got != want.value {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
 		}
+	}
+	// The four tries at the list, from the role's own namespaces and from a further one of its
+	// own: the write, the rename over it and the removal meet the read-only bind everywhere, and
+	// the mode change meets it where the kernel refuses an owner's chmod through a read-only bind.
+	chmodRefused := report["stage ro-bind-chmod"] == "refused"
+	if measured := report["stage ro-bind-chmod"]; !chmodRefused && measured != "allowed" {
+		t.Errorf("stage ro-bind-chmod = %q, want refused or allowed: the stage could not measure whether a read-only bind refuses its owner's chmod\n%s", measured, output)
+	}
+	for _, key := range []string{"agent prepush-list-change", "agent prepush-list-change-nested"} {
+		tries := map[string]string{}
+		for _, try := range strings.Fields(report[key]) {
+			if name, answer, ok := strings.Cut(try, "="); ok {
+				tries[name] = answer
+			}
+		}
+		refused := []string{"write", "rename", "delete"}
+		if chmodRefused {
+			refused = append(refused, "mode")
+		}
+		for _, try := range refused {
+			if tries[try] != "read-only" {
+				t.Errorf("%s = %q, want %s=read-only: the role's gh directory is a read-only bind of the read-only volume\n%s", key, report[key], try, output)
+			}
+		}
+	}
+	if !chmodRefused {
+		t.Logf("stage ro-bind-chmod = %q: this kernel lets a file's owner chmod it through a read-only bind (gVisor enforces no read-only mount on setattr), so the list's mode-change row is CI's Linux runner's to hold here; the list's content is asserted unchanged (agent prepush-list-after)", report["stage ro-bind-chmod"])
 	}
 	// The two keys the agent says when its detached process could not be started, or never
 	// reported the ignore of SIGTERM it is there for, and then goes on. The table above names
@@ -423,12 +462,10 @@ func runStage(t *testing.T, plan stagePlan) error {
 	if err := os.Symlink(filepath.Join(plan.Mount, "run", "home-mounts"), homeMounts); err != nil {
 		return err
 	}
+	if err := layOutRoles(rolesDir, fixedRoot, map[string]string{plan.Role: "launcher-token-" + plan.Role, plan.Sibling: "launcher-token-" + plan.Sibling}); err != nil {
+		return err
+	}
 	for _, role := range []string{plan.Role, plan.Sibling} {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
-				return err
-			}
-		}
 		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleGHDir, plan.Owner), 0o755); err != nil {
 			return err
 		}
@@ -436,8 +473,8 @@ func runStage(t *testing.T, plan stagePlan) error {
 			return err
 		}
 		for path, content := range map[string]string{
-			filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile):        "launcher-token-" + role,
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
+			filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile):             "",
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
 			filepath.Join(rolesDir, role, RoleAgentSecretsDir, "key.pem"):            "key-" + role,
 		} {
@@ -445,12 +482,20 @@ func runStage(t *testing.T, plan stagePlan) error {
 				return err
 			}
 		}
-	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(fixedRoot, name), 0o755); err != nil {
+		// The trusted list is writable by its owner, the role's user here, so what refuses the
+		// role's write is the read-only mount alone and not the file's mode.
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PrepushRepositoriesFile), []byte(stagePrepushList(role)), 0o644); err != nil {
 			return err
 		}
+		// The roles container mounts each role's gh volume read-only (runtime/sandbox's
+		// rolesDirLayout), so the stage makes the role's gh directory a read-only bind of itself,
+		// which role-init binds at the fixed path as it binds the volume in a pod.
+		gh := filepath.Join(rolesDir, role, RoleGHDir)
+		if err := bindReadOnly(gh, gh); err != nil {
+			return fmt.Errorf("make %s's gh directory read-only as the roles container mounts it: %w", role, err)
+		}
 	}
+	fmt.Printf("stage ro-bind-chmod=%s\n", readOnlyBindChmod(plan.Mount))
 	// The pod's test database log, as the launcher makes it under the roles directory before any
 	// role starts, holding the server's first line, and its mount point under the fixed root,
 	// the empty file the worker image makes.
@@ -688,19 +733,102 @@ func hiddenMount(path string) string {
 }
 
 // mountsAt is how many mounts this process's mount table lists at path, read from mountinfo
-// itself.
+// itself (ownMountLines).
 func mountsAt(path string) (int, error) {
-	table, err := os.ReadFile("/proc/self/mountinfo")
+	mounts, err := ownMountLines()
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	for _, line := range strings.Split(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && fields[4] == path {
+	for _, mount := range mounts {
+		if mount.point == path {
 			count++
 		}
 	}
 	return count, nil
+}
+
+// mountLine is one line of a mountinfo (proc_pid_mountinfo(5)): its mount point, read through
+// mountinfo's escapes (unescapeMount); its filesystem type and super options, the first and third
+// fields after the lone `-` that ends its optional fields, the source between them aside, both ""
+// in a line that holds no such `-`; and the line itself.
+type mountLine struct {
+	point, fstype, options, line string
+}
+
+// mountLines is every mount table lists, a whole mountinfo, in its order: the one reader of a
+// mount table these tests share (mountsAt, mountPointsUnder, ownMountAt). A line too short to name
+// a mount point is in none.
+func mountLines(table string) []mountLine {
+	var mounts []mountLine
+	for each := range strings.Lines(table) {
+		fields := strings.Fields(each)
+		if len(fields) <= 4 {
+			continue
+		}
+		mount := mountLine{point: unescapeMount(fields[4]), line: strings.TrimSpace(each)}
+		if len(fields) >= 10 {
+			if dash := slices.Index(fields[6:], "-"); dash >= 0 && 6+dash+3 < len(fields) {
+				mount.fstype, mount.options = fields[6+dash+1], fields[6+dash+3]
+			}
+		}
+		mounts = append(mounts, mount)
+	}
+	return mounts
+}
+
+// ownMountLines is mountLines of this process's own /proc/self/mountinfo.
+func ownMountLines() ([]mountLine, error) {
+	table, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return mountLines(string(table)), nil
+}
+
+// lastMountAt is the mount of mounts at path whose type the table names that it lists last, which
+// Linux lists after the mounts it covers, and false where it lists none.
+func lastMountAt(mounts []mountLine, path string) (mountLine, bool) {
+	var last mountLine
+	found := false
+	for _, mount := range mounts {
+		if mount.point == path && mount.fstype != "" {
+			last, found = mount, true
+		}
+	}
+	return last, found
+}
+
+// ownMountAt is the mount this process's mount table lists last at path (lastMountAt).
+func ownMountAt(path string) (mountLine, error) {
+	mounts, err := ownMountLines()
+	if err != nil {
+		return mountLine{}, err
+	}
+	mount, found := lastMountAt(mounts, path)
+	if !found {
+		return mountLine{}, fmt.Errorf("this process's mountinfo lists no mount at %s", path)
+	}
+	return mount, nil
+}
+
+// mountOption is the value of one comma-separated option in options, "" for a flag with no value
+// or for an option options does not hold.
+func mountOption(options, name string) string {
+	for _, option := range strings.Split(options, ",") {
+		if key, value, _ := strings.Cut(option, "="); key == name {
+			return value
+		}
+	}
+	return ""
+}
+
+// mountFlag reports whether options holds the option name, with or without a value.
+func mountFlag(options, name string) bool {
+	return slices.ContainsFunc(strings.Split(options, ","), func(option string) bool {
+		key, _, _ := strings.Cut(option, "=")
+		return key == name
+	})
 }
 
 // reached is what path reaches where the stage hid a mount: `absent` where nothing is there, else
@@ -786,10 +914,6 @@ type roleHold struct {
 	userUnread, unreadable string
 }
 
-// nsGetParent is NS_GET_PARENT, _IO(0xb7, 0x2) (include/uapi/linux/nsfs.h): the ioctl that opens
-// the parent of the user namespace a descriptor holds.
-const nsGetParent = 0xb702
-
 // holdRole opens the namespaces of role-init at pid (roleHold), each named by its link, and keeps
 // those the stage does not share. It checks, on the role's own user namespace, that the kernel
 // answers its parent with the stage's user namespace: where it does not (gVisor shows no real
@@ -854,22 +978,10 @@ func (hold roleHold) close() {
 	}
 }
 
-// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT). The kernel
-// refuses it, with EPERM, for a parent outside the caller's own user namespace and those under
-// it.
-func namespaceParent(file *os.File) (*os.File, error) {
-	fd, err := unix.IoctlRetInt(int(file.Fd()), nsGetParent)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), "parent user namespace"), nil
-}
-
-// sameNamespace says whether two namespace descriptors hold one namespace: the same inode of the
-// same namespace filesystem.
+// sameNamespace says whether two namespace descriptors hold one namespace (sameStat).
 func sameNamespace(a, b *os.File) bool {
 	var one, two unix.Stat_t
-	return unix.Fstat(int(a.Fd()), &one) == nil && unix.Fstat(int(b.Fd()), &two) == nil && one.Dev == two.Dev && one.Ino == two.Ino
+	return unix.Fstat(int(a.Fd()), &one) == nil && unix.Fstat(int(b.Fd()), &two) == nil && sameStat(one, two)
 }
 
 // takeDetached is the stage's reading of the generation whose line is who, whose detached process
@@ -1139,7 +1251,7 @@ func (process *processNamespaces) in(hold roleHold) (string, error) {
 	}
 	process.walk()
 	for _, each := range process.ancestry {
-		if each.Dev == role.Dev && each.Ino == role.Ino {
+		if sameStat(each, role) {
 			return "in a user namespace of the role's", nil
 		}
 	}
@@ -1212,6 +1324,16 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	say("own-gh", content(filepath.Join(plan.FixedRoot, RoleGHDir, plan.Owner, "hosts.yml")))
 	say("own-boot-token", content(filepath.Join(plan.FixedRoot, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN")))
 	say("own-state", writable(filepath.Join(plan.FixedRoot, RoleStateDir)))
+	// The deployment's trusted list in the role's own gh bundle, at the fixed path the push step
+	// reads: the role reads it and tries, as its own user, to write it, rename a file over it,
+	// remove it and change its mode, from its own namespaces and from a further namespace of its
+	// own, as an agent's `unshare -Urm` makes one; the test reads which a read-only bind refused
+	// (TestARoleRunsInNamespacesOfItsOwn), and the list is still the stage's after.
+	list := filepath.Join(plan.FixedRoot, RoleGHDir, ghconfig.PrepushRepositoriesFile)
+	say("prepush-list", oneLine(content(list)))
+	say("prepush-list-change", changeList(plan.FixedRoot, 0))
+	say("prepush-list-change-nested", changeList(plan.FixedRoot, syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
+	say("prepush-list-after", oneLine(content(list)))
 	// The pod's test database log at its fixed path: what the server has written so far, which
 	// the role reads and cannot add to.
 	say("testpg-log", oneLine(content(filepath.Join(plan.FixedRoot, RoleTestPGLog))))
@@ -1429,9 +1551,16 @@ func readable(path string) string {
 // succeeded though no sibling showed, and `no-namespace: …` when the nested namespace could not be
 // made at all, which proves nothing about the cover.
 func uncover(rolesDir, sibling string, cloneflags uintptr) string {
-	script := `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
-if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`
-	nested := exec.Command("/bin/sh", "-c", script, "sh", rolesDir, sibling)
+	return nestedShell(cloneflags, `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
+if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`, rolesDir, sibling)
+}
+
+// nestedShell runs script in /bin/sh with args, in a further namespace of cloneflags (with the
+// caller's uid and gid as root where they hold CLONE_NEWUSER), and answers its standard output,
+// trimmed, or `no-namespace: …` where it could not run, a nested namespace that could not be made
+// among the causes.
+func nestedShell(cloneflags uintptr, script string, args ...string) string {
+	nested := exec.Command("/bin/sh", append([]string{"-c", script, "sh"}, args...)...)
 	nested.SysProcAttr = &syscall.SysProcAttr{Cloneflags: cloneflags}
 	if cloneflags&syscall.CLONE_NEWUSER != 0 {
 		nested.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
@@ -1442,6 +1571,23 @@ if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo u
 		return "no-namespace: " + err.Error()
 	}
 	return strings.TrimSpace(string(output))
+}
+
+// shellTry is the shell function try of a nested shell's script: it runs its arguments and prints
+// `allowed` when they went through, word when their error matches pattern (a case pattern), and
+// the error's own text, on one line, otherwise.
+func shellTry(pattern, word string) string {
+	return `try() {
+	if err=$("$@" 2>&1); then
+		echo allowed
+		return
+	fi
+	case $err in
+	` + pattern + `) echo ` + word + ` ;;
+	*) printf '%s' "$err" | tr '\n' ' ' ;;
+	esac
+}
+`
 }
 
 // swapLog is what a further namespace of the role's own (a user and a mount namespace, as an
@@ -1458,17 +1604,7 @@ if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo u
 func swapLog(fixedRoot string) (remount, swap, after string) {
 	script := `log=$1 planted=$2
 if mount -o remount,bind,rw "$log" 2>/dev/null; then echo allowed; else echo refused; fi
-try() {
-	if err=$("$@" 2>&1); then
-		echo allowed
-		return
-	fi
-	case $err in
-	*[Bb][Uu][Ss][Yy]*) echo busy ;;
-	*) printf '%s' "$err" | tr '\n' ' ' ;;
-	esac
-}
-: > "$planted"
+` + shellTry("*[Bb][Uu][Ss][Yy]*", "busy") + `: > "$planted"
 rename=$(try mv -f "$planted" "$log")
 unlink=$(try rm -f "$log")
 : > "$planted"
@@ -1491,6 +1627,57 @@ exit 0`
 	remount, rest, _ := strings.Cut(string(output), "\n")
 	swap, after, _ = strings.Cut(rest, "\n")
 	return remount, strings.TrimSpace(swap), oneLine(after)
+}
+
+// readOnlyBindChmod is whether this machine refuses a chmod by a file's owner through a read-only
+// bind, measured on a bind the stage makes under root apart from any role-init makes:
+// `refused` where the chmod answers EROFS, as Linux answers it, `allowed` where it goes through,
+// as under gVisor, which does not enforce a read-only mount on setattr, and `unmeasured: …` where
+// the probe could not be made.
+func readOnlyBindChmod(root string) string {
+	source, view := filepath.Join(root, "chmod-probe"), filepath.Join(root, "chmod-probe-view")
+	for _, dir := range []string{source, view} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "unmeasured: " + err.Error()
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "file"), nil, 0o644); err != nil {
+		return "unmeasured: " + err.Error()
+	}
+	if err := bindReadOnly(source, view); err != nil {
+		return "unmeasured: " + err.Error()
+	}
+	switch err := os.Chmod(filepath.Join(view, "file"), 0o600); {
+	case err == nil:
+		return "allowed"
+	case errors.Is(err, syscall.EROFS):
+		return "refused"
+	default:
+		return "unmeasured: " + err.Error()
+	}
+}
+
+// stagePrepushList is the trusted list the stage puts in role's gh directory, one URL naming the
+// role, so what a role reads at the fixed path says whose list it is.
+func stagePrepushList(role string) string { return "https://github.com/acme/" + role + ".git\n" }
+
+// changeList is what the role's user can do to the trusted list in its gh bundle under fixedRoot,
+// tried by a shell in the caller's namespaces, or, with cloneflags CLONE_NEWUSER|CLONE_NEWNS, in a
+// further user and mount namespace of the role's own, as an agent's `unshare -Urm` makes one
+// (where it tries no remount). The shell appends to the list, renames the bundle's renames.txt
+// over it, which is on the same filesystem so no refusal is EXDEV, removes it, and makes it 0666.
+// Each try reads `read-only` when its error says so (EROFS, a read-only mount's refusal),
+// `allowed` when it went through, and its error's own text otherwise; the answer is the four,
+// `write=… rename=… delete=… mode=…`. A nested namespace that could not be made answers
+// `no-namespace: …`.
+func changeList(fixedRoot string, cloneflags uintptr) string {
+	script := "list=$1 other=$2\n" + shellTry("*[Rr]ead-only*", "read-only") + `write=$(try sh -c 'printf planted >>"$1"' sh "$list")
+rename=$(try mv -f "$other" "$list")
+delete=$(try rm -f "$list")
+mode=$(try chmod 0666 "$list")
+echo "write=$write rename=$rename delete=$delete mode=$mode"`
+	gh := filepath.Join(fixedRoot, RoleGHDir)
+	return nestedShell(cloneflags, script, filepath.Join(gh, ghconfig.PrepushRepositoriesFile), filepath.Join(gh, ghconfig.PairsFile))
 }
 
 // oneLine is a report as one line of the test's output carries it: its lines, each trimmed and
@@ -1849,8 +2036,8 @@ func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 	}
 	for _, place := range []struct {
 		name    string // the component the role left a link at, one per case so the cases do not meet
-		plant   string // what replaced puts back at that component's own name: a dir or a link
-		target  string // the path under the root the walk is asked to make, relative to it
+		plant   string
+		target  string
 		dir     bool
 		wantErr bool
 	}{
@@ -2057,7 +2244,7 @@ func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 		},
 		Role: "a", Generation: 1,
 	}
-	err := privateHome(cfg, home, homes, work)
+	err := privateHome(cfg, home, homes, homeLayer{upper: upper, work: work})
 	if err == nil {
 		t.Fatalf("the role's home layer over the regular file %s went on, want the mount refused", home)
 	}
@@ -2159,7 +2346,7 @@ const roleDrainStaysBound = 30 * time.Second
 // was killed with no signal before it.
 //
 // The cases differ in what the descendant does once it has removed the file, and each reads how
-// role-init's wait loop ended from the line role-init logs as it leaves the loop (runRoleShim),
+// role-init's wait loop ended from the line role-init logs on leaving the loop (endRoleProcesses),
 // never from a clock of the stage's. One descendant goes on running, so nothing but the SIGKILL
 // ends it: the loop must end at its bound, with role-init's own clock past that bound. The other
 // leaves, and the loop must end with the namespace emptied, which is what tells it from a wait

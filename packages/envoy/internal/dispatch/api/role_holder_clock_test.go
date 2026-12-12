@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,10 +37,10 @@ func TestRoleHolderLookupUsesTheServersClock(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			ctx, cancel := context.WithCancel(t.Context())
-			t.Cleanup(cancel)
-			t.Cleanup(func() {
+			testcleanup.Add(t, cancel)
+			testcleanup.Add(t, func() {
 				select {
 				case <-release:
 				default:

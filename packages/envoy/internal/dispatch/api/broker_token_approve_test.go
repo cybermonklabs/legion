@@ -1,12 +1,9 @@
-// broker_token_approve_test.go holds that no token the secrets broker issued for a machine to hold
-// holds the approve scope, whatever its project scope, so every route that needs approve refuses
-// each of them at the gate, while the browser session of the person a token names is answered
-// there as before. The one broker-issued token that holds approve, the approve-only token the
-// broker's proxy spends and no machine holds, is approve_only_token_test.go's. A broker token is
-// made from a file on the machine that holds it (a machine login or a person's sign-in), so
-// whoever copies that file holds it; approve settles what only the person settles, so it needs
-// the person's browser, a personal token they chose to give it, or that approve-only token. The
-// answer to an approval request checks approve inside its handler, and its tests are the broker
+// broker_token_approve_test.go holds that a broker token without approve cannot use approve
+// routes, whatever its project scope, while the browser session of the person it names is
+// answered as before. A confirmed box sign-in holds approve, but Dispatch refuses its token on
+// the routes and states that create or approve credentials. The broker proxy's approve-only
+// token is covered by approve_only_token_test.go.
+// The answer to an approval request checks approve inside its handler, and its tests are the broker
 // rows of TestAnsweringAnApprovalAskNeedsTheApproveScope, on /api/v1 and on /api/v2, and of
 // TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope, for the same approval sent again. A
 // job's token does not hold person either, since it names no person, so every route that needs
@@ -16,10 +13,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -125,9 +124,9 @@ func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 }
 
 // TestNoBrokerTokenGetsApprove: each row of the route table that needs approve, by its own scopes
-// or, on /api/v2, by the one value of its body that needs it, refuses every kind of broker token
-// 403 before its handler runs, the token that acts as its person refused for approve itself, and
-// nothing reaches the secrets broker's decision routes. The same person's browser session is not
+// or, on /api/v2, by the one value of its body that needs it, refuses each test token that lacks
+// approve with 403 before its handler runs. A token that acts for its person is refused for
+// missing approve itself. Nothing reaches the secrets broker's decision routes. The same person's browser session is not
 // refused for its credential on any row. The rows are the table's own; a walk that found none, or
 // missed a row a stolen machine file would use (a credential approve, a machine login's revoke, a
 // personal token's mint, a decision's Keep, each at /api/v1 and at the /api/v2 route that answers
@@ -191,6 +190,195 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, brokerTestPerson, why, browser.Body.String())
 			}
 		})
+	}
+}
+
+// signInApproveAnswer is the introspection answer of a box sign-in its person confirmed.
+func signInApproveAnswer(jkt string) ciphertoken.Introspection {
+	answer := personScopedTokenAnswer(jkt)
+	answer.Scope = model.ScopePerson + " " + ciphertoken.ScopeApprove
+	return answer
+}
+
+func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "confirmed-box-sign-in"
+	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+	for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+		t.Run(path, func(t *testing.T) {
+			response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+			got := decodeBody[whoamiAnswer](t, response).Scopes
+			slices.Sort(got)
+			if response.Code != http.StatusOK || !slices.Equal(got, []string{model.ScopeApprove, model.ScopePerson}) {
+				t.Fatalf("%s under a confirmed box sign-in = %d %s, want 200 with person and approve alone", path, response.Code, response.Body.String())
+			}
+		})
+	}
+	t.Run("credential", func(t *testing.T) {
+		actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		if err != nil || actor.Credential == nil || !actor.Credential.SignInApprove || actor.Credential.ApproveOnly {
+			t.Fatalf("actor's credential = %+v, %v; want SignInApprove and not ApproveOnly", actor.Credential, err)
+		}
+	})
+	t.Run("review", func(t *testing.T) {
+		issue := createInteractionIssue(t, rig.handler, "APR", "Review from a confirmed box", "A spec")
+		path := versionReviewPath(issue.PrimaryArtifactID, "1")
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{"state": "approved"}))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("review under a confirmed box sign-in = %d %s, want 201", response.Code, response.Body.String())
+		}
+		if reviews := listReviews(t, rig.handler, issue.PrimaryArtifactID); len(reviews) != 1 ||
+			reviews[0].State != "approved" || reviews[0].Version != 1 || reviews[0].Actor.ID != brokerTestPerson {
+			t.Fatalf("stored reviews = %+v, want one approval of version 1 by the sign-in's person", reviews)
+		}
+	})
+	t.Run("p0 write", func(t *testing.T) {
+		issue := createInteractionIssue(t, rig.handler, "APW", "Priority from a confirmed box", "A spec")
+		assertScopeRefused(t, "a priority change by the confirmed box sign-in",
+			rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, token, map[string]any{"priority": 0})),
+			model.ScopeP0)
+	})
+}
+
+// credentialCreationRows is the fixed inventory. A nil state list marks a whole row.
+var credentialCreationRows = map[string][]string{
+	"POST /api/v1/me/agent-tokens":                    nil,
+	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
+	"POST /api/v2/me/agent-tokens":                    nil,
+	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
+	"POST /api/v1/credential-requests/machine-lookup": nil,
+	"POST /api/v1/credential-requests/{id}/approve":   nil,
+	"POST /api/v1/credential-requests/{id}/deny":      nil,
+	"POST /api/v2/machine-login-lookups":              nil,
+	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
+}
+
+func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T) {
+	t.Parallel()
+	broker, rig := newCredentialRelayRig(t)
+	caller := newBrokerCaller(t)
+	const token = "confirmed-box-with-approve"
+	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
+	routes := rig.served.routes()
+	t.Run("declarations", func(t *testing.T) {
+		seen := 0
+		for _, route := range routes {
+			name := route.Method + " " + route.Pattern
+			states, listed := credentialCreationRows[name]
+			if route.CreatesCredential != (listed && states == nil) || !slices.Equal(route.CreatesCredentialStates, states) {
+				t.Errorf("%s: declared whole=%v, states=%v; inventory lists it=%v with states=%v",
+					name, route.CreatesCredential, route.CreatesCredentialStates, listed, states)
+			}
+			if listed {
+				seen++
+			}
+		}
+		if seen != len(credentialCreationRows) {
+			t.Fatalf("mounted %d inventory rows, want %d", seen, len(credentialCreationRows))
+		}
+	})
+	tokens := func(t *testing.T) string {
+		t.Helper()
+		var snapshot string
+		err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+			(select jsonb_agg(to_jsonb(t) order by id) from agent_tokens t),
+			(select jsonb_agg(to_jsonb(t) order by id) from agent_read_tokens t)
+		)::text`).Scan(&snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	// Each fixture stands for a different broker record and code. The gate has to refuse
+	// before Dispatch learns which kind the code names.
+	kinds := []struct {
+		name, id, code string
+		record         wire.RecordResponse
+	}{
+		{"machine login", strings.Repeat("a", 64), "ABCD-2345", wire.RecordResponse{Kind: "launcher_credential"}},
+		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", wire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
+		{wire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", wire.RecordResponse{Kind: wire.KindPersonSignInApprove}},
+	}
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		states, listed := credentialCreationRows[name]
+		if !listed {
+			continue
+		}
+		if states == nil {
+			states = []string{""}
+		}
+		for _, state := range states {
+			for _, kind := range kinds {
+				t.Run(strings.TrimSpace(name+" "+state)+" "+kind.name, func(t *testing.T) {
+					target := strings.ReplaceAll(route.Pattern, "{id}", kind.id)
+					body := map[string]any{"code": kind.code}
+					if state != "" {
+						body["state"] = state
+					}
+					if strings.Contains(target, "agent-tokens") {
+						target = strings.ReplaceAll(route.Pattern, "{id}", existing.ID)
+						body = map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}
+						if route.Method == http.MethodPost {
+							body["name"] = "a token"
+						}
+					}
+					kind.record.RecordID, kind.record.State = kind.id, "pending"
+					broker.bodyByRoute["POST /v1/machine-logins/lookup"] = asJSON(t, kind.record)
+					before, beforeTokens := broker.calls, tokens(t)
+					request := caller.presenting(t, route.Method, target, token, body)
+					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
+					response := rig.serve(request)
+					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
+						t.Errorf("box sign-in: %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body.String())
+					}
+					if broker.calls != before || tokens(t) != beforeTokens {
+						t.Error("the refused request reached the broker or wrote a personal token")
+					}
+					browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
+					assertPastBoxApproveGate(t, browser)
+				})
+			}
+		}
+	}
+	var claimed int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = 'refused-credential-write'`).Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	if claimed != 0 {
+		t.Errorf("refused credential writes claimed %d idempotency keys, want none", claimed)
+	}
+	t.Run("dismissed", func(t *testing.T) {
+		before := broker.calls
+		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/credential-requests/"+kinds[0].id+"/state", token,
+			map[string]string{"state": "dismissed"}))
+		assertPastBoxApproveGate(t, response)
+		if broker.calls != before+1 {
+			t.Errorf("dismissed reached the broker %d times, want 1", broker.calls-before)
+		}
+	})
+	for _, route := range approveRows(rig.served) {
+		name := route.Method + " " + route.Pattern
+		if _, listed := credentialCreationRows[name]; listed {
+			continue
+		}
+		t.Run("allowed "+name, func(t *testing.T) {
+			response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
+			assertPastBoxApproveGate(t, response)
+		})
+	}
+}
+
+// assertPastBoxApproveGate checks admission, not the outcome of the handler's own input checks.
+func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	refused, _ := authRefusal(response)
+	if refused || (response.Code == http.StatusForbidden &&
+		decodeBody[refusalAnswer](t, response).Code == apicode.BrowserSignInRequired.Name()) {
+		t.Errorf("request did not pass the gate: %d %s", response.Code, response.Body.String())
 	}
 }
 

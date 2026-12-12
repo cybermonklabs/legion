@@ -24,20 +24,15 @@ const (
 	headingType = "heading"
 )
 
-// WindowBlock is one block of one owner, as the indexer that has just written it holds it: a
-// block of an item's body (Block, under the id its row keeps) or of a document. It is what a
-// window is built from, where Block is what a body splits into.
 type WindowBlock struct {
 	// ID is the block's id, stable across edits, which is what a window's id is anchored on.
 	ID string
 	// Type is the block's node type, as the document parser names it ("heading", "paragraph",
 	// "bullet_list", a table): Windows reads it only to find a heading.
 	Type string
-	// Text is the block's whole text.
 	Text string
 }
 
-// Window is one vector's worth of an owner's text.
 type Window struct {
 	// IDSuffix is what follows the owner key in the window's embeddings id, which the indexer
 	// writes as "<owner key>#<IDSuffix>": the id of the first block the window covers, and
@@ -132,7 +127,6 @@ func DocumentWindows(title string, blocks []WindowBlock) []Window {
 	return windows
 }
 
-// wholeBlocks is the window a run of neighbouring blocks makes, named for the first of them.
 func wholeBlocks(context string, run []WindowBlock) Window {
 	covers := make([]string, len(run))
 	texts := make([]string, len(run))
@@ -160,9 +154,6 @@ func pieces(context string, block WindowBlock) []Window {
 	return windows
 }
 
-// windowText is what one window embeds: the context, cut to WindowTextChars runes, and then
-// each text that holds anything, a blank line between them. A block holding no text is covered
-// by its window and adds nothing to what is embedded.
 func windowText(context string, texts ...string) string {
 	parts := make([]string, 0, len(texts)+1)
 	parts = append(parts, text.HeadRunes(context, WindowTextChars))

@@ -42,7 +42,6 @@ type GateFact struct {
 	ApprovedSHA256 string
 }
 
-// GateFactResult is the row after one fact (ApplyGateFact), and what the fact asks of its caller.
 type GateFactResult struct {
 	Gate record.DesignGate
 	// SeedWanted says the fact is a review of a version below the row's latest in hash mode
@@ -174,8 +173,6 @@ func SeedWanted(gate record.DesignGate, fact GateFact) bool {
 	return gate.Verdict != nil && fact.review() && fact.Version < gate.LatestVersion
 }
 
-// review says whether fact is a live review, an approval or a changes request, rather than a read
-// of the review Dispatch shows.
 func (f GateFact) review() bool {
 	return !f.Read && (f.Kind == DesignGateApproved || f.Kind == DesignGateChangesRequested)
 }
@@ -218,10 +215,6 @@ func enteredHashMode(gate record.DesignGate) record.DesignGate {
 	return gate
 }
 
-// readApplied applies a read of Dispatch's approval to a row in hash mode: the review it shows, by
-// today's rules, unless the row has applied a newer one (a review of a higher version, or
-// StaleReview); its latest version; and its verdict at that version where no digest is owed.
-// entering says the read is what put the row in hash mode (verdictTaken).
 func readApplied(gate record.DesignGate, fact GateFact, entering bool) record.DesignGate {
 	if fact.Kind == DesignGateApproved || fact.Kind == DesignGateChangesRequested {
 		if _, reviewed, ok := LatestReview(gate); !(ok && fact.Version < reviewed) && !StaleReview(gate, fact.Version, fact.Mark) {
@@ -239,10 +232,6 @@ func readApplied(gate record.DesignGate, fact GateFact, entering bool) record.De
 	return gate
 }
 
-// digestApplied applies an artifact.digest to a row in hash mode: a digest the row takes
-// (verdictTaken) raises the latest version to its own and gives its verdict and the approved
-// digest it names; any other changes nothing. entering says the digest is what put the row in
-// hash mode.
 func digestApplied(gate record.DesignGate, fact GateFact, entering bool) record.DesignGate {
 	verdict := record.GateVerdict{Version: fact.Version, Current: fact.Verdict != nil && *fact.Verdict, Digest: fact.Digest, Mark: fact.Mark}
 	if !verdictTaken(gate, verdict, entering, true) {
@@ -269,13 +258,6 @@ func reviewApplied(gate record.DesignGate, fact GateFact) record.DesignGate {
 	return gate
 }
 
-// verdictTaken says whether verdict replaces the one the row holds, by R3's order: a verdict for
-// a newer version, or for the same one with a later mark (record.EventMark.After). The verdict a
-// row in version mode was just given as it entered hash mode (entering) is replaced only by a
-// verdict at or above its version whose mark that entry verdict's is not after; an entry verdict
-// with no mark, from a row that held no review, comes after nothing (Departure D4). A guarded
-// verdict, a digest's or a read's, is also not taken where it is true at a version whose changes
-// request the row records with no approval of that version (Departure D5).
 func verdictTaken(gate record.DesignGate, verdict record.GateVerdict, entering, guarded bool) bool {
 	held := gate.Verdict
 	switch {
@@ -337,7 +319,6 @@ func verdictAfterReviews(gate record.DesignGate, toldChanges record.EventMark) r
 	return gate
 }
 
-// reviewMark is the mark of a review the row holds at version, zero where it holds none.
 func reviewMark(version *int, mark record.EventMark) record.EventMark {
 	if version == nil {
 		return record.EventMark{}
@@ -345,8 +326,6 @@ func reviewMark(version *int, mark record.EventMark) record.EventMark {
 	return mark
 }
 
-// samePointer says whether a and b point at values sameValue reads as one, a nil pointer equal to
-// nil alone.
 func samePointer[T any](a, b *T, sameValue func(T, T) bool) bool {
 	if a == nil || b == nil || a == b {
 		return a == b

@@ -99,6 +99,19 @@ func RequireSignalMasks(t testing.TB, lines ...string) {
 	require(t, has, needs, found)
 }
 
+// RequireFlockList ends t, under the package's rule, where this kernel keeps no list of its locks
+// in /proc/locks, which a row reads to see a process wait on a flock (testwait.WaitsOnAFlock). A
+// row that reads it calls it first, before anything it starts. Linux keeps the list; gVisor has no
+// /proc/locks.
+func RequireFlockList(t testing.TB) {
+	t.Helper()
+	has, found := true, "has a /proc/locks to read"
+	if _, err := os.ReadFile("/proc/locks"); err != nil {
+		has, found = false, fmt.Sprintf("could not read /proc/locks (%v)", err)
+	}
+	require(t, has, "the kernel's list of locks, /proc/locks, which shows a process that waits on a flock", found)
+}
+
 // judge is whether status, the probe shell's own, shows in each of lines the bit of the signal the
 // shell set there (shows), and what it showed.
 func judge(status string, lines []string) (bool, string) {

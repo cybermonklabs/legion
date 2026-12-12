@@ -68,7 +68,6 @@ if row cf; then
   passed "(cf) a holder of create on Kyverno's ClusterPolicy or MutatingPolicy (rv15), or Kubewarden's ClusterAdmissionPolicy, exits 1; the CRD with no holder exits 0; a refused list of CRDs reads UNKNOWN"
 fi
 
-# --- (cg) An admission policy's parameter object, named by its binding's paramRef. ---
 param_row() {
   local dir="$world/clusters/operator-cluster"
   base_world
@@ -150,8 +149,6 @@ if row ci; then
   passed "(ci) an installed workload allowlist and a refused list of them read UNKNOWN, and a holder of create on allowlistsynchronizers exits 1"
 fi
 
-# --- (cm) Backup for GKE: a restore, chosen in Google Cloud by a holder of its restore rights,
-# recreates a backup's workloads and RBAC in the cluster, which no review here sees. ---
 backup_row() {
   local cluster=operator-cluster step="live: RBAC on operator-cluster"
   base_world

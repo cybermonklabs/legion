@@ -58,7 +58,7 @@ func holdOne(ctx context.Context, t *testing.T, s *Store, project string, token 
 // names or none, the hold outlives the claim's retirement and its row, and a name two claims
 // recorded before the table existed is held for neither and named for an operator to settle. A hold
 // is its project's, as a daemon serves one project: another project's claim of the same name is
-// another daemon's, whose pods the broker keeps apart (exchange.PodLaunchPrincipal).
+// another daemon's, whose pods the broker keeps apart (exchange.LaunchedBy).
 //
 // The controls (the pull request records each run): a conflict that hands the name to its latest
 // caller (`on conflict (project, kind, name) do update set claim = excluded.claim`) answers the

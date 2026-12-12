@@ -105,7 +105,6 @@ func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where st
 	return &version, body, nil
 }
 
-// PassReport counts what one pass did and names each row it could not do.
 type PassReport struct {
 	// Done is the rows the pass moved, restored or verified.
 	Done int
@@ -170,9 +169,6 @@ func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer)
 	}
 }
 
-// moveRow writes one row's bytes to the store, reads them back and checks the hash, and only then
-// clears the row, in one update that clears only a row still holding them. It reports whether
-// this call cleared the row.
 func moveRow(ctx context.Context, pool Querier, store Store, id, sha, mime string, body []byte) (bool, error) {
 	if got := SHA256(body); got != sha {
 		return false, fmt.Errorf("row records sha256 %s but its bytes hash to %s", sha, got)

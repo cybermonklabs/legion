@@ -12,7 +12,6 @@ import { dirname, join, resolve } from "node:path"
 const repoRoot = resolve(import.meta.dir, "..", "..", "..")
 const script = join(".github", "scripts", "release-claude-envoy-manifest-repository.sh")
 const repoPaths = join(".github", "scripts", "repo-paths.sh")
-/** The manifest the script rewrites first. */
 const packageJson = "packages/claude-envoy/package.json"
 const manifests = [packageJson, "packages/claude-envoy/codex/package.json"]
 const committed = {
@@ -35,8 +34,6 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 })
 
-/** A root at <scratch>/<name> holding the two scripts and the two manifests, each with the text
- *  `texts` gives it, or the committed one. */
 async function releaseRoot(name: string, texts: Record<string, string>): Promise<string> {
   const root = join(scratch, name)
   for (const file of [script, repoPaths]) {
@@ -83,10 +80,6 @@ test("the publishing repository's url is written into both manifests", async () 
   })
 })
 
-// A manifest jq cannot parse stops the step there. Main's body ran `jq … > tmp.json && mv …` in a
-// loop over the two manifests: the failing jq was not the last command of its list, so `set -e`
-// let the loop go on, the second manifest was written, and the step passed with the first one
-// still naming the committed repository.
 test("a manifest jq cannot parse fails the step before the next manifest is written", async () => {
   const root = await releaseRoot("unparsable", { [packageJson]: "not json\n" })
   const { exitCode, stderr } = await pointManifests(root)

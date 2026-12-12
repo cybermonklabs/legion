@@ -21,7 +21,7 @@ type ETags struct {
 	limit   int
 	size    int
 	entries map[string]*list.Element
-	order   *list.List // front: read most recently; each element an *etagEntry
+	order   *list.List
 }
 
 // etagEntry is one URL's kept answer.

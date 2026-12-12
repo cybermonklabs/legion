@@ -589,18 +589,17 @@ func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstor
 	return s.Store.List(ctx, prefix, opts)
 }
 
-// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes (ca-parser, Verification v9): a
-// reread's value read records its outcome under the writer lock, and its wait for that lock ends
-// with the reread's own context, as the reread's first wait for it does. So a reread whose
-// deadline passes while a reload stuck on its listing holds the lock returns by that deadline and
-// records nothing: the secret's state stays as the reread left it, and the reload, once its
-// listing answers, reads that version again and records it itself. It runs in a synctest bubble,
-// whose clock moves only once every goroutine of it is blocked, so the deadline passes while the
-// reread waits for the lock and at no other step.
+// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes: a reread's value read records its
+// outcome under the writer lock, and its wait for that lock ends with the reread's own context, as
+// the reread's first wait for it does. So a reread whose deadline passes while a reload stuck on
+// its listing holds the lock returns by that deadline and records nothing: the secret's state
+// stays as the reread left it, and the reload, once its listing answers, reads that version again
+// and records it itself. It runs in a synctest bubble, whose clock moves only once every goroutine
+// of it is blocked, so the deadline passes while the reread waits for the lock and at no other
+// step.
 //
-// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx
-// (fbaa5626); the reread then waits for the reload to let go, past its deadline, and this test
-// fails.
+// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx;
+// the reread then waits for the reload to let go, past its deadline, and this test fails.
 func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
@@ -717,4 +716,103 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
 		t.Fatalf("the mint's refusal under the listed key logged:\n%s\nwant:\n%s", got, want)
 	}
+}
+
+// TestARefusalOfAStoredValueHoldsNoPartOfIt: a value refusal's detail is the decoder's words for
+// what is wrong with a stored value, and a profile's refusal carries its source's, so no line the
+// policy writes holds any part of a stored value. For each type secrets.ParseValue decodes
+// (policy.Types), a secret whose whole value is the marker and one whose value is a JSON object of
+// that type's fields holding the marker are refused value-malformed at the first load, and a
+// profile of the github-app object profile-source-missing; every RefusedMessage line of them
+// carries a detail, and no eight bytes of the marker appear anywhere in the log. The tests that
+// pin those lines take the detail from the decoder itself (decodeWhy), so a decoder whose words
+// quoted the value passes them and fails this one.
+func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
+	// marker appears in no name or other input here. It is digits alone, so the github-app object,
+	// whose app_id holds it, passes the id check and is refused at its private_key, which
+	// githubappjwt.ParseKey reads.
+	const marker = "6271804935518260473917402658"
+	objects := map[string]string{
+		policy.TypeGitHubApp: `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
+		// The account is keyed acme, since the decoder names an account once it reads it as a
+		// login, and expires_at names a time, without which the object does not decode at all.
+		policy.TypeGitHubInstallations: `{"shapeVersion": 1, "installations": {"acme": {"installation_id": 41, "token": "` + marker +
+			`", "expires_at": "2030-01-01T00:00:00Z", "permissions": {"contents": "` + marker + `"}, "repository_selection": "` + marker +
+			`", "repositories": ["` + marker + `"], "installation_repositories": ["` + marker + `"], "repository_scope": "` + marker + `"}}}`,
+		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
+			`", "refresh_token": "` + marker + `"}`,
+		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
+		// The decoder takes any text but white space alone for either id.
+		policy.TypeAzureLogin: `{"tenant_id": "` + marker + `", "client_id": " "}`,
+		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
+			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
+	}
+	const profile = "GITHUB_APP_OBJECT_READ"
+	var stored []memory.Secret
+	want := map[string]string{profileKey(profile): policy.ReasonProfileSourceMissing}
+	for _, secretType := range policy.Types {
+		object, held := objects[secretType]
+		if !held {
+			t.Fatalf("the test stores no object of type %s", secretType)
+		}
+		tier := policy.TierAgent
+		if secretType == policy.TypeAnthropicFederation {
+			tier = policy.TierHuman
+		}
+		base := strings.ToUpper(strings.ReplaceAll(secretType, "-", "_"))
+		for name, value := range map[string]string{base + "_TEXT": marker, base + "_OBJECT": object} {
+			if policy.DecodeValue(secretType, value) == nil {
+				t.Fatalf("the decoder reads the value of %s; want it refused", name)
+			}
+			stored = append(stored, policytest.TypeSecret(name, typeOwner, tier, secretType, value))
+			want[policytest.ID(name)] = policy.ReasonValueMalformed
+		}
+	}
+	logged := policytest.CaptureLog(t)
+	cur := policytest.ProfiledCurrent(t, memory.New(stored...),
+		policytest.ProfilesFile(`{"name": "`+profile+`", "source": "GITHUB_APP_OBJECT", `+acmeRead+`}`))
+	written := logged.String()
+
+	set := cur.Get()
+	for id, reason := range want {
+		if got := set.Refused[id]; got.Reason != reason {
+			t.Errorf("%s is refused as %+v; want %s", id, got, reason)
+		}
+		named := false
+		for line := range strings.Lines(written) {
+			if !strings.HasPrefix(line, "ERROR "+policy.RefusedMessage+" name="+id+" ") {
+				continue
+			}
+			named = named || strings.Contains(line, " reason="+reason+" ")
+			if detailOf(t, line) == "" {
+				t.Errorf("a %s line carries no detail:\n%s", policy.RefusedMessage, line)
+			}
+		}
+		if !named {
+			t.Errorf("no %s line refuses %s as %s; the log:\n%s", policy.RefusedMessage, id, reason, written)
+		}
+	}
+	for line := range strings.Lines(written) {
+		for i := 0; i+8 <= len(marker); i++ {
+			if window := marker[i : i+8]; strings.Contains(line, window) {
+				t.Errorf("a line holds %q, eight bytes of a stored value:\n%s", window, line)
+				break
+			}
+		}
+	}
+}
+
+// detailOf is the detail a RefusedMessage line carries, its last field, unquoted where slog's text
+// output quotes it; "" for a line that carries none.
+func detailOf(t *testing.T, line string) string {
+	t.Helper()
+	_, detail, found := strings.Cut(strings.TrimSuffix(line, "\n"), " detail=")
+	if !found || !strings.HasPrefix(detail, `"`) {
+		return detail
+	}
+	unquoted, err := strconv.Unquote(detail)
+	if err != nil {
+		t.Fatalf("the detail of %q is no quoted string: %v", line, err)
+	}
+	return unquoted
 }

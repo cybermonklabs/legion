@@ -4,8 +4,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// lineSuffix is the spaces and tabs ending the line text's segment stands on, and where they start,
-// or whether a backslash ends the line instead, a hard break that keeps what stands before it.
 func lineSuffix(text *ast.Text, source []byte) (start int, run string, backslash bool) {
 	end := text.Segment.Stop
 	for end < len(source) && source[end] != '\n' {

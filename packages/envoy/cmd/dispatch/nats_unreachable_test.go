@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -30,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // natsDownCommit is the commit the process started while NATS is down is stamped with, which its
@@ -40,15 +44,15 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 // `nats` false, an API read answers, an agent view on the live socket ends at once as `dropped`,
 // which the page answers by subscribing again, rather than holding a view nothing reaches, and the
 // webhook sweeper's first pass runs and says why it swept nothing. Once the server answers, every
-// client connects with no restart: `nats` reads true, an issue written afterwards has its event on
-// the stream, the announcement of the stamped build is on it, both delivery intakes bind their
-// durables, and an agent view relays a session's frame. Before INFRA-555 the boot exited on the
-// first failed connect.
+// client connects with no restart: `nats` reads true, `missing_streams` is empty, an issue written
+// afterwards has its event on the stream, the announcement of the stamped build is on it, both
+// delivery intakes bind their durables, and an agent view relays a session's frame.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	srv.Stop(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -56,14 +60,15 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	}))
 	t.Cleanup(github.Close)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: natsURL,
-		Binary:  cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit),
-		Env:     githubAppEnv(t, github.URL),
+		NATSURL:       natsURL,
+		SkipProvision: true,
+		Binary:        cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit),
+		Env:           githubAppEnv(t, github.URL),
 	})
 
 	process.waitHealthy(t)
-	if status, health := process.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS {
-		t.Fatalf("/healthz while NATS is down = %d %+v, want 200 with ok true and nats false", status, health)
+	if status, health := process.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
+		t.Fatalf("/healthz while NATS is down = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	process.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
@@ -72,17 +77,13 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
 
 	srv.Start(t)
-	process.waitForHealth(t, 30*time.Second, "nats true", func(health healthBody) bool {
-		return health.OK && health.NATS != nil && *health.NATS
+	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
+		return health.OK && health.NATS != nil && *health.NATS && health.MissingStreams != nil && len(*health.MissingStreams) == 0
 	})
 	js, err := testnats.Connect(t, natsURL).JetStream()
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
-	waitUntil(t, 30*time.Second, "the stream the process owns", func() bool {
-		_, err := js.StreamInfo(bus.Stream)
-		return err == nil
-	})
 	key, _ := process.createIssue(t)
 	issueTopic := "notifications.dispatch.issue." + key + "."
 	waitUntil(t, 30*time.Second, "the issue's event and the build's announcement on the stream", func() bool {
@@ -146,11 +147,12 @@ func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 
 // healthBody is the part of /healthz these tests read.
 type healthBody struct {
-	OK            bool  `json:"ok"`
-	DB            bool  `json:"db"`
-	NATS          *bool `json:"nats"`
-	SignIn        *bool `json:"signin"`
-	ServiceTokens *bool `json:"service_tokens"`
+	OK             bool      `json:"ok"`
+	DB             bool      `json:"db"`
+	NATS           *bool     `json:"nats"`
+	MissingStreams *[]string `json:"missing_streams"`
+	SignIn         *bool     `json:"signin"`
+	ServiceTokens  *bool     `json:"service_tokens"`
 }
 
 // health reads /healthz once, bounded so a probe that hangs fails the test.
@@ -158,6 +160,12 @@ func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	return p.healthUnder(t, ctx)
+}
+
+// healthUnder reads /healthz once under the caller's context.
+func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, healthBody) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
 		t.Fatalf("build the /healthz request: %v", err)
@@ -213,7 +221,7 @@ type agentViewFrame struct {
 // agent view, as an agent's page does. The socket closes when the test ends.
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
@@ -314,6 +322,9 @@ func holdsAll(line string, parts ...string) bool {
 	return true
 }
 
+// logAttribute is one key=value of a slog text line, its value quoted or bare.
+var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
+
 // logged reports whether the process has written a line holding all of parts.
 func (p *dispatchProcess) logged(parts ...string) bool {
 	return len(p.logLines(parts...)) > 0
@@ -358,6 +369,26 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// awaitLog is waitForLog with no bound of its own.
+func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
+		if p.logged(parts...) {
+			return nil, true
+		}
+		select {
+		case <-p.Exited:
+			// Exited closes only once the output is whole, so this read is final.
+			if p.logged(parts...) {
+				return nil, true
+			}
+			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+		default:
+		}
+		return p.Output, false
+	})
 }
 
 // readStreamFrom is every envelope the stream retains past head, in sequence order

@@ -407,7 +407,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 		Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice,
 		Mark: record.EventMark{Seq: 9, At: reviewed.Add(5 * time.Minute)}}
 	clearTree := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-		return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", at)
+		return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1, at)
 	}
 	clearIssue := func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
 		issue, err := record.NewStore().Issue(ctx, tx, "LEGION-1")
@@ -601,7 +601,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
 	}{
 		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", at)
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1, at)
 		}},
 		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
 			issue, err := record.NewStore().Issue(ctx, tx, "LEGION-1")

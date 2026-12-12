@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,18 +77,29 @@ func claimListener(t *testing.T, live *liveRegistry, gate func(lookup int)) *htt
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener
 }
 
 // claimHandler is a server whose Envoy listener lists exactly the sessions in live and never
 // holds a lookup open, with the database behind it, and its Deps for a test that needs to run one
 // request on a connection of its own (oneConnectionHandler), for a test that reaches past the
-// routes.
+// routes. Its walk of who owns an issue's status runs under a bound past any run
+// (testServerOptions' claimWalkBound) rather than production's 500 ms, so a test that asserts the
+// walk's answer (TestClaimAnswersWhoOwnsTheIssuesStatus) reads that answer however loaded the
+// machine is, never the field omitted because the walk was slow.
 func claimHandler(t *testing.T, live *liveRegistry) (http.Handler, *store.Store, Deps) {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: claimListener(t, live, nil).URL})
-	return handler, database, deps
+	return claimHandlerOn(t, live, testServerOptions{claimWalkBound: pastTheRun})
+}
+
+// claimHandlerOn is claimHandler on a server built from options, with the listener's URL set in
+// them: for a test that stands a walk of its own in for the claim's (claimWalkStatement), under a
+// bound of its own.
+func claimHandlerOn(t *testing.T, live *liveRegistry, options testServerOptions) (http.Handler, *store.Store, Deps) {
+	t.Helper()
+	options.envoyURL = claimListener(t, live, nil).URL
+	return newTestServer(t, options)
 }
 
 // awaitLookup waits for the listener lookup a gated test is expecting. Its one bound is the test
@@ -453,6 +466,8 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 		{"no such label on it or above it", plain, false},
 	} {
 		t.Run(want.name, func(t *testing.T) {
+			// Each row claims and releases an issue of its own, so the rows run beside each other.
+			t.Parallel()
 			claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+want.key+"/claim", map[string]any{
 				"actor": claimActorBody("session-one", "Implementer"),
 			})
@@ -495,23 +510,20 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 // TestClaimSurvivesAFailingLegionLabelWalk: the walk that answers who owns the status runs inside
 // the claim's own transaction, so its failure once rolled back a claim that had otherwise
 // succeeded. A claim is what stops two sessions working one issue; the advisory answer is not.
-// The failure is forced by pointing legionManagedStatusSQL at a statement Postgres refuses.
+// The failure is forced by standing a statement Postgres refuses in for the walk, on this test's
+// own server (testServerOptions' claimWalkStatement), so the test runs beside the others. The
+// walk's bound is past any run, so what omits the field is the refusal and never the bound. The
+// package's other seam, server.adviceQueryHook, is not used instead because it fires from
+// computeWriteAdvice (write_advice.go) and never reaches claimWrite.
 func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
-	// Not parallel: it writes the package variable legionManagedStatusSQL.
+	t.Parallel()
 	live := &liveRegistry{}
 	live.set("session-one")
-	handler, _, _ := claimHandler(t, live)
+	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
+		claimWalkStatement: `select from no_such_relation_for_the_legion_walk`,
+		claimWalkBound:     pastTheRun,
+	})
 	key := claimIssueKey(t, handler, "triage")
-
-	// Swapping a package-level statement is safe only because no test in internal/dispatch/api
-	// calls t.Parallel, so no other test's walk can read the broken one before the cleanup puts
-	// it back; a test added here that does call t.Parallel breaks this one. The package's
-	// purpose-built seam, server.adviceQueryHook, is not used instead because it fires from
-	// computeWriteAdvice (write_advice.go) and never reaches claimWrite, and a hook that exists
-	// only for this test has no business in the claim path.
-	healthy := legionManagedStatusSQL
-	legionManagedStatusSQL = `select from no_such_relation_for_the_legion_walk`
-	t.Cleanup(func() { legionManagedStatusSQL = healthy })
 
 	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
@@ -541,23 +553,26 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 // write deadline - stopped the savepoint's rollback, failed the COMMIT and discarded a claim that
 // had otherwise succeeded. Two changes close both: the walk now runs before any of the claim's
 // writes, so nothing at all sits between appendEvent and COMMIT, and it runs detached from the
-// request (context.WithoutCancel) inside a savepoint bounded at 500 ms, as the advice path bounds
-// the same predicate (issue_claim.go, write_advice.go).
+// request (context.WithoutCancel) inside a savepoint bounded at 500 ms (claimWalkTimeout), as the
+// advice path bounds the same predicate (issue_claim.go, write_advice.go).
 //
 // The statement below stands in for a walk that hangs, as the test above stands in for one
-// Postgres refuses, under the same package-level swap and the same no-t.Parallel constraint. It
-// sleeps ten times the bound, so what ends it is the bound; nothing in this test races a Go
-// timer against the database, and nothing asserts on elapsed time.
+// Postgres refuses, on this test's own server (testServerOptions' claimWalkStatement), so the test
+// runs beside the others. That server bounds the walk at 10 ms (claimWalkBound) rather than
+// production's 500 ms, and the stand-in sleeps five seconds, far past it: it never finishes
+// inside the bound, however fast or loaded the machine, so what ends it is the bound, and no
+// verdict here rests on the short value. Nothing in this test races a Go timer against the
+// database, and nothing asserts on elapsed time. The release below runs the same stand-in, so its
+// walk too is ended by the bound and costs it the field alone.
 func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
-	// Not parallel: it writes the package variable legionManagedStatusSQL.
+	t.Parallel()
 	live := &liveRegistry{}
 	live.set("session-one")
-	handler, _, _ := claimHandler(t, live)
+	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
+		claimWalkStatement: `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`,
+		claimWalkBound:     10 * time.Millisecond,
+	})
 	key := claimIssueKey(t, handler, "triage")
-
-	healthy := legionManagedStatusSQL
-	legionManagedStatusSQL = `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`
-	t.Cleanup(func() { legionManagedStatusSQL = healthy })
 
 	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
@@ -580,12 +595,40 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	if issue := decodeBody[claimedIssue](t, read); issue.Claim == nil || issue.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the issue holds no claim after a hanging walk: %s", read.Body.String())
 	}
-	legionManagedStatusSQL = healthy
 	released := bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
 	})
 	if released.Code != http.StatusOK {
 		t.Fatalf("release after a hanging walk: status=%d body=%s", released.Code, released.Body.String())
+	}
+}
+
+// TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk: claimWalkBound is a time.Duration, and
+// the walk's statement_timeout is set from it in whole milliseconds, while Postgres reads a
+// statement_timeout of zero as no timeout at all. A bound shorter than a millisecond is still a
+// bound: it ends the walk that hangs, as TestClaimSurvivesAHangingLegionLabelWalk's 10 ms does,
+// and never turns into that zero, which would leave the claim waiting out the stand-in's whole
+// sleep and answer the field the bound was set to cut off.
+func TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk(t *testing.T) {
+	t.Parallel()
+	live := &liveRegistry{}
+	live.set("session-one")
+	const bound = 500 * time.Microsecond
+	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
+		claimWalkStatement: `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`,
+		claimWalkBound:     bound,
+	})
+	key := claimIssueKey(t, handler, "triage")
+
+	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody("session-one", "Implementer"),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim under a hanging walk bounded at %s: status=%d body=%s", bound, claimed.Code, claimed.Body.String())
+	}
+	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
+		t.Fatalf("the walk under a %s bound ran to its end and answered legion_managed_status, so no statement_timeout bounded it: %s",
+			bound, claimed.Body.String())
 	}
 }
 
@@ -737,6 +780,101 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 	}
 }
 
+// claimEventAncestors is the ancestors member of a claim or release event, failing the test when
+// the payload has none: a reader (the web app's issue map) takes a missing member as an event of
+// an older server and refreshes every map it holds, so a root's event must carry [] rather than
+// leave the member out.
+func claimEventAncestors(t *testing.T, event claimEventRow) []string {
+	t.Helper()
+	raw, ok := event.Payload["ancestors"].([]any)
+	if !ok {
+		t.Fatalf("%s (%v) carries no ancestors list: %+v", event.Type, event.Payload["reason"], event.Payload)
+	}
+	ancestors := make([]string, 0, len(raw))
+	for _, key := range raw {
+		text, ok := key.(string)
+		if !ok {
+			t.Fatalf("%s ancestors holds a non-string %v: %+v", event.Type, key, event.Payload)
+		}
+		ancestors = append(ancestors, text)
+	}
+	return ancestors
+}
+
+// A claim and a release name the issue's ancestors, parent first up to the root, as issue.created,
+// issue.updated and issue.closed do (newIssueEventPayload), so a reader that draws the tree above
+// the issue knows which of its maps the claim moved. The release a close makes carries them too,
+// and a root's claim and release carry [].
+func TestClaimAndReleaseEventsNameTheIssuesAncestors(t *testing.T) {
+	t.Parallel()
+	live := &liveRegistry{}
+	live.set("session-one")
+	handler, _, _ := claimHandler(t, live)
+	root := labelledIssueKey(t, handler, "TEST", "Move the billing ledger to the new store", nil, "")
+	parent := labelledIssueKey(t, handler, "TEST", "Copy the ledger's history", nil, root)
+	grandchild := labelledIssueKey(t, handler, "TEST", "Check the copied balances", nil, parent)
+	claim := func(key string) {
+		t.Helper()
+		if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody("session-one", "Implementer"),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("claim %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+	release := func(key string) {
+		t.Helper()
+		if response := bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody("session-one", "Implementer"),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("release %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+
+	claim(grandchild)
+	release(grandchild)
+	claim(grandchild)
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{
+		"status": "done",
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", grandchild, response.Code, response.Body.String())
+	}
+	claim(root)
+	release(root)
+
+	for _, want := range []struct {
+		key       string
+		types     []string
+		reasons   []string
+		ancestors []string
+	}{
+		{
+			key:       grandchild,
+			types:     []string{"issue.claimed", "issue.released", "issue.claimed", "issue.released"},
+			reasons:   []string{"claimed", "released", "claimed", "closed"},
+			ancestors: []string{parent, root},
+		},
+		{
+			key:       root,
+			types:     []string{"issue.claimed", "issue.released"},
+			reasons:   []string{"claimed", "released"},
+			ancestors: []string{},
+		},
+	} {
+		events := claimEvents(t, handler, want.key)
+		if len(events) != len(want.types) {
+			t.Fatalf("%s claim events: %+v, want %v", want.key, events, want.types)
+		}
+		for index, event := range events {
+			if event.Type != want.types[index] || event.Payload["reason"] != want.reasons[index] {
+				t.Fatalf("%s event %d: %s (%v), want %s (%s)", want.key, index, event.Type, event.Payload["reason"], want.types[index], want.reasons[index])
+			}
+			if got := claimEventAncestors(t, event); !slices.Equal(got, want.ancestors) {
+				t.Errorf("%s %s (%s) ancestors %q, want %q", want.key, event.Type, want.reasons[index], got, want.ancestors)
+			}
+		}
+	}
+}
+
 func TestClaimIsOnEveryIssueRead(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -777,14 +915,16 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
 	live.set("session-one", "session-two", "session-three")
-	release := make(chan struct{})
+	held, release := heldUntilReleased(t)
 	lookups := make(chan int, 8)
 	listener := claimListener(t, live, func(lookup int) {
 		lookups <- lookup
 		// Exactly the first lookup waits, until the test has moved the claim to another
 		// session; every later lookup (the third session's, and the redo's) answers at once.
+		// The release is heldUntilReleased's, so a test that fails before it never leaves the
+		// lookup waiting in the listener's cleanup.
 		if lookup == 1 {
-			<-release
+			<-held
 		}
 	})
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
@@ -817,12 +957,12 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 		t.Fatalf("the third session takes the ended holder's claim: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 	live.set()
-	close(release)
+	release()
 
 	// The redo re-reads the holder and re-asks the listener: session-three has ended, so the
 	// contested claim lands as a takeover. With one attempt (no redo) this is a 409 instead,
 	// because the stale snapshot still has session-three live.
-	response := <-contested
+	response := testwait.Receive(t, "the contested claim's answer once its first lookup was let go", contested)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the redone claim must take the ended holder's claim: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -849,12 +989,12 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
 	live.set("session-one", "session-two")
-	release := make(chan struct{})
+	held, release := heldUntilReleased(t)
 	lookups := make(chan int, 8)
 	listener := claimListener(t, live, func(lookup int) {
 		lookups <- lookup
 		if lookup == 1 {
-			<-release
+			<-held
 		}
 	})
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
@@ -885,9 +1025,9 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 	}); response.Code != http.StatusOK {
 		t.Fatalf("the third session claims the free issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	close(release)
+	release()
 
-	response := <-contested
+	response := testwait.Receive(t, "the contested claim's answer once its lookup was let go", contested)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("a live holder found after the snapshot must not lose its claim: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -962,17 +1102,22 @@ func TestContendedClaimAnswerNamesNoLiveness(t *testing.T) {
 func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 	t.Parallel()
 	// One holder change per attempt the bound allows, each made while that attempt's lookup is
-	// held open. A later lookup is never held: a cycle that judged a third time would answer
-	// from it rather than hang.
+	// held open on a release of its own (heldUntilReleased, so a test that fails while a lookup
+	// is held never leaves it waiting in the listener's cleanup). A later lookup is never held: a
+	// cycle that judged a third time would answer from it rather than hang.
 	changes := []string{"session-two", "session-three"}
 	live := &liveRegistry{}
 	live.set("session-one", "session-two", "session-three", "session-nine")
 	lookups := make(chan int, 8)
-	gate := make(chan struct{})
+	held := make([]<-chan struct{}, len(changes))
+	releases := make([]func(), len(changes))
+	for attempt := range changes {
+		held[attempt], releases[attempt] = heldUntilReleased(t)
+	}
 	listener := claimListener(t, live, func(lookup int) {
 		lookups <- lookup
 		if lookup <= len(changes) {
-			<-gate
+			<-held[lookup-1]
 		}
 	})
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
@@ -996,10 +1141,10 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 		if response := claim(next); response.Code != http.StatusOK {
 			t.Fatalf("%s takes the free issue: status=%d body=%s", next, response.Code, response.Body.String())
 		}
-		gate <- struct{}{}
+		releases[attempt]()
 	}
 
-	response := <-contested
+	response := testwait.Receive(t, "the contested claim's answer once every attempt's lookup was let go", contested)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("a claim whose holder changed at every attempt: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1032,7 +1177,9 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 // never took as "nobody is live" and take a running session's claim.
 func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 	t.Parallel()
+	// Each case builds a server and a database of its own, so the two run beside each other.
 	t.Run("a stale self-release", func(t *testing.T) {
+		t.Parallel()
 		live := &liveRegistry{}
 		live.set("session-one", "session-two")
 		handler, database, deps := claimHandler(t, live)
@@ -1051,6 +1198,7 @@ func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 	})
 
 	t.Run("a claim judged against nobody", func(t *testing.T) {
+		t.Parallel()
 		live := &liveRegistry{}
 		live.set("session-one", "session-two")
 		handler, database, deps := claimHandler(t, live)
@@ -1125,6 +1273,9 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 		{name: "a release", method: http.MethodDelete},
 	} {
 		t.Run(write.name, func(t *testing.T) {
+			// Each write builds a server and a database of its own, so the two run beside each
+			// other.
+			t.Parallel()
 			live := &liveRegistry{}
 			live.set("session-one")
 			handler, database, deps := claimHandler(t, live)
@@ -1190,14 +1341,18 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 
 // The statement's moment is a floor, not the value: a row whose updated_at is already past this
 // statement's clock keeps it through a PATCH, a claim and a release, as it does through an event
-// (TestEventDoesNotMoveIssueUpdatedAtBackward).
+// (TestEventDoesNotMoveIssueUpdatedAtBackward). The clock each of those writes stamps with is the
+// database's (now() or clock_timestamp()), so the row's updated_at is set past the database's own
+// moment (databaseNow), by more than any run (pastTheRun): no write's clock reaches it however
+// long a loaded machine takes over the three, and no drift between this process's clock and the
+// database's decides the case.
 func TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
 	live.set("session-one")
 	handler, database, _ := claimHandler(t, live)
 	key := claimIssueKey(t, handler, "todo")
-	future := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	future := databaseNow(t, database.Pool).Add(pastTheRun)
 	if _, err := database.Pool.Exec(context.Background(), `update issues set updated_at = $2 where key = $1`, key, future); err != nil {
 		t.Fatalf("set a future updated_at: %v", err)
 	}

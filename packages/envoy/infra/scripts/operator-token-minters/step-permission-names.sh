@@ -7,6 +7,14 @@ step="permission names"
 mark
 checked_names=("${CONTAINER_PERMISSIONS[@]}" "${GSA_PERMISSIONS[@]}" "${SQL_PERMISSIONS[@]}" "${FLEET_PERMISSIONS[@]}"
   "${IAM_WRITE_PERMISSIONS[@]}" "${DEPLOYMENT_MANAGER_PERMISSIONS[@]}" secretmanager.versions.access storage.objects.get)
+# Each permission's role, in first-use order, for role_perms_batch, which describes each role once,
+# before the loop, so one jq parses them all.
+roles_order=()
+for permission in "${checked_names[@]}"; do
+  granting_role "$permission"
+  roles_order+=("$GRANTING_ROLE")
+done
+role_perms_batch "${roles_order[@]}"
 declare -A roles_used=()
 for permission in "${checked_names[@]}"; do
   granting_role "$permission"

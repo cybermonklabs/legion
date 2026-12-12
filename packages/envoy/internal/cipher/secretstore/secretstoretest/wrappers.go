@@ -38,10 +38,12 @@ func (h Held) Describe(ctx context.Context, id string, opts secretstore.ReadOpti
 }
 
 // Failing is Store with each call whose error is set answering that error, and every other call
-// answered by Store.
+// answered by Store. A Describe answers DescribeErr for every id, or, when DescribeID is set, for
+// that id alone and by Store for every other.
 type Failing struct {
 	secretstore.Store
 	ListErr, DescribeErr, ReadErr error
+	DescribeID                    string
 }
 
 func (f Failing) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
@@ -52,7 +54,7 @@ func (f Failing) List(ctx context.Context, prefix string, opts secretstore.ReadO
 }
 
 func (f Failing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
-	if f.DescribeErr != nil {
+	if f.DescribeErr != nil && (f.DescribeID == "" || id == f.DescribeID) {
 		return secretstore.Listing{}, f.DescribeErr
 	}
 	return f.Store.Describe(ctx, id, opts)

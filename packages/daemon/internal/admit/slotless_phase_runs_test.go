@@ -88,11 +88,10 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	})
 }
 
-// Accepting, retro and merging (record.InSlotlessPhase, in every order a task's steps run in) run
-// on no row of the cap's at all. The cap counts the issues whose change is still to
-// write, and the sign-off, the retro and the merge write no more of it (record.KeepsSlot), so the
-// start of each of those phases waits for no row (workflow.StartOrOwe reads
-// record.PhaseKeepsSlot) and is claimable the moment it is written.
+// This test seeds no review bindings. Its issues in accepting, retro and merging hold no row
+// of the cap's (record.SlotRule.InSlotlessPhase). Each start in those phases waits for no row
+// (workflow.StartOrOwe reads record.SlotRule.KeepsSlotAt) and is claimable the moment it is
+// written.
 //
 // The cap is full throughout, which is what tells the two kinds of start apart: in the same
 // reading, the start of an issue at work that holds no row stays unclaimable, and so does the
@@ -109,6 +108,7 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 // no queued start that waits for none, since the place in the line belongs to the row that
 // waits, and the two never name one phase, so the outbox's phase fence ends the stale one.
 func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	// The cap's two rows, held by two trees already at work.
@@ -162,7 +162,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 
 	// An issue whose architect sends the work back from accepting to implementing writes the
 	// change again, so its start waits for a row, as the start of a worker in any phase that
-	// keeps one does (record.PhaseKeepsSlot).
+	// keeps one does (record.SlotRule.PhaseKeepsSlot).
 	const sentBack = "LEGION-400"
 	slotlessRoot(t, pool, sentBack, phase.Accepting, "needs_review", "E")
 
@@ -277,6 +277,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 // with the cap full that start stays unclaimable and the issue waits in the line. The row the cap
 // frees next goes to it, and the reviewer's start is claimable on that row.
 func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	// The cap's one row, held by a tree already at work.
@@ -308,7 +309,8 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 }
 
 // The repair of a worker that has lost its task reaches an issue standing in accepting, retro or
-// merging (record.InSlotlessPhase), which holds no row to be found by (admit's resumeSlottedWorkers).
+// merging with no live binding (record.SlotRule.InSlotlessPhase), even though the issue holds
+// no row for the repair to find (admit's resumeSlottedWorkers).
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
 // without acting, so the entry their phases row names is one their claim was never given
@@ -317,6 +319,7 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 // What the repair does not reach is an issue at work that holds no row, because it waits in the
 // line for one and starting it would put a worker to work on an issue the cap has not admitted.
 func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	rows := []struct {
 		name string

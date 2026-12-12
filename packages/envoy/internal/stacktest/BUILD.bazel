@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "stacktest",
+    srcs = ["stacktest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/stacktest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "stacktest_test",
+    srcs = ["stacktest_test.go"],
+    embed = [":stacktest"],
+)

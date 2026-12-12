@@ -93,8 +93,6 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 		want    float64
 		found   bool
 	}{
-		// 1,000 acquires: 980 under 1 ms, 15 more under 5 ms, 5 more under 30 s. The 99th
-		// percentile (rank 990) is in the 5 ms bucket.
 		{"p99 in a middle bucket", []histBucket{{inf, 1000}, {0.001, 980}, {0.005, 995}, {30, 1000}}, 0.005, true},
 		{"p99 in the first bucket", []histBucket{{0.001, 100}, {0.005, 100}, {inf, 100}}, 0.001, true},
 		{"p99 past the last finite bound", []histBucket{{0.001, 10}, {30, 90}, {inf, 100}}, inf, true},
@@ -108,7 +106,6 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 	}
 }
 
-// metricsSample is an in-window sample at second at with the given series.
 func metricsSample(at int, series map[string]float64) sample {
 	return sample{At: time.Date(2026, 10, 28, 9, 0, at, 0, time.UTC), InWindow: true, Metrics: series}
 }
@@ -139,8 +136,6 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 		pool("dispatch_db_pool_waiting", "requests"): 40, pool("dispatch_db_pool_in_use_conns", "requests"): 64,
 		class("dispatch_http_queued", "write"): 9, "dispatch_doc_writer_queued": 4, "dispatch_settlements_waiting": 3,
 	}
-	// From first to last: 1,000 acquires, 980 under 1 ms and 15 more under 5 ms; the background
-	// pool opened during the window, and all of its 10 acquires waited past 30 s.
 	last := map[string]float64{
 		bucket("requests", "0.001"): 1080, bucket("requests", "0.005"): 1095, bucket("requests", "30"): 1100, bucket("requests", "+Inf"): 1100,
 		pool("dispatch_db_pool_acquire_seconds_count", "requests"): 1100,
@@ -189,12 +184,10 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 			*m.DocWriterQueuedMax, *m.SettlementsRunningMax, *m.SettlementsWaitingMax, *m.LogDropped)
 	}
 
-	// A build without the endpoint: every sample skipped, nothing measured.
 	none := summarizeMetrics([]sample{failed, failed}, 500)
 	if none.Scraped != 0 || none.Skipped != 2 || none.Pools != nil || none.CheckoutsPerRequest != nil || none.LogDropped != nil {
 		t.Errorf("no scrape worked: %+v", none)
 	}
-	// One sample: maxima, but no delta.
 	one := summarizeMetrics([]sample{metricsSample(0, first)}, 500)
 	if one.Pools["requests"].WaitingMax == nil || one.Pools["requests"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
 		t.Errorf("one sample: %+v", one)

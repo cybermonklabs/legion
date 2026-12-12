@@ -28,11 +28,9 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	}
 }
 
-// sendOutcome is what a pass does with a row whose send answered (judgeSend).
 type sendOutcome int
 
 const (
-	// sendReached: the send reached NATS; the row settles as its pass settles a sent row.
 	sendReached sendOutcome = iota
 	// sendRefused: NATS refuses the send however often it is sent (bus.ErrRefused); the row
 	// settles, since nothing a later send does would be taken, and its pass says what that means
@@ -44,13 +42,9 @@ const (
 	// it decides it. NATS could not be reached (bus.ErrUnavailable): due after retry.BaseDelay, as
 	// an event's batch waits for the connection.
 	sendReleased
-	// sendFailed: any other failure; the row counts one more failed attempt, logged at the
-	// dead-letter threshold (failedAttempt), and is retried after retry.Delay of that count.
 	sendFailed
 )
 
-// sendVerdict is judgeSend's answer: what the pass does with the row, and for a released row how
-// long it waits before it is due again.
 type sendVerdict struct {
 	outcome sendOutcome
 	delay   time.Duration

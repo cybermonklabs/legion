@@ -237,7 +237,7 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 	if err := recordCheck(store, owner, repo, number, sha, "build", "801", "https://example-host/checks/801", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record check: %v", err)
 	}
-	if err := recordSuite(store, owner, repo, number, sha, "900", "in_progress", "", githubActionsAppID, ""); err != nil {
+	if err := recordSuite(store, owner, repo, number, sha, "900", "in_progress", "", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("record in-progress suite: %v", err)
 	}
 	waitCacheChecks(t, store, owner, repo, number, sha, 1)
@@ -247,7 +247,7 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 		t.Fatalf("in-progress suite allowed %d checks envelopes", pub.count())
 	}
 
-	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", githubActionsAppID, ""); err != nil {
+	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("complete suite: %v", err)
 	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
@@ -256,7 +256,7 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 		t.Fatalf("completed suite published %d envelopes, want checks", pub.count())
 	}
 
-	if err := recordSuite(store, owner, repo, number, sha, "900", "in_progress", "", githubActionsAppID, ""); err != nil {
+	if err := recordSuite(store, owner, repo, number, sha, "900", "in_progress", "", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("reopen suite: %v", err)
 	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
@@ -265,7 +265,7 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 		t.Fatalf("reopened suite published %d envelopes", pub.count())
 	}
 
-	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", githubActionsAppID, ""); err != nil {
+	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("recomplete suite: %v", err)
 	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)

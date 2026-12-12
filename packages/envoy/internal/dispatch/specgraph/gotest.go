@@ -63,13 +63,10 @@ type TestOutcome struct {
 	Package, Test, Outcome, Output string
 }
 
-// event is the part of one go test -json event that the report reads (go doc test2json).
 type event struct {
 	Action, Package, Test, Output, OutputType string
 }
 
-// run is one entry while the report is read: its end events of its own so far, the kinds of go
-// test's end lines of it so far, what its test wrote, and the run of go test over its package.
 type run struct {
 	outcome TestOutcome
 	ends    int
@@ -82,8 +79,6 @@ type run struct {
 	pkg     *pkgRun  // the run of go test over its package that it is part of
 }
 
-// pkgRun is one run of go test over one package while the report is read: whether its own end
-// event came, and the line of the package's output that has not ended yet.
 type pkgRun struct {
 	ended bool
 	line  []byte // the first bytes of the open line, as many as keep
@@ -110,7 +105,6 @@ func (p *pkgRun) output(out string, frame bool, owner *run) {
 		text, rest, ended := strings.Cut(out, "\n")
 		switch {
 		case !p.open && ended:
-			// The whole line is in this event: it is read where it is.
 			p.read(text, owner)
 		case !p.open:
 			p.open, p.frame, p.owner = true, frame, owner
@@ -130,8 +124,6 @@ func (p *pkgRun) output(out string, frame bool, owner *run) {
 	}
 }
 
-// read applies the one rule of the reader that a whole line of the package has: the end line of
-// owner's test.
 func (p *pkgRun) read(line string, owner *run) {
 	if owner != nil {
 		owner.lines |= endLine(line, owner.outcome.Test)
@@ -148,7 +140,6 @@ func (p *pkgRun) lineKeep(owner *run) int {
 	return len("--- PASS: ") + len(owner.outcome.Test) + len(" (")
 }
 
-// endKinds is a set of end actions, one bit for each of pass, fail and skip.
 type endKinds uint8
 
 const (
@@ -157,7 +148,6 @@ const (
 	skipEnd
 )
 
-// endKind is the bit of an end action, or 0 for an action that ends no test.
 func endKind(action string) endKinds {
 	switch action {
 	case "pass":
@@ -170,8 +160,6 @@ func endKind(action string) endKinds {
 	return 0
 }
 
-// endLine is the bit of the kind of go test's own end line of the top-level test name in out, as
-// the testing package writes it ("--- PASS: <name> (0.00s)"), or 0 when out is no such line.
 func endLine(out, name string) endKinds {
 	rest, ok := strings.CutPrefix(out, "--- ")
 	if !ok {
@@ -192,14 +180,11 @@ func endLine(out, name string) endKinds {
 	return 0
 }
 
-// nameRuns is what the reader holds of one top-level name of one package: the run that the name's
-// events belong to, and how many of its runs have not ended.
 type nameRuns struct {
 	latest *run
 	open   int
 }
 
-// write adds out to what the run's test wrote.
 func (r *run) write(out string) {
 	r.size += len(out)
 	n := min(outputStart-len(r.start), len(out))

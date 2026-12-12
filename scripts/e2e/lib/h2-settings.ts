@@ -23,9 +23,7 @@ const DEADLINE_MS = 10_000;
 /** What the probe prints. */
 interface Answer {
   readonly url: string;
-  /** The protocol the server chose from the two offered, false when it chose none. */
   readonly alpn: string | false;
-  /** The server's SETTINGS, null when it chose no HTTP/2. */
   readonly settings: http2.Settings | null;
 }
 

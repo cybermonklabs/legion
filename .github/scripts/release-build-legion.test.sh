@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `release-build-legion.sh`. With no argument, as release.yaml's legion_build job runs it,
-# it packs one archive per legion target of .github/go-release-targets.json, each holding that
-# target's static binary, built with the target's CGO_ENABLED=0, GOOS and GOARCH, and the
-# THIRD_PARTY_NOTICES the notices script writes under the same environment, and it stops, packing
-# nothing, when release-push.sh legion-targets refuses the list. It links in the stamp
-# $LEGION_CONTRACT_ORDER, and refuses to start, writing nothing, when the stamp is unset or empty.
-# Its modes, which check-legion-release-paths.sh asks: `list`, go list over ./cmd/legion in
-# packages/daemon with a target's environment; `env`, go env with that environment; and
-# `modules`, the go.mod of each main module.
-# The modes read none of the build's variables, the stamp among them, so they run with none of
-# them set, as lint runs them; and a mode it does not know, one without its target, or one given
-# more than it takes, is refused.
-#
-# Each case builds a miniature repository under a temporary directory: a daemon module with a
-# legion command, the target list, and a stand-in scripts/go-third-party-notices.sh that writes
-# where it ran, its environment and its arguments to the file the notices go to. The real script,
-# and release-push.sh, whose legion-targets it runs, are symlinked into it, so the scripts under
-# test are the files the release runs. Needs Go and jq.
-#
-# Run from anywhere: .github/scripts/release-build-legion.test.sh
-# CI runs it in ci.yaml's test job, after setup-go.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -31,8 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree whose target list names a linux and a darwin target for legion, as the
-# real one does. Echoes its root.
 fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/scripts" "$root/packages/daemon/cmd/legion"
@@ -62,9 +39,6 @@ SH
 # The stamp the build cases give, in the form scripts/daemon-contract-order.sh --stamp prints.
 stamp='v1:entry-one,entry-two'
 
-# run_build <root> [<stamp>]: the build, from <root>, with the six variables release.yaml's step
-# gives it. <stamp> is $LEGION_CONTRACT_ORDER: $stamp when it is omitted, and the variable is not
-# set at all when it is the word unset. Leaves its exit code in status and its output in out.
 run_build() {
   local root=$1
   local -a order=("LEGION_CONTRACT_ORDER=$stamp")
@@ -83,8 +57,6 @@ run_build() {
   set -e
 }
 
-# run_mode <root> <arg>...: the script with <arg>..., from <root>, with none of the build's six
-# variables set. Leaves its exit code in status, its stdout in out and its stderr in err.
 run_mode() {
   local root=$1
   shift
@@ -192,15 +164,74 @@ run_mode "$root" modules linux/amd64 extra
 check "modules with more than its target: exits 2 printing nothing, with the usage" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: modules takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 
-echo "case: a mode it does not know, or one without its target"
+echo "case: link builds ./cmd/legion for the target as the build does, with placeholder -X values"
+root=$(fixture link)
+mkdir -p "$root/bin"
+cat > "$root/bin/go" <<'SH'
+#!/usr/bin/env bash
+{
+  printf 'dir=%s CGO_ENABLED=%s GOOS=%s GOARCH=%s args=' "$(pwd -P)" "${CGO_ENABLED-unset}" "${GOOS-unset}" "${GOARCH-unset}"
+  printf '[%s]' "$@"
+  echo
+} >> "${0%/*}/go.calls"
+SH
+chmod +x "$root/bin/go"
+CGO_ENABLED=1 GOOS=plan9 GOARCH=386 PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
+link_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
+placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+check "exits 0" "$(is "$status" 0)"
+check "one go call, from the root: the build of ./cmd/legion in packages/daemon for linux/amd64 without cgo, with the placeholders, into /dev/null (got: $link_call)" \
+  "$(is "$link_call" "dir=$(cd "$root" && pwd -P) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 args=[-C][packages/daemon][build][-buildvcs=false][-ldflags][$placeholders][-o][/dev/null][./cmd/legion]")"
+check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+
+echo "case: link runs the build's go call for the target, but for the -X values and the output"
+root=$(fixture link-as-build)
+mkdir -p "$root/bin"
+cp "$work/link/bin/go" "$root/bin/go"
+PATH="$root/bin:$PATH" run_build "$root"
+check "the build with the logging go: exits 0 (got $status: $out)" "$(is "$status" 0)"
+build_call=$(grep -F ' GOOS=linux GOARCH=amd64 ' "$root/bin/go.calls" || true)
+: > "$root/bin/go.calls"
+PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
+link_call=$(cat "$root/bin/go.calls")
+normalise() { sed -E 's/-X ([^ =]+)=[^] ]*/-X \1/g; s/\[-o]\[[^]]*]/[-o][OUT]/' <<<"$1"; }
+build_call=$(normalise "$build_call")
+link_call=$(normalise "$link_call")
+check "link's linux/amd64 call is the build's, -X values and output aside (build: $build_call; link: $link_call)" \
+  "$(is "$link_call" "$build_call")"
+check "its -ldflags argument opens with an -X name" "$(contains "$link_call" '\[-ldflags]\[-X [^] ]')"
+
+echo "case: link with the real go links the command, and fails where the linker refuses an -X"
+root=$(fixture link-go)
+run_mode "$root" link linux/amd64
+check "the fixture as written: exits 0 (got $status: $err)" "$(is "$status" 0)"
+check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+root=$(fixture link-not-string)
+cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
+package main
+
+var revision, release, piLegionVersion string
+
+var piEnvoyVersion any
+
+func main() { println(revision, release, piLegionVersion, piEnvoyVersion) }
+GO
+run_mode "$root" link linux/amd64
+check "piEnvoyVersion declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
+  "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$err" 'cannot set with -X: not a var of type string')" 'failed|true')"
+
+echo "case: a mode it does not know, one without its target, or link given more than its target"
 root=$(fixture usage)
 run_mode "$root" bogus
 check "an unknown mode: exits 2 printing nothing, with the usage" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: unknown mode bogus; usage: release-build-legion.sh ')" '2||true')"
-run_mode "$root" list
-check "list without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
-run_mode "$root" env
-check "env without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
+for mode in list env link; do
+  run_mode "$root" "$mode"
+  check "$mode without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
+done
+run_mode "$root" link linux/amd64 extra
+check "link with more than its target: exits 2 printing nothing, with the usage, which names link" \
+  "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: link takes a target alone; usage: release-build-legion.sh .* | link <os>/<arch>]$')" '2||true')"
 check "builds nothing" "$(is "$([ -e "$root/out" ] || [ -e "$root/assets" ] && echo built || echo none)" none)"
 
 summary "release-build-legion.sh"

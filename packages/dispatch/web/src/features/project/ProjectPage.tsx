@@ -91,6 +91,8 @@ export function ProjectPage(): ReactNode {
   useKeymapScope("project");
   useKeymap("project", [
     {
+      // Swaps the view under the reader for the other one, as a tab switch does.
+      effect: "moves the reader",
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
@@ -185,12 +187,7 @@ export function ProjectPage(): ReactNode {
         {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou
-          asks={inbox.data ?? []}
-          className="shrink-0 md:order-last"
-          variant="pill"
-          viewer={viewer}
-        />
+        <BlockedOnYou asks={inbox.data ?? []} className="shrink-0 md:order-last" viewer={viewer} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <Tabs

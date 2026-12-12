@@ -12,7 +12,7 @@ import { type ReactNode, useState } from "react";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
-import { endWindowScroll } from "../__tests__/scroll-box";
+import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
 import { selectedCardBg } from "../theme/classes";
@@ -1274,15 +1274,16 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
     scrollHeight: { value: 60 + 60 * LINE_PX },
   });
   const drawRow = spyOn(box, "scrollTo").mockImplementation(() => {});
-  const correct = spyOn(box, "scrollBy").mockImplementation(
-    (options?: ScrollToOptions | number, y?: number) => {
-      box.scrollTop += (typeof options === "number" ? y : options?.top) ?? 0;
-    }
-  );
+  // The box's own moves, in order: the hand-off's correction writes the box's `scrollTop`
+  // through the call that records it as the page's own move (`moveTheBox`, `readers-place.ts`).
+  const moves: number[] = [];
+  const stopWatching = watchScrolls(({ element, how, with: args }) => {
+    if (element === box && how === "scrollTop") moves.push(Number(args[0]));
+  });
   const focus = spyOn(HTMLElement.prototype, "focus");
   restores.push(() => {
     drawRow.mockRestore();
-    correct.mockRestore();
+    stopWatching();
     focus.mockRestore();
   });
   expect(screen.queryByRole("button", { name: "Roll back d54" })).not.toBeInTheDocument();
@@ -1295,7 +1296,8 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   const target = screen.getByRole("button", { name: "Roll back d54" });
   expect(target).toHaveFocus();
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  expect<readonly unknown[]>(correct.mock.calls).toEqual([[{ top: 43 }]]);
+  // The reader's scroll to 1,560, then the correction that brings the control whole: 43 px.
+  expect(moves).toEqual([1560, 1603]);
   expect(target.getBoundingClientRect().bottom).toBe(600);
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);

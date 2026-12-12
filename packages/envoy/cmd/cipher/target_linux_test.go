@@ -114,8 +114,8 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	}
 
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	boxKey, err := proof.NewKey()
@@ -126,7 +126,7 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
+	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint})
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}

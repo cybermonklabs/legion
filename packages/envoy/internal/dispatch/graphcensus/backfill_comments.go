@@ -60,13 +60,6 @@ func backfillComments(ctx context.Context, database *store.Store) (KindBackfill,
 	return done, nil
 }
 
-// readCommentRows reads the next batch of comments rows after the comment after, in id order,
-// that name no node and whose relations fit the store's bound: each one's id, beside it the
-// first comment.created event that names it, or the sentinel (graphstore.NoEvent) where no event
-// does, which is the cause of what the batch states of it, and whether its node would be between
-// a party graphstore.PartiesValue refuses (partiesRefused), which no writer writes
-// (refs.CommentsNamingNoNode reads the rest of the row again under the owner locks)
-// (CommentRowsStatement).
 func readCommentRows(ctx context.Context, database *store.Store, after string) (ids []string, causes []int64, refused []bool, err error) {
 	rows, err := database.Pool.Query(ctx, CommentRowsStatement, after, backfillBatch, graphstore.NoEvent)
 	if err != nil {

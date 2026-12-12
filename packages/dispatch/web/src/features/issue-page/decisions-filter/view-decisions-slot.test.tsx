@@ -14,7 +14,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
+import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -26,7 +26,6 @@ import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
-import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import {
   commentGone,
   drawAtBrowserEntry,
@@ -40,7 +39,17 @@ import {
   rowTakesFocus,
   stubReads,
 } from "../slots/stage-fixtures";
-import { decisionNode, decisionsRead, issueDetails, READER } from "./decisions-fixtures";
+import { blockNodeId } from "../statement-rules";
+import { FAILED_READ_RETRY } from "../tree-focus";
+import {
+  decisionNode,
+  decisionsRead,
+  entryOf,
+  issueDetails,
+  personDecision,
+  READER,
+  SPEC_DOCUMENT,
+} from "./decisions-fixtures";
 
 let stubs: { mockRestore(): void }[] = [];
 beforeEach(() => {
@@ -150,21 +159,54 @@ const ASKED: readonly IssueAskRow[] = [
   answeredAsk({ id: "ask-answered" }),
 ].map((asked) => ({ ...asked, last_reply: null }));
 
-/** The decisions read: the reader's write-up of their answer to `ask-answered`, a section the
- *  server marks a person's because it names that ask. */
-const WRITE_UP = decisionsRead([
-  decision("writeup", { asks: ["ask-answered"], kind: "person", waiting_review: false }),
-]);
+/** The reader's write-up of their answer to `ask-answered`: a `reading` block of the spec. */
+const WRITE_UP_BLOCK: ArtifactBlock = {
+  attributes: [],
+  from: 0,
+  id: "writeup",
+  references: { asks: 0, comments: 0 },
+  to: 40,
+  token: "writeup",
+  type: "reading",
+};
+
+/** The decisions read: the reader's answer to `ask-answered`, which is their decision, with the
+ *  reading of it the spec holds (`DecisionEntry.readings`), which the tree draws under that ask
+ *  (`tree-drafts.ts`'s `addReadingParents`). */
+const WRITE_UP: IssueDecisions = {
+  ...decisionsRead([]),
+  entries: [
+    {
+      ...entryOf(personDecision("ask-answered")),
+      readings: [
+        {
+          artifact_id: SPEC_DOCUMENT.id,
+          authored_by: { id: READER, kind: "person" },
+          block_id: WRITE_UP_BLOCK.id,
+          node: { id: `${SPEC_DOCUMENT.ref_key}#${WRITE_UP_BLOCK.id}`, kind: "block" },
+          text: "The reader keeps it as it is.",
+        },
+      ],
+    },
+  ],
+};
 
 /** The write-up's node, which the view draws no row for once the asks read tells it. */
-const WRITE_UP_NODE = decisionNode("writeup").id;
+const WRITE_UP_NODE = blockNodeId(SPEC_DOCUMENT.slug, WRITE_UP_BLOCK.id);
 
-// A person's decision whose section names a question of this issue they answered is their
-// write-up of that answer, which the view draws no row for: the question's own row is the
-// decision. An address naming the write-up keeps the view and lands on the row of the question
-// it answers, though a question still open stands first in the list and the stage would give its
-// row the focus.
+/** The spec's blocks read, answering the write-up's block, and every other document's none. */
+function specHoldsWriteUp(): { mockRestore(): void } {
+  return spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
+    id === SPEC_DOCUMENT.id ? [WRITE_UP_BLOCK] : []
+  );
+}
+
+// A reading of a question of this issue the reader answered is a write-up of that answer, which
+// the view draws no row for: the question's own row is the decision. An address naming the
+// write-up keeps the view and lands on the row of the question it answers, though a question
+// still open stands first in the list and the stage would give its row the focus.
 test("a person's write-up of an answered question, named on the Decisions view's address, keeps the view, with the focus on the question's row", async () => {
+  specHoldsWriteUp();
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
   // The messages read, which answers last: with it every read is held, and the view has told the
@@ -192,10 +234,11 @@ test("a person's write-up of an answered question, named on the Decisions view's
   }
 });
 
-// Until the asks read answers, nothing tells the write-up from a decision of the person's own, so
-// the list draws it as one, under the reader's decisions. The address waits for the asks rather
-// than land on that row, which leaves the list once they answer and would take the focus with it.
+// Until the asks read answers, the tree holds no ask the write-up stands under, so the list draws
+// it as the node the address names. The address waits for the asks rather than land on that row,
+// which leaves the list once they answer and would take the focus with it.
 test("a write-up's address waits for the asks read, which answers after the decisions read, and lands on the question's row", async () => {
+  specHoldsWriteUp();
   const asksOut = Promise.withResolvers<IssueAskRow[]>();
   const asks = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
@@ -204,7 +247,7 @@ test("a write-up's address waits for the asks read, which answers after the deci
     await waitFor(() =>
       expect(
         view.container.querySelector(`[data-node-id="${WRITE_UP_NODE}"]`),
-        "the write-up was drawn as no decision of its own while the asks read is out"
+        "the write-up was not drawn while the asks read is out"
       ).not.toBeNull()
     );
     await act(async () => asksOut.resolve([...ASKED]));
@@ -225,6 +268,7 @@ test("a write-up's address waits for the asks read, which answers after the deci
 // write-up's address has no row of the view to land on. The stage draws the outline in the view's
 // place, which draws the write-up as a row under the question it answers and lands on it.
 test("a write-up's address under words its question does not hold draws the outline, with the focus on the write-up's row", async () => {
+  specHoldsWriteUp();
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
   try {
@@ -255,6 +299,7 @@ async function writeUpRowAfter(
   frames: { readonly run: () => Promise<void> },
   press?: () => void
 ): Promise<HTMLElement> {
+  specHoldsWriteUp();
   const decisionsOut = Promise.withResolvers<typeof WRITE_UP>();
   spyOn(api, "getIssueDecisions").mockReturnValue(decisionsOut.promise);
   const view = drawStage("?q=flag#b-writeup");
@@ -313,12 +358,9 @@ function askRow(id: string): string {
   return `[data-decisions-body] [data-node-row][data-node-id="${id}"]`;
 }
 
-// A key pressed on a row of the view is an act of the following too, but the row that holds the
-// focus leaves the page with the view where the view then draws no node the address names. The
-// outline drawn in the view's place lands as it does where the reader pressed nothing: with the
-// comments read out the view draws the questions, `j` is pressed on the first one's row, and once
-// the comments answer, the outline's line that the issue holds no such comment takes the focus.
-test("`j` on a row of the Decisions view, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
+// The key ends the address landing before the view is replaced;
+// see the module doc of `components/focus-place.ts`.
+test("`j` on a row of the Decisions view ends the landing before the outline's missing-comment line replaces it", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
@@ -336,18 +378,18 @@ test("`j` on a row of the Decisions view, before it draws the outline's line for
       `the focus left the first question's row at \`j\` for ${focusedRow() ?? document.activeElement?.tagName}`
     ).toHaveFocus();
     await act(async () => commentsOut.resolve([]));
-    await goneLineTakesFocus(view, "the comments answering after `j`");
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Comment not found" })).toBeDefined()
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     read.mockRestore();
   }
 });
 
-// Enter on the Retry of a read the view draws its own line for is an act of the following too,
-// and it comes before that read answers. Where the view then draws no node the address names,
-// the Retry left the page with its line, and the outline drawn in the view's place lands as it
-// does where the reader pressed nothing: its line that the issue holds no such comment takes the
-// focus.
-test("Enter on the Retry of the Decisions view's refused decisions read, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
+// Retry does not start the followed address's landing again when the outline replaces the view;
+// see the module doc of `components/focus-place.ts`.
+test("Enter on the Decisions view's Retry does not restart the address landing on the outline's missing-comment line", async () => {
   const decisionsOut = Promise.withResolvers<IssueDecisions>();
   spyOn(api, "getIssueDecisions")
     .mockRejectedValueOnce(REFUSED)
@@ -367,7 +409,10 @@ test("Enter on the Retry of the Decisions view's refused decisions read, before 
     });
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
     await act(async () => decisionsOut.resolve(decisionsRead([decision("d1")])));
-    await goneLineTakesFocus(view, "the decisions read answering after Enter on its Retry");
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Comment not found" })).toBeDefined()
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     read.mockRestore();
   }
@@ -414,7 +459,7 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
   client.setQueryData(["issue-messages", KEY], [], answered);
   // What the reader holds unread on the issue, which a thread's read mark reads.
   client.setQueryData(myRepliesOwnerQuery({ issue: KEY }).queryKey, NOTHING_UNREAD, answered);
-  // The blocks of each of the issue's documents, the spec and the decisions document.
+  // The blocks of each of the issue's documents: its spec, which holds its decisions.
   for (const { id } of issue.artifacts ?? []) {
     client.setQueryData(artifactBlocksQuery(id).queryKey, [], answered);
   }
@@ -471,7 +516,7 @@ async function requestsOf(
 
 /** Who is reading as a surface that calls `useIsHuman` with `options` reads it: the hook alone. */
 function ReadsWhoIsReading({ options }: { options?: EventFreshness }): ReactNode {
-  useIsHuman(options);
+  useIsHuman({ freshness: options });
   return null;
 }
 
@@ -529,15 +574,17 @@ test("a thread's read mark drawn after the app's staleTime asks the unread set n
 });
 
 // Every entry the browser makes has the key "default". Under the Decisions view and words, a
-// decision its fragment names keeps the view, which draws it whatever the words. A person's
+// decision its fragment names keeps the view, which draws it whatever the words. A reader's
 // write-up, changed to with the fragment alone under the same key and words, is no row of the
 // list where the words match no question it answers: the stage draws the outline in the view's
 // place, which lands on the write-up's row.
 test("under the Decisions view and words, a fragment the browser changes under one key from a decision to a write-up the list draws no row for draws the outline, with the focus on the write-up's row", async () => {
+  specHoldsWriteUp();
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  spyOn(api, "getIssueDecisions").mockResolvedValue(
-    decisionsRead([decision("d1"), ...(WRITE_UP.decisions ?? [])])
-  );
+  spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...WRITE_UP,
+    entries: [entryOf(decision("d1")), ...(WRITE_UP.entries ?? [])],
+  });
   // The decisions read the view's entries come from reads the comments, so the messages read is
   // the one held: it answers last, and with it every read the tree is built from is held.
   const messagesOut = Promise.withResolvers<[]>();

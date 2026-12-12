@@ -1,3 +1,7 @@
+/** @stack real every row draws the document in its live room; another session's edit, a reply and
+ *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
+ *  the reads it holds; an approval row reads the version the server names latest against the
+ *  approval it is marked against */
 import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";

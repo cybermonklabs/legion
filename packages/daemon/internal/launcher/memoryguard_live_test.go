@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
@@ -58,8 +59,35 @@ const (
 
 func init() {
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
-	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv)
+	mainHelpers[issueLiveEnv] = issueLiveHelper
+	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
 }
+
+// The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
+// as the controller pod's live test does. issueLiveAgentKillsEnv set to 0 has the daemon end answer
+// each hello without agentKills, the head's own control; empty or 1 answers with it.
+// issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit, in percent,
+// where it then holds, so a run whose guard ends no agent writes its verdict; empty, the agent
+// grows until something ends it. TestMain's guard would take both out of the test process, so init
+// has it keep them (guardKeep).
+//
+// issueLiveEnv marks the test's two helpers, the test binary run as a role's shim ("shim") and as
+// its agent ("agent"), which TestMain runs (mainHelpers). Role-init, the test binary re-entered
+// (useRoleLayout), which the launcher starts with the generation's environment, must not carry it,
+// or TestMain would run role-init as the shim; so the start's argv sets it for the shim alone,
+// through env(1), which execs the test binary as `worker-shim` in its own process, the role-init's
+// direct child the pod's classifier knows as the shim (issueLiveRun.start). The others carry what
+// the agent needs, in the start's environment: its role's directory, where it writes its word that
+// it holds its memory and its word that it stopped at the cap, and reads the test's word to grow;
+// the bytes it holds; and the cap, in bytes of AnonPages, 0 for none.
+const (
+	issueLiveAgentKillsEnv = "LEGION_ISSUE_LIVE_AGENT_KILLS"
+	issueLiveGrowCapEnv    = "LEGION_ISSUE_LIVE_GROW_CAP_PERCENT"
+	issueLiveEnv           = "LEGION_ISSUE_LIVE_TEST"
+	issueLiveDirEnv        = "LEGION_ISSUE_LIVE_DIR"
+	issueLiveHoldEnv       = "LEGION_ISSUE_LIVE_HOLD"
+	issueLiveCapEnv        = "LEGION_ISSUE_LIVE_CAP"
+)
 
 const (
 	controllerLiveProc   = "/proc"
@@ -2782,4 +2810,884 @@ func controllerLiveWrite(path, content string) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// issueLiveRoles are the issue pod's two roles in TestIssuePodMemoryGuardLiveSandbox, in the
+// launcher's --role order, and issueLiveGrower the one whose agent grows.
+var issueLiveRoles = []string{"tester", "reviewer"}
+
+const (
+	issueLiveGrower = "tester"
+	// issueLiveAgentHold is what each role's agent holds before the tester's grows: 1 GiB.
+	issueLiveAgentHold = 1 << 30
+	// issueLiveGrowStep is what the tester's agent adds every issueLiveGrowEvery, every page
+	// written, once the test says so.
+	issueLiveGrowStep  = 64 << 20
+	issueLiveGrowEvery = 250 * time.Millisecond
+	// issueLiveHoldFor is how long the run without agentKills holds the tester's agent at the cap
+	// once the guard has given the rise up, and must end no agent in.
+	issueLiveHoldFor = 30 * time.Second
+	// issueLiveAgentName is each role's agent executable, a copy of the test binary in the role's
+	// directory, which the role's start names as its AgentExecutable.
+	issueLiveAgentName = "omp"
+	// The files of a role's directory: the agent's word that it holds its memory, the test's word
+	// that it grows, and its word that it stopped at the cap.
+	issueLiveHeldFile   = "held"
+	issueLiveGrowFile   = "grow"
+	issueLiveCappedFile = "capped"
+	// issueLiveGuardAgentCause is the cause of the report of a role's agent the guard ended, the
+	// head's shimwire.MemoryKillCauseGuardAgent, and issueLiveAgentRule its ended line's rule,
+	// memoryguard's ruleAgent. Neither is in main's package, which the negative control builds this
+	// file in, so the file writes both: TestIssuePodLiveWordsAreTheHeadsOwn holds the cause to the
+	// head's, and TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills
+	// reads the rule in the guard's own ended line.
+	issueLiveGuardAgentCause = "guard-agent"
+	issueLiveAgentRule       = "agent"
+	// issueLiveStoppedNothingToEnd starts the guard's line where it gives a rise up with nothing to
+	// end (memoryguard's stoppedLine and reasonNothingToEnd).
+	issueLiveStoppedNothingToEnd = "launcher: memory guard: stopped for this rise reason=nothing to end "
+	// issueLiveSandbox is the sandbox an issue pod's launcher names in its hellos.
+	issueLiveSandbox = "legion-legion-legion-208"
+)
+
+// TestIssuePodMemoryGuardLiveSandbox runs an issue pod's memory guard for real, in the launcher
+// that is this container's first process, on the container's own /proc and memory cgroup. A
+// builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
+// outside every directory a role's namespace covers with its own, and execs it, so the binary is
+// PID 1 and containerInit holds of it as it holds of a deployed launcher. Its negative control runs
+// the head's file in main's package, which is why the file names nothing main's package lacks: the
+// acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
+// new cause and rule by their text.
+//
+// The test runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
+// reviewer, against a daemon end of its own on a TCP listener. Each role-init is the test binary
+// re-entered (useRoleLayout), in namespaces of the role's own, as the package's role tests run it.
+// The daemon end answers each role's hello with the issue pods' default settings (defaultsAck) and
+// agentKills, or without it where issueLiveAgentKillsEnv is 0, and starts each role's generation:
+// the test binary as `worker-shim`, the shim, the role-init's direct child, whose child is the
+// agent, a copy of the test binary in the role's directory run as Oh My Pi is, which the start
+// names as its AgentExecutable. Each agent holds 1 GiB in anonymous memory, every page written, and
+// runs no command. Once both hold, the tester's agent grows by 64 MiB every 250 ms, up to the cap
+// where issueLiveGrowCapEnv sets one.
+//
+// With agentKills it passes where the guard ends the tester's agent by the agent rule, the tester's
+// connection reads a report of that agent with the guard-agent cause, the reviewer's agent lives
+// and is neither ended nor reported, and PID 1 lives to its verdict. Without agentKills, with the
+// cap set, it passes where the guard gives the rise up with nothing to end and ends no agent over
+// a hold of 30 s at the cap, and both agents live. At main the guard gives the rise up and the
+// agent grows on until the kernel ends the container, which is the control's outcome and writes no
+// verdict.
+//
+// Every line goes straight to stdout, one write each, starts `live: ` and ends with its time, as
+// TestControllerPodMemoryGuardLiveSandbox's do: the launcher's own (the guard's among them), each
+// role's generation's, each frame the daemon end reads but the generations' running states, a
+// sample of AnonPages and the counter once a second, each check of the verdict (`live: check …`),
+// and last `live: verdict PASS checks=…` or `live: verdict FAIL …`. Once LEGION_MEMORY_GUARD_LIVE=1
+// the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
+// namespace covers, or role-init cannot make a role's namespaces here.
+func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
+	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
+	// container's first process, and it changes the process's working directory (t.Chdir).
+	if os.Getenv(memoryGuardLiveEnv) != "1" {
+		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
+	}
+	out := &controllerLiveLog{}
+	judged := false
+	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
+	defer func() {
+		if !judged {
+			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
+		}
+	}()
+	r := &issueLiveRun{t: t, out: out}
+	pass, fail := r.run()
+	judged = true
+	if fail != "" {
+		out.printf("verdict FAIL %s", fail)
+		t.Fatal(fail)
+	}
+	out.printf("verdict PASS %s", pass)
+}
+
+// issueLiveRun is one run of TestIssuePodMemoryGuardLiveSandbox, its steps in the order run takes
+// them.
+type issueLiveRun struct {
+	t   *testing.T
+	out *controllerLiveLog
+	ctx context.Context
+
+	// settings are the issue pods' default settings, which the guard starts at and each
+	// acknowledgement carries; agentKills whether the acknowledgements carry agentKills; limit the
+	// container's, mark the guard's mark in it, and capPercent and growCap where the tester's agent
+	// stops growing, in percent of the limit and in bytes of AnonPages, 0 for nowhere.
+	settings   memoryguard.Settings
+	agentKills bool
+	limit      uint64
+	mark       uint64
+	capPercent int
+	growCap    uint64
+	// self is the test binary as /proc/self/exe reads it, which runs the launcher and each role's
+	// shim, env env(1)'s path, and dir the directory of each role's own directory.
+	self, env, dir string
+
+	// notify wakes the test's waits at each frame either connection reads and each guard line the
+	// test notes.
+	notify chan struct{}
+	conns  map[string]*roleConn
+	frames map[string]*controllerLiveFrames
+	watch  *controllerLiveWatch
+	// sampler takes the test's own readings; inits, by role, the pid of each role's role-init as
+	// its state names it, and agents each role's agent's pid in the container's /proc.
+	sampler *controllerLiveSampler
+	inits   map[string]int
+	agents  map[string]int
+
+	mu sync.Mutex
+	// guardOff is the guard's first line that says it turned off, "" while it has not; stopped
+	// whether it gave a rise up with nothing to end; ended the rule of the guard's first ended line
+	// of each pid it ended (noteLine).
+	guardOff string
+	stopped  bool
+	ended    map[int]string
+}
+
+// run takes the run's steps and answers why it passes, or why it fails. The launcher, and with it
+// every role's generation, is ended by the test's cleanup, after the verdict line.
+func (r *issueLiveRun) run() (pass, fail string) {
+	ctx, cancel := controllerLiveDeadline(r.t)
+	defer cancel()
+	r.ctx = ctx
+	if reason := r.prepare(); reason != "" {
+		return "", reason
+	}
+	if reason := r.startPod(); reason != "" {
+		return "", reason
+	}
+	r.sampler = startControllerLiveSampler(r.out, r.limit)
+	defer r.finish()
+	if reason := r.awaitAgents(); reason != "" {
+		return "", reason
+	}
+	if err := controllerLiveWrite(filepath.Join(r.dir, issueLiveGrower, issueLiveGrowFile), "grow\n"); err != nil {
+		return "", err.Error()
+	}
+	r.out.printf("grow role=%s agent_pid=%d step=%d every_ms=%d cap=%d", issueLiveGrower, r.agents[issueLiveGrower],
+		issueLiveGrowStep, issueLiveGrowEvery.Milliseconds(), r.growCap)
+	var held time.Duration
+	if r.agentKills {
+		if reason := r.await(controllerLiveKillBound, "the guard's end of the "+issueLiveGrower+"'s agent", func() bool {
+			return r.agentEnded(r.agents[issueLiveGrower]) || !controllerLiveAlive(r.agents[issueLiveGrower])
+		}, func() string { return r.halted(true) }); reason != "" {
+			return "", reason
+		}
+		// The report goes out once the guard's loop has written the kill's line, and the guard goes
+		// on deciding: a reviewer's agent it ended next would show by then.
+		if reason := r.pause(controllerLiveReportGrace, func() bool { return false }); reason != "" {
+			return "", reason
+		}
+	} else {
+		capped := filepath.Join(r.dir, issueLiveGrower, issueLiveCappedFile)
+		if reason := r.await(controllerLiveKillBound, "the "+issueLiveGrower+"'s agent at the cap after the guard's stopped line", func() bool {
+			_, err := os.Stat(capped)
+			return (err == nil && r.hasStopped()) || r.anyAgentEnded()
+		}, func() string { return r.halted(false) }); reason != "" {
+			return "", reason
+		}
+		start := time.Now()
+		if reason := r.pause(issueLiveHoldFor, r.anyAgentEnded); reason != "" {
+			return "", reason
+		}
+		held = time.Since(start)
+	}
+	r.printKill()
+	f := r.facts(held)
+	for _, role := range issueLiveRoles {
+		r.out.printf("reports role=%s %s", role, issueLiveReports(f.reports[role]))
+	}
+	checks := issueLiveJudge(f)
+	for _, c := range checks {
+		result := "fail"
+		if c.ok {
+			result = "pass"
+		}
+		r.out.printf("check %s=%s %s", c.name, result, c.detail)
+	}
+	return issueLiveVerdict(checks)
+}
+
+// prepare reads what the run needs before it starts anything, checks that this machine can run an
+// issue pod's roles (probeRoleNamespaces), and prints the start line: the roles, whether the
+// acknowledgements carry agentKills, the issue pods' default settings, the limit, its mark and its
+// band's start, the cgroup's counter and AnonPages read once, what each agent holds, the tester's
+// growth and its cap, the test binary, the test's pid and the kernel's version.
+func (r *issueLiveRun) prepare() string {
+	if pid := os.Getpid(); pid != 1 {
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (containerInit)", pid)
+	}
+	switch text := os.Getenv(issueLiveAgentKillsEnv); text {
+	case "", "1":
+		r.agentKills = true
+	case "0":
+	default:
+		return fmt.Sprintf("%s is %q, want 1, 0 or empty", issueLiveAgentKillsEnv, text)
+	}
+	if text := os.Getenv(issueLiveGrowCapEnv); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 1 || n > 99 {
+			return fmt.Sprintf("%s is %q, want a whole percent of the limit from 1 to 99", issueLiveGrowCapEnv, text)
+		}
+		r.capPercent = n
+	}
+	limit, err := controllerLiveCount("memory.limit_in_bytes")
+	switch {
+	case err != nil:
+		return err.Error()
+	case limit == 0 || limit >= controllerLiveNoLimit:
+		return fmt.Sprintf("the container's limit reads %d: the live test needs a memory limit", limit)
+	}
+	counter, err := controllerLiveCount("memory.usage_in_bytes")
+	if err != nil {
+		return err.Error()
+	}
+	anon, err := controllerLiveAnonPages()
+	if err != nil {
+		return err.Error()
+	}
+	version, err := os.ReadFile(filepath.Join(controllerLiveProc, "version"))
+	if err != nil {
+		return err.Error()
+	}
+	r.settings = memoryguard.Defaults()
+	r.limit, r.mark = limit, controllerLiveShare(limit, r.settings.ActPercent)
+	switch {
+	case r.capPercent > 0 && r.capPercent <= r.settings.ActPercent:
+		return fmt.Sprintf("%s is %d, at or below the guard's act share of %d: the reading would stop below the mark", issueLiveGrowCapEnv, r.capPercent, r.settings.ActPercent)
+	case !r.agentKills && r.capPercent == 0:
+		return fmt.Sprintf("%s=0 needs %s: without agentKills the guard ends no agent, so only a cap stops the agent before the kernel ends the container, with no verdict", issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
+	case r.capPercent > 0:
+		r.growCap = controllerLiveShare(limit, r.capPercent)
+	}
+	if r.self, err = os.Readlink("/proc/self/exe"); err != nil {
+		return fmt.Sprintf("read the test binary's own executable: %v", err)
+	}
+	if r.env, err = exec.LookPath("env"); err != nil {
+		return fmt.Sprintf("no env(1) to start each role's shim with its marker: %v", err)
+	}
+	if reason := r.probeRoleNamespaces(); reason != "" {
+		return reason
+	}
+	r.out.printf("start scenario=issue-pod roles=%s grower=%s agent_kills=%t settings=issue_defaults act_percent=%d floor_percent=%d wait_seconds=%d interval_ms=%d limit=%d mark=%d band_start=%d counter=%d anon_pages=%d agent_holds=%d grow_step=%d grow_every_ms=%d grow_cap_percent=%d grow_cap=%d launcher_exe=%s pid=%d version=%q",
+		strings.Join(issueLiveRoles, ","), issueLiveGrower, r.agentKills, r.settings.ActPercent, r.settings.FloorPercent, int(r.settings.Wait/time.Second),
+		r.settings.Interval.Milliseconds(), limit, r.mark, controllerLiveBandStart(limit, r.settings.ActPercent), counter, anon, issueLiveAgentHold,
+		issueLiveGrowStep, issueLiveGrowEvery.Milliseconds(), r.capPercent, r.growCap, r.self, os.Getpid(), strings.TrimSpace(string(version)))
+	return ""
+}
+
+// probeRoleNamespaces answers why this machine cannot make a role's namespaces or mount in them,
+// "" where it can, by the probe requireRoleNamespaces runs (TestRoleNamespaceProbeHelper). Here a
+// refusal fails the run rather than skip it, and its text says why.
+func (r *issueLiveRun) probeRoleNamespaces() string {
+	if err := helperCopyRefusal(); err != nil {
+		return err.Error()
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err.Error()
+	}
+	attr, err := roleNamespaceAttr(false)
+	var output []byte
+	if err == nil {
+		probe := exec.Command(self, reentry(r.t, "TestRoleNamespaceProbeHelper")...)
+		probe.Env = append(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
+		probe.SysProcAttr = attr
+		output, err = probe.CombinedOutput()
+	}
+	if err != nil {
+		return fmt.Sprintf("role-init cannot make a role's namespaces here: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	return ""
+}
+
+// startPod lays out the issue pod's roles (layOutRoles, useRoleLayout), each role's directory with
+// its agent executable, runs the launcher's roles-dir form until the test's end, answers each
+// role's hello (issueLiveAck), starts each role's generation (start), and from there reads each
+// connection on a goroutine of its own (controllerLiveFrames). The guard the launcher builds is
+// handed the run's watch through newMemoryGuard, as the controller pod's live test hands it its
+// own: its Config.Observe and its sink, which goes on to the launcher's. The process works in a
+// directory of the test's own, which the pod's git lock sweep reads as its workspace until a start
+// names one (newGitLockSweep), so no sweep reaches the checkout the Job built the test from; each
+// start names an empty workspace of the test's own, which role-init starts the shim in
+// (roleWorkspace) and the sweep then reads.
+func (r *issueLiveRun) startPod() string {
+	rolesDir := namespaceScratch(r.t, filepath.Join("reviewer", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	fixed := namespaceScratch(r.t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	scratch := namespaceScratch(r.t, "")
+	home, homeMounts := filepath.Join(scratch, "home"), filepath.Join(scratch, "home-mounts")
+	workspace := filepath.Join(scratch, "workspace")
+	r.dir = filepath.Join(scratch, "agents")
+	r.notify = make(chan struct{}, 1)
+	tokens := map[string]string{}
+	for _, role := range issueLiveRoles {
+		tokens[role] = ownToken("launcher-token-" + role)
+		if err := os.MkdirAll(filepath.Join(r.dir, role), 0o755); err != nil {
+			return err.Error()
+		}
+		if err := copyExecutable(r.self, filepath.Join(r.dir, role, issueLiveAgentName)); err != nil {
+			return fmt.Sprintf("copy the test binary for role %s's agent: %v", role, err)
+		}
+	}
+	for _, dir := range []string{home, homeMounts, workspace} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err.Error()
+		}
+	}
+	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
+		return err.Error()
+	}
+	useRoleLayout(r.t, home, homeMounts, fixed)
+	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
+		return reason
+	}
+	r.t.Chdir(scratch)
+	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
+	previous := newMemoryGuard
+	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+		guard.Observe = r.watch.observe
+		sink := guard.Sink
+		guard.Sink = func(k memoryguard.Kill) {
+			r.watch.sink(k)
+			if sink != nil {
+				sink(k)
+			}
+		}
+		return previous(guard)
+	}
+	r.t.Cleanup(func() { newMemoryGuard = previous })
+	listener := listenForLauncher(r.t, slices.Collect(maps.Values(tokens))...)
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	cfg := Config{
+		Connect: "tcp://" + listener.Addr().String(), Sandbox: issueLiveSandbox, PodUID: "pod-live",
+		RolesDir: rolesDir, Roles: issueLiveRoles,
+		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
+		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
+		StopGrace: controllerLiveStopGrace,
+	}
+	go func() {
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		result <- err
+	}()
+	r.t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				r.t.Errorf("the issue pod's launcher returned %v, want its context's end", err)
+			}
+		case <-time.After(controllerLiveStopBound):
+			r.t.Error("the issue pod's launcher did not return after its context ended")
+		}
+	})
+	r.conns, r.frames, r.inits = map[string]*roleConn{}, map[string]*controllerLiveFrames{}, map[string]int{}
+	for range issueLiveRoles {
+		conn := acceptRole(r.t, listener)
+		if token, ok := tokens[conn.hello.Role]; !ok || conn.hello.Token != token || r.conns[conn.hello.Role] != nil {
+			return fmt.Sprintf("the launcher's hello is %#v, want one of each of the roles %v", conn.hello, issueLiveRoles)
+		}
+		r.conns[conn.hello.Role] = conn
+	}
+	line, err := issueLiveAck(r.agentKills)
+	if err != nil {
+		return err.Error()
+	}
+	for _, role := range issueLiveRoles {
+		conn := r.conns[role]
+		r.out.printf("daemon: acknowledge role=%s %s", role, line)
+		if err := conn.writer.WriteLine(line); err != nil {
+			return fmt.Sprintf("acknowledge role %s: %v", role, err)
+		}
+		if state, ok := conn.next().(shimwire.LauncherState); !ok {
+			return fmt.Sprintf("after role %s's acknowledgement the launcher sent %#v, want its state", role, state)
+		}
+		started := conn.start(r.start(role, workspace))
+		if !started.OK || conn.latest.Child == nil {
+			return fmt.Sprintf("role %s's start is answered %+v with the state %+v, want its role-init running", role, started, conn.latest)
+		}
+		r.inits[role] = conn.latest.Child.PID
+		r.frames[role] = &controllerLiveFrames{out: r.out, notify: r.notify}
+		go r.frames[role].read(conn)
+	}
+	return ""
+}
+
+// outsideRoleCover answers why a role could not run its shim or reach its files, "" where it can:
+// each path a role's namespace replaces with one of its own (eachReplaced), the role's /tmp among
+// them, must hold neither the test binary, which runs each role's shim, nor scratch, which holds
+// the roles' own directories and their workspace.
+func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
+	var paths []string
+	for _, p := range []string{r.self, scratch} {
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return err.Error()
+		}
+		paths = append(paths, resolved)
+	}
+	if err := eachReplaced(roleCoverFor(rolesDir), func(_ roleReplacement, replaced string) error {
+		for _, p := range paths {
+			if p == replaced || strings.HasPrefix(p, replaced+"/") {
+				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// start is role's generation: the test binary as `worker-shim`, the role's shim, started through
+// env(1) with issueLiveEnv set for the shim alone, which then runs as the role-init's direct child
+// (issueLiveEnv says why), and the role's agent executable, its copy of the test binary; its
+// environment names the role's directory, what the agent holds, the cap, and a workspace of the
+// test's own for the pod's git lock sweep.
+func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
+	dir := filepath.Join(r.dir, role)
+	return shimwire.LauncherStart{
+		ID: "start-" + role, Generation: 1,
+		Argv: []string{r.env, issueLiveEnv + "=shim", r.self, shimArgument},
+		Env: []string{
+			issueLiveDirEnv + "=" + dir, issueLiveHoldEnv + "=" + strconv.Itoa(issueLiveAgentHold),
+			issueLiveCapEnv + "=" + strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE=" + workspace,
+		},
+		AgentExecutable: filepath.Join(dir, issueLiveAgentName),
+	}
+}
+
+// issueLiveAck is the daemon end's answer to each role's hello, as one frame's line: the issue pods'
+// default settings (defaultsAck, memoryguard.Defaults in either build) and, where agentKills is
+// set, the member agentKills, written into the frame's JSON by its name, since main's
+// shimwire.LauncherHelloAck has no such field and the negative control builds this file in main's
+// package. Without it the line is the bytes a daemon built before agentKills writes; main's
+// launcher ignores the member, as Decode refuses no member it does not know.
+func issueLiveAck(agentKills bool) ([]byte, error) {
+	line, err := json.Marshal(defaultsAck())
+	if err != nil || !agentKills {
+		return line, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(line, &members); err != nil {
+		return nil, err
+	}
+	members["agentKills"] = json.RawMessage("true")
+	return json.Marshal(members)
+}
+
+// noteLine keeps the guard's first line that says it turned off, which ends every wait of the run,
+// whether it gave a rise up with nothing to end, and the rule of its first ended line of each pid,
+// and wakes the test's waits.
+func (r *issueLiveRun) noteLine(line string) {
+	off, stopped := strings.HasPrefix(line, controllerLiveOffPrefix), strings.HasPrefix(line, issueLiveStoppedNothingToEnd)
+	pid, ended, isEnded := controllerLiveEndedOf(line)
+	if !off && !stopped && !isEnded {
+		return
+	}
+	r.mu.Lock()
+	if off && r.guardOff == "" {
+		r.guardOff = line
+	}
+	r.stopped = r.stopped || stopped
+	if _, seen := r.ended[pid]; isEnded && !seen {
+		if r.ended == nil {
+			r.ended = map[int]string{}
+		}
+		r.ended[pid] = ended.rule
+	}
+	r.mu.Unlock()
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+// awaitAgents waits for each role's agent's word that it holds its memory, then finds each agent
+// in the container's /proc by its executable, the role's own copy of the test binary, and checks
+// that it is the pod's classifier's agent: the direct child of the role's shim, the test binary
+// run as `worker-shim`, which is the direct child of the role's role-init.
+func (r *issueLiveRun) awaitAgents() string {
+	if reason := r.await(controllerLiveStartBound, "each agent's word that it holds its memory", func() bool {
+		for _, role := range issueLiveRoles {
+			if _, err := os.Stat(filepath.Join(r.dir, role, issueLiveHeldFile)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, func() string { return r.halted(false) }); reason != "" {
+		return reason
+	}
+	table, err := memoryguard.Scan(controllerLiveProc)
+	if err != nil {
+		return fmt.Sprintf("read the container's processes: %v", err)
+	}
+	processes := table.Processes()
+	r.agents = map[string]int{}
+	for _, role := range issueLiveRoles {
+		exe, err := filepath.EvalSymlinks(filepath.Join(r.dir, role, issueLiveAgentName))
+		if err != nil {
+			return err.Error()
+		}
+		i := slices.IndexFunc(processes, func(p *memoryguard.Process) bool { return p.Exe == exe })
+		if i < 0 {
+			return fmt.Sprintf("no process of the container runs role %s's agent %s", role, exe)
+		}
+		agent := processes[i]
+		shim, ok := table.Get(agent.PPID)
+		switch {
+		case !ok || shim.Exe != r.self || len(shim.Args) < 2 || shim.Args[1] != shimArgument:
+			return fmt.Sprintf("role %s's agent pid=%d is no child of the role's shim, %s run as %s: its parent pid=%d reads %+v", role, agent.PID, r.self, shimArgument, agent.PPID, shim)
+		case shim.PPID != r.inits[role]:
+			return fmt.Sprintf("role %s's shim pid=%d is no child of the role's role-init pid=%d: its parent is pid=%d", role, shim.PID, r.inits[role], shim.PPID)
+		}
+		r.agents[role] = agent.PID
+		r.out.printf("helpers role=%s role_init_pid=%d shim_pid=%d agent_pid=%d agent_exe=%s agent_holds=%d",
+			role, r.inits[role], shim.PID, agent.PID, exe, issueLiveAgentHold)
+	}
+	return ""
+}
+
+// await waits until done holds, asking it at each of the test's readings, at each frame either
+// connection reads and at each guard line the test notes, and answers why it stopped where done
+// never held: bound passed, the run cannot go on (stopped), or the test's deadline came.
+func (r *issueLiveRun) await(bound time.Duration, what string, done func() bool, stopped func() string) string {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	tick := time.NewTicker(controllerLiveSampleEvery)
+	defer tick.Stop()
+	for {
+		if done() {
+			return ""
+		}
+		if reason := stopped(); reason != "" {
+			return fmt.Sprintf("%s before %s", reason, what)
+		}
+		select {
+		case <-r.notify:
+		case <-tick.C:
+		case <-timer.C:
+			if done() {
+				return ""
+			}
+			return fmt.Sprintf("%s did not come within %s", what, bound)
+		case <-r.ctx.Done():
+			return controllerLiveDeadlineReason
+		}
+	}
+}
+
+// pause waits d, or until early holds, asking it at each of the test's readings, and answers that
+// the test's deadline came first where it did.
+func (r *issueLiveRun) pause(d time.Duration, early func() bool) string {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	tick := time.NewTicker(controllerLiveSampleEvery)
+	defer tick.Stop()
+	for !early() {
+		select {
+		case <-timer.C:
+			return ""
+		case <-r.notify:
+		case <-tick.C:
+		case <-r.ctx.Done():
+			return controllerLiveDeadlineReason
+		}
+	}
+	return ""
+}
+
+// halted is why the run cannot go on, "" while it can: the guard turned off, a role's connection or
+// generation ended, the grower's generation aside where growerMayEnd, since the guard's end of its
+// agent ends it, or one of the test's readings failed.
+func (r *issueLiveRun) halted(growerMayEnd bool) string {
+	r.mu.Lock()
+	off := r.guardOff
+	r.mu.Unlock()
+	if off != "" {
+		return fmt.Sprintf("the guard turned off (%s)", off)
+	}
+	for _, role := range issueLiveRoles {
+		if reason := r.frames[role].stopped(); reason != "" && (!growerMayEnd || role != issueLiveGrower) {
+			return fmt.Sprintf("role %s: %s", role, reason)
+		}
+	}
+	if err := r.sampler.failed(); err != nil {
+		return fmt.Sprintf("a reading of the test's failed: %v", err)
+	}
+	return ""
+}
+
+// hasStopped is whether the guard has given a rise up with nothing to end.
+func (r *issueLiveRun) hasStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopped
+}
+
+// agentEnded is whether the guard's ended line or a report on either connection names pid.
+func (r *issueLiveRun) agentEnded(pid int) bool {
+	r.mu.Lock()
+	_, ended := r.ended[pid]
+	r.mu.Unlock()
+	for _, role := range issueLiveRoles {
+		if slices.ContainsFunc(r.frames[role].kills(), func(k shimwire.LauncherMemoryKill) bool { return k.PID == pid }) {
+			return true
+		}
+	}
+	return ended
+}
+
+// anyAgentEnded is whether the guard has ended either role's agent (agentEnded).
+func (r *issueLiveRun) anyAgentEnded() bool {
+	return slices.ContainsFunc(issueLiveRoles, func(role string) bool { return r.agentEnded(r.agents[role]) })
+}
+
+// printKill prints the guard's first kill as its sink took it, with its reading as a share of the
+// limit and the time from the guard's first reading at or above the mark, or that it ended nothing.
+func (r *issueLiveRun) printKill() {
+	seen := r.watch.snapshot()
+	if seen.firstKill == nil {
+		r.out.printf("first kill none first_at_mark=%s", controllerLiveTime(seen.firstAtMark))
+		return
+	}
+	k := seen.firstKill
+	r.out.printf("first kill pid=%d executable=%q size=%d reading=%d share_of_limit=%.2f%% cause=%q mark_to_kill=%s kill_at=%s",
+		k.PID, k.Executable, k.SizeBytes, k.ReadingBytes, controllerLivePercent(k.ReadingBytes, k.LimitBytes), string(k.Cause),
+		k.At.Sub(seen.firstAtMark), controllerLiveTime(k.At))
+}
+
+// facts is what the verdict reads (issueLiveJudge), as the run stands now.
+func (r *issueLiveRun) facts(held time.Duration) issueLiveFacts {
+	f := issueLiveFacts{
+		agentKills: r.agentKills, tester: r.agents[issueLiveGrower], reviewer: r.agents["reviewer"], held: held,
+		reports: map[string][]shimwire.LauncherMemoryKill{}, alive: map[int]bool{},
+	}
+	for _, role := range issueLiveRoles {
+		f.reports[role] = r.frames[role].kills()
+		f.alive[r.agents[role]] = controllerLiveAlive(r.agents[role])
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f.stopped, f.ended, f.guardOff = r.stopped, maps.Clone(r.ended), r.guardOff
+	return f
+}
+
+// finish stops the test's readings and prints the end line: how many it took, and the highest
+// AnonPages and counter among them.
+func (r *issueLiveRun) finish() {
+	samples := r.sampler.end()
+	highest, counter := controllerLiveHighest(samples)
+	r.out.printf("end samples=%d highest_anon_pages=%d highest_anon_share=%.2f%% highest_anon_at=%s highest_counter=%d highest_counter_share=%.2f%%",
+		len(samples), highest.anon, controllerLivePercent(highest.anon, r.limit), controllerLiveTime(highest.at), counter.counter,
+		controllerLivePercent(counter.counter, r.limit))
+}
+
+// issueLiveFacts is what the verdict of TestIssuePodMemoryGuardLiveSandbox reads (issueLiveJudge):
+// whether the daemon end answered with agentKills; the tester's and the reviewer's agents' pids; the
+// rule of the guard's first ended line of each pid it ended; the reports each role's connection
+// read; which agents live at the verdict; whether the guard gave a rise up with nothing to end, and
+// its line that says it turned off, "" where it did not; and, for a run without agentKills, how long
+// it held the tester's agent at the cap after the give-up.
+type issueLiveFacts struct {
+	agentKills       bool
+	tester, reviewer int
+	ended            map[int]string
+	reports          map[string][]shimwire.LauncherMemoryKill
+	alive            map[int]bool
+	stopped          bool
+	guardOff         string
+	held             time.Duration
+}
+
+// issueLiveCheck is one part of the verdict: its name, whether it held, and what it read.
+type issueLiveCheck struct {
+	name   string
+	ok     bool
+	detail string
+}
+
+// issueLiveJudge is the verdict, one check for each part the run must show. With agentKills:
+// agent_rule, the guard ended the tester's agent by the agent rule; report_cause, the tester's
+// connection read that agent's report with the guard-agent cause; reviewer_alive, the reviewer's
+// agent lives, and no line or report names it. Without agentKills: stopped_nothing_to_end, the
+// guard gave the rise up with nothing to end; no_agent_ended, no line or report names either agent
+// over a hold of issueLiveHoldFor; agents_alive, both agents live. And pid1_alive, the container
+// did not restart, since the test, its first process, is alive to judge; and guard_on, the guard
+// never turned off, so what it ended or spared was its rules' doing.
+func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
+	var checks []issueLiveCheck
+	check := func(name string, ok bool, format string, args ...any) {
+		checks = append(checks, issueLiveCheck{name: name, ok: ok, detail: fmt.Sprintf(format, args...)})
+	}
+	named := func(pid int) (ended, reported bool) {
+		_, ended = f.ended[pid]
+		for _, role := range slices.Sorted(maps.Keys(f.reports)) {
+			reported = reported || slices.ContainsFunc(f.reports[role], func(k shimwire.LauncherMemoryKill) bool { return k.PID == pid })
+		}
+		return ended, reported
+	}
+	if f.agentKills {
+		rule, ended := f.ended[f.tester]
+		check("agent_rule", ended && rule == issueLiveAgentRule, "tester_agent=%d ended=%t rule=%q want=%q", f.tester, ended, rule, issueLiveAgentRule)
+		reported := slices.ContainsFunc(f.reports[issueLiveGrower], func(k shimwire.LauncherMemoryKill) bool {
+			return k.PID == f.tester && string(k.Cause) == issueLiveGuardAgentCause
+		})
+		check("report_cause", reported, "tester_reports=[%s] want pid=%d cause=%s", issueLiveReports(f.reports[issueLiveGrower]), f.tester, issueLiveGuardAgentCause)
+		ended, reported = named(f.reviewer)
+		check("reviewer_alive", f.alive[f.reviewer] && !ended && !reported, "reviewer_agent=%d alive=%t ended=%t reported=%t", f.reviewer, f.alive[f.reviewer], ended, reported)
+	} else {
+		check("stopped_nothing_to_end", f.stopped, "stopped_line=%t", f.stopped)
+		testerEnded, testerReported := named(f.tester)
+		reviewerEnded, reviewerReported := named(f.reviewer)
+		check("no_agent_ended", !testerEnded && !testerReported && !reviewerEnded && !reviewerReported && f.held >= issueLiveHoldFor,
+			"held=%s want=%s tester_agent=%d ended=%t reported=%t reviewer_agent=%d ended=%t reported=%t",
+			f.held.Round(time.Millisecond), issueLiveHoldFor, f.tester, testerEnded, testerReported, f.reviewer, reviewerEnded, reviewerReported)
+		check("agents_alive", f.alive[f.tester] && f.alive[f.reviewer], "tester_agent=%d alive=%t reviewer_agent=%d alive=%t",
+			f.tester, f.alive[f.tester], f.reviewer, f.alive[f.reviewer])
+	}
+	check("pid1_alive", true, "the test, the container's first process, is alive to write this verdict")
+	check("guard_on", f.guardOff == "", "off_line=%q", f.guardOff)
+	return checks
+}
+
+// issueLiveVerdict is the verdict from its checks: where each held, pass is `checks=` and their
+// names and fail is ""; else fail is every check that did not hold, each with what it read, then
+// the names of the ones that held.
+func issueLiveVerdict(checks []issueLiveCheck) (pass, fail string) {
+	var passed, failed []string
+	for _, c := range checks {
+		if c.ok {
+			passed = append(passed, c.name)
+		} else {
+			failed = append(failed, c.name+" ("+c.detail+")")
+		}
+	}
+	if len(failed) == 0 {
+		return "checks=" + strings.Join(passed, ","), ""
+	}
+	if len(passed) == 0 {
+		passed = []string{"none"}
+	}
+	return "", "failed checks: " + strings.Join(failed, "; ") + "; passed checks: " + strings.Join(passed, ",")
+}
+
+// issueLiveReports is each report as a line names it, or none.
+func issueLiveReports(kills []shimwire.LauncherMemoryKill) string {
+	if len(kills) == 0 {
+		return "none"
+	}
+	words := make([]string, len(kills))
+	for i, k := range kills {
+		words[i] = fmt.Sprintf("pid=%d cause=%q executable=%q sequence=%d", k.PID, string(k.Cause), k.Executable, k.Sequence)
+	}
+	return strings.Join(words, " ")
+}
+
+// issueLiveHelper is the part of TestIssuePodMemoryGuardLiveSandbox that issueLiveEnv names, which
+// TestMain runs in the test binary's place.
+func issueLiveHelper() {
+	part := os.Getenv(issueLiveEnv)
+	var err error
+	switch part {
+	case "shim":
+		err = issueLiveShim()
+	case "agent":
+		err = issueLiveAgent()
+	default:
+		err = fmt.Errorf("no part %q", part)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "issue pod live test %s: %v\n", part, err)
+		os.Exit(1)
+	}
+}
+
+// issueLiveShim is a role's shim, the test binary run as `worker-shim` under the role's role-init:
+// it starts the agent, the role's own copy of the test binary run as Oh My Pi is, `--mode rpc`, as
+// its one direct child, and lives as long as the agent does. The agent reads its stdin, the shim's
+// pipe, until the shim is gone.
+func issueLiveShim() error {
+	agent := exec.Command(filepath.Join(os.Getenv(issueLiveDirEnv), issueLiveAgentName), "--mode", "rpc")
+	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
+	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
+	if _, err := agent.StdinPipe(); err != nil {
+		return err
+	}
+	if err := agent.Start(); err != nil {
+		return err
+	}
+	_ = agent.Wait()
+	return nil
+}
+
+// issueLiveAgent is a role's agent: it holds the bytes issueLiveHoldEnv names in anonymous memory,
+// every page written, says so in its role's directory, and, once the test's word to grow is there,
+// adds issueLiveGrowStep every issueLiveGrowEvery, every page written, until the pod's AnonPages is
+// at the cap (issueLiveCapEnv), where it says so and holds. It runs no command, and lives until the
+// shim is gone or something ends it.
+func issueLiveAgent() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	hold, err := strconv.Atoi(os.Getenv(issueLiveHoldEnv))
+	if err != nil {
+		return fmt.Errorf("%s: %w", issueLiveHoldEnv, err)
+	}
+	growCap, err := strconv.ParseUint(os.Getenv(issueLiveCapEnv), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s: %w", issueLiveCapEnv, err)
+	}
+	held, err := holdAnonymous(hold)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	fmt.Fprintf(os.Stderr, "issue pod live agent: pid=%d holds %d bytes\n", os.Getpid(), hold)
+	if err := controllerLiveWrite(filepath.Join(dir, issueLiveHeldFile), fmt.Sprintf("%d\n", hold)); err != nil {
+		return err
+	}
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(gone)
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, issueLiveGrowFile)); err == nil {
+			break
+		}
+		select {
+		case <-gone:
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for total := hold; ; {
+		if growCap > 0 {
+			if anon, err := controllerLiveAnonPages(); err == nil && anon >= growCap {
+				fmt.Fprintf(os.Stderr, "issue pod live agent: stops at the cap with AnonPages at %d, holding %d bytes\n", anon, total)
+				if err := controllerLiveWrite(filepath.Join(dir, issueLiveCappedFile), fmt.Sprintf("%d\n", anon)); err != nil {
+					return err
+				}
+				<-gone
+				return nil
+			}
+		}
+		if _, err := holdAnonymous(issueLiveGrowStep); err != nil {
+			return err
+		}
+		total += issueLiveGrowStep
+		fmt.Fprintf(os.Stderr, "issue pod live agent: grew bytes=%d\n", total)
+		select {
+		case <-gone:
+			return nil
+		case <-time.After(issueLiveGrowEvery):
+		}
+	}
 }

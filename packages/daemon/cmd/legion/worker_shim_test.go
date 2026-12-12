@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +60,7 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	t.Setenv("LEGION_WORKSPACE", "")
 
 	marker := filepath.Join(dir, "spawned")
-	omp := []string{"--", "sh", "-c", "touch " + marker}
+	omp := []string{"--", "sh", "-c", "touch " + shellprefix.Literal(marker)}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -221,10 +222,12 @@ func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing
 	}
 }
 
-// A role's stop is one signal to its whole process group (internal/launcher's signalGeneration:
-// `kill(-1)` in the role's PID namespace): Oh My Pi exits at once on its own SIGTERM, the shim
-// follows its child, and the `codegraph init` the warm-up still has in flight dies with them. That
-// build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up once its dead child is
+// A role's stop is one SIGTERM to every process of the role (internal/launcher: `kill(-1)` in a
+// gVisor role's PID namespace, signalGeneration, and in a microVM pod one signal through a pidfd
+// to each descendant of role-init's, signalDescendants): Oh My Pi exits at once on its own
+// SIGTERM, the shim follows its child, and the `codegraph init` the warm-up still has in flight
+// dies with them. That build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up
+// once its dead child is
 // reaped — which can only happen while the shim process is still alive. So the command returns
 // only once an in-flight warm-up has let go, with the agent's exit status as before: a shim that
 // exits the moment the agent does leaves the lease behind, and the role's relaunch within
@@ -326,10 +329,10 @@ func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
 	}
 	codegraphLog, building := filepath.Join(dir, "codegraph.log"), filepath.Join(dir, "building")
 	standIn := `#!/bin/sh
-printf '%s\n' "$1" >> '` + codegraphLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(codegraphLog) + `
 case "$1" in
 status) if [ -e .codegraph/begun ]; then echo '{"initialized":true,"index":{"state":"indexing"}}'; else echo '{"initialized":false}'; fi ;;
-init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > '` + building + `'; exec sleep 60 ;;
+init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > ` + shellprefix.Literal(building) + `; exec sleep 60 ;;
 index) exit 0 ;;
 esac
 `

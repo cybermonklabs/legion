@@ -95,6 +95,8 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 		{"take_over naming another runtime", "runtime: {tmux: {take_over: tmux}}\n",
 			`runtime.tmux.take_over is "tmux": the one runtime whose claims the tmux runtime takes over is kubernetes`},
 		{"take_over not a string", "runtime: {tmux: {take_over: [kubernetes]}}\n", "runtime.tmux.take_over must be a string"},
+		{"the session REST budget", "runtime: {tmux: {pane_env: {LEGION_GH_SESSION_REST_BUDGET: \"1\"}}}\n",
+			"runtime.tmux.pane_env entry 1: the daemon sets it from github_session_rest_budget on every pane itself"},
 		{"Oh My Pi's session store", "runtime: {tmux: {pane_env: {OMP_SESSION_STORAGE: sql}}}\n",
 			"runtime.tmux.pane_env entry 1: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
 		{"Oh My Pi's session database", "runtime: {tmux: {pane_env: {OMP_SESSION_SQL_DSN_FILE: /etc/acme/dsn}}}\n",

@@ -145,6 +145,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
                   description={item.description}
                   event={item.event}
                   issueKey={issueKey}
+                  oneLine
                 />
               </span>
               <PinButton

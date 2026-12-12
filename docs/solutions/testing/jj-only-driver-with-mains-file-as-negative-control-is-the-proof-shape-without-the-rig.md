@@ -24,11 +24,11 @@ related_issues:
 
 # A jj-only driver with main's file as the negative control is the proof shape without the rig
 
-On 2026-09-13 Sami withdrew the Legion smoke rig ("Please shutdown the goddamn legion smoke. It's
-pointless and it has led to destructive actions twice now.", relayed verbatim in
-https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). No scratch daemon, tmux server, or
-NATS of any kind may be started for a proof. The `E2E (implementer)` line still has to name a real
-surface, a command, an observation, a head, and a negative control (LEGION-53), and a green unit
+On 2026-09-13 Sami asked for the Legion smoke rig to be shut down ("Please shutdown the goddamn legion
+smoke. It's pointless and it has led to destructive actions twice now.", relayed verbatim in
+https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554).
+This proof used no scratch daemon, tmux server, or NATS. The `E2E (implementer)` line still has to
+name a real surface, a command, an observation, a head, and a negative control (LEGION-53), and a green unit
 suite is not it. For a change to `packages/workspace` provisioning, the accepted shape is a
 **driver script that imports `provisionIssueWorkspace` and runs it against real jj on a real
 scratch remote, clone, and workspace — on every jj binary the fleet runs — with `main`'s copy of
@@ -80,8 +80,8 @@ copy widgets-42@` and `jj status` exits 1 with `The working copy is stale`.
 ## What it does not prove, and how to say so
 
 It does not exercise the daemon's spawn path, the pane environment, or a live resume. Write
-exactly that in the `E2E (implementer)` line — "the live-daemon resume was not run: Sami withdrew
-the smoke rig on 2026-09-13" — and carry the remaining proof to the post-merge production check
+exactly that in the `E2E (implementer)` line — "the live-daemon resume was not run: the smoke rig
+was withdrawn" — and carry the remaining proof to the post-merge production check
 (the first resume of a merged issue on the live daemon, `jj op log --op-diff` of that fetch).
 Do not invent a stand-in daemon; a report to the architect that a surface is missing is the
 correct output when the driver cannot reach the changed path.

@@ -91,6 +91,7 @@ func dispatchToken(now time.Time) map[string]platformToken {
 // "$G", the session and the service under ENVOY each read in $G; and with $G written for the
 // operator's answer alone, the operator under ENVOY reads in $G.
 func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	tokens := map[string]platformToken{
 		"daemon-token":   {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -205,6 +206,7 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 // completes, the restore's end is answered as a chunk is, with nothing, and the test fails naming
 // that answer.
 func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
+	t.Parallel()
 	bucket, key := bus.WebhookRedeliveryBucket, "probe"
 	value := make([]byte, 3*snapshotChunk)
 	_, _ = rand.Read(value)
@@ -308,6 +310,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 // admits the same service into ENVOY in TestAPrivateRenderAdmitsIntoEnvoy. The control is the
 // same service with the setting left at $G, admitted by the same hub.
 func TestAHubWithoutTheAccountRefusesTheClientsPlacedThere(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		setting  string
 		admitted bool

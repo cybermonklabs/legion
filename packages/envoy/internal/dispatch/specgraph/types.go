@@ -12,18 +12,14 @@ type Position struct {
 	Line int
 }
 
-// Kind is what a statement says of the software (R3): what it does, how it is built, or a property
-// that it has.
 type Kind string
 
-// The three kinds of statement.
 const (
 	KindBehavior  Kind = "behavior"
 	KindStructure Kind = "structure"
 	KindProperty  Kind = "property"
 )
 
-// Statement is a requirement node: one or two sentences that must be true of the software.
 type Statement struct {
 	ID string
 	// Text is its text, the lines of its document's text joined with "\n".
@@ -38,20 +34,16 @@ type Statement struct {
 	Pos   Position
 }
 
-// Subject is what a check reads (R6): the code at one commit, production, or the graph.
 type Subject string
 
-// The three subjects of a check.
 const (
 	SubjectCode       Subject = "code"
 	SubjectProduction Subject = "production"
 	SubjectGraph      Subject = "graph"
 )
 
-// Procedure is what decides a check (R6): a program, a query, or an agent with fixed instructions.
 type Procedure string
 
-// The three procedures of a check.
 const (
 	ProcedureProgram Procedure = "program"
 	ProcedureQuery   Procedure = "query"
@@ -64,7 +56,6 @@ type Test struct {
 	Runner, Selector, Job string
 }
 
-// Check is a check node: a claim that the system decides by itself, under one statement.
 type Check struct {
 	ID string
 	// Serves holds the id of the one statement the check sits under; the schema refuses a value
@@ -108,28 +99,18 @@ type Tree struct {
 // implement it, since its unexported methods keep every other type out. It gives what a caller of
 // any package reads of a node of any kind, so that none switches on the four types for it.
 type Node interface {
-	// NodeID is the id of the node.
 	NodeID() string
-	// NodePos is the position of the node.
 	NodePos() Position
-	// KindName is the kind of the node as a person names it: statement, check, component,
-	// interface or term.
 	KindName() string
 	// WithPos is the node at pos, so that WithPos(Position{}) compares two nodes by their data.
 	WithPos(pos Position) Node
-	// Digest is the digest of the record of the node, which its results carry.
 	Digest() string
 	// Print writes the node as its YAML document, which Parse reads back as the node.
 	Print() (string, error)
-	// file is the file struct of the node, the data of its document, and the printer that checked
-	// its values (printNode).
 	file() (any, *nodePrinter)
-	// addTo adds the node to its list of t.
 	addTo(t *Tree)
 }
 
-// Nodes is each node of tree: its statements, checks, components, then terms, each list in the
-// tree's order.
 func Nodes(tree Tree) []Node {
 	all := make([]Node, 0, len(tree.Statements)+len(tree.Checks)+len(tree.Components)+len(tree.Terms))
 	for _, s := range tree.Statements {
@@ -186,8 +167,6 @@ const (
 	KeepsEachNode
 )
 
-// ProblemKind is one kind of problem that the package gives: the format of its Detail, which
-// begins with its rule, and its Effect, which only a kind of the reader has.
 type ProblemKind struct {
 	Format string
 	Effect Effect
@@ -214,7 +193,6 @@ func ProblemKinds() []ProblemKind {
 	return kinds
 }
 
-// StatementByID is the first statement the tree holds with id, and whether it holds one.
 func (t Tree) StatementByID(id string) (Statement, bool) {
 	i := slices.IndexFunc(t.Statements, func(s Statement) bool { return s.ID == id })
 	if i < 0 {
@@ -223,7 +201,6 @@ func (t Tree) StatementByID(id string) (Statement, bool) {
 	return t.Statements[i], true
 }
 
-// CheckByID is the first check the tree holds with id, and whether it holds one.
 func (t Tree) CheckByID(id string) (Check, bool) {
 	i := slices.IndexFunc(t.Checks, func(c Check) bool { return c.ID == id })
 	if i < 0 {
@@ -232,8 +209,6 @@ func (t Tree) CheckByID(id string) (Check, bool) {
 	return t.Checks[i], true
 }
 
-// ComponentByID is the first component or interface the tree holds with id, and whether it holds
-// one.
 func (t Tree) ComponentByID(id string) (Component, bool) {
 	i := slices.IndexFunc(t.Components, func(c Component) bool { return c.ID == id })
 	if i < 0 {
@@ -242,7 +217,6 @@ func (t Tree) ComponentByID(id string) (Component, bool) {
 	return t.Components[i], true
 }
 
-// ChecksOf is the checks that serve statement, in the tree's order.
 func (t Tree) ChecksOf(statement string) []Check {
 	var checks []Check
 	for _, c := range t.Checks {

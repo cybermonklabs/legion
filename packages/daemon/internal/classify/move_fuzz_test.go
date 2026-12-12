@@ -101,7 +101,7 @@ func deliveries(rng *rand.Rand, steps []moveStep, bounded bool) moveDeliveries {
 	d.named = map[string]string{"h0": "h0", "": ""}
 	var facts []runFact
 	var pushes []record.ClassifiedPush
-	var after, earlier []int // per push: the facts before it it may follow, and the earlier push of its two heads
+	var after, earlier []int
 	var pending, oraclePending []runFact
 	id, lastArrival, lastHead := int64(2), 0, "h0"
 	for i, s := range steps {

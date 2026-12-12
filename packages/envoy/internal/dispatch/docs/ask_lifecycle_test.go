@@ -710,13 +710,13 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 
 // serveTwoBuilds registers in server_processes, the registry the document service reads the fleet
 // from (processes.Live), a live process of each of two builds for the rest of the test, as a roll
-// serves them: one of the release before the one that took an ask's answer out of the markdown,
-// with the schema numbers a process of it registers (pmdoctest.ReleaseBeforeSchemaVersion,
-// pmdoctest.ReleaseBeforeSchemaCreatable), and one of this build, with its own; each at the owner
-// lock protocol both builds register (store.OwnerLockProtocol). The fleet guard reads a process
-// below the `decision` type's since (answersLeftTheMarkdown) as a build whose pages read an ask's
-// state from its block (anotherBuildServes), so the document
-// service then keeps the server-owned attributes of each ask block in step with its asks row
+// serves them: one of a release that still reads answers off block attributes, with the schema
+// numbers a process of it registers (pmdoctest.MarkdownAnswersSchemaVersion,
+// pmdoctest.MarkdownAnswersSchemaCreatable), and one of this build, with its own; each at the
+// owner lock protocol both builds register (store.OwnerLockProtocol). The fleet guard reads a
+// process below the version at which answers left the markdown (answersLeftTheMarkdown) as a build
+// whose pages read an ask's state from its block (anotherBuildServes), so the document service
+// then keeps the server-owned attributes of each ask block in step with its asks row
 // (rollWindowAskAttributes) and writes an issue's close and reopen into its asks' blocks
 // (WriteIssueAskStates). A test's editor presents no schema_creatable, so its creatable version
 // is 1, at most the lowest version the fleet reads, and its document socket stays writable beside
@@ -727,7 +727,7 @@ func serveTwoBuilds(t *testing.T, database *store.Store) {
 		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $5),
 		       (gen_random_uuid(), 'this-release', $3, $4, now() + interval '1 hour', $5)
-	`, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+	`, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register a live process of each of two builds: %v", err)
 	}
 }

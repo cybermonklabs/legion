@@ -1,20 +1,26 @@
 /** The `test` every row of the real-stack browser suite takes: Playwright's own, with the two
  *  things every one of those rows needs put on it once rather than written out in every file.
  *
- *  **The reset runs as an automatic fixture, not as a hook each file copies.** A row of this
- *  suite seeds what it reads and must read nothing the row before it left, so it starts from an
- *  emptied database (`resetDatabase`, e2e/seed.ts). That used to be four lines at the top of
- *  every spec file -
+ *  **The reset runs as an automatic fixture, not as a hook each file copies.** By default a row
+ *  of this suite seeds what it reads and must read nothing the row before it left, so it starts
+ *  from an emptied database (`resetDatabase`, e2e/seed.ts). That used to be four lines at the
+ *  top of every spec file -
  *
  *      test.beforeEach(async () => {
  *        await resetDatabase();
  *      });
  *
  *  - one copy of one hook in each spec file: as many places to read it, and one chance to
- *  forget it in every spec written since. As an automatic fixture it runs for every row of
- *  every file that imports this
- *  `test`, so a new spec resets by importing from here and a row cannot be written without one.
+ *  forget it in every spec written since. As an automatic fixture it runs by default for every
+ *  row of every file that imports this `test`, so a new spec resets by importing from here, and
+ *  a row goes without one only where its file overrides the fixture, as one file does (below).
  *  A file whose setup does more than the reset still writes a hook, for that extra work alone.
+ *
+ *  One file opts out, and only in its own serial group: the three rows of
+ *  e2e/conversation-large.e2e.ts read one issue whose seed takes about a minute, so that group
+ *  overrides `freshDatabase` with a fixture that resets nothing (`test.use`), and its
+ *  `beforeAll` calls `resetDatabase` once before it seeds. Each of those rows still opens a
+ *  browser context of its own.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -64,8 +70,10 @@ type DispatchOptions = {
 
 /** What this `test` adds beyond the options. */
 type DispatchFixtures = {
-  /** The emptied database every row starts from. It is automatic, so no row asks for it, and it
-   *  carries no value: what a row takes from it is that it ran. */
+  /** The emptied database a row starts from by default. It is automatic, so no row asks for it,
+   *  and it carries no value: what a row takes from it is that it ran. The serial group of
+   *  e2e/conversation-large.e2e.ts overrides it with no reset, since its rows read the one seed
+   *  its `beforeAll` writes after a reset of its own. */
   freshDatabase: undefined;
 };
 
@@ -98,6 +106,7 @@ export type {
   APIResponse,
   Browser,
   BrowserContext,
+  CDPSession,
   Locator,
   Page,
   Request,

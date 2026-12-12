@@ -28,6 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// captureLog takes the default logger for the rest of t and answers the buffer its lines are
+// written to, for a row that reads what the broker logged.
+func captureLog(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	return &logged
+}
+
 // isolateAWS points the AWS SDK at no file and no instance of AWS's own for the rest of t, and
 // empties every other AWS_ variable of the environment, each of which the SDK reads as unset when
 // it is empty, so the configuration it loads reads nothing of the machine's.

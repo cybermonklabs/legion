@@ -109,7 +109,7 @@ func TestTheCountOfStartsOfAStepRisesByOneAndTheEndReadsItUnchanged(t *testing.T
 		if err != nil || got != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunOpen}) {
 			t.Fatalf("StepStarts after three starts = %+v, %v; want 3 starts and the last start's agent at %s, open", got, err, later)
 		}
-		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
+		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, "")
 		if err != nil || !closed || ended != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunEnded}) {
 			t.Fatalf("EndStepStart of the open third start = %+v, %t, %v; want that start, ended now", ended, closed, err)
 		}
@@ -132,20 +132,20 @@ func TestOneRunOfAStepEndsOnce(t *testing.T) {
 	merge := StepPlace{Task: "default", Kind: "merge", Place: 0}
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || ended {
+		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge, ""); err != nil || ended {
 			t.Fatalf("EndStepStart with no start counted = %t, %v; want no run ended", ended, err)
 		}
 		raise(t, tx, "LEGION-1", merge, "legion-legion-legion-1-merger", at)
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || !ended || start.Starts != 1 {
+		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge, ""); err != nil || !ended || start.Starts != 1 {
 			t.Fatalf("the first end = %+v, %t, %v; want the first start, ended now", start, ended, err)
 		}
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || ended {
+		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge, ""); err != nil || ended {
 			t.Fatalf("a second end of the same run = %t, %v; want the run already ended", ended, err)
 		}
 		if starts := raise(t, tx, "LEGION-1", merge, "legion-legion-legion-1-merger", at); starts != 2 {
 			t.Fatalf("the next start = %d; want the count 2", starts)
 		}
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || !ended || start.Starts != 2 {
+		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge, ""); err != nil || !ended || start.Starts != 2 {
 			t.Fatalf("the end of the next run = %+v, %t, %v; want the second start, ended now", start, ended, err)
 		}
 	})
@@ -182,10 +182,10 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 		if open(tx) {
 			t.Fatal("a second open of the same run wrote it again, want nothing")
 		}
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting); err != nil || !ended || start.Starts != 0 {
+		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting, ""); err != nil || !ended || start.Starts != 0 {
 			t.Fatalf("the end of the opened run = %+v, %t, %v; want the count 0, ended now", start, ended, err)
 		}
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting); err != nil || ended {
+		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting, ""); err != nil || ended {
 			t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 		}
 		if starts := raise(t, tx, "LEGION-1", accepting, architect, at); starts != 1 {
@@ -237,7 +237,7 @@ func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
 						raise(t, tx, seed.key, testing3, seed.agent, seed.at)
 					}
 					if seed.run == RunEnded {
-						if _, ended, err := store.EndStepStart(t.Context(), tx, seed.key, testing3); err != nil || !ended {
+						if _, ended, err := store.EndStepStart(t.Context(), tx, seed.key, testing3, ""); err != nil || !ended {
 							t.Fatalf("end the run of %s = %t, %v", seed.key, ended, err)
 						}
 					}
@@ -256,7 +256,7 @@ func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
 						t.Fatalf("ClearGeneration: %v", err)
 					}
 				} else {
-					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", forgetNothing); err != nil {
+					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", 0, forgetNothing); err != nil {
 						t.Fatalf("ClearTreeGeneration: %v", err)
 					}
 					cleared = append(cleared, "LEGION-2")
@@ -305,14 +305,14 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 					raise(t, tx, "LEGION-1", testing3, tester, counted)
 				}
 				if before == RunEnded {
-					if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || !ended {
+					if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, ""); err != nil || !ended {
 						t.Fatalf("EndStepStart of the second start = %t, %v; want it ended now", ended, err)
 					}
 				}
 				if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1'`); err != nil {
 					t.Fatalf("mark the place uncounted as the roll forward does: %v", err)
 				}
-				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || ended {
+				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, ""); err != nil || ended {
 					t.Fatalf("EndStepStart of the uncounted place before the boot = %t, %v; want no run ended", ended, err)
 				}
 				opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, func(starts int64) StepRecord {
@@ -325,10 +325,10 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 					got != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunOpen}) {
 					t.Fatalf("StepStarts after the open = %+v, %v; want the third count, its start, open", got, err)
 				}
-				if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || !ended || start.Starts != 3 {
+				if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, ""); err != nil || !ended || start.Starts != 3 {
 					t.Fatalf("the end of the opened run = %+v, %t, %v; want the count 3, ended now", start, ended, err)
 				}
-				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || ended {
+				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, ""); err != nil || ended {
 					t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 				}
 				if starts := raise(t, tx, "LEGION-1", testing3, tester, later); starts != 4 {
@@ -337,4 +337,47 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A start keeps the commit its step starts at, and the end of its run keeps the commit it ends at.
+// The next start of the place is a run of its own: it keeps its own start commit, and no end commit
+// until its end. A start that names no commit keeps none.
+func TestAStepStartKeepsItsCommits(t *testing.T) {
+	const (
+		startCommit = "1111111111111111111111111111111111111111"
+		endCommit   = "2222222222222222222222222222222222222222"
+	)
+	st := migratedStore(t)
+	store := NewStore()
+	implementing1 := StepPlace{Task: "a", Kind: "step", Place: 1}
+	const implementer = "legion-legion-legion-1-implementer"
+	at := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
+	start := func(tx pgx.Tx, commit *string) {
+		t.Helper()
+		if _, err := store.RaiseStepStarts(t.Context(), tx, "LEGION-1", implementing1, func(starts int64) StepRecord {
+			return StepRecord{ID: fmt.Sprint(starts), Task: "a", Step: 1, Kind: "step", Agent: implementer, StartedAt: &at,
+				StartCommit: commit}
+		}); err != nil {
+			t.Fatalf("RaiseStepStarts: %v", err)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		start(tx, new(startCommit))
+		want := StepStart{Starts: 1, Agent: implementer, StartedAt: at, Run: RunOpen, StartCommit: startCommit}
+		if got, err := store.StepStarts(t.Context(), tx, "LEGION-1", implementing1); err != nil || got != want {
+			t.Fatalf("StepStarts of the start = %+v, %v; want %+v", got, err, want)
+		}
+		want.Run, want.EndCommit = RunEnded, endCommit
+		if got, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", implementing1, endCommit); err != nil || !ended || got != want {
+			t.Fatalf("EndStepStart of the run at %s = %+v, %t, %v; want %+v", endCommit, got, ended, err, want)
+		}
+		if got, err := store.StepStarts(t.Context(), tx, "LEGION-1", implementing1); err != nil || got != want {
+			t.Fatalf("StepStarts of the ended run = %+v, %v; want %+v", got, err, want)
+		}
+		start(tx, nil)
+		want = StepStart{Starts: 2, Agent: implementer, StartedAt: at, Run: RunOpen}
+		if got, err := store.StepStarts(t.Context(), tx, "LEGION-1", implementing1); err != nil || got != want {
+			t.Fatalf("StepStarts of the next start, which names no commit = %+v, %v; want %+v", got, err, want)
+		}
+	})
 }

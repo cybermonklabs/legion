@@ -14,6 +14,7 @@
       "labels": [],
       "parent": null,
       "blocked_by": [],
+      "needs": [],
       "advances": [],
       "advances_revision": 0,
       "assignee": "alice",
@@ -29,6 +30,7 @@
       "route": null,
       "repo": null,
       "resolved_repo": null,
+      "due_date": null,
       "created_by": {
         "kind": "user",
         "id": "alice",
@@ -62,6 +64,11 @@
         "parent": null,
         "previous_last_seq": 3
       }
-    ]
+    ],
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": []
+    }
   }
 }

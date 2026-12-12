@@ -144,8 +144,8 @@ func (r *priorityWakeRig) wave(n int, kind string) []claim.Token {
 }
 
 // report applies the Envoy listener's wake report of kind for c through the workflow engine: a
-// role_message report names c's role token, an agent_message report the session c records. It
-// returns once c's machine has taken every event the report posted.
+// role_message report names c's role token, and agent_message and followed_topic reports name
+// the session c records. It returns once c's machine has taken every event the report posted.
 func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	r.t.Helper()
 	pods, err := r.st.PodRecordsOf("LEGION")
@@ -155,12 +155,15 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
-	session, role := "", string(c.Token)
-	if kind == intake.ListenerWakeAgent {
+	session, role, topic := "", string(c.Token), ""
+	switch kind {
+	case intake.ListenerWakeAgent:
 		session, role = c.Session, ""
+	case intake.ListenerWakeFollowed:
+		session, role, topic = c.Session, "", "notifications.team.x"
 	}
 	if _, err := intake.ApplyFact(r.t.Context(), r.pool, "listener", "report-wake", intake.ListenerWake{
-		Kind: kind, Session: session, Role: role, At: r.clock.Now(), Report: "report-wake",
+		Kind: kind, Session: session, Role: role, Topic: topic, At: r.clock.Now(), Report: "report-wake",
 	}, engine); err != nil {
 		r.t.Fatal(err)
 	}
@@ -230,6 +233,20 @@ func TestAMessageWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
 	}
 }
 
+// A start row for a followed-topic wake marks its claim for a message, even without the
+// listener report that would normally precede it. Its launch takes the first held turn.
+func TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
+	t.Parallel()
+	r := newPriorityWakeRig(t)
+	other := r.wave(20, pods.WakeChecks)
+	message := r.start(pods.WakeFollowedTopic).Token
+	launches := r.run(21)
+	wantWakeOrder(t, launches, append([]claim.Token{message}, other...))
+	if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+		t.Fatalf("message ran at %s; want the earliest held turn", at)
+	}
+}
+
 // R1: a rule resume that already waits in the pacing goes into the message queue when the
 // listener reports an agent message for its claim. The claim is not released, since its launch
 // is under way, so the report wakes nothing: the mark alone moves the wake.
@@ -239,6 +256,17 @@ func TestAListenerReportMarksAWaitingWake(t *testing.T) {
 	other := r.wave(3, pods.WakeChecks)
 	waiting := r.start(pods.WakeChecks)
 	r.report(waiting, intake.ListenerWakeAgent)
+	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
+}
+
+// A followed-topic report puts an already waiting resume in the message queue. Its launch is
+// already under way, so the report can only move the wake by marking the claim.
+func TestAFollowedTopicReportMarksAWaitingWake(t *testing.T) {
+	t.Parallel()
+	r := newPriorityWakeRig(t)
+	other := r.wave(3, pods.WakeChecks)
+	waiting := r.start(pods.WakeChecks)
+	r.report(waiting, intake.ListenerWakeFollowed)
 	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
 }
 
@@ -278,34 +306,15 @@ func TestMessageWakesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 }
 
 // restart stops the rig's supervisor and starts a new one over the same database, as a daemon's
-// restart does, and runs the boot's pass over the launches the first left unfinished. older's
-// work is owed an hour before priority's, so the owed order alone would launch older first: the
-// pass must place priority in the first queue, where it runs first and says so in its wake line.
+// restart does, and runs the boot's pass over the launches the first left unfinished (bootOwing).
+// older's work is owed an hour before priority's, so the owed order alone would launch older
+// first: the pass must place priority in the first queue, where it runs first and says so in its
+// wake line.
 func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	r.t.Helper()
-	r.sup.stop()
 	// Boot sorts owed work within each queue. Write the competing tasks' owed times explicitly
 	// so equal times or the order the SQL read returns cannot make the priority claim win.
-	if err := r.st.PutDelivery(r.t.Context(), older, supervise.Delivery{ID: "older", Task: "Older work", QueuedAt: wakeOrigin.Add(-time.Hour)}); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := r.st.PutDelivery(r.t.Context(), priority, supervise.Delivery{ID: "later", Task: "Later work", QueuedAt: wakeOrigin.Add(-time.Minute)}); err != nil {
-		r.t.Fatal(err)
-	}
-	r.st = outboxTreeStore(r.t, r.pool)
-	claims, err := r.st.Claims(r.t.Context())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.open()
-	unfinished, err := r.sup.restore(r.t.Context(), claims)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	s := supervision{supervisor: r.sup, log: quietLogger()}
-	if refused := s.launchUnfinished(r.t.Context(), waitingLaunches(unfinished), recordedDeaths(claims)...); len(refused) != 0 {
-		r.t.Fatalf("boot relaunches refused: %v", refused)
-	}
+	r.bootOwing(owedWork{older, wakeOrigin.Add(-time.Hour)}, owedWork{priority, wakeOrigin.Add(-time.Minute)})
 	wantWakeOrder(r.t, r.run(2), []claim.Token{priority, older})
 	if line, ok := wakeLineOf(r.t, r.logged, priority); !ok || line["queue"] != "message" {
 		r.t.Fatalf("the restart's first launch wrote %v; want the first queue", line)
@@ -324,7 +333,7 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	message := r.seed(supervise.StateSuspended)
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
-			Role: string(message.Role), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
+			Role: string(message.Role), Claim: string(message.Token), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -373,7 +382,7 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if err := r.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("run the start row again: %v", err)
 	}
-	claims, err := r.st.Claims(t.Context())
+	claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

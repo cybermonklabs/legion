@@ -1,7 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
-import { expandedState } from "./settled";
+import {
+  clickExpandedControl,
+  clickWithRendererDiagnosis,
+  setExpanded,
+  settledState,
+} from "./settled";
 
 /**
  * One of the shared controls, found by the `data-control` value it writes
@@ -18,33 +23,136 @@ export function controlRow(within: Locator | Page): Locator {
   return control(within, CONTROL.controlRow);
 }
 
+/** Where the controls of the row `within` holds stand: the row, and on a phone's Inbox the panel
+ *  its Inbox options opens over the page, which holds the row's filter trigger, its own controls
+ *  and its display menu while it is open (`ControlRow`'s `phone`) and is no second control row.
+ *  Off a phone that panel is never drawn, so this is the row alone. */
+export function rowControls(within: Locator | Page): Locator {
+  const page = "mainFrame" in within ? within : within.page();
+  return controlRow(within).or(page.getByRole("dialog", { exact: true, name: "Inbox options" }));
+}
+
 /**
  * Opens the row's one filter panel unless it is open already, and hands back the panel.
  * `AnchoredPanel` portals it to the body, so the panel is read off the page however deep the
  * row that opened it sits; `within` is the surface whose row holds the trigger - the page, or
- * the Inbox drawer.
+ * the Inbox drawer. On a phone's Inbox the trigger stands in the panel Inbox options opens
+ * (`rowControls`), which the caller opens first.
  */
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
-  const trigger = control(controlRow(within), CONTROL.panelTrigger);
-  if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
+  const trigger = control(rowControls(within), CONTROL.panelTrigger);
+  await setExpanded("the row's filter trigger", trigger, "open");
   // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
-  // the project List and Board, where the trigger also counts what is on.
+  // the project List, the Board and a priority's own page.
   const panel = page.getByRole("dialog", { name: /^Filters?$/ });
   await expect(panel).toHaveCount(1);
   return panel;
 }
 
+/** `button` where the control bar `bar` draws it in its line, else `item` among **More**'s items,
+ *  which this opens. Waits until the button or **More** is drawn, so the bar has read its own
+ *  width. */
+async function buttonOrMoreItem(bar: Locator, button: Locator, item: Locator): Promise<Locator> {
+  const more = control(bar, CONTROL.moreMenu);
+  await expect(button.or(more).first()).toBeVisible();
+  // The wait above saw the button or More, and the bar takes its layout from its own width
+  // before it first paints, so whether the button is drawn is settled by the time either shows.
+  if ((await button.count()) > 0) return button;
+  await setExpanded("the bar's More", more, "open");
+  return item;
+}
+
 /**
- * The page's display menu, opened unless it is open already: the panel is the `dialog` named
- * after the trigger, and `label` is what that trigger reads (`View` on every page that draws
- * one today).
+ * The control a page offers for the action `label`: on a page whose control bar holds it, the
+ * bar's own button where the bar is 640 px wide or wider, else its item of **More**, which this
+ * opens (R8, `components/ControlRow.tsx`); on a page that draws the action as a button of its
+ * own, that button.
  */
-export async function openDisplayMenu(page: Page, label = "View"): Promise<Locator> {
+export async function barAction(page: Page, label: string): Promise<Locator> {
+  return buttonOrMoreItem(
+    controlRow(page),
+    page.getByRole("button", { exact: true, name: label }),
+    page.getByRole("menuitem", { exact: true, name: label })
+  );
+}
+
+/**
+ * The trigger of the display menu `label` inside `within` - the page, or the Inbox drawer: the
+ * bar's display menu where it stands in the bar's line, else its item of **More**, which this
+ * opens. A bar that sets the narrow display rule, the Inbox's and its drawer's, holds the display
+ * menu in **More** below 640 px of its width (R8, `components/ControlRow.tsx`).
+ * On the phone Inbox page the trigger stands in the open Options panel (`rowControls`).
+ */
+export async function displayTrigger(
+  page: Page,
+  label = "View",
+  within: Locator | Page = page
+): Promise<Locator> {
+  const bar = controlRow(within);
+  return buttonOrMoreItem(
+    bar,
+    control(rowControls(within), CONTROL.displayMenu).and(
+      page.getByRole("button", { exact: true, name: label })
+    ),
+    page.getByRole("menu", { name: "More" }).getByRole("menuitem", { exact: true, name: label })
+  );
+}
+
+/** Shuts the bar's **More** inside `within` where it stands open, as a reader does by pressing
+ *  it again: a display menu opened from it leaves it open under that menu. Whether it stands open
+ *  is read, not whether it is drawn: a wide bar draws **More** only while it holds an action, as
+ *  the Inbox's holds **Mark all read** while a row is unread, so it can come or go as the list
+ *  loads, while only a press opens it. */
+export async function shutMore(within: Locator | Page): Promise<void> {
+  const bar = controlRow(within);
+  const more = control(bar, CONTROL.moreMenu);
+  const page = bar.page();
+  const expanded = page.locator('[aria-expanded="true"]');
+  const shown = await settledState("the bar's More", [
+    ["open", more.and(expanded)],
+    // `hasNot` reads its locator inside each bar, so the open **More** is named from the page.
+    ["not open", bar.filter({ hasNot: control(page, CONTROL.moreMenu).and(expanded) })],
+  ]);
+  if (shown === "not open") return;
+  await clickExpandedControl("the bar's More", more, "shut");
+}
+
+/**
+ * The display menu of the bar inside `within` - the page, or the Inbox drawer - opened unless it
+ * is open already: the panel is the `dialog` named after the trigger, and `label` is what that
+ * trigger reads (`View` on every page that draws one today), in the bar's line or among
+ * **More**'s items (`displayTrigger`).
+ */
+export async function openDisplayMenu(
+  page: Page,
+  label = "View",
+  within: Locator | Page = page
+): Promise<Locator> {
   const menu = page.getByRole("dialog", { name: label });
-  const trigger = page.getByRole("button", { exact: true, name: label });
-  if ((await expandedState(`the ${label} menu`, trigger)) === "shut") await trigger.click();
+  const trigger = await displayTrigger(page, label, within);
+  await setExpanded(`the ${label} menu`, trigger, "open");
   await expect(menu).toHaveCount(1);
   return menu;
+}
+
+/** Shuts the **View** menu of the bar inside `within` - the page, or the Inbox drawer - by
+ *  pressing its trigger again, in the bar's line or among **More**'s items, and then **More**,
+ *  which stays open under a menu opened from it. */
+export async function shutDisplayMenu(page: Page, within: Locator | Page = page): Promise<void> {
+  const menu = page.getByRole("dialog", { name: "View" });
+  const trigger = control(rowControls(within), CONTROL.displayMenu).or(
+    page.getByRole("menu", { name: "More" }).getByRole("menuitem", { exact: true, name: "View" })
+  );
+  // The menu stands open on its trigger, which is pressed again to shut it, unless the trigger
+  // has left the page and taken the menu with it: so the menu's state is read once the page
+  // settles on one of the two, rather than the trigger's count at one instant.
+  const after = await settledState("the View menu", [
+    ["open", trigger.and(page.locator('[aria-expanded="true"]'))],
+    ["shut", page.locator("body").filter({ hasNot: menu })],
+  ]);
+  if (after === "open") await clickWithRendererDiagnosis("the View menu", trigger);
+  await expect(menu).toHaveCount(0);
+  await shutMore(within);
 }
 
 /** One choice of one display-menu section, as the radio that carries it: the sections share
@@ -66,6 +174,20 @@ export async function chooseDisplay(
   await displayChoice(await openDisplayMenu(page, label), section, value).click();
 }
 
+/** Picks one choice of the Inbox's **View** menu's **Show** section from the trigger inside
+ *  `within` - the page, or the Inbox drawer - and shuts the menu again, and **More** where the
+ *  menu stood among its items. */
+export async function chooseShow(
+  page: Page,
+  label: string,
+  within: Locator | Page = page
+): Promise<void> {
+  const menu = await openDisplayMenu(page, "View", within);
+  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
+  // The pick leaves the menu open on its trigger, which is pressed again to shut it.
+  await shutDisplayMenu(page, within);
+}
+
 /** A Board strip picker or the List table's header filter, by the name it carries. */
 export function filterPicker(page: Page, picker: "Claimed by" | "Labels" | "Status"): Locator {
   return page
@@ -84,7 +206,7 @@ export async function pickFilterOption(
   option: string
 ): Promise<void> {
   const trigger = filterPicker(page, picker);
-  if ((await expandedState(`the ${picker} picker`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${picker} picker`, trigger, "open");
   await page
     .getByRole("option", {
       // "Done, not loaded" while closed issues are still out: its count would be a lie.
@@ -120,6 +242,6 @@ export function listOf(trigger: Locator): Locator {
 /** Picks the option named `option` from the list `trigger` opens, as a reader does: a press of
  *  the trigger, then of the option in the list's own panel (`listOf`). */
 export async function pickFromList(trigger: Locator, option: string | RegExp): Promise<void> {
-  await trigger.click();
+  await clickWithRendererDiagnosis("the list trigger", trigger);
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }

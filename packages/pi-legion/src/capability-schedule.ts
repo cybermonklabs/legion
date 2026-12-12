@@ -60,7 +60,8 @@ export interface CapabilitySchedule {
  * the host's managed interval.
  *
  * `claim` is the registered claim, read for its `role` (which spreads the six roles of an issue
- * pod one tick apart), and for its `issue` and `claimToken` (the log lines). `isIdle` is the live
+ * pod one tick apart, and puts a role of the deployment after them), and for its `issue` and
+ * `claimToken` (the log lines). `isIdle` is the live
  * idle answer, read afresh at every reading: `undefined` is a host that answers nothing about its
  * idleness, and counts as idle. `measure` is one whole measurement of the six rows, `send` is one
  * `claims/ready` carrying a report, which resolves when the daemon took it and rejects on a
@@ -82,11 +83,13 @@ export function createCapabilitySchedule(deps: {
   /** The ticks since the interval was registered; `1` at the first tick. */
   let count = 0;
   /** The tick the next attempt is due at: the architect at the sixth (30 s), the merger at the
-   * eleventh (55 s), so one pod's roles start their attempts on different ticks. Each role counts
+   * eleventh (55 s), and a role of the deployment, which `LEGION_ROLES` does not hold, at the
+   * twelfth (60 s), so one pod's roles start their attempts on different ticks. Each role counts
    * from its own interval, which starts at its own boot, and a role busy at its due tick measures
    * at its first idle tick instead, so the offset spreads the attempts rather than keeping two
    * measurements from ever overlapping. */
-  let dueTick = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf(deps.claim.role);
+  const rank = LEGION_ROLES.findIndex((role) => role === deps.claim.role);
+  let dueTick = CAPABILITY_FIRST_DUE_TICK + (rank === -1 ? LEGION_ROLES.length : rank);
   /** The measurements spent, bounded by `CAPABILITY_ATTEMPTS` for the life of the process. */
   let attempts = 0;
   /** True while a measurement or a send is in flight. */

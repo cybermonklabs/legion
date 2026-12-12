@@ -41,14 +41,14 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 	}
 	notice := workspaceTaken(t, nil)
 
-	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", nil, notice)
+	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", nil, notice, nil)
 	if err != nil || !finish.Found || !finish.Told {
 		t.Fatalf("the finish of launch-1 = %+v, %v; want its record finished and its notice queued", finish, err)
 	}
 	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"launch-2", "launch-3"}) {
 		t.Errorf("records standing once launch-1's act on pod-a is finished = %v, want the two records of the Sandbox's volume: round-1's record of pod-a goes with launch-1's", standing)
 	}
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", nil, notice)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", nil, notice, nil)
 	if err != nil || finish.Found || finish.Told {
 		t.Errorf("the later finish of round-1 = %+v, %v; want no record found and nothing queued", finish, err)
 	}
@@ -56,7 +56,7 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 		t.Errorf("workspace-taken notices queued = %d, want one for the one act on pod-a", queued)
 	}
 
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", nil, nil)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", nil, nil, nil)
 	if err != nil || !finish.Found || finish.Told {
 		t.Fatalf("the finish of launch-2 with no notice = %+v, %v; want its record finished and nothing queued", finish, err)
 	}
@@ -93,7 +93,7 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
-			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", nil, nil); err != nil || !finish.Found {
+			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", nil, nil, nil); err != nil || !finish.Found {
 				t.Fatalf("the finish of launch-volume = %+v, %v; want its record finished", finish, err)
 			}
 			if standing := operationsStanding(t, st); !slices.Equal(standing, tc.standing) {
@@ -165,7 +165,7 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 					return moved, nil
 				}
 			}
-			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, yield, workspaceTaken(t, &handed))
+			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, yield, workspaceTaken(t, &handed), nil)
 			if err != nil || !finish.Found {
 				t.Fatalf("the finish of %s = %+v, %v; want its record found", tc.operation, finish, err)
 			}
@@ -239,7 +239,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	}
 	finished := make(chan result, 1)
 	go func() {
-		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", nil, nil)
+		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", nil, nil, nil)
 		finished <- result{finish, err}
 	}()
 	awaitLockWait(t, st)
@@ -260,7 +260,20 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 // awaitLockWait waits until a session of st's database waits on a lock.
 func awaitLockWait(t *testing.T, st *Store) {
 	t.Helper()
+	awaitLockWaitUnless(t, st, nil, "")
+}
+
+// awaitLockWaitUnless is awaitLockWait for a call that should wait on that lock: where ended
+// answers first, the call ended without waiting, and the test fails at once with failed and the
+// call's error rather than at the wait's 10 s bound. A nil ended is awaitLockWait.
+func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed string) {
+	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-ended:
+			t.Fatalf("%s (it ended: %v)", failed, err)
+		default:
+		}
 		var waiting int
 		if err := st.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {

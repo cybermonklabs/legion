@@ -5,6 +5,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 )
 
@@ -17,14 +18,14 @@ func (s *Server) refuseCredential(w http.ResponseWriter, r *http.Request, c call
 }
 
 // refuseRead answers a proxy request whose grant read failed, by the one rule for a failed read
-// (grantRefusal). A 407 is the broker's own words for why this credential opens nothing - an
-// unknown or ended grant, an enrollment whose lease lapsed, a grant every one of whose names is
-// withheld - and never the placeholder itself, which a command's own proxy error line would
-// otherwise print and keep. A 503 is a read that did not happen, which grantRefusal has logged: a
-// failure of the broker's, and no refusal of the caller. Any other status is the broker's own
-// refusal of this grant, in its own words.
-func (s *Server) refuseRead(w http.ResponseWriter, r *http.Request, c call, read string, err error) {
-	status, code, why := s.grantRefusal(read, err)
+// (grantRefusal), which reads ctx, the context the read ran on. A 407 is the broker's own words
+// for why this credential opens nothing - an unknown or ended grant, an enrollment whose lease
+// lapsed, a grant every one of whose names is withheld - and never the placeholder itself, which
+// a command's own proxy error line would otherwise print and keep. A 503 is a read that did not
+// happen, which grantRefusal has logged: a failure of the broker's, and no refusal of the caller.
+// Any other status is the broker's own refusal of this grant, in its own words.
+func (s *Server) refuseRead(ctx context.Context, w http.ResponseWriter, r *http.Request, c call, read string, err error) {
+	status, code, why := s.grantRefusal(ctx, read, err)
 	switch status {
 	case http.StatusProxyAuthRequired:
 		s.refuseCredential(w, r, c, code, why)

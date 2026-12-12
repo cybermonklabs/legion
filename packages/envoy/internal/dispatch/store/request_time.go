@@ -56,11 +56,8 @@ type timedSpan struct {
 	statements int
 }
 
-// timedSpanKey is the value key under which a timedSpan answers for itself.
 type timedSpanKey struct{}
 
-// Value answers the span itself for timedSpanKey and the context it was started with for every
-// other key.
 func (s *timedSpan) Value(key any) any {
 	if key == (timedSpanKey{}) {
 		return s
@@ -68,8 +65,6 @@ func (s *timedSpan) Value(key any) any {
 	return s.Context.Value(key)
 }
 
-// startTimed is ctx as a timedSpan of statements statements started now, or ctx itself when it
-// carries no request's line.
 func startTimed(ctx context.Context, statements int) context.Context {
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
@@ -78,14 +73,11 @@ func startTimed(ctx context.Context, statements int) context.Context {
 	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
 }
 
-// timedSpanOf is the timedSpan startTimed made ctx, nil when it made none.
 func timedSpanOf(ctx context.Context) *timedSpan {
 	span, _ := ctx.Value(timedSpanKey{}).(*timedSpan)
 	return span
 }
 
-// endStatements adds the statements of the span ctx is, and the time since they were sent, to its
-// request's line.
 func endStatements(ctx context.Context) {
 	if span := timedSpanOf(ctx); span != nil {
 		span.timing.AddDatabase(time.Since(span.started), span.statements)
@@ -97,12 +89,10 @@ func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.Trac
 	return startTimed(ctx, 1)
 }
 
-// TraceQueryEnd implements pgx.QueryTracer.
 func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	endStatements(ctx)
 }
 
-// TraceBatchStart implements pgx.BatchTracer: the batch is timed whole and counts its queries.
 func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	if data.Batch != nil {
@@ -111,25 +101,20 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	return startTimed(ctx, statements)
 }
 
-// TraceBatchQuery implements pgx.BatchTracer.
 func (requestTimer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-// TraceBatchEnd implements pgx.BatchTracer.
 func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
 	endStatements(ctx)
 }
 
-// TraceCopyFromStart implements pgx.CopyFromTracer.
 func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
 	return startTimed(ctx, 1)
 }
 
-// TraceCopyFromEnd implements pgx.CopyFromTracer.
 func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
 	endStatements(ctx)
 }
 
-// TraceAcquireStart implements pgxpool.AcquireTracer.
 func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	return startTimed(ctx, 0)
 }

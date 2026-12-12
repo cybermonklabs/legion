@@ -1,5 +1,5 @@
 // priorities_read_test.go reads the whole body of GET /api/v1/priorities (priority_queries.go)
-// against the database store/storetest's Open clones from this package's migrated template,
+// against the database store/storetest's Open clones from the server's migrated template,
 // through the handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
 //
 // The body is three readings at once: every live priority in rank order with the work that
@@ -13,14 +13,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -79,11 +82,13 @@ func TestPrioritiesRead(t *testing.T) {
 	seedPriorityIssue(t, handler, "CORE", "Queue groundwork", "todo", queueRoot, nil)
 
 	// Two priorities whose work is finished: one whose newest member event is eight days old,
-	// which is outside the seven-day window, against one six days old, which is inside it.
+	// which is outside the seven-day window, against one six days old, which is inside it. Both
+	// ages are taken off the database's clock, the one the window is drawn from (now()).
 	staleWork := seedPriorityIssue(t, handler, "CORE", "Old finished work", "done", "", []string{"hold-the-line"})
 	recentWork := seedPriorityIssue(t, handler, "OPS", "Recent finished work", "done", "", []string{"keep-the-lights-on"})
-	eightDaysAgo := time.Now().UTC().Add(-8 * 24 * time.Hour)
-	sixDaysAgo := time.Now().UTC().Add(-6 * 24 * time.Hour)
+	agedFrom := databaseNow(t, database.Pool).UTC()
+	eightDaysAgo := agedFrom.Add(-8 * 24 * time.Hour)
+	sixDaysAgo := agedFrom.Add(-6 * 24 * time.Hour)
 	ageSeededIssue(t, database, staleWork, eightDaysAgo)
 	ageSeededIssue(t, database, recentWork, sixDaysAgo)
 
@@ -92,6 +97,9 @@ func TestPrioritiesRead(t *testing.T) {
 	// one only inherits the priority and one restates it, and neither is a fault, since the
 	// issue above them carries it already. The priority's own work still counts both.
 	backlogOwn := seedPriorityIssue(t, handler, "CORE", "Backlog work", "todo", "", []string{"pace-the-work"})
+	// The move's event is stamped by the database (now()), so its moment is read against the
+	// database's clock before the move and after it.
+	movedFrom := databaseNow(t, database.Pool)
 	moveTestIssue(t, handler, backlogOwn, "backlog", "bob")
 	inheritedOnly := seedPriorityIssue(t, handler, "CORE", "In backlog under its parent's priority alone", "todo", backlogOwn, nil)
 	moveTestIssue(t, handler, inheritedOnly, "backlog", "bob")
@@ -240,8 +248,9 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatalf("%s was moved at %v by %v, want the moment and the person the events record",
 			backlogOwn, own.MovedAt, own.MovedBy)
 	}
-	if own.MovedAt.After(time.Now().UTC().Add(time.Minute)) || own.MovedAt.Before(eightDaysAgo) {
-		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made", backlogOwn, own.MovedAt)
+	if movedBy := databaseNow(t, database.Pool); own.MovedAt.Before(movedFrom) || own.MovedAt.After(movedBy) {
+		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made, between %v and %v on the database's clock",
+			backlogOwn, own.MovedAt, movedFrom, movedBy)
 	}
 	assertNoReason(t, handler)
 
@@ -344,6 +353,25 @@ func TestPrioritiesRead(t *testing.T) {
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
 	}
 
+	// The reads above walk the issues, since no fill of priority_members has run on this store.
+	// Once it has run, a server reads the member issues from priority_members, which the writes
+	// above kept through its triggers (priorityMembersFilled), and answers each read byte for byte
+	// as the walk did.
+	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
+	walked := make([][]byte, len(targets))
+	for index, query := range targets {
+		walked[index] = readPrioritiesBytes(t, handler, query)
+	}
+	fillPriorityMembers(t, database)
+	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
+	requirePriorityMembersRead(t, storedServer, true, true, "the filled store")
+	for index, query := range targets {
+		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
+			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
+				query, len(got), len(walked[index]), got, walked[index])
+		}
+	}
+
 	// A deployment that has written no priority: the empty list, the sentence saying why, and
 	// no error.
 	empty, _ := newTestHandlerWithStore(t)
@@ -359,7 +387,21 @@ func TestPrioritiesRead(t *testing.T) {
 }
 
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
-func readPriorities(t *testing.T, handler http.Handler, query string) model.Priorities {
+func readPriorities(t *testing.T, handler http.Handler, query string) displaymodel.Priorities {
+	t.Helper()
+	return decodeBody[displaymodel.Priorities](t, readPrioritiesResponse(t, handler, query))
+}
+
+// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
+// the bytes the route wrote.
+func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
+	t.Helper()
+	return readPrioritiesResponse(t, handler, query).Body.Bytes()
+}
+
+// readPrioritiesResponse reads GET /api/v1/priorities as alice with the query the caller names, and
+// stops the test unless the route answers 200 OK.
+func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	target := "/api/v1/priorities"
 	if query != "" {
@@ -369,11 +411,11 @@ func readPriorities(t *testing.T, handler http.Handler, query string) model.Prio
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response)
+	return response
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.
-func priorityIDsOf(body model.Priorities) []string {
+func priorityIDsOf(body displaymodel.Priorities) []string {
 	ids := make([]string, 0, len(body.Priorities))
 	for _, row := range body.Priorities {
 		ids = append(ids, row.ID)
@@ -382,7 +424,7 @@ func priorityIDsOf(body model.Priorities) []string {
 }
 
 // priorityRow is one priority of a body, by its id.
-func priorityRow(t *testing.T, body model.Priorities, id string) model.PriorityRow {
+func priorityRow(t *testing.T, body displaymodel.Priorities, id string) displaymodel.PriorityRow {
 	t.Helper()
 	for _, row := range body.Priorities {
 		if row.ID == id {
@@ -390,11 +432,11 @@ func priorityRow(t *testing.T, body model.Priorities, id string) model.PriorityR
 		}
 	}
 	t.Fatalf("the body draws no priority %q: %v", id, priorityIDsOf(body))
-	return model.PriorityRow{}
+	return displaymodel.PriorityRow{}
 }
 
 // backlogRow is one row of the second fault, priority work in backlog or icebox, by its key.
-func backlogRow(t *testing.T, body model.Priorities, key string) model.PriorityIssue {
+func backlogRow(t *testing.T, body displaymodel.Priorities, key string) model.PriorityIssue {
 	t.Helper()
 	for _, issue := range body.PriorityWorkParked.Issues {
 		if issue.Key == key {
@@ -416,7 +458,7 @@ func faultKeys(issues []model.PriorityIssue) []string {
 
 // assertStatusCounts holds one priority's work to the counts it carries: every status of the
 // lifecycle is answered, those the caller named at their count and every other at 0.
-func assertStatusCounts(t *testing.T, row model.PriorityRow, want map[string]int) {
+func assertStatusCounts(t *testing.T, row displaymodel.PriorityRow, want map[string]int) {
 	t.Helper()
 	if len(row.Work.ByStatus) != len(model.IssueStatuses) {
 		t.Fatalf("%s counts %d statuses, want every status of the lifecycle: %v",
@@ -431,7 +473,7 @@ func assertStatusCounts(t *testing.T, row model.PriorityRow, want map[string]int
 
 // assertNewestEvent holds a priority's newest event to the moment its members' events were aged
 // to, within the minute the aging and the read are apart.
-func assertNewestEvent(t *testing.T, row model.PriorityRow, want time.Time) {
+func assertNewestEvent(t *testing.T, row displaymodel.PriorityRow, want time.Time) {
 	t.Helper()
 	if row.Work.NewestEventAt == nil {
 		t.Fatalf("%s carries no newest event, want one at %v", row.ID, want)
@@ -538,9 +580,10 @@ func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Tim
 // parked by the time each was moved, both newest first.
 func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unplaced, parked []string) {
 	t.Helper()
-	// An hour back, one minute apart, so every bulk row is older than the issues the test
-	// writes through the routes and no two share a moment.
-	base := time.Now().UTC().Add(-time.Hour)
+	// An hour back on the database's clock, the one that stamps the issues the test writes
+	// through the routes, one minute apart, so every bulk row is older than those issues and no
+	// two share a moment.
+	base := databaseNow(t, database.Pool).UTC().Add(-time.Hour)
 	inFlight := priorityInFlightStatuses
 	issues := make([][]any, 0, 2*bulkFaultRows)
 	events := make([][]any, 0, bulkFaultRows)

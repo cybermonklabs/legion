@@ -109,18 +109,6 @@ func openElementAt(parent int, name, path string) (int, error) {
 	return fd, nil
 }
 
-// openRetrying is open again on an interrupted call, as the os package's own opens are
-// (ignoringEINTR): a signal the launcher takes — the SIGCHLD of every generation it reaps — must
-// not make the trimmer skip a root.
-func openRetrying(open func() (int, error)) (int, error) {
-	for {
-		fd, err := open()
-		if err != syscall.EINTR {
-			return fd, err
-		}
-	}
-}
-
 // removeEntryAt removes name from the directory dir holds open, whatever it holds, and follows no
 // symbolic link on the way: it is the removal the sweep's deleter makes for every entry it is
 // asked for (removeOneRequest, volumedelete.go), in place of Root.RemoveAll, which opens every

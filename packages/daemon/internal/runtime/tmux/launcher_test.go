@@ -40,9 +40,23 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if !slices.Equal(pairs, wantPairs) {
 			t.Errorf("Launch(resume %q) carries the pairs %q, want %q", resume, pairs, wantPairs)
 		}
-		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", resume, promptFile); inner != want {
+		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
+	}
+}
+
+// The Oh My Pi launcher passes the model its spec names: a role of the deployment whose settings
+// give a model runs it, not the profile's @default.
+func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
+	spec := testSpec()
+	spec.Model = "checker-model"
+	inner, _, err := NewOmpLauncher(nil, "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state", Legion: "/opt/legion"}, "/state/secrets/p-system-prompt.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inner, " --model checker-model") || strings.Contains(inner, "@default") {
+		t.Errorf("the launch's command = %q, want it to hold %q and no @default", inner, " --model checker-model")
 	}
 }
 
@@ -55,9 +69,9 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	host := Host{StateDir: "/state", Legion: "/opt/legion"}
 	for _, tc := range []struct {
 		name    string
-		profile map[string]string // the profile variable the pane carries, if any
-		layout  string            // the directory made under XDG_DATA_HOME first, if any
-		root    string            // "home" or "data": the directory want is under
+		profile map[string]string
+		layout  string
+		root    string
 		want    string
 	}{
 		{"the default profile under the config root", nil, "", "home", ".omp/agent/sessions"},
@@ -100,7 +114,8 @@ const (
 		"--boot-token-file /state/secrets/legion-t1-legion-2-implementer -- /opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p " +
 		"--input-format stream-json --output-format stream-json --verbose --replay-user-messages " +
 		"--thinking-display summarized --permission-mode bypassPermissions --strict-mcp-config " +
-		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion " +
+		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion/roles/implementer/legion " +
+		"--plugin-dir /opt/claude-envoy/legion/roles/implementer/superpowers --plugin-dir /opt/claude-envoy/legion/roles/implementer/compound-engineering " +
 		"--session-id a1917bc9-2989-441e-9eef-c65e0d51bfbf " +
 		"--append-system-prompt-file /state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
 )

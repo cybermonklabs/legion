@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkFill, pageMutedText } from "../../../theme/shell-classes";
+import { Chip } from "../../../components/Chip";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 
@@ -33,20 +32,9 @@ export function ThreadChoices({
   return (
     <div className="flex min-w-0 flex-wrap gap-1.5" data-thread-choices="">
       {CHOICE_ORDER.map((one) => (
-        <button
-          aria-pressed={one === choice}
-          className={`rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-            one === choice
-              ? `${pageInkFill} ${pageInkBorder}`
-              : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-          }`}
-          key={one}
-          onClick={() => onChoose(one)}
-          type="button"
-          {...pageChrome}
-        >
-          {THREADS_WORDS.choices[one]}
-        </button>
+        <Chip key={one} onClick={() => onChoose(one)} pageShape="pill" selected={one === choice}>
+          <span {...pageChrome}>{THREADS_WORDS.choices[one]}</span>
+        </Chip>
       ))}
     </div>
   );

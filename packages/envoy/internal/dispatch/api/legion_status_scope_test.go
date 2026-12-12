@@ -295,7 +295,7 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // answered fails unless response is what the server owes credential for its write of key, and
 // reports whether the server took the write. judged says whether R26 judges the write: the write
 // sets a Legion issue's status, removes the legion label, or moves a Legion issue out from under
-// every labelled issue.
+// every labelled issue. What the server owes (refuses):
 //
 //   - A check in front of the handler refuses a legionRefusedFirst credential, whatever the
 //     write.
@@ -305,13 +305,12 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // A refused write leaves key as before.
 func (rig *legionStatusRig) answered(t *testing.T, credential legionCredential, judged bool, key string, before guardedIssueState, response *httptest.ResponseRecorder) bool {
 	t.Helper()
-	switch {
-	case credential.verdict == legionRefusedFirst:
-		requireRefused(t, response, http.StatusForbidden, credential.code)
-		requireLegionIssueUnchanged(t, rig.database, key, before)
-		return false
-	case judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused:
-		requireLegionStatusRefusal(t, response)
+	if rig.refuses(credential, judged) {
+		if credential.verdict == legionRefusedFirst {
+			requireRefused(t, response, http.StatusForbidden, credential.code)
+		} else {
+			requireLegionStatusRefusal(t, response)
+		}
 		requireLegionIssueUnchanged(t, rig.database, key, before)
 		return false
 	}
@@ -369,14 +368,19 @@ type legionPatch struct {
 	written []legionCheck
 }
 
-// send sends write from credential and checks the answer (answered). For a taken write it checks
-// what the write left on its issue.
+// send makes write's issues and sends it from credential (sendPatch).
 func (rig *legionStatusRig) send(t *testing.T, credential legionCredential, write legionWrite) {
 	t.Helper()
-	patch := write.make(t, rig)
+	rig.sendPatch(t, credential, write.judged, write.make(t, rig))
+}
+
+// sendPatch sends patch from credential and checks the answer (answered). judged says whether R26
+// judges the write. For a taken write it checks what the write left on its issue.
+func (rig *legionStatusRig) sendPatch(t *testing.T, credential legionCredential, judged bool, patch legionPatch) {
+	t.Helper()
 	before := readLegionIssue(t, rig.database, patch.key)
 	response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+patch.key, patch.body)
-	if !rig.answered(t, credential, write.judged, patch.key, before, response) {
+	if !rig.answered(t, credential, judged, patch.key, before, response) {
 		return
 	}
 	after := readLegionIssue(t, rig.database, patch.key)
@@ -385,14 +389,36 @@ func (rig *legionStatusRig) send(t *testing.T, credential legionCredential, writ
 	}
 }
 
+// refuses reports whether the server refuses credential's write before it writes anything: a
+// check in front of the handler refuses a legionRefusedFirst credential, and R26, with the setting
+// on, a judged write from a legionRefused credential. It is the one place that rule is written;
+// answered and sendFromEach read it.
+func (rig *legionStatusRig) refuses(credential legionCredential, judged bool) bool {
+	return credential.verdict == legionRefusedFirst || judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused
+}
+
 // sendFromEach sends each write from each credential of the inventory, each pair in a subtest of
-// its own and on issues of its own.
+// its own. A credential whose write the server takes sends it on issues made for its pair alone.
+// The credentials whose write the server refuses (refuses) send it on one making of the write's
+// issues, made at the first of them: a refused write leaves its issue as it was, which each pair
+// checks (requireLegionIssueUnchanged), so each such credential meets the issue as it was made.
 func (rig *legionStatusRig) sendFromEach(t *testing.T, writes []legionWrite) {
 	t.Helper()
 	for _, write := range writes {
 		t.Run(write.name, func(t *testing.T) {
+			var refused *legionPatch
 			for _, credential := range rig.credentials {
-				t.Run(credential.name, func(t *testing.T) { rig.send(t, credential, write) })
+				t.Run(credential.name, func(t *testing.T) {
+					if !rig.refuses(credential, write.judged) {
+						rig.send(t, credential, write)
+						return
+					}
+					if refused == nil {
+						patch := write.make(t, rig)
+						refused = &patch
+					}
+					rig.sendPatch(t, credential, write.judged, *refused)
+				})
 			}
 		})
 	}
@@ -813,10 +839,12 @@ func TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope(t *testing.T) {
 	rig.sendFromEach(t, writes)
 
 	t.Run("a move of a closed issue", func(t *testing.T) {
+		// Every move here is refused and leaves the issue as it was, which each checks, so one closed
+		// issue serves every credential and both of its moves.
+		key := rig.issue(t, nil, fixture.middle, "done")
 		for _, credential := range rig.credentials {
 			t.Run(credential.name, func(t *testing.T) {
 				for _, parent := range []any{fixture.unlabelled, nil} {
-					key := rig.issue(t, nil, fixture.middle, "done")
 					before := readLegionIssue(t, rig.database, key)
 					response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent})
 					if credential.verdict == legionRefusedFirst {
@@ -831,12 +859,14 @@ func TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope(t *testing.T) {
 	})
 
 	t.Run("a status write after the refused move", func(t *testing.T) {
+		// Both writes of each credential are refused and leave the issue as it was, which each
+		// checks, so one issue serves every credential.
+		key := rig.issue(t, nil, fixture.middle, "backlog")
 		for _, credential := range rig.credentials {
 			if credential.verdict != legionRefused {
 				continue
 			}
 			t.Run(credential.name, func(t *testing.T) {
-				key := rig.issue(t, nil, fixture.middle, "backlog")
 				before := readLegionIssue(t, rig.database, key)
 				moved := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": fixture.unlabelled})
 				rig.answered(t, credential, true, key, before, moved)
@@ -1534,9 +1564,11 @@ func TestTheArchitectsWriteTakesOnlyTheFourStatuses(t *testing.T) {
 	architect := rig.provenSession(t, "ses_parent_architect")
 
 	t.Run("a status in work", func(t *testing.T) {
+		// Each call here is refused and leaves the child as it was, which each checks, so one child
+		// serves every status.
+		child := rig.issue(t, nil, parent, "backlog")
 		for _, status := range []string{"todo", "in_progress", "testing", "needs_review", "retro"} {
 			t.Run(status, func(t *testing.T) {
-				child := rig.issue(t, nil, parent, "backlog")
 				for _, route := range legionStatusRoutes {
 					requireLegionCallRefused(t, rig.database, []string{child}, func() *httptest.ResponseRecorder {
 						return architect.send(t, route.method, route.path(child), map[string]any{"status": status})

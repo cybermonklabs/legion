@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -28,20 +29,74 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// memoryGuardRoleEnv is the marker of TestMemoryGuardOnRealRoleNamespaces' two helpers: the test
-// binary re-entered as a role's role-init ("init") and as the process that init starts the way
-// role-init starts its shim ("hold").
+// memoryGuardRoleEnv is the marker of the helpers of TestMemoryGuardOnRealRoleNamespaces and
+// TestMemoryGuardOnRealMicroVMRoleNamespaces: the test binary re-entered as a gVisor role's
+// role-init ("init"), as a microVM role's ("microvm-init"), and as the process either starts the
+// way role-init starts its shim ("hold").
 const memoryGuardRoleEnv = "LEGION_MEMORY_GUARD_TEST_ROLE"
+
+// microVMCaseEnv marks the test binary re-entered as the stage of a microVM case
+// (runInMicroVMStage). Its value is the name of the case the stage runs, so a helper the case
+// re-enters in its turn, which inherits it under another name, is no stage.
+const microVMCaseEnv = "LEGION_LAUNCHER_TEST_MICROVM_CASE"
 
 // The helpers of this file are the test binary re-executed with its own LEGION_ marker, so
 // TestMain runs no Guard in them (helperChildVariables, main_test.go). The file builds only under
-// Linux, where a role's namespaces exist, so it registers its marker itself, as roleinit_test.go
-// does. TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
+// Linux, where a role's namespaces exist, so it registers its markers itself, as roleinit_test.go
+// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go).
+// TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
 // processes they stand for, with which no test can be re-entered, so TestMain runs them itself
 // (mainHelpers).
 func init() {
-	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv)
+	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv, microVMCaseEnv)
 	mainHelpers[controllerGuardEnv] = controllerGuardHelper
+	inMicroVMStage = runInMicroVMStage
+}
+
+// runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
+// again as a microVM stage (asMicroVMStage), running t alone with -test.v, and waits for it with no
+// bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
+// process the case started there. t then passes, with the stage's output in its log, or fails or
+// skips as the stage's run of it did. In the stage it enters the stage (enterMicroVMStage), whose
+// own /proc the case reads the stage's processes alone through, and answers true.
+func runInMicroVMStage(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(microVMCaseEnv) == t.Name() {
+		if os.Getpid() != 1 {
+			t.Fatalf("the stage of %s is pid %d, want 1 of a PID namespace of its own", t.Name(), os.Getpid())
+		}
+		if err := enterMicroVMStage(); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	requireRoleNamespaces(t)
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// -test.run matches a subtest one level at a time, each level its own expression.
+	levels := strings.Split(t.Name(), "/")
+	for at, level := range levels {
+		levels[at] = regexp.QuoteMeta(level)
+	}
+	stage := exec.Command(self, append(reentry(t, strings.Join(levels, "$/^")), "-test.v")...)
+	stage.Env = append(os.Environ(), microVMCaseEnv+"="+t.Name())
+	asMicroVMStage(stage)
+	output, err := stage.CombinedOutput()
+	switch {
+	case err != nil:
+		t.Fatalf("the case in a stage of its own PID namespace: %v\n%s", err, output)
+	case strings.Contains(string(output), "--- SKIP: "+t.Name()+" ("):
+		t.Skipf("the stage skipped the case:\n%s", output)
+	case !strings.Contains(string(output), "--- PASS: "+t.Name()+" ("):
+		t.Fatalf("the stage did not run the case:\n%s", output)
+	}
+	t.Logf("the case in a stage of its own PID namespace:\n%s", output)
+	return false
 }
 
 // memoryGuardHeld is what the holder writes and keeps: well above the floor of
@@ -62,11 +117,37 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	t.Parallel()
 	switch os.Getenv(memoryGuardRoleEnv) {
 	case "init":
-		memoryGuardRoleInit(t)
+		memoryGuardRoleInit(t, true)
+	case "microvm-init":
+		memoryGuardRoleInit(t, false)
 	case "hold":
 		memoryGuardHold(t)
 	}
 	requireRoleNamespaces(t)
+	guardEndsARealRolesHolder(t, false)
+}
+
+// The guard reads and ends a process in a real microVM role's namespaces, as
+// TestMemoryGuardOnRealRoleNamespaces has it for a gVisor role's: the child is cloned with no PID
+// namespace of its own and mounts no /proc, as a microVM pod's role-init (roleNamespaceAttr), so
+// it, the holder and the test, which stands in for the launcher, are in one PID namespace, the
+// stage's (inMicroVMStage), and the guard reads all three in the stage's one /proc. The holder is
+// the tester's by its role-init ancestor; a process of the launcher's own in that PID namespace,
+// outside the role-init's subtree, is no role's (podClassifier.classify), where reading the
+// role-init's namespace as the tester's made it the tester's.
+func TestMemoryGuardOnRealMicroVMRoleNamespaces(t *testing.T) {
+	t.Parallel()
+	if !inMicroVMStage(t) {
+		return
+	}
+	guardEndsARealRolesHolder(t, true)
+}
+
+// guardEndsARealRolesHolder is the body of both real-namespace cases of the guard: microVM says
+// the role's namespaces are a microVM pod's, in which case a process of the launcher's own runs
+// beside the role, outside the role-init's subtree, and is read with the rest.
+func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -81,12 +162,16 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer statusRead.Close()
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		t.Fatal(err)
 	}
+	part := "init"
+	if microVM {
+		part = "microvm-init"
+	}
 	initProcess := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	initProcess.Env = append(os.Environ(), memoryGuardRoleEnv+"=init")
+	initProcess.Env = append(os.Environ(), memoryGuardRoleEnv+"="+part)
 	initProcess.ExtraFiles = []*os.File{readyWrite, statusWrite}
 	initProcess.SysProcAttr = attr
 	output := &lockedBuffer{}
@@ -97,8 +182,8 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	roleInitPID := initProcess.Process.Pid
 	_ = readyWrite.Close()
 	_ = statusWrite.Close()
-	// Killing the role-init ends its PID namespace, and the holder with it, whatever the test
-	// reached.
+	// Killing a gVisor role-init ends its PID namespace, and the holder with it, whatever the test
+	// reached. A microVM one's holder outlives it, and goes with the stage the case runs in.
 	waited := false
 	t.Cleanup(func() {
 		if !waited {
@@ -116,9 +201,25 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	if holder == 0 {
 		t.Fatalf("the role-init %d has no child after its holder said it was ready; the role's output: %s", roleInitPID, output.String())
 	}
+	pids := []int{os.Getpid(), roleInitPID, holder}
+	// A process of the launcher's own outside every role-init's subtree, in the PID namespace a
+	// microVM role shares with the launcher.
+	stray := 0
+	if microVM {
+		sleeper := exec.Command("sleep", "600")
+		if err := sleeper.Start(); err != nil {
+			t.Fatalf("start a process of the launcher's own: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = sleeper.Process.Kill()
+			_ = sleeper.Wait()
+		})
+		stray = sleeper.Process.Pid
+		pids = append(pids, stray)
+	}
 
 	proc, cgroup := t.TempDir(), t.TempDir()
-	for _, pid := range []int{os.Getpid(), roleInitPID, holder} {
+	for _, pid := range pids {
 		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +231,7 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 
 	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInitPID}}}, &pidGuard{})
 	var mu sync.Mutex
-	var read *memoryguard.Process
+	var read, launcherRead, strayRead *memoryguard.Process
 	var classes map[int]memoryguard.Class
 	kills := make(chan memoryguard.Kill, 1)
 	lines := &lockedBuffer{}
@@ -146,6 +247,8 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 				defer mu.Unlock()
 				if read == nil {
 					read, classes = p, answer
+					launcherRead, _ = table.Get(os.Getpid())
+					strayRead, _ = table.Get(stray)
 				}
 			}
 			return answer
@@ -175,6 +278,7 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	}
 	mu.Lock()
 	holderRead, holderClass, initClass := read, classes[holder], classes[roleInitPID]
+	launcherAt, strayAt, strayClass := launcherRead, strayRead, classes[stray]
 	mu.Unlock()
 	switch {
 	case holderRead == nil:
@@ -186,6 +290,17 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 		t.Fatalf("the classifier says %+v of the holder, want the tester's by its role-init ancestor, not protected", holderClass)
 	case initClass != (memoryguard.Class{Role: "tester", Protected: true, Session: true}):
 		t.Fatalf("the classifier says %+v of the role-init, want the tester's, protected, a process of its session", initClass)
+	}
+	if microVM {
+		switch {
+		case launcherAt == nil || strayAt == nil:
+			t.Fatalf("the guard's scan read the launcher as %+v and its own process %d as %+v, want both read", launcherAt, stray, strayAt)
+		case holderRead.PIDNamespace != launcherAt.PIDNamespace || strayAt.PIDNamespace != launcherAt.PIDNamespace:
+			t.Fatalf("the holder is in %s and the launcher's own process in %s, want both in the launcher's %s: a microVM role has no PID namespace of its own",
+				holderRead.PIDNamespace, strayAt.PIDNamespace, launcherAt.PIDNamespace)
+		case strayClass != (memoryguard.Class{}):
+			t.Fatalf("the classifier says %+v of the launcher's own process %d, outside the role-init's subtree, want no role's and not protected", strayClass, stray)
+		}
 	}
 
 	if err := statusRead.SetReadDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
@@ -208,28 +323,32 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	}
 }
 
-// memoryGuardRoleInit is the role-init of TestMemoryGuardOnRealRoleNamespaces: in a role's
-// namespaces, it mounts the role's own /proc, as role-init does before it starts the shim
-// (prepareRoleNamespace), since the nested user namespace's mappings are written through the
-// /proc of the PID namespace the holder is started in; then it starts the holder in that nested
-// user namespace as the image's unprivileged user, as runRoleShim starts the shim, hands it the
-// test's ready pipe (fd 3), waits on it, and writes the wait status it read on the test's status
-// pipe (fd 4). The holder is this process's own re-entered child, so its -test.timeout ends
-// before this process's own deadline (reentry).
-func memoryGuardRoleInit(t *testing.T) {
+// memoryGuardRoleInit is the role-init of the guard's real-namespace cases. A gVisor role's
+// (ownProc), in a role's namespaces, mounts the role's own /proc, as role-init does before it
+// starts the shim (prepareRoleNamespace), since the nested user namespace's mappings are written
+// through the /proc of the PID namespace the holder is started in; a microVM role's, in the
+// launcher's PID namespace, writes them through the /proc it has, as a microVM pod's role-init
+// keeps the container's. Then it starts the holder in that nested user namespace as the image's
+// unprivileged user, as runRoleShim starts the shim, hands it the test's ready pipe (fd 3), waits
+// on it, and writes the wait status it read on the test's status pipe (fd 4). The holder is this
+// process's own re-entered child, so its -test.timeout ends before this process's own deadline
+// (reentry).
+func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 	ready, status := os.NewFile(3, "ready"), os.NewFile(4, "status")
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "role-init:", err)
 		os.Exit(1)
 	}
-	if err := privateMounts(); err != nil {
-		fmt.Fprintln(os.Stderr, "role-init:", err)
-		os.Exit(1)
-	}
-	if err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
-		fmt.Fprintln(os.Stderr, "role-init: mount the role's own /proc:", err)
-		os.Exit(1)
+	if ownProc {
+		if err := privateMounts(); err != nil {
+			fmt.Fprintln(os.Stderr, "role-init:", err)
+			os.Exit(1)
+		}
+		if err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+			fmt.Fprintln(os.Stderr, "role-init: mount the role's own /proc:", err)
+			os.Exit(1)
+		}
 	}
 	hold := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
 	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
@@ -728,4 +847,104 @@ func untilStdinEnds() {
 	case <-ended:
 	case <-time.After(2 * time.Minute):
 	}
+}
+
+// The guest watch keeps a microVM role's agent that is not dumpable at the score it has had
+// since its role-init started, the watch's own starting oom_score_adj, and writes nothing to it:
+// the watch writes a protected process's score only to set it back where it reads above that
+// start (Guest's score), and the agent's preload made it not dumpable before any of Oh My Pi's
+// code ran, so its oom_score_adj is root's and no process of the role can raise it, while a write
+// of it would fail. A child of the agent that carries the preload's option and stays dumpable, as
+// a Bun child that Oh My Pi starts with no environment of its own does, is the agent's work, and
+// the watch raises it to 1000. The generation is a real one, its agent the session peer test's
+// stand-in (actAsPreload), under the real role-init in a stage of its own PID namespace
+// (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
+// writes each score itself; the hour's line counts the child's one raise and no failed write.
+func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
+	// startPeerGeneration), which parallel tests read (roleCoverFlags).
+	if !inMicroVMStage(t) {
+		return
+	}
+	// The start command sets BUN_OPTIONS, over whatever the test process holds, so what the
+	// child carries is known: those options with the preload after them.
+	g := startPeerGeneration(t, true, shimwire.BunOptionsVariable+"=--smol")
+	defer g.release()
+	table, agent := g.requireAgentAdmittedAndChildRefused()
+	child := table.Children(agent.PID)[0]
+	if dumpableAsTheCheckReads(t, agent.PID) {
+		t.Fatalf("the agent, pid %d, is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+	if !dumpableAsTheCheckReads(t, child.PID) {
+		t.Fatalf("the agent's child, pid %d, is not dumpable; want it dumpable, as its parent is not the shim", child.PID)
+	}
+	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child.PID), "environ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if carried := shimwire.BunOptionsVariable + "=--smol --preload=" + AgentPreloadModule; !slices.Contains(strings.Split(string(environ), "\x00"), carried) {
+		t.Fatalf("the agent's child does not carry %s", carried)
+	}
+	start := oomScoreAdj(t, "self")
+	if start >= 1000 {
+		skipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
+	}
+
+	pod := newGuardPod(t)
+	pod.setKernelKills(0, guardGiB, 32*guardMiB)
+	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{})
+	// The role's shim runs the copy of the test binary the generation was started from, which the
+	// classifier knows a shim by, as a pod's knows its launcher's own binary.
+	classifier.exe = g.exe
+	clock := newGuardClock()
+	lines := &lockedBuffer{}
+	guest := memoryguard.NewGuest(memoryguard.GuestConfig{
+		Proc: "/proc", Cgroup: pod.cgroup, Classify: classifier.classify, Clock: clock,
+		Logf: func(format string, args ...any) { fmt.Fprintf(lines, format+"\n", args...) },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guest.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	// The watch's first scan is its start's, done once the watch asks for the next one.
+	next := testwait.Receive(t, "the guest watch's first scan", clock.waits)
+	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
+		t.Errorf("the agent reads oom_score_adj %d after the watch's first scan, want the watch's start, %d; the watch's log:\n%s", got, start, lines.String())
+	}
+	if got := oomScoreAdj(t, strconv.Itoa(child.PID)); got != 1000 {
+		t.Errorf("the agent's child reads oom_score_adj %d after the watch's first scan, want 1000; the watch's log:\n%s", got, lines.String())
+	}
+	// The next scan, an hour on, closes the hour with its line.
+	next.fire <- clock.advance(next.d + time.Hour)
+	testwait.Receive(t, "the guest watch's scan an hour on", clock.waits)
+	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
+		t.Errorf("the agent reads oom_score_adj %d an hour on, want the watch's start, %d", got, start)
+	}
+	log := lines.String()
+	if strings.Contains(log, "score failed") {
+		t.Errorf("a score write of the watch's failed; its log:\n%s", log)
+	}
+	if !strings.Contains(log, " raised=1 unraised=0\n") {
+		t.Errorf("the watch's hour line counts no one raise and no failed write; its log:\n%s", log)
+	}
+}
+
+// oomScoreAdj is the oom_score_adj of the process at /proc/<pid>, pid "self" for this one.
+func oomScoreAdj(t *testing.T, pid string) int {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("/proc", pid, "oom_score_adj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	score, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return score
 }

@@ -23,7 +23,7 @@ export const OTHER_LANE = "__other__";
 export const MERGES_LANE = "__merges__";
 
 export interface Lane {
-  key: string; // colorKeyFor() value, OTHER_LANE for the folded lane, or MERGES_LANE when lanes are off
+  key: string;
   label: string;
   count: number;
 }

@@ -18,16 +18,16 @@ import (
 
 func init() { addTourSteps("steps", stepsTourSteps) }
 
-// stepsTourSteps are the route tour's steps of an issue's step records, #4400's routes, the
-// rating #4488 added and the experiment #5014 added: the read of the runs of an issue, the end of
-// a run its start has made, as the issue's daemon writes it, the rating of a retro its start has
-// made, and the experiment and the variant of a run its start has made. A run's {id} names a
-// stored record only to a write that cannot make one, so the write's missing step is a write that
-// names no identity, the end, the rating or the experiment, sent to an id no record has. It holds
-// #4488's plans too: the plan of a run, whose write makes the plan whatever id it names, so its
-// {id} names no missing object, and the read of a project's finished issues, one closed with its
-// plan. And it holds the read of an issue's tasks #4948 gave their needs: a plan of two tasks, b
-// needing a, a run of a, and b unrun.
+// stepsTourSteps are the route tour's steps of an issue's step records, their rating, their
+// experiment and their commits: the read of the runs of an issue, the end of a run its start has
+// made, as the issue's daemon writes it, the rating of a retro its start has made, the experiment
+// and the variant of a run its start has made, and the commits of a run its start has made. A
+// run's {id} names a stored record only to a write that cannot make one, so the write's missing
+// step is a write that names no identity, the end, the rating, the experiment or the commits, sent
+// to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
+// whatever id it names, so its {id} names no missing object, and the read of a project's finished
+// issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
+// plan of two tasks, b needing a, a run of a, and b unrun.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -76,6 +76,16 @@ func stepsTourSteps() []tourStep {
 				run := uuid.NewString()
 				tour.writeStep(t, issue, run, tourStepStart())
 				return stepWriteOf(issue, run, tourExperiment())
+			},
+			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				run := uuid.NewString()
+				tour.writeStep(t, issue, run, tourStepStart())
+				return stepWriteOf(issue, run, tourCommits())
 			},
 			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
@@ -133,6 +143,13 @@ func tourRating() map[string]any {
 // daemon writes them once the run's start has landed: the pair, and no identity.
 func tourExperiment() map[string]any {
 	return map[string]any{"experiment": "planning", "variant": "b"}
+}
+
+// tourCommits is the commits a run's task's head was at when the run started and when it ended,
+// with the check the run fixes, as the daemon writes them once the run's start has landed: the
+// three, and no identity.
+func tourCommits() map[string]any {
+	return map[string]any{"start_commit": headX, "end_commit": headY, "fix_check": "k-ci"}
 }
 
 // tourDefaultPlan is the plan of an issue's first run whose owner gave none, in the shape the

@@ -26,6 +26,7 @@ import (
 )
 
 func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
+	t.Parallel()
 	const (
 		clientID     = "example-device-client.apps.googleusercontent.example"
 		clientSecret = "ex" + "ample-device-client-secret"
@@ -38,7 +39,7 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 		"sub": person, "email": person, "email_verified": true, "hd": "example.com",
 	})
 
-	asked := &recordingTransport{}
+	asked := &recordingTransport{base: ownTransport(t)}
 	flow := &DeviceFlow{
 		Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret,
 		HTTP: &http.Client{Transport: asked},
@@ -91,12 +92,13 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 // grant, or a refresh token Google retired, stops the machine with a sentence that says what to
 // run, which is the rule every refusal a sign-in cures follows.
 func TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother(t *testing.T) {
+	t.Parallel()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-client-secret"
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
 	issuer.EnableDeviceFlow(key, clientID, clientSecret)
 	issuer.SignInByDefault(map[string]any{"sub": "ada", "email": "ada@example.com", "email_verified": true})
-	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret}
+	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: &http.Client{Transport: ownTransport(t)}}
 	_, err := flow.Refresh(context.Background(), "a-refresh-token-this-issuer-never-issued")
 	if err == nil || !strings.Contains(err.Error(), "agent-secrets login") {
 		t.Fatalf("Refresh with a retired refresh token = %v, want a refusal naming `agent-secrets login`", err)
@@ -115,6 +117,7 @@ func TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother(t *testi
 // the 403, 429, 500 and 503 rows fail; read it by oauthrefusal.Refusal, which takes a 403 as a
 // refusal's code, and the 403 row fails.
 func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -146,9 +149,10 @@ func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
 	}
 }
 
-// recordingTransport keeps the form of every request it carries, so a test reads what the
+// recordingTransport keeps the form of every request it carries on base, so a test reads what the
 // sign-in asked the issuer for.
 type recordingTransport struct {
+	base  http.RoundTripper
 	forms []url.Values
 }
 
@@ -163,7 +167,7 @@ func (r *recordingTransport) RoundTrip(request *http.Request) (*http.Response, e
 			}
 		}
 	}
-	return http.DefaultTransport.RoundTrip(request)
+	return r.base.RoundTrip(request)
 }
 
 // scopes is the scope the device authorization asked for, as its own words.
@@ -182,6 +186,7 @@ func (r *recordingTransport) scopes() []string {
 // away at most, where x/oauth2 polls one that names none under no deadline at all, and one of two
 // hours under that deadline. A code of ten minutes keeps its own, a negative interval beside it.
 func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
+	t.Parallel()
 	const (
 		clientID     = "example-device-client.apps.googleusercontent.example"
 		clientSecret = "ex" + "ample-device-client-secret"
@@ -199,11 +204,12 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 		{"a lifetime of ten minutes and a negative interval", -3, 10 * time.Minute, 10 * time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			issuer := oidctest.New(t)
 			key := issuer.PublishKey(t, "google-key")
 			issuer.EnableDeviceFlow(key, clientID, clientSecret)
 			issuer.SignInByDefault(map[string]any{"sub": person, "email": person, "email_verified": true, "hd": "example.com"})
-			polls := &deadlineTransport{}
+			polls := &deadlineTransport{base: ownTransport(t)}
 			flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: &http.Client{Transport: polls}}
 			ctx := context.Background()
 			authorization, err := flow.Start(ctx)
@@ -241,6 +247,7 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 // code's end, its context's deadline, so Wait answers that deadline, which prints as "timed out".
 // x/oauth2 keeps its own time here, so the code lives 200 ms against an interval of 60 s.
 func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
+	t.Parallel()
 	const (
 		clientID     = "example-device-client.apps.googleusercontent.example"
 		clientSecret = "ex" + "ample-device-client-secret"
@@ -248,7 +255,7 @@ func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
 	issuer.EnableDeviceFlow(key, clientID, clientSecret)
-	polls := &deadlineTransport{}
+	polls := &deadlineTransport{base: ownTransport(t)}
 	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: &http.Client{Transport: polls}}
 	ctx := context.Background()
 	authorization, err := flow.Start(ctx)
@@ -274,6 +281,7 @@ func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 // a refusal names that limit and not the server's. A lifetime x/oauth2 wraps to one under the hour
 // is kept as that.
 func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		interval, wantInterval int64
@@ -314,9 +322,14 @@ func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
 	}
 }
 
-// deadlineTransport carries every request to the issuer and keeps, for each device code poll, the
-// deadline of its context (the zero time for none): x/oauth2 polls under the code's lifetime.
+// deviceCodeGrantType is RFC 8628's grant type for a device code, which x/oauth2 keeps unexported.
+const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+// deadlineTransport carries every request to the issuer on base and keeps, for each device code
+// poll, the deadline of its context (the zero time for none): x/oauth2 polls under the code's
+// lifetime. The client it is set on has no Timeout, which would be each request's deadline.
 type deadlineTransport struct {
+	base      http.RoundTripper
 	deadlines []time.Time
 }
 
@@ -326,11 +339,11 @@ func (d *deadlineTransport) RoundTrip(request *http.Request) (*http.Response, er
 			buffer := make([]byte, 1<<16)
 			n, _ := body.Read(buffer)
 			body.Close()
-			if form, err := url.ParseQuery(string(buffer[:n])); err == nil && form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:device_code" {
+			if form, err := url.ParseQuery(string(buffer[:n])); err == nil && form.Get("grant_type") == deviceCodeGrantType {
 				deadline, _ := request.Context().Deadline()
 				d.deadlines = append(d.deadlines, deadline)
 			}
 		}
 	}
-	return http.DefaultTransport.RoundTrip(request)
+	return d.base.RoundTrip(request)
 }

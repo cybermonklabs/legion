@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `schemas/dispatch-openapi.json` names `400 NEGATIVE_CONTROL_REQUIRED` in the description of
+  `POST /api/v1/issues/{key}/results/dry-run`, matching the Go route table's description.
+time: 2026-11-29T19:00:03Z
+custom:
+    Issue: INFRA-1253

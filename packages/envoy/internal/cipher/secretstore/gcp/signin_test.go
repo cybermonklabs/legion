@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestACredentialsFilesAccountPrintsOnlyWhereItIsAServiceAccounts: the account a credentials
-// file names - a key file's client_email, or the account in an impersonating file's
-// service_account_impersonation_url - is text in a credential's file, so the using line and every
-// store refusal name it only where it has a service account's shape. Control: a service account's
-// email in either field still prints.
 func TestACredentialsFilesAccountPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {
 	t.Parallel()
 	planted := "hunter2pw-" + "fileaccount-" + "9e1d"
@@ -43,8 +38,6 @@ func TestACredentialsFilesAccountPrintsOnlyWhereItIsAServiceAccounts(t *testing.
 	}
 }
 
-// TestCheckSettingsKMSKeyName covers OpenWriter's refusals of settings whose prefix, project and
-// key name do not agree (checkSettingsKMSKeyName).
 func TestCheckSettingsKMSKeyName(t *testing.T) {
 	t.Parallel()
 	if err := gcp.CheckSettingsForTest(gcptest.Settings()); err != nil {
@@ -57,8 +50,6 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 	}
 	mismatched := gcptest.Settings()
 	mismatched.Fields["gcp_project"] = "999999999999"
-	// Beside an address that prints its answer, the refusal names both projects; settings no
-	// address answered (no Words) print neither (secretstore.Settings.Print).
 	mismatched.Words = func(text string) string { return text }
 	if err := gcp.CheckSettingsForTest(mismatched); err == nil {
 		t.Fatal("a gcp_project not matching secrets_prefix's project number was accepted")

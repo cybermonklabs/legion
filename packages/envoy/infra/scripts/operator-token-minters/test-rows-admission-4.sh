@@ -95,8 +95,6 @@ unread_list_row() {
         want="the API server's list of roles holds no bootstrap ClusterRole cluster-admin (labelled kubernetes.io/bootstrapping=rbac-defaults), which every cluster has, so it is not whole and a right a role limits by name is not read"
         missed="legion/worker's impersonation of the group system:masters, by name"
       elif [ "$shape" = halflist ]; then
-        # The reviewer's Role-limited path: a Role in secrets-broker that lets legion/worker patch
-        # the Deployment secrets-broker, by name; the list answers its ClusterRoles alone.
         subject_grant operator-cluster "$(sa_subject legion worker)" patch apps deployments "" secrets-broker secrets-broker
         edit "$dir/grants.json" '.[-1].role_kind = "Role"'
         : >"$dir/no-roles"
@@ -110,8 +108,6 @@ unread_list_row() {
       ;;
     bindings)
       if [ "$shape" = halflist ]; then
-        # The reviewer's example-db world, the list answering its ClusterRoleBindings alone:
-        # binding_rights would ask nothing in example-db.
         subject_grant operator-cluster "$(user_subject dba@example.com)" get "" secrets "" example-db broker-db-login
         subject_grant operator-cluster "$(sa_subject legion worker)" create rbac.authorization.k8s.io rolebindings "" example-db ""
         subject_grant operator-cluster "$(sa_subject legion worker)" bind rbac.authorization.k8s.io clusterroles "" example-db ""

@@ -13,14 +13,6 @@ import {
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
-// A session whose shutdown has begun is told nothing about its inbound (R24 of
-// dispatch://INFRA-3589). These rows drive a registered session through two paths that run on
-// after its shutdown began: a heartbeat that runs after the shutdown closed the relay, and a
-// registration on the wire when the shutdown began that the listener refuses during it. Each of
-// these absences has a control with no shutdown begun, in which the session is told. The
-// heartbeat's control is the row after it here. The refusal's control is the 409 `not_requested`
-// row of `envoy-channel-consumer.test.ts`, the file of the session's other consumer rows.
-
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -71,8 +63,6 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
     // marks a write queued there, so the test lets several intervals pass.
     await Bun.sleep(60)
 
-    // The session shuts down: it closes its relay, then waits out the chain, and the held
-    // registration is answered meanwhile.
     const stopping = session.shutdown()
     hold.resolve()
     await following.catch(() => [])
@@ -127,8 +117,6 @@ test("control: a heartbeat that runs after the connection closed the relay with 
     await waitFor(async () => registrations.length > asked, "the held registration")
     await Bun.sleep(60)
 
-    // The connection closes for good, which closes the relay, and the held registration is
-    // answered meanwhile. No shutdown begins.
     await nats.closeForGood()
     hold.resolve()
     await following.catch(() => [])
@@ -182,20 +170,17 @@ test("a registration on the wire when the session's shutdown began and refused d
     }),
   )
   try {
-    // A follow's registration is held on the wire.
     hold = Promise.withResolvers<void>()
     const asked = registrations.length
     const following = session.follow(["notifications.team.r24-refused"])
     await waitFor(async () => registrations.length > asked, "the held registration")
 
-    // The session shuts down, and the listener refuses the held registration meanwhile.
     const stopping = session.shutdown()
     hold.resolve()
     await following.catch(() => [])
     await stopping
     for (const write of notifier.pending) write.resolve()
 
-    // A notice this server writes for itself is the one write that names no Envoy event.
     const notices = notifier.written.filter((written) => written.eventId === undefined)
     expect(notices.map((written) => written.content)).toEqual([])
   } finally {

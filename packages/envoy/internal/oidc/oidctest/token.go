@@ -145,7 +145,7 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		switch {
 		case !waiting || grant.clientID != clientID:
 			return nil, http.StatusBadRequest, "invalid_grant"
-		case !time.Now().Before(grant.expires):
+		case !i.clock.Now().Before(grant.expires):
 			delete(flow.deviceCodes, code)
 			return nil, http.StatusBadRequest, "expired_token"
 		case grant.claims == nil:
@@ -163,7 +163,7 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 	default:
 		return nil, http.StatusBadRequest, "unsupported_grant_type"
 	}
-	now := time.Now()
+	now := i.clock.Now()
 	claims["iss"] = i.issuerClaim
 	claims["aud"] = clientID
 	claims["iat"] = now.Add(-time.Minute).Unix()

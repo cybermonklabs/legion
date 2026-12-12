@@ -1,7 +1,5 @@
 package launcher
 
-//ci:reads packages/daemon/docker/legion-testpg pgDiskRig runs it through the link it puts on PATH, whose target is pgDiskScript (../../docker/legion-testpg) made absolute
-
 import (
 	"bufio"
 	"context"
@@ -49,7 +47,7 @@ var pgDiskWait = testPGResetBound
 // so neither the launcher nor the script ever reaches the machine's shared server.
 type pgDiskRig struct {
 	cfg       Config
-	dir       string // the cluster's directory, testPGDir(cfg.RolesDir)
+	dir       string
 	dsn       string
 	port      int
 	superuser string
@@ -80,7 +78,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector: %s check: %v: %s",
+		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	superuser, err := exec.Command("id", "-un").Output()

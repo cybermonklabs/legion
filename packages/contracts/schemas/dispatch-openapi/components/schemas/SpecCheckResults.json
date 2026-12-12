@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "results": {
+      "items": {
+        "$ref": "#/components/schemas/SpecCheckResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run_reads": {
+      "items": {
+        "$ref": "#/components/schemas/SpecCheckRunRead"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "results",
+    "run_reads"
+  ],
+  "type": "object"
+}

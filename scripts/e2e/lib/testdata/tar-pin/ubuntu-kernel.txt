@@ -1,0 +1,12 @@
+# The tar-check: lines of `setpriv --reuid=1000 --regid=1000 --clear-groups sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar kernel ubuntu-kernel` on Ubuntu 26.04's stock tar 1.35+dfsg-4ubuntu0.4, captured from the evidence of https://github.com/cybermonklabs/legion/actions/runs/46685542027/job/142782768856 (scripts/e2e/tar-pin.sh at 47eb6d37e3b1, e2e.yaml workflow_dispatch)
+tar-check: ubuntu-kernel create pass
+tar-check: ubuntu-kernel extract pass
+tar-check: ubuntu-kernel create-gzip pass
+tar-check: ubuntu-kernel extract-gzip pass
+tar-check: ubuntu-kernel create-nested pass
+tar-check: ubuntu-kernel list-nested pass
+tar-check: ubuntu-kernel tree-plain pass
+tar-check: ubuntu-kernel tree-gzip pass
+tar-check: ubuntu-kernel jail-rel pass
+tar-check: ubuntu-kernel jail-abs pass
+tar-check: ubuntu-kernel PASS

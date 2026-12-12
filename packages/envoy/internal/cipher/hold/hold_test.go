@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The people the tests check.
@@ -36,18 +38,8 @@ const (
 // Dispatch cannot be asked.
 const servedWarning = "broker: Dispatch could not be asked whether a person is held; serving on its last answer"
 
-// fakeClock is a clock a test moves by hand: the gate's and its Dispatch client's.
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *fakeClock) read() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
+// rigStart is the moment every rig's clock starts at.
+var rigStart = time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 
 // line is one line a gate logged: its level, its message and each attribute as text.
 type line struct {
@@ -77,31 +69,71 @@ func (l *logs) at(level slog.Level, message, person string) []line {
 }
 
 // rig is one broker process's gate over a store: its Dispatch client, which keeps its answers in
-// the store as cmd/cipherd's does, the clock both read, the lines both log and the registry both
-// count on.
+// the store as cmd/cipherd's does, the clock both time their memories by, the lines both log and
+// the registry both count on.
 type rig struct {
-	gate     *hold.Gate
-	client   *projectaccess.Client
-	clock    *fakeClock
+	gate   *hold.Gate
+	client *projectaccess.Client
+	// clock is the gate's Now and the client's, which the test moves by hand.
+	clock *clocktest.Fake
+	// ask is the clock the gate bounds each ask of Dispatch on (hold.Config.Clock), on a rig
+	// built askingOn it, and nil, the wall clock, on every other.
+	ask *clocktest.Fake
+	// call is the clock the client bounds each call to Dispatch on (projectaccess.NewOn), on a
+	// rig built callingOn it, and nil, the real clock, on every other.
+	call     *clocktest.Fake
 	logs     *logs
 	registry *metrics.Registry
 }
 
-func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store) *rig {
-	return newRigWith(dispatchURL, account, st, false)
+// rigOption is what a rig's client and gate are built with beyond newRigWith's own settings.
+type rigOption func(r *rig, cfg *hold.Config)
+
+// askingOn is the rig option whose gate bounds each ask of Dispatch on ask (hold.Config.Clock), a
+// fake of its own beside the rig's clock, so a test moves an ask to its bound once the gate has
+// armed it rather than waiting it out. The two stay apart: the client times its failure memory
+// (failureTTL) and the age of a call in flight on the rig's clock, so moving the ask clock past
+// two seconds does not turn a later read that joins the call in flight into one answered at once
+// that Dispatch is still being asked.
+func askingOn(ask *clocktest.Fake) rigOption {
+	return func(r *rig, cfg *hold.Config) { r.ask, cfg.Clock = ask, ask }
+}
+
+// callingOn is the rig option whose client bounds each call to Dispatch on calls
+// (projectaccess.NewOn), a fake of its own beside the rig's clock and ask clock, so a row that
+// tests behavior while a call to Dispatch hangs keeps that call in flight by never moving calls
+// rather than racing the client's real requestTimeout.
+func callingOn(calls *clocktest.Fake) rigOption {
+	return func(r *rig, _ *hold.Config) { r.call = calls }
+}
+
+func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, options ...rigOption) *rig {
+	return newRigWith(dispatchURL, account, st, false, options...)
 }
 
 // newRigWith is newRig with the gate's RequireDeadline set as requireDeadline says, as
 // BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker.
-func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool) *rig {
-	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
-	client := projectaccess.New(dispatchURL, account, nil)
-	client.UseClock(clock.read)
+func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool, options ...rigOption) *rig {
+	clock := clocktest.New(rigStart)
 	logged := &logs{}
 	registry := metrics.New()
+	r := &rig{clock: clock, logs: logged, registry: registry}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	for _, option := range options {
+		option(r, &cfg)
+	}
+	var client *projectaccess.Client
+	if r.call != nil {
+		client = projectaccess.NewOn(r.call, dispatchURL, account, nil)
+	} else {
+		client = projectaccess.New(dispatchURL, account, nil)
+	}
+	client.UseClock(clock.Now)
 	client.Keep(st, slog.New(logged), registry)
-	gate := hold.New(hold.Config{Access: client, Log: slog.New(logged), Metrics: registry, Now: clock.read, RequireDeadline: requireDeadline})
-	return &rig{gate: gate, client: client, clock: clock, logs: logged, registry: registry}
+	r.client = client
+	cfg.Access = client
+	r.gate = hold.New(cfg)
+	return r
 }
 
 // unchecked is the broker_hold_unchecked_total sample labelled lastAnswer, 0 when there is none.
@@ -138,13 +170,25 @@ func openStore(t *testing.T, databaseURL string) *store.Store {
 // ends.
 func answering(t *testing.T, status int, body string) string {
 	t.Helper()
+	url, _ := answeringCounted(t, status, body)
+	return url
+}
+
+// answeringCounted is answering with the number of questions it was asked.
+func answeringCounted(t *testing.T, status int, body string) (string, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
-	return server.URL
+	return server.URL, func() int { mu.Lock(); defer mu.Unlock(); return calls }
 }
 
 // never is a Dispatch that answers nothing until the caller hangs up or t ends, and the number of
@@ -228,6 +272,42 @@ func (r *rig) settle(t *testing.T, person string) {
 	}
 }
 
+// checking runs the gate's check of person under ctx on a goroutine of its own, and gives its error
+// on the channel it returns. A check that waits on the ask clock so leaves the test goroutine free
+// to move that clock, and one that must not wait is received with the clock unmoved, where a check
+// that waited would fail the receive rather than hang the test. ctx is t.Context() or under it, so
+// a wait that fails ends the check before t's cleanups stop the stand-ins.
+func (r *rig) checking(ctx context.Context, person string) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- r.gate.Check(ctx, person) }()
+	return done
+}
+
+// askEndsAfter starts a check (check) whose ask must end at its bound, span on from the ask clock's
+// present. It waits until the gate has armed that bound and, by the stand-in's count of questions
+// (calls), until the check's question has reached the stand-in, so the check is answered while
+// Dispatch holds that question and no question of it comes after. It then fails t if the check
+// returned before the bound, moves the ask clock span on, and receives the check's error. what
+// names the ask and its bound, for a wait that fails: an ask armed at any other moment, or none,
+// fails the wait for the arm.
+func (r *rig) askEndsAfter(t *testing.T, what string, span time.Duration, calls func() int, check func() <-chan error) error {
+	t.Helper()
+	asked := calls()
+	done := check()
+	r.ask.AwaitArmedAt(t, what, r.ask.Now().Add(span))
+	testwait.Until(t, "the question of "+what+" to reach Dispatch", func() (int, bool) {
+		n := calls()
+		return n, n > asked
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("the check returned (%v) before the ask clock reached the bound of %s", err, what)
+	default:
+	}
+	r.ask.Advance(span)
+	return testwait.Receive(t, "the check, once the ask clock reached the bound of "+what, done)
+}
+
 // standing answers what the broker keeps for person, failing t when it cannot read it.
 func standing(t *testing.T, st *store.Store, person string) (held bool, answeredAt time.Time, found bool) {
 	t.Helper()
@@ -303,7 +383,7 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 		t.Fatalf("Check(%s) while Dispatch answers him not held = %v, want nil", bob, err)
 	}
 	dispatch.SetDown(true)
-	first.clock.advance(projectaccess.CacheTTL)
+	first.clock.Advance(projectaccess.CacheTTL)
 
 	answersAlike := func(r *rig, when string) {
 		t.Helper()
@@ -326,7 +406,7 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 		}
 	}
 	answersAlike(first, "once Dispatch cannot be asked")
-	first.clock.advance(time.Minute)
+	first.clock.Advance(time.Minute)
 	if err := first.gate.Check(ctx, bob); err != nil {
 		t.Fatalf("Check(%s) a minute later = %v, want nil", bob, err)
 	}
@@ -349,53 +429,73 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 // every one. An answer naming a member kind the broker does not know, whose held decodes, is an
 // answer: it serves the person and is kept. Dispatch refusing the broker's own account is
 // hold.ErrUncheckable for every person, one kept held among them, logged at ERROR.
+//
+// The gate bounds each failure's ask on an ask clock of its own (hold.Config.Clock). A Dispatch
+// that never answers is answered once its question has reached it and the ask clock reaches the
+// gate's AskTimeout, the moment the ask armed, and not before. Every other failure is answered
+// with that clock unmoved, so none waits the ask's bound. The check of each failure whose stand-in
+// is a server, the one that never answers among them, asked it one question, so the client asked
+// no second one before the gate answered.
 func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
+	// Each failure's stand-in gives its URL and the number of questions it was asked, nil where no
+	// server is asked. The check of a stand-in that hangs (hangs) ends at the ask's bound.
 	failures := []struct {
 		name     string
-		dispatch func(t *testing.T) string
+		hangs    bool
+		dispatch func(t *testing.T) (url string, calls func() int)
 	}{
 		// A port the test holds and nothing listens on, so every dial is refused.
-		{"a refused connection", func(t *testing.T) string { return "http://" + testport.Refused(t) }},
-		{"a timeout", func(t *testing.T) string { url, _ := never(t); return url }},
-		{"a 500", func(t *testing.T) string {
-			return answering(t, http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)
+		{"a refused connection", false, func(t *testing.T) (string, func() int) { return "http://" + testport.Refused(t), nil }},
+		{"a timeout", true, never},
+		{"a 500", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)
 		}},
-		{"a 404", func(t *testing.T) string {
-			return answering(t, http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route"}`)
+		{"a 404", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route"}`)
 		}},
-		{"a 404 naming PROJECT_NOT_FOUND", func(t *testing.T) string {
-			return answering(t, http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`)
+		{"a 404 naming PROJECT_NOT_FOUND", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`)
 		}},
-		{"a 400", func(t *testing.T) string {
-			return answering(t, http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"person is required"}`)
+		{"a 400", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"person is required"}`)
 		}},
-		{"a 429", func(t *testing.T) string {
-			return answering(t, http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"slow down"}`)
+		{"a 429", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"slow down"}`)
 		}},
-		{"an answer with no held field", func(t *testing.T) string {
-			return answering(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`)
+		{"an answer with no held field", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`)
 		}},
-		{"an answer with held and no as_of", func(t *testing.T) string {
-			return answering(t, http.StatusOK, `{"person":"x","member_kind":"full","held":false}`)
+		{"an answer with held and no as_of", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","held":false}`)
 		}},
-		{"an answer that does not decode", func(t *testing.T) string { return answering(t, http.StatusOK, `not json`) }},
+		{"an answer that does not decode", false, func(t *testing.T) (string, func() int) {
+			return answeringCounted(t, http.StatusOK, `not json`)
+		}},
 	}
 	for i, c := range failures {
 		t.Run(c.name, func(t *testing.T) {
 			person := "held" + strconv.Itoa(i) + "@example.com"
 			keepHeld(t, st, person, kept)
-			r := newRig(c.dispatch(t), projectaccesstest.StaticAccount("token"), st)
-			start := time.Now()
-			err := r.gate.Check(ctx, person)
+			url, calls := c.dispatch(t)
+			r := newRig(url, projectaccesstest.StaticAccount("token"), st, askingOn(clocktest.New(rigStart)))
+			check := func() <-chan error { return r.checking(t.Context(), person) }
+			var err error
+			if c.hangs {
+				err = r.askEndsAfter(t, "the ask of "+c.name+"'s Dispatch, at the gate's AskTimeout", hold.AskTimeout, calls, check)
+			} else {
+				err = testwait.Receive(t, "Check("+person+") against "+c.name+" with the ask clock unmoved", check())
+			}
 			if !isHeld(err) {
 				t.Fatalf("Check(%s), kept held, against %s = %v, want hold.ErrHeld: %s is no answer", person, c.name, err, c.name)
 			}
-			if took := time.Since(start); took > 3500*time.Millisecond {
-				t.Fatalf("Check(%s) against %s took %s, want at most 3.5 s", person, c.name, took)
+			if calls != nil {
+				if got := calls(); got != 1 {
+					t.Fatalf("Check(%s) against %s asked Dispatch %d questions, want 1", person, c.name, got)
+				}
 			}
 		})
 	}
@@ -486,7 +586,7 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	if all := r.logs.at(slog.LevelWarn, "", ""); len(all) != 1 {
 		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %d WARN lines, want 1: %+v", len(all), all)
 	}
-	r.clock.advance(time.Minute)
+	r.clock.Advance(time.Minute)
 	if err := r.gate.Check(ctx, bob); err != nil {
 		t.Fatalf("Check(%s) a minute later = %v, want nil", bob, err)
 	}
@@ -496,7 +596,7 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 
 	logged := &logs{}
 	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: metrics.New()}
-	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.read})
+	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.Now})
 	noTime, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	if err := second.gate.Check(noTime, bob); err != nil {
@@ -516,39 +616,50 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 // answered from the kept row at once, and asks Dispatch no second question. ada, kept not held, is
 // served both times.
 //
-// The fault: no in-flight short-circuit (projectaccess.personAnswer), so the later check joins the
-// hanging call and waits its whole bound; this test's second check then takes about its bound, not
-// the moment it takes now.
+// Three fake clocks stay apart: the rig's clock times the client's failureTTL, the ask clock
+// (hold.Config.Clock, set a century on) bounds each check's ask of Dispatch, and the call clock
+// (projectaccess.NewOn, never moved) bounds the client's requestTimeout so the hanging call stays
+// in flight while the row runs. Each check's deadline is a real context's, calloutBudget on from
+// the ask clock's present, so the wall clock never reaches it and the gate reads calloutBudget
+// left. The first check ends once its question reaches Dispatch and the ask clock advances to its
+// deadline less hold.ReadReserve; awaiting the call clock's arm proves the hanging call's timeout
+// is on that clock. After moving the rig's clock past failureTTL, the later check is received with
+// no clock moved.
+//
+// Control: with the failureTTL case removed from projectaccess.personAnswer, the later check joins
+// the hanging call, whose timeout stands on a clock nothing moves and whose ask bound stands on an
+// ask clock nothing moves, so it never returns and the row fails at its receive.
 func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), ada)
 	url, calls := never(t)
-	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
+	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL),
+		askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))),
+		callingOn(clocktest.New(rigStart)))
+	callout := func() <-chan error {
+		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(calloutBudget))
+		t.Cleanup(cancel)
+		return r.checking(ctx, ada)
+	}
 
-	// The first check starts the one hanging call. Its bound is its deadline less the gate's
-	// half-second read reserve, so 0.8 s leaves it 0.3 s to wait before the kept row answers it.
-	first, cancelFirst := context.WithTimeout(t.Context(), 800*time.Millisecond)
-	defer cancelFirst()
-	if err := r.gate.Check(first, ada); err != nil {
+	// The first check starts the one hanging call and ends at its deadline less the gate's read
+	// reserve, while the hanging call stays in flight on the unmoved call clock.
+	if err := r.askEndsAfter(t, "the first check of "+ada+" while Dispatch hangs, at the callout's deadline less the gate's read reserve",
+		calloutBudget-hold.ReadReserve, calls, callout); err != nil {
 		t.Fatalf("Check(%s) while Dispatch hangs = %v, want nil, served from the kept row", ada, err)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the first check asked the hanging Dispatch %d times, want 1", got)
 	}
+	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
 	// The call has now run longer than the client's failureTTL by the gate's clock, so the next
 	// check does not join it: it is answered at once, well within its budget, and asks nothing.
 	// projectaccess.failureTTL is two seconds; three passes it.
-	r.clock.advance(3 * time.Second)
-	second, cancelSecond := context.WithTimeout(t.Context(), calloutBudget)
-	defer cancelSecond()
-	start := time.Now()
-	if err := r.gate.Check(second, ada); err != nil {
+	r.clock.Advance(3 * time.Second)
+	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
 		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
-	}
-	if took := time.Since(start); took > 300*time.Millisecond {
-		t.Fatalf("the later check took %s, want it answered at once rather than waiting its bound", took)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the later check asked the hanging Dispatch again (%d calls in all), want it answered from the kept row with no new call", got)
@@ -577,9 +688,9 @@ func TestHoldGateKeepsAnswerThirtySeconds(t *testing.T) {
 	}
 	check(ada, false, 1, "first")
 	dispatch.SetHeld(ada, true)
-	r.clock.advance(projectaccess.CacheTTL - time.Second)
+	r.clock.Advance(projectaccess.CacheTTL - time.Second)
 	check(ada, false, 1, "just under thirty seconds later, after Dispatch held her")
-	r.clock.advance(time.Second)
+	r.clock.Advance(time.Second)
 	check(ada, true, 2, "thirty seconds later")
 	refuseWrites(t, st)
 	check(ada, true, 2, "again, with person_standing refusing writes: the answer it already wrote is not written again")
@@ -594,38 +705,39 @@ func TestHoldGateKeepsAnswerThirtySeconds(t *testing.T) {
 	}
 }
 
-// TestHoldGateUsesTheClientsFailureMemory: an ask of a Dispatch that never answers ends within the
-// gate's three seconds. The next check asks nothing for the client's failureTTL of two seconds,
-// because Person and MemberKind share that one memory: an outage costs one call per person per two
-// seconds, and a trade's membership decision and its hold retry together. The gate holds no second
-// failure memory; keeping its former five seconds would leave the hold stale after the client was
-// ready to ask again.
+// TestHoldGateUsesTheClientsFailureMemory: an ask of a Dispatch that never answers ends at the
+// gate's three seconds, on the ask clock the gate bounds it on (hold.Config.Clock), which the test
+// moves there once the ask has armed that moment and its question has reached Dispatch. The next
+// check asks nothing for the client's failureTTL of two seconds, because Person and MemberKind
+// share that one memory: an outage costs one call per person per two seconds, and a trade's
+// membership decision and its hold retry together. The gate holds no second failure memory;
+// keeping its former five seconds would leave the hold stale after the client was ready to ask
+// again. The client's memory runs on the rig's clock, which the test moves apart from the ask
+// clock, and each later check is answered with the ask clock unmoved.
 //
 // Control: the old five-second gate memory remains; the check once the client's two seconds have
 // passed asks Dispatch no second question, and the test fails naming it.
 func TestHoldGateUsesTheClientsFailureMemory(t *testing.T) {
 	ctx := t.Context()
 	url, calls, end := stalling(t)
-	r := newRig(url, projectaccesstest.StaticAccount("token"), storetest.Open(t))
-	start := time.Now()
-	if err := r.gate.Check(ctx, ada); err != nil {
+	r := newRig(url, projectaccesstest.StaticAccount("token"), storetest.Open(t), askingOn(clocktest.New(rigStart)))
+	err := r.askEndsAfter(t, "the ask of a Dispatch that never answers, at the gate's AskTimeout", hold.AskTimeout, calls,
+		func() <-chan error { return r.checking(ctx, ada) })
+	if err != nil {
 		t.Fatalf("Check(%s) against a Dispatch that never answers, with no answer kept = %v, want nil, served unchecked", ada, err)
-	}
-	if took := time.Since(start); took > 3500*time.Millisecond {
-		t.Fatalf("Check(%s) against a Dispatch that never answers took %s, want at most 3.5 s", ada, took)
 	}
 	end()
 	r.settle(t, ada)
 	before := calls()
-	r.clock.advance(2*time.Second - time.Millisecond)
-	if err := r.gate.Check(ctx, ada); err != nil {
+	r.clock.Advance(2*time.Second - time.Millisecond)
+	if err := testwait.Receive(t, "the check a millisecond before the client's failure memory ends, with the ask clock unmoved", r.checking(ctx, ada)); err != nil {
 		t.Fatalf("Check(%s) a millisecond before the client's failure memory ends = %v, want nil", ada, err)
 	}
 	if got := calls() - before; got != 0 {
 		t.Fatalf("a check inside the client's two-second failure memory asked Dispatch %d more question(s), want none", got)
 	}
-	r.clock.advance(time.Millisecond)
-	if err := r.gate.Check(ctx, ada); err != nil {
+	r.clock.Advance(time.Millisecond)
+	if err := testwait.Receive(t, "the check once the client's failure memory ended, with the ask clock unmoved", r.checking(ctx, ada)); err != nil {
 		t.Fatalf("Check(%s) once the client's failure memory ended = %v, want nil", ada, err)
 	}
 	if got := calls() - before; got != 1 {
@@ -638,18 +750,27 @@ func TestHoldGateUsesTheClientsFailureMemory(t *testing.T) {
 const calloutBudget = 1500 * time.Millisecond
 
 // TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget: the NATS auth service gives
-// a check the 1.5 s of its whole decision. While Dispatch hangs, a check with that budget is
-// answered from the row person_standing keeps, and returns while the budget still has time: ada,
-// kept not held, is served, with one WARN line and broker_hold_unchecked_total counting her; bob,
-// kept held, is refused hold.ErrHeld. The ask's own end is a failure the client remembers
-// (projectaccess.failureTTL): once the first questions have ended (stalling's end, settle), so that
-// a check that asked would make a question of its own rather than join one the client still shares,
-// ada's redial at once asks Dispatch nothing and is served the same way; a redial after the failure
-// is forgotten asks again, meets a Dispatch that answers 503, and is served from the kept row too.
+// a check the 1.5 s of its whole decision. While Dispatch hangs, a check with that budget asks it
+// until the budget less the gate's read reserve, and is then answered from the row person_standing
+// keeps, before the budget has run out: ada, kept not held, is served, with one WARN line and
+// broker_hold_unchecked_total counting her; bob, kept held, is refused hold.ErrHeld. The ask's own
+// end is a failure the client remembers (projectaccess.failureTTL): once the first questions have
+// ended (stalling's end, settle), so that a check that asked would make a question of its own
+// rather than join one the client still shares, ada's redial at once asks Dispatch nothing and is
+// served the same way; a redial after the failure is forgotten asks again, meets a Dispatch that
+// answers 503, and is served from the kept row too.
 //
-// Controls: the ask bounded by the caller's deadline alone, as it was; the ask then ends only with
-// the caller's budget, the kept row is read with a spent context, and ada and bob are each
-// hold.ErrUncheckable past the budget. The client not remembering the failure (failureTTL set to
+// The gate bounds each ask on the rig's ask clock (hold.Config.Clock), which stands a century on,
+// and each check's deadline is a real context's, the callout's budget on from that clock's present:
+// the wall clock never reaches it while the row runs, and the gate reads exactly the budget left. A
+// fake's own deadline context would not serve, since it reports its parent's deadline, and the gate
+// would read none. A hanging check is answered once its question has reached Dispatch and the ask
+// clock has reached the moment its ask armed, the deadline less hold.ReadReserve; the redials are
+// answered with the ask clock unmoved.
+//
+// Controls: the ask bounded by the caller's deadline alone, as it was; the ask then arms at the
+// caller's deadline, and the test fails at its wait for the arm at the deadline less the reserve,
+// naming the deadline the ask armed. The client not remembering the failure (failureTTL set to
 // zero); ada's redial at once asks a question of its own, and the test fails naming it.
 func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *testing.T) {
 	databaseURL := storetest.URL(t)
@@ -666,19 +787,25 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	keep(bob, true)
 
 	url, calls, end := stalling(t)
-	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
-	check := func(person, when string) error {
+	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL), askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))))
+	// callout starts the callout's check of person, under the callout's budget on from the ask
+	// clock's present.
+	callout := func(person string) <-chan error {
+		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(calloutBudget))
+		t.Cleanup(cancel)
+		return r.checking(ctx, person)
+	}
+	hanging := func(person string) error {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), calloutBudget)
-		defer cancel()
-		err := r.gate.Check(ctx, person)
-		if ctx.Err() != nil {
-			t.Errorf("Check(%s) %s returned after the callout's %s budget had run out (%v), want it answered within the budget", person, when, calloutBudget, err)
-		}
-		return err
+		return r.askEndsAfter(t, "the ask of "+person+" while Dispatch hangs, at the callout's deadline less the gate's read reserve",
+			calloutBudget-hold.ReadReserve, calls, func() <-chan error { return callout(person) })
+	}
+	unmoved := func(person, when string) error {
+		t.Helper()
+		return testwait.Receive(t, "the check of "+person+" "+when+", with the ask clock unmoved", callout(person))
 	}
 
-	if err := check(ada, "while Dispatch hangs"); err != nil {
+	if err := hanging(ada); err != nil {
 		t.Errorf("Check(%s) while Dispatch hangs, kept not held = %v, want nil, served from the kept row", ada, err)
 	}
 	if got := r.unchecked(t, "not_held"); got != 1 {
@@ -687,20 +814,20 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	if got := len(r.logs.at(slog.LevelWarn, "broker: Dispatch could not be asked whether a person is held; serving on its last answer", ada)); got != 1 {
 		t.Errorf("WARN lines serving %s on her last answer = %d, want 1", ada, got)
 	}
-	if err := check(bob, "while Dispatch hangs"); !isHeld(err) {
+	if err := hanging(bob); !isHeld(err) {
 		t.Errorf("Check(%s) while Dispatch hangs, kept held = %v, want hold.ErrHeld alone", bob, err)
 	}
 	end()
 	r.settle(t, ada)
 	before := calls()
-	if err := check(ada, "on her redial at once"); err != nil {
+	if err := unmoved(ada, "on her redial at once"); err != nil {
 		t.Errorf("Check(%s) on her redial at once = %v, want nil, served from the kept row", ada, err)
 	}
 	if got := calls() - before; got != 0 {
 		t.Errorf("ada's redial at once asked Dispatch %d question(s), want none: the ask's end is remembered", got)
 	}
-	r.clock.advance(5 * time.Second)
-	if err := check(ada, "on her redial once the failure is forgotten"); err != nil {
+	r.clock.Advance(5 * time.Second)
+	if err := unmoved(ada, "on her redial once the failure is forgotten"); err != nil {
 		t.Errorf("Check(%s) on her redial once the failure is forgotten = %v, want nil, served from the kept row", ada, err)
 	}
 	if got := calls() - before; got != 1 {
@@ -766,7 +893,7 @@ func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	if err := later.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t2 = %v, want nil", ada, err)
 	}
-	earlier.clock.advance(time.Second)
+	earlier.clock.Advance(time.Second)
 	if err := earlier.gate.Check(ctx, ada); !isHeld(err) {
 		t.Fatalf("Check(%s) given held as of t1, asked later = %v, want hold.ErrHeld: the gate answers from Dispatch's answer", ada, err)
 	}
@@ -797,7 +924,7 @@ func TestTheHoldGatesAnswerLeavesItsKeptKindServed(t *testing.T) {
 		t.Fatalf("after the gate checked ada: hold kept %t as of %v; member kind %+v kept %t, %v; want both kept, full, at one as_of", found, heldAsOf, member, kept, err)
 	}
 	dispatch.SetDown(true)
-	r.clock.advance(projectaccess.CacheTTL)
+	r.clock.Advance(projectaccess.CacheTTL)
 	if kind, err := r.client.MemberKind(ctx, ada); err != nil || kind != projectaccess.MemberFull {
 		t.Fatalf("MemberKind(%s) while Dispatch is down = %q, %v; want full, the kept kind beside the gate's hold", ada, kind, err)
 	}
@@ -827,13 +954,13 @@ func TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld(t *testing.T) {
 	if err := newer.gate.Check(ctx, ada); !isHeld(err) {
 		t.Fatalf("Check(%s) given held as of t2 = %v, want hold.ErrHeld", ada, err)
 	}
-	older.clock.advance(time.Second)
+	older.clock.Advance(time.Second)
 	if err := older.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t1, asked later = %v, want nil: the gate answers from Dispatch's answer", ada, err)
 	}
 	newerServer.Close()
 	olderServer.Close()
-	older.clock.advance(projectaccess.CacheTTL)
+	older.clock.Advance(projectaccess.CacheTTL)
 	if err := older.gate.Check(ctx, ada); !isHeld(err) {
 		t.Fatalf("Check(%s) with Dispatch stopped, after a held answer as of t2 and a not-held one as of t1 = %v, want hold.ErrHeld: the older not-held answer must not replace the held one", ada, err)
 	}
@@ -875,7 +1002,7 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 		}
 
 		dispatch.SetDown(true)
-		r.clock.advance(projectaccess.CacheTTL)
+		r.clock.Advance(projectaccess.CacheTTL)
 		err = r.gate.Check(ctx, ada)
 		if !errors.Is(err, hold.ErrHeld) || !errors.Is(err, hold.ErrUncheckable) {
 			t.Fatalf("Check(%s) with Dispatch stopped and the write still failing = %v, want her held from the client's memory, still unwritten", ada, err)
@@ -886,7 +1013,7 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 
 		allowWrites(t, st)
 		dispatch.SetDown(false)
-		r.clock.advance(projectaccess.CacheTTL)
+		r.clock.Advance(projectaccess.CacheTTL)
 		if err := r.gate.Check(ctx, ada); !isHeld(err) {
 			t.Fatalf("Check(%s) once the store takes writes and Dispatch answers = %v, want hold.ErrHeld alone", ada, err)
 		}

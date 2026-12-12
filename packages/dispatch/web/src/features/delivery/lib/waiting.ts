@@ -12,7 +12,7 @@ export interface WaitingPoint {
 export type WaitingMerge = Pick<DeliveryPR, "merged_at" | "deployed_at"> | DeliveryWaitingPR;
 
 interface WaitingEvent {
-  at: number; // epoch ms, for sorting/clipping
+  at: number;
   atIso: string;
   delta: 1 | -1;
 }

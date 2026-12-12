@@ -64,28 +64,53 @@ func TestFailureCausesGolden(t *testing.T) {
 	golden(t, "failure-causes.json", map[string][]supervise.FailureCause{"causes": supervise.FailureCauses})
 }
 
-// The role rows of EnumeratedFields record each role at the contract it arrived at: claimRoles,
-// wakeRoles and pauseStopRoles (answers.go), each read from floorRoles, the six roles named one
-// by one at ServingFloor. A role added to claim.Roles and to none of those lists would be on no
-// row: nothing would record when it arrived, no value strip would hold it back, and a reader of
-// an older contract, whose role enum is strict, would be served it and refuse the whole state. So
-// every role claim.Roles holds must have a value in each of the three lists, at whatever contract
-// it arrived at. A role claim.Roles drops stays in the lists, which are the history of what was
-// served.
-func TestEveryRoleAClaimCanHoldHasARecordedArrival(t *testing.T) {
-	lists := []struct {
-		name   string
-		values []EnumeratedValue
-	}{{"claimRoles", claimRoles}, {"wakeRoles", wakeRoles}, {"pauseStopRoles", pauseStopRoles}}
-	for _, role := range claim.Roles {
-		for _, list := range lists {
-			holds := func(v EnumeratedValue) bool { return v.Value == string(role) }
-			if !slices.ContainsFunc(list.values, holds) {
-				t.Errorf("claim.Roles holds the role %q, which answers.go's %s records at no contract: a reader of an "+
-					"older contract would be served it and refuse the whole state. Record it in %s at the contract it "+
-					"arrives at (valuesFrom(<that contract>, role)), not in floorRoles, which is the floor's, and hold "+
-					"it back below that contract with a value strip (shaping.go's valueStrips)", role, list.name, list.name)
-			}
+// Below deploymentRolesContract a reader reads the `role` of a stranded claim, of a waiting wake
+// and of a pause stop with an enumeration of Legion's six roles, the domain each of those three
+// rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
+// that contract serves such a caller the claims of a role of that domain alone, whatever roles
+// the deployment defines (shaping.go's withoutDeploymentRoleClaims): a claim of each role of the
+// row's domain is kept in each of the three lists, and a claim of a role of the deployment is
+// dropped from each.
+func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
+	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
+	domains := map[string][]claim.Role{}
+	for _, list := range lists {
+		field, held := fieldAt(EnumeratedFields(), AnswerState, list+".*.role")
+		if !held || len(field.Values) == 0 {
+			t.Fatalf("EnumeratedFields holds no domain of `%s.*.role` of the state answer (held: %t)", list, held)
+		}
+		for _, value := range field.Values {
+			domains[list] = append(domains[list], claim.Role(value.Value))
+		}
+	}
+	state := State{Paused: &PausedView{}}
+	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker") {
+		state.StrandedClaims = append(state.StrandedClaims, StrandedClaim{Issue: "LEGION-208", Role: role, State: "failed"})
+	}
+	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker") {
+		state.WakesWaiting = append(state.WakesWaiting, WakeWaiting{Issue: "LEGION-208", Role: role, Kind: "launch"})
+	}
+	for _, role := range append(slices.Clone(domains["paused.waitsOn"]), "checker") {
+		state.Paused.WaitsOn = append(state.Paused.WaitsOn, PauseStopView{Issue: "LEGION-208", Role: role})
+	}
+	served, moved := withoutDeploymentRoleClaims(state)
+	if !moved {
+		t.Fatal("withoutDeploymentRoleClaims reports no move on a state carrying a checker's claim in each list")
+	}
+	kept := map[string][]claim.Role{}
+	for _, c := range served.StrandedClaims {
+		kept["strandedClaims"] = append(kept["strandedClaims"], c.Role)
+	}
+	for _, wake := range served.WakesWaiting {
+		kept["wakesWaiting"] = append(kept["wakesWaiting"], wake.Role)
+	}
+	for _, stop := range served.Paused.WaitsOn {
+		kept["paused.waitsOn"] = append(kept["paused.waitsOn"], stop.Role)
+	}
+	for _, list := range lists {
+		if !slices.Equal(kept[list], domains[list]) {
+			t.Errorf("%s served below deploymentRolesContract names %v, want the domain of its row below the entry, %v, "+
+				"and no role of the deployment", list, kept[list], domains[list])
 		}
 	}
 }

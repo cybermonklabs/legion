@@ -84,16 +84,8 @@ func (ties CommitTies) fault() error {
 	return nil
 }
 
-// commitTiesForm is the form of a scenario's ties.json, which ReadCommitTies reads.
 const commitTiesForm = `{"<commit>":{"<check id>":["<path or pattern>", …]}}`
 
-// ReadCommitTies reads ties in the form of a scenario's ties.json (commitTiesForm), each list of a
-// check as the known tie of its entries, sorted and unique, as NewTie gives it. It reads the JSON
-// with decodeJSON, the package's one reader of a JSON file of a format, so it refuses what that
-// reader refuses, and names commitTiesForm and the place of a value of another type, such as an
-// array in the place of a commit's object, which is ties by check alone; then it refuses what
-// CommitTies.fault refuses, the rule of the entry of the derivation: a commit or a check of no
-// letter and no digit, and a tie that NewTie refuses, naming the commit and the check.
 func ReadCommitTies(r io.Reader) (CommitTies, error) {
 	var paths map[string]map[string][]string
 	if err := decodeJSONFrom(r, &paths, commitTiesForm); err != nil {
@@ -126,8 +118,6 @@ func isRepoPath(path string) bool {
 	return true
 }
 
-// isTieEntry is whether entry has one of the three forms of a tie: a repository path (isRepoPath)
-// none of whose parts holds "\" or "*", alone or followed by a last part "*" or "**".
 func isTieEntry(entry string) bool {
 	if i := strings.LastIndexByte(entry, '/'); i >= 0 && (entry[i+1:] == "*" || entry[i+1:] == "**") {
 		entry = entry[:i]
@@ -135,9 +125,6 @@ func isTieEntry(entry string) bool {
 	return isRepoPath(entry) && !strings.ContainsAny(entry, `*\`)
 }
 
-// Covers is whether the tie holds path: an entry equal to it, a "<dir>/*" entry of the directory
-// that holds it, or a "<dir>/**" entry of a directory above it. It is false when the tie is not
-// known.
 func (t Tie) Covers(path string) bool {
 	if !t.Known {
 		return false

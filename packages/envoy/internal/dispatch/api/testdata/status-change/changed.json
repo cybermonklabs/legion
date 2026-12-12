@@ -14,6 +14,7 @@
       "labels": [],
       "parent": "ACME-1",
       "blocked_by": [],
+      "needs": [],
       "advances": [],
       "advances_revision": 0,
       "assignee": "alice",
@@ -29,6 +30,7 @@
       "route": null,
       "repo": null,
       "resolved_repo": null,
+      "due_date": null,
       "created_by": {
         "kind": "user",
         "id": "alice",
@@ -62,6 +64,7 @@
           "labels": [],
           "parent": null,
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -77,6 +80,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -110,6 +114,7 @@
           "labels": [],
           "parent": null,
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -125,6 +130,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -158,6 +164,7 @@
           "labels": [],
           "parent": "ACME-1",
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -173,6 +180,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -188,6 +196,20 @@
           "last_seq": 5
         }
       }
-    ]
+    ],
+    "write_recipients": {
+      "known": false,
+      "items": [],
+      "event_ids": [
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ]
+    }
   }
 }

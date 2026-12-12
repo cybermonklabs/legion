@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // apiAuth hands every handler the principal the request's identity token proved: a projected
@@ -24,8 +24,8 @@ func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredenti
 		principal, reached = verifiedPrincipal(r), true
 		w.WriteHeader(http.StatusNoContent)
 	})
-	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
-	open := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
+	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}, recording)
+	open := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}, recording)
 	for _, tc := range []struct {
 		name      string
 		handler   http.Handler

@@ -14,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // twoProfiles is a profiles file the broker would serve: two kinds, one of them with headers of
@@ -100,10 +102,146 @@ profile "OPENAI": proxy block none
 	}
 }
 
-// everyField is a profiles file that sets every field a kind and a profile have: one kind that
-// sets each of its fields, and three profiles, since a profile holds a github block or a google
-// block and never both, and a dpop block alone: GITHUB_READ sets every field but google and the
-// dpop block, GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
+// TestTheProfilesCheckPrintsTheNamespaces: the report holds the file's namespaces. A file that
+// declares namespaces prints one line naming them all, after the is-valid line, which keeps its
+// text, on every run, whether or not they changed; and each namespace it adds or removes against
+// the file --against names, or against an empty profiles file, which a file read alone is compared
+// against, prints a line of its own after the kinds and the profiles. A run against the same file
+// prints the list, no namespace added or removed, and that nothing changed. A file that declares
+// none prints no namespace line.
+func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
+	t.Parallel()
+	now := profilesFile(t, `{"namespaces": ["legion", "acme"], "profiles": []}`)
+	without := profilesFile(t, `{"profiles": []}`)
+	old := profilesFile(t, `{"namespaces": ["acme", "old"], "profiles": []}`)
+	check := func(t *testing.T, args ...string) []string {
+		t.Helper()
+		code, stdout, stderr := runCheck(t, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("broker profiles check %s = exit %d with stderr %q; want exit 0", strings.Join(args, " "), code, stderr)
+		}
+		return strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	}
+	namespaceLines := func(lines []string) []string {
+		var held []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, "namespace ") {
+				held = append(held, line)
+			}
+		}
+		return held
+	}
+	valid := "profiles check: " + now + " is valid: 0 profiles and 0 kinds"
+	declares := "profiles check: " + now + " declares the namespaces acme, legion"
+
+	alone := check(t, now)
+	if want := []string{valid, declares, "profiles check: compared against an empty profiles file, so every kind and profile reads as added", `namespace "acme": added`, `namespace "legion": added`}; !slices.Equal(alone, want) {
+		t.Errorf("the report of the file alone is\n%s\nwant\n%s", strings.Join(alone, "\n"), strings.Join(want, "\n"))
+	}
+	for _, c := range []struct {
+		against string
+		want    []string
+	}{
+		{without, []string{`namespace "acme": added`, `namespace "legion": added`}},
+		{old, []string{`namespace "legion": added`, `namespace "old": removed`}},
+		{now, nil},
+	} {
+		lines := check(t, now, "--against", c.against)
+		if len(lines) < 2 || lines[0] != valid || lines[1] != declares {
+			t.Errorf("--against %s: the report opens\n%s\nwant the is-valid line and then the namespaces line:\n%s\n%s", c.against, strings.Join(lines, "\n"), valid, declares)
+		}
+		if got := namespaceLines(lines); !slices.Equal(got, c.want) {
+			t.Errorf("--against %s: the namespace lines are %q; want %q", c.against, got, c.want)
+		}
+		if changed := !slices.Contains(lines, "profiles check: nothing changed"); changed != (c.want != nil) {
+			t.Errorf("--against %s: the report says something changed: %t; want %t:\n%s", c.against, changed, c.want != nil, strings.Join(lines, "\n"))
+		}
+	}
+	for _, line := range check(t, without) {
+		if strings.HasPrefix(line, "namespace ") || strings.Contains(line, " declares the namespaces") {
+			t.Errorf("a file that declares no namespace prints %q; want no namespace line", line)
+		}
+	}
+}
+
+// TestTheProfilesCheckHoldsTheLimitsAtTheMint checks that the verdict profile's GitHub limits
+// are reported apart from the kind's allow, and that a service block is refused if the kind
+// cannot mint or the source cannot mint a credential with those limits.
+func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
+	t.Parallel()
+	const file = `{"namespaces": ["legion"], "kinds": [
+  {"name": "github", "hosts": ["api.github.com"], "ways": ["swap", "mint"], "allow": [{"method": "GET", "pathPrefix": "/repos/"}]},
+  {"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]},
+  {"name": "gcp", "hosts": ["*.googleapis.com"], "ways": ["mint"]}
+], "profiles": [
+  {"name": "github.legion.verdict", "source": "github.legion",
+   "github": {"accounts": ["acme"], "permissions": {"checks": "write", "metadata": "read"}, "value": "token"}},
+  %s
+]}`
+	const googleBlock = `"google": {"scopes": ["devstorage.read_only"]}`
+	github := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	github.Tags[policy.TagGitHubOwners] = "acme"
+	slack := policytest.Secret("SLACK_BOT", "alice@example.com", policy.TierAgent, "value")
+	login := policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
+	account := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	account.Tags[policy.TagScopes] = "devstorage.read_only"
+	tags := gcloudList(t, []memory.Secret{
+		policytest.Proxied(github, "github"), policytest.Proxied(slack, "slack"),
+		policytest.Proxied(login, "gcp"), policytest.Proxied(account, "gcp"),
+	})
+
+	t.Run("the GitHub block and kind allow are separate", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "SLACK_BOT"}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit %d, stderr %q; want exit 0 and no stderr", code, stderr)
+		}
+		lines := strings.Split(stdout, "\n")
+		for _, want := range []string{
+			`profile "github.legion.verdict": github.accounts acme`,
+			`profile "github.legion.verdict": github.permissions checks write`,
+			`profile "github.legion.verdict": github.permissions metadata read`,
+			`profile "github.legion.verdict": github.value token`,
+			`profile "github.legion.verdict": allow none`,
+		} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("report is missing %q", want)
+			}
+		}
+		if want := `kind "github": allow GET /repos/`; !slices.Contains(lines, want) || strings.Count(stdout, "GET /repos/") != 1 {
+			t.Errorf("report should mention GET /repos/ only on the kind's line %q", want)
+		}
+	})
+	t.Run("a Slack profile with a GitHub block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "SLACK_BOT", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		namesKindAndWays := slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+			return strings.Contains(line, `profile "SLACK_BOT": profile-block-mismatch:`) &&
+				strings.Contains(line, "kind slack") && strings.Contains(line, "ways (swap)")
+		})
+		if code != 1 || stdout != "" || !namesKindAndWays {
+			t.Fatalf("exit %d, stderr %q; want exit 1, no report and a block mismatch naming the slack kind and its swap way", code, stderr)
+		}
+	})
+	t.Run("a Google login profile with a Google block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "GOOGLE_LOGIN", `+googleBlock+`}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, `profile "GOOGLE_LOGIN": profile-block-mismatch: a google block on a google-login source`) {
+			t.Fatalf("exit %d, stderr %q; want exit 1, no report and a block mismatch naming the google-login source type", code, stderr)
+		}
+	})
+	t.Run("a Google service account profile with a Google block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "GOOGLE_ACCOUNT", `+googleBlock+`}`))
+		code, _, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit %d, stderr %q; want exit 0 and no stderr", code, stderr)
+		}
+	})
+}
+
+// everyField sets every kind field and uses separate valid profiles for incompatible blocks:
+// GITHUB_READ has repositories and a token, GITHUB_DELIVERIES selects App operations,
+// GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
    "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
@@ -111,6 +249,8 @@ const everyField = `{"kinds": [
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
    "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
+  {"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github",
+   "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
@@ -119,7 +259,7 @@ const everyField = `{"kinds": [
 // block's name), the lines the report of everyField as an added file must hold for it: the field
 // and the value the file gives it.
 var everyFieldLines = map[string][]string{
-	"name":                {`profile "GITHUB_READ": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
+	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_DELIVERIES": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
 	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
 	"tier":                {`profile "GITHUB_READ": tier agent`},
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
@@ -130,6 +270,7 @@ var everyFieldLines = map[string][]string{
 	"github.repositories": {`profile "GITHUB_READ": github.repositories example-org/legion`},
 	"github.permissions":  {`profile "GITHUB_READ": github.permissions contents read`, `profile "GITHUB_READ": github.permissions metadata read`},
 	"github.value":        {`profile "GITHUB_READ": github.value token`},
+	"github.operations":   {`profile "GITHUB_READ": github.operations none`, `profile "GITHUB_DELIVERIES": github.operations webhook-deliveries`},
 	"google.scopes":       {`profile "GOOGLE_READ": google.scopes devstorage.read_only`},
 	"proxy.hosts":         {`profile "RESULTS_TOKEN": proxy.hosts dispatch.test`},
 	"proxy.headers":       {`profile "RESULTS_TOKEN": proxy.headers Authorization`},
@@ -248,7 +389,7 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	}
 
 	// --against the every-field file, a file that holds the other two profiles alone removes
-	// GITHUB_READ and the kind, and the report holds a line for every field each had.
+	// both GitHub profiles and the kind, and the report holds a line for every field each had.
 	without := profilesFile(t, `{"profiles": [
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
@@ -284,6 +425,55 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	for _, want := range append(everyFieldLines["github.repositories"], everyKindLines["placeholder_prefix"]...) {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the report of the removed profile and kind does not hold %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestProfilesCheckReportsChangedAppOperations exposes the selector in --against reporting.
+func TestProfilesCheckReportsChangedAppOperations(t *testing.T) {
+	t.Parallel()
+	const entry = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
+	defaults := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, "")))
+	empty := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": ""`)))
+	selected := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": "webhook-deliveries"`)))
+	source := policytest.Proxied(policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
+	source.Tags[policy.TagGitHubOwners] = "example-org"
+	tags := gcloudList(t, []memory.Secret{source})
+	for _, row := range []struct {
+		now, old    string
+		selectedNew bool
+	}{
+		{selected, defaults, true},
+		{defaults, selected, false},
+		{selected, empty, true},
+		{empty, selected, false},
+	} {
+		code, stdout, stderr := runCheck(t, row.now, "--against", row.old, "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("profiles check = %d, stderr %q; want 0:\n%s", code, stderr, stdout)
+		}
+		var change string
+		for _, line := range strings.Split(stdout, "\n") {
+			if scope, found := strings.CutPrefix(line, `profile "GITHUB_DELIVERIES": github.operations `); found {
+				change = scope
+				break
+			}
+		}
+		was, now, found := strings.Cut(change, " → ")
+		if !found {
+			t.Fatalf("the report omits the operations transition:\n%s", stdout)
+		}
+		defaultScope, selectedScope := was, now
+		if !row.selectedNew {
+			defaultScope, selectedScope = now, was
+		}
+		if selectedScope != "webhook-deliveries" {
+			t.Errorf("the selected scope is %q; want webhook-deliveries", selectedScope)
+		}
+		for _, want := range []string{"GET", "HEAD", "/app"} {
+			if !strings.Contains(defaultScope, want) {
+				t.Errorf("the default scope %q omits %q:\n%s", defaultScope, want, stdout)
+			}
 		}
 	}
 }

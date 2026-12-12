@@ -50,8 +50,6 @@ type keptLaneAudit struct {
 	read map[int64]string
 }
 
-// before reads whether a lane could claim row now, just before the place site takes its lease or
-// its claim.
 func (a *keptLaneAudit) before(site string, row record.OutboxRow) {
 	if a == nil {
 		return
@@ -76,8 +74,6 @@ func (a *keptLaneAudit) before(site string, row record.OutboxRow) {
 	a.read[row.ID] = rule
 }
 
-// ran says row now runs at site, under the lease or the claim the place just took: a row before
-// found no lane could claim fails the run, and so does a row before never read.
 func (a *keptLaneAudit) ran(site string, row record.OutboxRow) {
 	if a == nil {
 		return
@@ -137,8 +133,6 @@ func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now ti
 	return "another rule of outboxClaimable", nil
 }
 
-// keptRunningLifecycleRow is the oldest other row of row's issue whose kind its lifecycle lane
-// runs (record.LaneOf) and that holds a live lease at now, and 0 for none.
 func keptRunningLifecycleRow(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (int64, error) {
 	rows, err := tx.Query(ctx, "select id, kind from outbox where issue = $1 and id <> $2 and lease_until > $3 order by id",
 		row.Issue, row.ID, now)
@@ -159,7 +153,6 @@ func keptRunningLifecycleRow(ctx context.Context, tx pgx.Tx, row record.OutboxRo
 	return 0, rows.Err()
 }
 
-// keptAuditedRow names an audited row for a failure: its kind, its payload and its issue.
 func keptAuditedRow(row record.OutboxRow) string {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -168,16 +161,12 @@ func keptAuditedRow(row record.OutboxRow) string {
 	return fmt.Sprintf("%s %s of %s", row.Kind, keptRowWhat(payload), row.Issue)
 }
 
-// keptAuditedSites is what the runs of one test's audits ran, which the runs of its parallel
-// subtests count beside each other: how many rows each place ran, and how many of the test's
-// subtests started.
 type keptAuditedSites struct {
 	mu      sync.Mutex
 	ran     map[string]int
 	started atomic.Int32
 }
 
-// audit is an audit of run that counts what it ran here.
 func (s *keptAuditedSites) audit(run *keptRun) *keptLaneAudit {
 	return &keptLaneAudit{run: run, sites: s, read: map[int64]string{}}
 }
@@ -188,7 +177,6 @@ func (s *keptAuditedSites) note(site string) {
 	s.ran[site]++
 }
 
-// missed is every place of keptRowSites at which no audited row ran, in that list's order.
 func (s *keptAuditedSites) missed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,7 +189,6 @@ func (s *keptAuditedSites) missed() []string {
 	return missed
 }
 
-// counts is how many audited rows each place of keptRowSites ran, for the test's log.
 func (s *keptAuditedSites) counts() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,7 +361,6 @@ func keptAuditHandOverSeeds(t *testing.T, sites *keptAuditedSites) {
 	}
 }
 
-// keptAuditedRows names rows for a case whose state was not reached.
 func keptAuditedRows(rows []record.OutboxRow) string {
 	if len(rows) == 0 {
 		return "none"

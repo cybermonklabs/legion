@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize: the file the broker's settings name is
-// read only where it is a regular file of at most 16 MiB, so a directory, a FIFO (without waiting
-// on it) or a file grown past that is refused by name, not read. Control: a regular file within
-// the bound opens. A symbolic link is TestASymlinkedMemoryFileIsReadButNotWritten's.
 func TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize(t *testing.T) {
 	open := func(path string) error {
 		_, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{

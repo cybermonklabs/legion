@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "against_held": {
+      "type": "boolean"
+    },
+    "group": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "place": {
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "place",
+    "number",
+    "head",
+    "group",
+    "state",
+    "against_held"
+  ],
+  "type": "object"
+}

@@ -6,6 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -18,13 +20,13 @@ import (
 // budget.
 func TestOneProcessServesEachPeriod(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	other := h.replica()
 	leases := storetest.Leases(t, h.pool)
 
 	// Two ticks one Interval apart, the second process first in the second period, so neither
 	// test passes by being the one that always runs.
-	due := time.Now()
+	due := harnessStart
 	for i, period := range []struct {
 		name   string
 		due    time.Time
@@ -61,7 +63,7 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 // sent inside a limit may get the integration banned.
 func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	other := h.replica()
 	// Both processes mint their installation token first, on an unread head each, so neither has
 	// to mint one while the limit stands: a mint is budgeted under the App, not under the
@@ -112,7 +114,7 @@ func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 // An alarm reads the pass by that line alone.
 func TestTheStopIsInThePassLine(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
@@ -142,9 +144,17 @@ func TestTheStopIsInThePassLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the pass line's rate_limit_until is not RFC3339: %v", err)
 	}
-	// The stand-in's own answer resets ninety seconds out, so the line's time is ahead of now and
-	// not far ahead of it.
-	if !until.After(time.Now()) || until.After(time.Now().Add(5*time.Minute)) {
-		t.Fatalf("the pass line says the limit ends at %s, want the stand-in's reset, which is moments away", until)
+	// The ledger holds the stand-in's own wait, ninety seconds, from the database's now() at the
+	// write: until and updated_at are stamped by that one statement, so their difference is
+	// exactly the wait the client read against the stand-in's clock.
+	if held := githubapptest.RecordedWait(t, &store.Store{Pool: h.pool}, scope); held != 90*time.Second {
+		t.Fatalf("the ledger holds a limit of %s under %s, want the stand-in's 90 s", held, scope)
+	}
+	// The pass reads its time from ciClock, which nothing moves in this test, so the line's end is
+	// that moment plus the stand-in's ninety seconds, to the second the line carries.
+	at := h.ciClock.Now()
+	if want := at.Add(90 * time.Second); !until.Equal(want) {
+		t.Fatalf("the pass line says the limit ends at %s, %s after the pass's clock, want %s, the stand-in's 90 s after it",
+			text, until.Sub(at), want.UTC().Format(time.RFC3339))
 	}
 }

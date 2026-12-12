@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -29,7 +32,7 @@ var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's
 // bridge ends is reported to the daemon, clean or refused, with the bridge's own sequence within
 // its launch generation (POST /legion/v1/claims/turn-outcome). The daemon derives the claim's run
 // of refused turns from those reports and answers each report with it; the run fails no claim
-// (dispatch://INFRA-4508) and decides nothing. A turn that ran no prompt of the daemon's — one an
+// and decides nothing. A turn that ran no prompt of the daemon's — one an
 // inbox delivery started, the phase hook's reminder among them, or one Claude Code started itself
 // when a background task finished — is judged by the daemon from its report alone, since no
 // prompt result comes for it (supervise's turnOutcome), so its report says so and carries the
@@ -73,15 +76,24 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 		logger.Printf("reporting no turn outcomes: the boot token the daemon would recognise this claim by could not be read: %v", err)
 		return nil
 	}
+	// The report sends over http.DefaultTransport with a record of each TLS handshake timeout it
+	// meets (turnTLSTimeouts), which hands the report the transport's own error.
 	return &turnReports{
 		url:        strings.TrimSuffix(cfg.DaemonURL, "/") + "/legion/v1/claims/turn-outcome",
 		bootToken:  strings.TrimSpace(string(token)),
 		generation: cfg.Generation,
-		client:     &http.Client{},
+		client:     &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},
 		clock:      cfg.clock(),
 		log:        logger,
 	}
 }
+
+// turnTLSTimeouts is the record the bridge writes to its standard error when a report's call
+// meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record), as legion: the host, the
+// phases of a fresh Go handshake and a curl handshake to it, this process's CPU and the cgroup's,
+// at most once a minute. Its curl starts through procgroup.NoReaper: the bridge reaps no child it
+// did not start. A test replaces it.
+var turnTLSTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
 // missingReportInputs names what a pane that reports nothing is missing, so the one log line says
 // which value to look for rather than that something is absent.

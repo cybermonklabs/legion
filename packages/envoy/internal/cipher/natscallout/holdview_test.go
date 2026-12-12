@@ -112,6 +112,7 @@ func holdUnknownGauge(t *testing.T, registry *metrics.Registry) string {
 // across a failed one, as a cache would (each "a timeout after" row, whose second State must
 // answer unknown and must have read the row twice).
 func TestTheHoldViewMapsEveryReading(t *testing.T) {
+	t.Parallel()
 	signer, stranger := newHoldSigner(t), newHoldSigner(t)
 	timeout := fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)
 	refused := errors.New("natshold: begin the hold read: dial tcp 127.0.0.1:5432: connect: connection refused")
@@ -183,6 +184,7 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 // did while it held the read and the keys and Start made the replica's view: the second decision
 // admits the listener over the put-back row, and the test fails naming it.
 func TestDecisionsThroughOneDepsShareTheHoldFloor(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	now := time.Now()
@@ -210,6 +212,7 @@ func TestDecisionsThroughOneDepsShareTheHoldFloor(t *testing.T) {
 // Run by hand, the control is the hold view at bb2b623923: its cause reads `the writer hold's row
 // holds the phase "CANARY-PHASE-4f1c", none of the three`.
 func TestAHoldRowsUnknownPhaseIsNotPrinted(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	now := time.Now()
@@ -238,6 +241,7 @@ func TestAHoldRowsUnknownPhaseIsNotPrinted(t *testing.T) {
 // Run by hand, the control is the floor at bb2b623923, which keeps the gen alone: the view reads
 // the released row at gen 3 as released, known.
 func TestADifferentRowAtTheGenReadReadsUnknown(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	view := NewHoldView(stub.read, signer.HoldKeys, nil, nil)
@@ -356,6 +360,7 @@ func (h holdTable) admin(t *testing.T, statement string, args ...any) {
 // Run by hand, the control is a view that does not verify: the admin's released admits the
 // listener, and the test fails naming it.
 func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
+	t.Parallel()
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	now := time.Now()

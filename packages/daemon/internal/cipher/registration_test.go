@@ -17,10 +17,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
 // registrationBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it: it records
-// each write's credential headers and body, and answers the next of answers, or once they run out
+// each write's credential headers and body, and answers the next of outages (the broker's answer
+// through a key set it cannot read, keySetOutage), then the next of answers, or once both run out
 // a registration of pod (the pod uid the broker reads from the token every write presents) that
 // lasts a day, bound to the thumbprint the write sent — or to bound, where a test sets it, as a
 // broker that kept another binding answers — at the generation the write sent, or at newer, where
@@ -29,10 +32,12 @@ type registrationBroker struct {
 	t     *testing.T
 	pod   string
 	bound string
+	now   func() time.Time
 
 	mu      sync.Mutex
 	newer   int64
 	answers []enrollAnswer
+	outages []keySetAnswer
 	writes  []registrationWrite
 }
 
@@ -41,6 +46,7 @@ type registrationWrite struct {
 	authorization, proof, contentType string
 	body                              map[string]any
 	status                            int
+	at                                time.Time
 }
 
 func newRegistrationBroker(t *testing.T, pod string) (*registrationBroker, *httptest.Server) {
@@ -60,7 +66,19 @@ func (b *registrationBroker) handle(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(raw, &write.body); err != nil {
 		b.t.Errorf("the registration's body %q is not JSON: %v", raw, err)
 	}
+	if b.now != nil {
+		write.at = b.now()
+	}
 	b.mu.Lock()
+	if len(b.outages) > 0 {
+		outage := b.outages[0]
+		b.outages = b.outages[1:]
+		write.status = outage.Status
+		b.writes = append(b.writes, write)
+		b.mu.Unlock()
+		outage.write(w)
+		return
+	}
 	thumbprint := write.body["thumbprint"]
 	if b.bound != "" {
 		thumbprint = b.bound
@@ -104,17 +122,29 @@ type manualTimers struct {
 	mu      sync.Mutex
 	pending []*manualTimer
 	waits   []time.Duration
+	clock   *clocktest.Fake
 }
 
 type manualTimer struct {
 	f              func()
+	at             time.Time
 	fired, stopped bool
 }
 
-func (m *manualTimers) after(d time.Duration, f func()) func() bool {
+func (m *manualTimers) now() time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	timer := &manualTimer{f: f}
+	if m.clock == nil {
+		m.clock = clocktest.New(outageStart)
+	}
+	return m.clock.Now()
+}
+
+func (m *manualTimers) after(d time.Duration, f func()) func() bool {
+	at := m.now().Add(d)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	timer := &manualTimer{f: f, at: at}
 	m.pending = append(m.pending, timer)
 	m.waits = append(m.waits, d)
 	return func() bool {
@@ -128,14 +158,13 @@ func (m *manualTimers) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the oldest timer neither fired nor stopped, reporting whether there was one.
+// fire runs the earliest timer neither fired nor stopped, moving the clock to its turn first.
 func (m *manualTimers) fire() bool {
 	m.mu.Lock()
 	var next *manualTimer
 	for _, timer := range m.pending {
-		if !timer.fired && !timer.stopped {
+		if !timer.fired && !timer.stopped && (next == nil || timer.at.Before(next.at)) {
 			next = timer
-			break
 		}
 	}
 	if next != nil {
@@ -145,6 +174,7 @@ func (m *manualTimers) fire() bool {
 	if next == nil {
 		return false
 	}
+	m.clock.Advance(max(next.at.Sub(m.clock.Now()), 0))
 	next.f()
 	return true
 }
@@ -270,7 +300,7 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	defer cancel()
 
 	stop, err := c.KeepPodSession(ctx, PodSessionRenewal{
-		PodUID: "pod-uid-1", Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-1", Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -308,7 +338,7 @@ func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-2", Session: "ses_tester", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-2", Session: "ses_tester", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -331,7 +361,7 @@ func TestTheRenewalEndsWithItsContext(t *testing.T) {
 	timers := &manualTimers{}
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := c.KeepPodSession(ctx, PodSessionRenewal{
-		PodUID: "pod-uid-3", Session: "ses_architect", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-3", Session: "ses_architect", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -359,7 +389,7 @@ func TestARenewalReadsAFreshTokenForEachWrite(t *testing.T) {
 	tokens := []string{"token-at-the-hello", "", "token-six-hours-on"}
 	read := 0
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-4", Session: "ses_implementer", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-4", Session: "ses_implementer", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) {
 			token := tokens[read]
 			read++
@@ -410,7 +440,7 @@ func TestARegistrationAnsweredForAnotherPodIsNotRenewed(t *testing.T) {
 
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: mine, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: mine, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -511,7 +541,7 @@ func TestAStopWaitsForTheWriteInFlight(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after,
+		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	if err != nil {
@@ -554,7 +584,7 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after,
+		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 		// The claim has moved on to generation 3, the generation the broker answers.
 		Latest: func() int64 { return 3 },
@@ -611,7 +641,7 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *test
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after,
+		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 		// The claim has moved on to generation 4, still below the 9 the broker will answer.
 		Latest: func() int64 { return 4 },
@@ -648,14 +678,70 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *test
 	}
 }
 
+// TestAPodSessionRegistrationWaitsOutA503sRetryAfter: the broker answers a pod-session
+// registration 503 with Retry-After when it cannot check the daemon's bearer or the pod's token
+// because the key set of the token's issuer could not be read, and the tokens may well be sound
+// once that wait has passed. The renewal reads the 503 as a write a retry can change, and schedules
+// the next write after the larger of its backoff (15 s after a first failure) and the wait the
+// answer asked for, read as at most a minute; that write, once the wait has passed on the client's
+// clock, is sent and taken, and the renewal goes on to its next renewal. Each 503 is the broker's
+// own answer (keySetOutage), asking the row's wait.
+func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
+	const (
+		pod     = "pod-uid-11"
+		session = "ses_outage"
+	)
+	for _, row := range []struct {
+		name, retryAfter string
+		// wait is what the renewal waits after the 503 before its next write.
+		wait time.Duration
+	}{
+		{"45 s", "45", 45 * time.Second},
+		{"5 s at the 15 s backoff", "5", 15 * time.Second},
+		{"90 s", "90", time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker, server := newRegistrationBroker(t, pod)
+			broker.outages = []keySetAnswer{keySetOutage(t).asking(row.retryAfter)}
+			clock := clocktest.New(outageStart)
+			c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), clock: clock}
+			timers := &manualTimers{clock: clock}
+			stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
+				PodUID: pod, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
+				Token: func(context.Context) (string, error) { return testPodToken, nil },
+			})
+			defer stop()
+			if !isKeySetOutage(err) {
+				t.Fatalf("the first write of %s, answered 503 asking %s s, = %v; want the broker's outage, not permanent", session, row.retryAfter, err)
+			}
+			if got, want := timers.scheduled(), []time.Duration{row.wait}; !slices.Equal(got, want) {
+				t.Fatalf("after a 503 asking %s s the renewal of %s scheduled %v, want %v", row.retryAfter, session, got, want)
+			}
+			if !timers.fire() {
+				t.Fatalf("the renewal of %s scheduled no write after the 503", session)
+			}
+			writes := broker.received()
+			if len(writes) != 2 || writes[1].status != http.StatusOK {
+				t.Fatalf("the broker received %d writes of %s, want the one it answered 503 and then the one it took once the wait had passed: %v", len(writes), session, writes)
+			}
+			if got, want := timers.scheduled(), []time.Duration{row.wait, RegistrationRenewal}; !slices.Equal(got, want) {
+				t.Fatalf("the renewal of %s waited %v, want %v: the wait after the 503, then the renewal after the write", session, got, want)
+			}
+		})
+	}
+}
+
 // releaseBroker is POST /v1/oauth/exchange/pod-sessions/release answering every call with status
-// and body, and recording each call's credential headers and raw body.
+// and body, but the next calls with the next of outages (the broker's answer through a key set it
+// cannot read, keySetOutage) where a test sets them, and recording each call's credential headers
+// and raw body.
 type releaseBroker struct {
 	status int
 	body   string
 
-	mu    sync.Mutex
-	calls []releaseCall
+	mu      sync.Mutex
+	calls   []releaseCall
+	outages []keySetAnswer
 }
 
 // releaseCall is one release the broker received.
@@ -672,7 +758,15 @@ func newReleaseBroker(t *testing.T, status int, body string) (*releaseBroker, *h
 		b.calls = append(b.calls, releaseCall{
 			authorization: r.Header.Get("Authorization"), proof: r.Header.Get("Proof"), contentType: r.Header.Get("Content-Type"), body: string(raw),
 		})
+		var outage *keySetAnswer
+		if len(b.outages) > 0 {
+			outage, b.outages = &b.outages[0], b.outages[1:]
+		}
 		b.mu.Unlock()
+		if outage != nil {
+			outage.write(w)
+			return
+		}
 		w.WriteHeader(b.status)
 		_, _ = w.Write([]byte(b.body))
 	})
@@ -791,6 +885,58 @@ func TestAReleasePastTheBrokersBoundsIsNotSent(t *testing.T) {
 			}
 			if sent != 0 {
 				t.Fatalf("the release of %s was sent %d times, want never", c.name, sent)
+			}
+		})
+	}
+}
+
+// TestAPodSessionReleaseWaitsOutA503sRetryAfter: the broker answers a release 503 with Retry-After
+// when it cannot check the daemon's bearer because the key set of its issuer could not be read,
+// and the bearer may well be sound once that wait has passed. Neither that answer nor a release
+// within its wait is a refusal a retry cannot change, so supervise reads each as unanswered and
+// keeps the names held (releaseSessions); a release within the wait under a context that ends
+// before the wait does, as each of supervise's attempts inside its one RPC bound may, sends
+// nothing. Once the wait has passed on the client's clock, the release is sent and the broker's
+// 200 releases the names. The 503 is the broker's own answer (keySetOutage), asking its 5 s.
+func TestAPodSessionReleaseWaitsOutA503sRetryAfter(t *testing.T) {
+	names := []string{"ses_a", "ses_b"}
+	for _, row := range []struct {
+		name string
+		// passed is how far the client's clock moves after the 503, before the release.
+		passed time.Duration
+		// sent is whether the release is sent, which then ends with the broker's 200.
+		sent bool
+	}{
+		{"within the wait", 2 * time.Second, false},
+		{"after the wait", 5 * time.Second, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker, server := newReleaseBroker(t, http.StatusOK, `{"sessions":2,"released":2}`)
+			broker.outages = []keySetAnswer{keySetOutage(t)}
+			clock := clocktest.New(outageStart)
+			client := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), clock: clock}
+			if err := client.ReleasePodSessions(context.Background(), names); !isKeySetOutage(err) {
+				t.Fatalf("the release the broker answered 503 = %v, want its outage, ISSUER_UNAVAILABLE, not permanent", err)
+			}
+			clock.Advance(row.passed)
+			// A second, shorter than the 3 s left of the wait within it.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := client.ReleasePodSessions(ctx, names)
+			ended := ctx.Err()
+			calls := len(broker.received())
+			if !row.sent {
+				var notBefore *notBeforeError
+				if !errors.As(err, &notBefore) || !isKeySetOutage(err) || ended != nil {
+					t.Fatalf("a release %s after the 503 asking 5 s = %v (its context: %v), want the outage answered at once, not permanent", row.passed, err, ended)
+				}
+				if calls != 1 {
+					t.Fatalf("a release %s after the 503 asking 5 s was sent %d times, want never", row.passed, calls-1)
+				}
+				return
+			}
+			if err != nil || calls != 2 {
+				t.Fatalf("a release once the 5 s wait had passed = %v after %d calls, want it sent once more and the names released", err, calls)
 			}
 		})
 	}

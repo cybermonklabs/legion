@@ -1,4 +1,6 @@
+/** @stack real answers an ask in the drawer */
 import { getAsk, getIssue, patchIssue, setAgentStreamResponder } from "./api";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { attachShot, drawer, seedAsk } from "./inbox-drawer";
 import {
   detailRead,
@@ -13,6 +15,7 @@ import {
   savesEnded,
   storedValues,
   watchShown,
+  watchText,
 } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -74,7 +77,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 // has ended.
 
 /** A project, and an issue of it at P3 that `assignee` holds, with a question open on it that
- *  nobody has handed on (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
+ *  has no explicit recipient (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
 async function issueWithQuestion(assignee: string): Promise<{ askId: string; key: string }> {
   const { askId, issueKey } = await seedAsk("Ship it behind a flag?");
   await patchIssue(issueKey, { assignee, priority: 3 });
@@ -93,19 +96,19 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
     const held = await holdIssuePatches(page, key);
     const headerPicker = pagePicker(page, `Priority of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(headerPicker).toHaveValue("3");
+    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P3`);
 
-    await headerPicker.selectOption("1");
+    await pickFromList(headerPicker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
     // P1 is out, held: P2 waits its turn in the store's line, and P0, made in the other picker
     // of the same field, takes it out.
-    await headerPicker.selectOption("2");
-    await expect(headerPicker).toHaveValue("2");
+    await pickFromList(headerPicker, "P2");
+    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await openInboxDrawer(page);
-    const rowPicker = drawer(page).getByRole("combobox", { name: `Priority of ${key}` });
-    await expect(rowPicker).toHaveValue("2");
-    await rowPicker.selectOption("0");
-    await expect(rowPicker).toHaveValue("0");
+    const rowPicker = listTrigger(drawer(page), `Priority of ${key}`);
+    await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P2`);
+    await pickFromList(rowPicker, "P0");
+    await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P0`);
     expect(
       held.sent.map((patch) => patch.body),
       "P1 is still the only save out"
@@ -118,14 +121,14 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
-    await expect(headerPicker).toHaveValue("0");
+    await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P0`);
   } finally {
     await context.close();
   }
 });
 
 // The assignee, picked on the issue page: the signed-in reader, alice, picked from another person,
-// bob, on an issue whose ask nobody handed on, so the issue's row enters her Inbox drawer at the
+// bob, on an issue whose ask has no explicit recipient, so the issue's row enters her Inbox drawer at the
 // pick and the person it waits on follows the assignee (`useIssueAssignee`). The row stays in the
 // drawer from its first paint until every save ends - an answer that took it out would be the
 // older value - while a rename of the issue, made with the drawer open and the save held, has the
@@ -137,7 +140,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const { askId, key } = await issueWithQuestion("bob");
   const renamed = "Picked under a held save, renamed while it is out";
   const inDrawer = '[role="dialog"][aria-label="Inbox"]';
-  // Nobody handed the ask on: it waits on bob, the issue's assignee.
+  // The ask has no explicit recipient: it waits on bob, the issue's assignee.
   expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "bob" });
   const context = await asUser(browser, "alice");
   try {
@@ -145,24 +148,27 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
-    // the person it waits on in its hand-on picker, which shows the assignee picked.
+    // whose turn it is only where the turn is not the reader's own: a question
+    // that waits on bob says "Waiting on bob", and one that waits on alice, read by alice, names
+    // no turn at all.
     const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);
-    const waitingInDrawer = await watchShown(page, "Hand this question to", inDrawer);
+    const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
     const inboxReads = logReads(page, inboxRead);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
-    await expect(picker).toHaveValue("bob");
+    await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
 
     // Its people are read once the reader reaches for the control.
     await picker.focus();
-    await picker.selectOption("alice");
+    await picker.click();
+    await listOf(picker).getByRole("option", { exact: true, name: "alice" }).click();
     await expect.poll(() => shownOnPage.values.at(-1)).toBe("alice");
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(drawer(page).getByRole("combobox", { name: `Priority of ${key}` })).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
     // A rename of the issue, straight to the server, with the issue's row painted in the drawer
     // and the save held: its live event has the page read the issue and its Inbox rows again, and
     // each answer, carrying bob, lands while the save is held.
@@ -171,7 +177,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     await expect
       .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
       .toBe(true);
-    await expect(drawer(page).getByRole("combobox", { name: `Priority of ${key}` })).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
     held.release();
     await savesEnded(page, held);
 
@@ -183,20 +189,22 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
       "every assignee the page showed from the pick on"
     ).toEqual(["alice"]);
     // From the first paint of the issue's row in the drawer on, the row is listed - `(none)` is
-    // the row gone - and waits on alice alone, never on bob.
+    // the row gone - and its question waits on alice alone: its card never says it waits on bob.
     const fromListed = listedInDrawer.values.findIndex((value) => value !== "(none)");
     expect(
       listedInDrawer.values.slice(fromListed),
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
-    ).toEqual(["3"]);
-    const fromDrawn = waitingInDrawer.values.findIndex((value) => value !== "(none)");
+    ).toEqual(["P3"]);
+    const fromDrawn = cardInDrawer.values.findIndex((value) => value !== "(none)");
+    expect(fromDrawn, "the drawer drew the card of the issue's question").toBeGreaterThanOrEqual(0);
     expect(
-      waitingInDrawer.values.slice(fromDrawn),
-      `the person the drawer's row waits on, from its first paint: ${JSON.stringify(waitingInDrawer.values)}`
-    ).toEqual(["alice"]);
+      cardInDrawer.values.slice(fromDrawn).filter((text) => text.includes("Waiting on bob")),
+      "each text of the drawer's card, from its first paint, that said the question waits on bob"
+    ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
-    await expect(picker).toHaveValue("alice");
-    await expect(drawer(page).getByRole("combobox", { name: `Priority of ${key}` })).toBeVisible();
+    expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
+    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
   } finally {
     await context.close();
   }

@@ -177,13 +177,23 @@ func (h *harness) stop() []Event {
 }
 
 // peer is a shim stand-in on the far side of one real connection: it writes raw lines and
-// reads the daemon's frames back.
+// reads the daemon's frames back, keeping each line as it came off the wire (lines).
 type peer struct {
 	t      *testing.T
 	conn   net.Conn
 	frames chan shimwire.Frame
 	closed chan struct{}
 	writer *shimwire.Writer
+
+	mu  sync.Mutex
+	raw []string
+}
+
+// lines is every line the daemon has written so far, as it came off the wire.
+func (p *peer) lines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.raw)
 }
 
 func dial(t *testing.T, addr string) *peer {
@@ -216,6 +226,9 @@ func dial(t *testing.T, addr string) *peer {
 				t.Errorf("the daemon wrote a line that is not a frame: %v", err)
 				return
 			}
+			p.mu.Lock()
+			p.raw = append(p.raw, string(line))
+			p.mu.Unlock()
 			p.frames <- frame
 		}
 	}()
@@ -342,7 +355,7 @@ func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 
 // shortSocketPath is this package's socket path: a socket named worker-stream.sock in a
 // directory of the test's own, placed by TMPDIR and falling back to /tmp for the socket path's
-// length alone, so that the bind holds within the 107 bytes a unix socket path takes
+// length alone, so that the bind fits the limit testtmp.Socket holds a unix socket path to
 // (docs/testing.md).
 func shortSocketPath(t *testing.T) string {
 	t.Helper()

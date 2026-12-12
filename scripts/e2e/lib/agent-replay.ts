@@ -1,7 +1,6 @@
-// The one read of a session's replay that dispatch-user-turns.ts makes through Dispatch's live
+// The one read of a session's replay that session-settings-browser.ts makes through Dispatch's live
 // socket. It runs in the page (`page.evaluate`), as the page's own person, so it is self-contained:
-// it imports nothing and reads nothing of this module's scope. agent-replay.test.ts runs it in Bun
-// against a stand-in for Dispatch.
+// it imports nothing and reads nothing of this module's scope.
 
 /** Where `readAgentReplay` subscribes, and how long it waits. */
 export interface AgentReplayRead {
@@ -26,7 +25,7 @@ export interface AgentReplayRead {
  */
 export function readAgentReplay(read: AgentReplayRead): Promise<unknown> {
   const result = Promise.withResolvers<unknown>();
-  const sub = "dispatch-user-turns";
+  const sub = "agent-replay";
   const seconds = read.timeoutMs / 1_000;
   const socket = new WebSocket(read.url);
   // Dispatch's last verdict on whether the session answers on its control subject, null before
@@ -49,7 +48,9 @@ export function readAgentReplay(read: AgentReplayRead): Promise<unknown> {
       new Error(
         responding === null
           ? `Dispatch sent nothing for the agent view within ${seconds}s`
-          : `the session did not answer Dispatch's replay request within ${seconds}s (responding: false), so the agent view has no replay`
+          : responding
+            ? `Dispatch said the session is responding and sent no replay within ${seconds}s (responding: true), so the agent view has no replay`
+            : `the session did not answer Dispatch's replay request within ${seconds}s (responding: false), so the agent view has no replay`
       )
     );
   }, read.timeoutMs);

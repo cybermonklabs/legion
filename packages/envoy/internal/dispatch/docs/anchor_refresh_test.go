@@ -135,7 +135,7 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 				IssueKey: new("DOC-1"),
 				Type:     "ask.opened",
 				Actor:    alice,
-				Payload:  model.NewAskEventPayload(model.Ask{ID: row.id}, model.ReferenceChanges{}),
+				Payload:  model.NewAskEventPayload(model.Ask{ID: row.id}, model.ReferenceChanges{}, ""),
 			}); err != nil {
 				t.Fatalf("record the anchored ask's opened event: %v", err)
 			}

@@ -92,16 +92,12 @@ func lostProjectSQL(join, who, projectAlias string) string {
 			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
 }
 
-// lockSessionOwnersSQL takes SessionOwnerLock, exclusive, for each distinct login people (a from
-// and where over an alias tied with a login column) answers, in login order.
 func lockSessionOwnersSQL(people string) string {
 	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
 	from (select distinct tied.login ` + people + `
 		order by tied.login offset 0) as lost`
 }
 
-// insertReachedSQL writes a pair (session, project) for each session lost (lostProjectSQL) names,
-// with key the project's key, where no row holds the pair.
 func insertReachedSQL(key, lost string) string {
 	return `insert into session_reached_projects (session_id, project_key)
 	select distinct tied.session_id, ` + key + ` ` + lost + `

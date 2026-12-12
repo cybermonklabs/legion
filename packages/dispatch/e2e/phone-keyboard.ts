@@ -1,6 +1,3 @@
-/** A phone's on-screen keyboard, as the page sees it, for the rows that type on a phone: the
- *  Agents page's live view (`agent-view.e2e.ts`) and the Inbox's reading view
- *  (`inbox-phone.e2e.ts`). */
 import type { Page } from "@playwright/test";
 
 /** What a phone's keyboard, with its row of suggestions, takes of the screen, in px: the one

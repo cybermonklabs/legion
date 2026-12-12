@@ -70,7 +70,7 @@ Add an entry to a set's `shots`:
   a wait for that state.
 - `element` (optional): capture one element instead of the viewport.
 - `prepare` (optional): API writes that move the seeded data on before the page opens. Shots run
-  in the order declared, so the Legion set follows one issue from handover to the merge that closes it.
+  in the order declared, so the Legion set follows one issue from handover to its close.
 - `allowEmpty` (optional): the `aria-label`s of empty states this shot may show.
 
 Before every capture the runner waits for loading skeletons, images and fonts, then refuses a
@@ -200,7 +200,7 @@ the video's frame and narrates it like any other section. An erroring command on
 re-recording, not a trim. A walkthrough made only of casts needs no harness and no `seed`.
 
 The Legion casts run against a live daemon: `walkthroughs/legion-operator/record-casts.sh` builds
-one on example data, in the shape `scripts/e2e/controller-start-tmux.sh` builds, and records both
+one on example data, with scratch PostgreSQL, NATS, and Envoy, and records both
 from it into that directory, `state.cast` first and then `controller.cast`, whose controller
 registers with the daemon the first one read. `legion-state` and `legion-controller` render them.
 It needs Go, Docker, `jq`, curl, tmux, Bun, mise, jj, python3 and asciinema, and checks for each

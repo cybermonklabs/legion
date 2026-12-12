@@ -12,6 +12,39 @@
       "seconds": 300
     }
   },
+  "kinds": [
+    {
+      "name": "example",
+      "variables": []
+    },
+    {
+      "name": "github",
+      "variables": [
+        "GH_TOKEN",
+        "GITHUB_TOKEN"
+      ]
+    },
+    {
+      "name": "gcp",
+      "variables": []
+    },
+    {
+      "name": "slack",
+      "variables": [
+        "SLACK_BOT_TOKEN"
+      ]
+    },
+    {
+      "name": "aws",
+      "variables": []
+    },
+    {
+      "name": "anthropic",
+      "variables": [
+        "ANTHROPIC_ADMIN_TOKEN"
+      ]
+    }
+  ],
   "kms_key_name": "projects/example/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets",
   "secret_type_tag": true,
   "secrets_prefix": "projects/000000000000/secrets/agent-secrets-",

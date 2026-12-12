@@ -37,8 +37,6 @@ test("the issue-order selector reads the comment rows record() writes", () => {
   const dir = mkdtempSync(join(tmpdir(), "session-delivery-order."));
   try {
     const events = join(dir, "events.jsonl");
-    // Two comments of one window, exactly as the script records them: the followed issue's
-    // comment events, each meant for both sessions and expected once.
     const written = Bun.spawnSync([
       "bash",
       "-c",

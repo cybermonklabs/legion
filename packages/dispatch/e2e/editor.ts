@@ -1,5 +1,5 @@
-import { MessageType } from "@hocuspocus/provider";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
+import { MessageType, readField } from "@legion/proof-editor/sync-wire";
 import {
   type Browser,
   expect,
@@ -12,13 +12,23 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
 
-import { readField } from "../web/src/features/doc/sync-frame";
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
+}
+
+/** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
+export function documentTexts(nodes: Locator): Promise<string[]> {
+  return nodes.evaluateAll((elements) =>
+    elements.map((element) => {
+      const copy = element.cloneNode(true) as Element;
+      for (const chrome of copy.querySelectorAll('[contenteditable="false"]')) chrome.remove();
+      return copy.textContent ?? "";
+    })
+  );
 }
 
 /** The document's connection dot once it is connected. Its accessible name is its `title`
@@ -62,7 +72,10 @@ export async function openSpecAndAwaitHeadingIds(
  *  answers the list, which its text box narrows: its options are the document's versions and
  *  its current text. */
 export async function openVersions(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Version(?: |$)/ }).click();
+  await clickWithRendererDiagnosis(
+    "the document's Version control",
+    page.getByRole("button", { name: /^Version(?: |$)/ })
+  );
   return page.getByRole("listbox", { name: "Version options" });
 }
 
@@ -190,6 +203,15 @@ export function placeCaretAtEnd(editor: Locator): Promise<void> {
   return setEditorRange(editor, { extent: "end" });
 }
 
+/** Places the caret beside a quote in any Proof textbox, including a priority description. */
+export function placeCaretIn(
+  editor: Locator,
+  edge: "before" | "after",
+  quote: string
+): Promise<void> {
+  return setEditorRange(editor, { extent: edge, quote });
+}
+
 /** Over, before or after the first occurrence of `quote`, or the end of the last text a caret can
  * enter: a collaborator's cursor label and an atom's text sit in `contenteditable="false"`. */
 type EditorRange =
@@ -293,7 +315,10 @@ export async function setSheet(page: Page, project: string, open: boolean): Prom
   ]);
   if (shown !== (open ? "open" : "shut")) {
     if (open) {
-      await page.getByRole("button", { name: /Open review panel/ }).click();
+      await clickWithRendererDiagnosis(
+        "the margin's review panel control",
+        page.getByRole("button", { name: /Open review panel/ })
+      );
     } else {
       await page.mouse.click(1, 1);
     }
@@ -376,9 +401,10 @@ export function countDocumentSockets(page: Page, documentId?: string): () => num
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
- *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock, until the page
- *  holds `count` document sockets, as `countDocumentSockets` counts them. What armed the draw may
- *  not have reached the page when the first jump lands, so the jump repeats. */
+ *  previous open (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - on the
+ *  page's own clock, until the page holds `count` document sockets, as `countDocumentSockets`
+ *  counts them. What armed the draw may not have reached the page when the first jump lands, so
+ *  the jump repeats. */
 export async function reconnectedSockets(
   page: Page,
   sockets: () => number,

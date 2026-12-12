@@ -56,7 +56,7 @@ func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	}
-	return innerCommand(l.prefix, l.invocation, spec.ResumeSessionFile, promptFile), pairs, nil
+	return innerCommand(l.prefix, l.invocation, spec, promptFile), pairs, nil
 }
 
 // Marker is "omp", which the invocation in an Oh My Pi pane's command line names.

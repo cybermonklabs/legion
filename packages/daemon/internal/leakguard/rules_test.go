@@ -330,7 +330,8 @@ func TestARuleScanThatRanOutOfTimeRefuses(t *testing.T) {
 
 // A remote URL names the repository the push would reach, in the shapes a remote is written in;
 // one that names no repository on github.com names none, and the guard scans such a write as if
-// it were public rather than skipping it. A URL whose two names are no repository GitHub serves
+// it were public rather than skipping it, unless the hook clears it as a push that can only
+// write to a local path (Guard.StaysLocal). A URL whose two names are no repository GitHub serves
 // names none either: the guard refuses a slug its exemption could not cover (Guard.scanThrough),
 // so a URL that answered one would refuse the push over the spelling of its remote. The host is
 // read from the URL's authority alone, which ends at the first "/", "?" or "#", as git's

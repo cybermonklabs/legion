@@ -155,7 +155,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	if err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
 	requireConsumerStart(t, consumers, session, first, "the stream's first sequence, the floor the delete recorded plus one")
@@ -284,22 +284,18 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 // 0, and not the stream's last sequence, 2, which would start the next consumer at 3 and skip both
 // of them; the consumer created again, at a start past the end or with no start of its own, must
 // start at 1 and hand over both and then the next message stored.
+//
+// Each way runs as a subtest of its own, beside the other, on a server of its own (testnats.Start),
+// since the cut stops that server and changes its store; the subtest connects a cut's two clients
+// to it (cutClients).
 func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
-			owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-			if err != nil {
-				t.Fatalf("connect the stream's owner: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, owner) })
 			logs := &capturedLogs{}
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
-			if err != nil {
-				t.Fatalf("connect session consumers: %v", err)
-			}
-			t.Cleanup(consumers.Close)
+			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 			ctx := context.Background()
 			// before is how many messages the stream holds when the consumer is created (N).
 			const before = 20

@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -189,13 +190,16 @@ var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this
 // key belongs to was made on another machine, or by another account than the one the person's
 // token names, and either way the box signs in again with a key of its own; or the account the
 // person's token names no longer holds the person's address, which another account holds now.
-// Any other error from it is a 500 server_error.
+// Except for ErrApproveNeedsNewSignIn, any other error from it is a 500 server_error.
 var (
 	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
 	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
 	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
 	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")
 )
+
+// ErrApproveNeedsNewSignIn refuses a trade that asks for approve on a sign-in made without it.
+var ErrApproveNeedsNewSignIn = errors.New("this sign-in never opened an approve request")
 
 // TokenHooks are the broker's own steps around a token request the library has validated.
 type TokenHooks struct {
@@ -274,19 +278,18 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	if c.ProofSkew <= 0 {
 		return nil, fmt.Errorf("oauth: the proof skew (%v) must be positive", c.ProofSkew)
 	}
+	// A deployment that has listed no identity and trusts no issuer gets the empty registry
+	// rather than a nil one, so the exchange composes and refuses every caller by name instead of
+	// faulting on a map nobody built.
+	if c.Exchange.Registry == nil {
+		registry, err := identity.NewRegistry(nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("oauth: the empty identity registry: %w", err)
+		}
+		c.Exchange.Registry = registry
+	}
 	if err := c.Exchange.validate(); err != nil {
 		return nil, err
-	}
-	// A deployment that has listed no identity gets the empty set rather than a nil one, so the
-	// exchange composes and refuses every caller by name instead of faulting on a map nobody
-	// built. Its sign-in domain is empty, which admits no person at all: a set nobody built
-	// lists no machine either, so there is no box a person could have signed in on.
-	if c.Exchange.Policy == nil {
-		policy, err := exchange.NewSet(nil, nil, nil, nil, nil, "")
-		if err != nil {
-			return nil, fmt.Errorf("oauth: the empty exchange policy: %w", err)
-		}
-		c.Exchange.Policy = policy
 	}
 	cfg := &oauth2.Config{
 		GlobalSecret:                c.Secret,
@@ -314,7 +317,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// that window the broker's own.
 		DPoPClockSkew:             c.ProofSkew,
 		DPoPProofLifespan:         time.Second,
-		RFC8693TokenTypes:         c.Exchange.tokenTypes(),
+		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType: tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
@@ -342,18 +345,18 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
-		compose.RFC8693RefreshTokenTypeFactory, compose.RFC8693CustomJWTTypeFactory,
+		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
 		compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
-	for _, reservation := range c.Exchange.Policy.Reservations() {
+	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
 		reservations[reservation.Session] = reservation.Principal
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
 		verificationURL: c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
-		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes),
+		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		// Read from the configuration the provider was composed with rather than written down
 		// again here, so the document names what the proof check will take. The library's own
 		// configuration ignores the context this lookup takes.
@@ -363,10 +366,13 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderNonce:    cfg.GetDPoPNonceRequired(context.Background()),
 	}
 	// A provider built with no store serves no request at all and is only ever inspected, as the
-	// broker's route wiring test inspects it, so there is nothing there to give the decision or the
-	// fixed names to.
+	// broker's route wiring test inspects it, so there is nothing there to give the decision, the
+	// token types or the fixed names to.
 	if store != nil {
 		store.ExchangeSubject = p.decide
+		// The exchange client may present every type a provider registers, configured or not,
+		// as the client always listed every kind the broker knows.
+		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
 		// The one derivation of the names the configuration fixes: the provider's fixed claim and
 		// ReserveSessions read reservations, and the store's BindSession reads the same map to
 		// refuse a pair any of those names, by an exchange's claim or an enrollment's.
@@ -624,10 +630,18 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 
 // writeRevocationError answers err as RFC 7009's refusal, logging a server error's cause as
 // writeError does: the library's own answer carries no body for a 500, so the log is the only
-// record of what the broker failed at.
+// record of what the broker failed at. A server error of a revocation whose caller went away
+// (context.Canceled) is that leaving and no failure of the broker or its store, as for
+// writeError: it is answered as the library answers it, writes no line and is counted cancelled
+// (answer.Recorder.NoteCallerEnded). One that passed the request bound (context.DeadlineExceeded)
+// waited on a store too slow to answer, which is a failure, and writes its line.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
@@ -644,13 +658,19 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 // /v1/oauth/exchange/pod-sessions does once it has verified the pod's own token, and the only way
 // a row the exchange's gate reads is written.
 //
-// The policy decides what may be registered, in the same words the exchange refuses a pod with
-// (exchange.Set.Registration): a token bound to no pod, an account no entry lists and an entry
-// that fixes a session are each refused, the last because the name such an entry's tokens carry
-// is the configuration's and its pods need no registration at all. A caller maps those sentinels
-// and the store's refusal of a held name onto its own refusals; anything else is the store's.
+// The pod provider decides what may be registered, in the same words the exchange refuses a pod
+// with (identity.PodProvider.Registration): a token bound to no pod, an account no entry lists and
+// an entry that fixes a session are each refused, the last because the name such an entry's
+// tokens carry is the configuration's and its pods need no registration at all. A broker with no
+// pod provider refuses every registration as an account no entry lists. A caller maps those
+// sentinels and the store's refusal of a held name onto its own refusals; anything else is the
+// store's.
 func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
-	if err := p.exchange.Policy.Registration(account, podUID, session); err != nil {
+	pods := p.exchange.Registry.Pods()
+	if pods == nil {
+		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
+	}
+	if err := pods.Registration(account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
 	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation)
@@ -672,7 +692,11 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // request the store refused to keep (oauthstore.ErrUnstorableText, however the library wrapped it:
 // a control character in a form parameter or a DPoP proof's jti, or a proof's jti and target URI
 // too long) is the caller's, not the broker's: it is answered 400 invalid_request REQUEST_INVALID
-// and logs nothing.
+// and logs nothing. A server error of a request whose caller went away (context.Canceled) is that
+// leaving and no failure of the broker or its store: it is answered as the library answers it,
+// writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
+// held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
+// too slow to answer, which is a failure, and writes its line.
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
@@ -680,7 +704,11 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		return
 	}
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
 }

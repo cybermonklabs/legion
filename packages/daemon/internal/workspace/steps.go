@@ -38,7 +38,6 @@ type Steps struct {
 // volume (cmd/legion's provisionInputs).
 const firstStep = "inputs"
 
-// stepName is the shape of a step's name: lower-case words joined by hyphens.
 var stepName = regexp.MustCompile(`^[a-z]+(?:-[a-z]+)*$`)
 
 // NewSteps is a step clock on clock, whose lines go to log, with its first step, inputs, open at

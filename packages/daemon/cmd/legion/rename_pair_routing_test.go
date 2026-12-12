@@ -103,9 +103,9 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 	routed := func(owner, name string) (string, error) { return ghroute.DirFor(root, owner, name) }
 	for _, tc := range []struct {
 		argv        []string
-		dir         string   // the owner whose directory the command runs with; "" where it is refused
-		owner, repo string   // the repository the leak guard is told the call acts on
-		refuse      []string // what the refusal names
+		dir         string
+		owner, repo string
+		refuse      []string
 	}{
 		{argv: []string{"search", "issues", "--repo", "sjawhar/legion"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
 		{argv: []string{"api", "repos/sjawhar/legion/pulls"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},

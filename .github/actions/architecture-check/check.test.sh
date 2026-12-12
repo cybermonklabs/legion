@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check.sh's go-path mode: the Go on PATH matches the release packages/envoy/go.mod
-# names (match), differs from it (refusal), the caller's environment cannot change the version
-# (env pinning), a go line without a patch number is refused, and an unknown mode is refused.
-# Each case builds a temporary directory with a stand-in go on PATH and a fixture go.mod, then
-# runs check.sh go-path. The stand-in go responds to `env GOVERSION` with a configured version.
-# No network.
-#
-# Run from anywhere: .github/actions/architecture-check/check.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -19,21 +10,18 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/../../scripts/test-lib.sh"
 
-# gomod_go <dir> <version>: writes a go.mod with a go line only.
 gomod_go() {
   mkdir -p "$1/.github/actions/architecture-check"
   mkdir -p "$1/packages/envoy"
   printf 'module example\n\ngo %s\n' "$2" > "$1/packages/envoy/go.mod"
 }
 
-# gomod_toolchain <dir> <go-version> <toolchain-version>: writes a go.mod with both lines.
 gomod_toolchain() {
   mkdir -p "$1/.github/actions/architecture-check"
   mkdir -p "$1/packages/envoy"
   printf 'module example\n\ngo %s\n\ntoolchain go%s\n' "$2" "$3" > "$1/packages/envoy/go.mod"
 }
 
-# standin_go <dir> <version>: writes a stand-in go that responds to `env GOVERSION`.
 standin_go() {
   mkdir -p "$1/bin"
   cat > "$1/bin/go" <<SCRIPT
@@ -48,9 +36,6 @@ SCRIPT
   chmod +x "$1/bin/go"
 }
 
-# standin_go_env <dir> <pinned-version> <unpinned-version>: a stand-in go that returns
-# <pinned-version> when GOTOOLCHAIN=local, GOWORK=off and GOENV=off are all set, and
-# <unpinned-version> otherwise. This proves check.sh reads with the build's own settings.
 standin_go_env() {
   mkdir -p "$1/bin"
   cat > "$1/bin/go" <<SCRIPT
@@ -113,7 +98,6 @@ standin_go_env "$d" "go1.27.3" "go1.28.0"
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?
 check "exits 0 with pinned settings" "$(is "$status" 0)"
-# Without the env pinning, the stand-in would return go1.28.0 and the check would refuse.
 out=$(GITHUB_ACTION_PATH="$d/.github/actions/architecture-check" PATH="$d/bin:$PATH" \
   GOTOOLCHAIN=auto GOWORK='' GOENV='' \
   bash "$check_script" go-path 2>&1) && status=0 || status=$?

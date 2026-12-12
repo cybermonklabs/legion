@@ -2,6 +2,7 @@
 // autolinks inside a link label, for the pmdoc differential (differential.sh).
 //
 //   bun leaf-marks-corpus.ts <out.jsonl>
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes a fixed, enumerated set of documents as {"id", "md"} lines, deduplicated by their
 // markdown and numbered leaf-0 upwards in output order. It takes no count and no seed and picks
@@ -45,15 +46,16 @@
 // need a line prefix on the second line or cannot hold a line ending at all. No form holds a `|`,
 // so no table cell needs an escape.
 import { writeFileSync } from "node:fs";
+import { parseScriptArgs } from "./args.ts";
 
-const [output] = process.argv.slice(2);
+const usage = "usage: bun leaf-marks-corpus.ts <out.jsonl>";
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
+const [output] = positionals;
 if (!output) {
-  console.error("usage: bun leaf-marks-corpus.ts <out.jsonl>");
+  console.error(usage);
   process.exit(2);
 }
 
-// Inline nodes a mark can reach, `[^d]` carrying its definition below and the last two carrying
-// text of their own.
 const leafForms = [
   "<b>",
   "</b>",
@@ -68,7 +70,6 @@ const leafForms = [
   "<https://u.test>",
   "`c`",
 ] as const;
-// A lowercase declaration, the adjacency that decides where it ends, and the controls.
 const declarationForms = [
   "<!a>",
   "<!a b>",
@@ -85,8 +86,6 @@ const declarationForms = [
   "\\<!a>",
   "`<!a>`",
 ] as const;
-// A link label holding an autolink, then the controls: a nested link, two labels that only look
-// like an address, and the same autolink in an image label.
 const labelForms = [
   "[<https://u.test>](u)",
   "[<mailto:a@b.test>](u)",
@@ -98,7 +97,6 @@ const labelForms = [
   "[https://u.test](u)",
   "![<https://u.test>](u)",
 ] as const;
-// Raw HTML in an image's label, one form for each kind a label can hold.
 const imageLabelHTML = [
   "<b>",
   "<!a>",

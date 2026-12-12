@@ -11,7 +11,22 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/testcheckout"
 )
+
+// job is the job that the checks of the probe's spec files name, all but
+// a-read-of-one-claim-ends-in-time.
+const job = "go-checks"
+
+// probeData is internal/dispatch/specreport's testdata: the probe's spec files (probeSpec) and the
+// go test reports of its tests, report.jsonl and cached.jsonl, which that package's tests plan
+// the checks over and these run the reporter over. Its probe/make-reports.sh makes the reports
+// again.
+var probeData = filepath.Join("..", "..", "internal", "dispatch", "specreport", "testdata")
+
+// probeSpec is the probe's spec files, which internal/dispatch/specreport's report_test.go
+// describes check by check.
+var probeSpec = filepath.Join(probeData, "spec")
 
 // otherSHA is a commit that is not the checkout's, set as GITHUB_SHA.
 const otherSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -28,28 +43,29 @@ var oidcEnv = []string{
 // envVar is the environment entry that sets name to value.
 func envVar(name, value string) string { return name + "=" + value }
 
-// The reasons a line of testdata/spec over testdata/report.jsonl gives for a check with no call.
+// The reasons a line of the probe's spec files over its report.jsonl gives for a check with no
+// call.
 const (
 	whyNotRun   = "the test did not run at this commit"
 	whyNotEnded = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
-	whyBun      = `the reporter reads go test reports only; this check's runner is bun`
+	whyBun      = `the reporter reads reports for go and models only; this check's runner is bun`
 )
 
-// recordedChecks are the checks of go-checks in testdata/spec whose test ran in
-// testdata/report.jsonl, in the tree's order: one call each.
+// recordedChecks are the checks of go-checks in the probe's spec files whose test ran in its
+// report.jsonl, in the tree's order: one call each.
 var recordedChecks = []string{"a-read-of-many-claims-ends-in-time", "the-claim-stays-after-a-restart", "the-owner-stays-after-a-restart"}
 
-// probe is the run that most tests make: testdata/spec, checked out, over testdata/report.jsonl,
-// for job go-checks and project ACME.
+// probe is the run that most tests make: the probe's spec files, checked out, over its
+// report.jsonl, for job go-checks and project ACME.
 type probe struct {
 	ran    []specgraph.TestOutcome
 	report string // the report's absolute path
 }
 
-// newProbe reads testdata/report.jsonl.
+// newProbe reads the probe's report.jsonl.
 func newProbe(t *testing.T) probe {
 	t.Helper()
-	report, err := filepath.Abs(filepath.Join("testdata", "report.jsonl"))
+	report, err := filepath.Abs(filepath.Join(probeData, "report.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,9 +263,7 @@ func checkout(t *testing.T, spec string) (dir, commit string) {
 	t.Helper()
 	dir = t.TempDir()
 	if spec != "" {
-		if err := os.CopyFS(filepath.Join(dir, ".dispatch", "spec"), os.DirFS(spec)); err != nil {
-			t.Fatal(err)
-		}
+		copyFS(t, filepath.Join(dir, ".dispatch", "spec"), spec)
 	}
 	git(t, dir, "init", "-q")
 	git(t, dir, "add", "-A")
@@ -274,10 +288,22 @@ func git(t *testing.T, dir string, args ...string) string {
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))
-	if err := os.CopyFS(copied, os.DirFS(dir)); err != nil {
+	copyFS(t, copied, dir)
+	return copied
+}
+
+// copyFS copies the files of dir into to, as os.CopyFS does, from the checkout's copy of a dir of
+// the tree (testcheckout.Path): under Bazel each file of the runfiles tree is a link, which
+// os.CopyFS copies as a link, and the reporter reads no link as a spec file.
+func copyFS(t *testing.T, to, dir string) {
+	t.Helper()
+	from, err := testcheckout.Path(dir)
+	if err == nil {
+		err = os.CopyFS(to, os.DirFS(from))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return copied
 }
 
 // writeFile writes content to path.
@@ -286,4 +312,37 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// filesOf is each file directly in dir by its name, with its content.
+func filesOf(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[entry.Name()] = content
+	}
+	return files
+}
+
+// readReport is the probe's report <name> (probeData) read with specgraph.ReadGoTestJSON.
+func readReport(t *testing.T, name string) []specgraph.TestOutcome {
+	t.Helper()
+	report, err := os.Open(filepath.Join(probeData, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer report.Close()
+	ran, err := specgraph.ReadGoTestJSON(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ran
 }

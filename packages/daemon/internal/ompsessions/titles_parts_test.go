@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// Titles reads the header of a session laid out as Oh My Pi writes it: Replace leaves the row's
-// content empty and stores the session bytes in omp_session_files_parts.
 func TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow(t *testing.T) {
 	conn := connect(t)
 	ctx := context.Background()

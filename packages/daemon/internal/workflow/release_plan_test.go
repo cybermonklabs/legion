@@ -20,7 +20,9 @@ import (
 // one version, given by source (an owner's version 1 of planArtifact by the architect of
 // LEGION-208, or the default version 0 with no document and no giver), and one task, waiting at
 // no act, with steps, each with the type of its role. The block of the task names its steps where
-// stepsByDefault is false, and none where it is true.
+// stepsByDefault is false, and none where it is true. Each step holds the name of its agent as the
+// upgrade names every row it finds (20261128145833, the name record.NameAgents gives), since no
+// stored step but the key owner's is left with none.
 func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, source, task, text string,
 	stepsByDefault bool, steps []plan.Step) {
 	t.Helper()
@@ -39,9 +41,14 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}
+		named := make([]record.PlanStep, len(steps))
 		for i, step := range steps {
-			if _, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-				values ($1, $2, $3, $4, $5, $6, $7)`, key, int64(generation), task, i+1, step.Role, record.BuiltinDeployment.Roles[step.Role].Type, step.Key); err != nil {
+			named[i] = record.PlanStep{Issue: key, Generation: generation, Task: task, Position: i + 1, Role: step.Role,
+				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
+		}
+		for _, step := range record.NameAgents(nil, nil, nil, named) {
+			if _, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, $2, $3, $4, $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
 				return err
 			}
 		}
@@ -70,7 +77,7 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		steps := givenTask(t, "", "implementer", "tester", "reviewer").Steps
 		seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceOwner, "a", "Build the widget.", false, steps)
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		before := planStandingOf(t, pool, engine, key, gen)
 		if task := before.task(t); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) || task.ParentRef != "" {
 			t.Fatalf("task a of the release before after its gate opened = %+v, want it running at step 1 with no parent", task)
@@ -100,7 +107,7 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceDefault, plan.DefaultTask, "The project's default steps.", true,
 			config.Project{}.RunsByDefault())
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		before := planStandingOf(t, pool, engine, key, gen)
 		if task := before.task(t); task.Task != plan.DefaultTask || task.State != record.TaskRunning || before.issue.Phase != phase.Planning {
 			t.Fatalf("the default task of the release before after its gate opened = %+v in %s, want default running in planning", task, before.issue.Phase)

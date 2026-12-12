@@ -103,8 +103,10 @@ name_limited_row() {
       # RoleBinding), and live_named reads from the cluster's roles each rule that limits one of
       # them by name. The rights the check still reviews by name are its own fixed ones, not a
       # binding's: the signers of the certificate chain, a guarded pair's ServiceAccount, and each
-      # token Secret it listed.
+      # token Secret it listed. The world is marked review-record-requests, so the fake keeps each
+      # review asked for the read below.
       subject_grant "$cluster" "$subject" bind rbac.authorization.k8s.io roles "" envoy-operator operator-role
+      : >"$world/clusters/$cluster/review-record-requests"
       run
       want_status 1 "a bind limited to one role's name, read from the cluster's roles"
       want_line "FINDING $who: bind roles.rbac.authorization.k8s.io operator-role in envoy-operator" \
@@ -194,7 +196,6 @@ if row bu; then
   passed "(bu) each right a live role limits by name (a webhook configuration on two clusters, a CSR approval, a Deployment, a CronJob, a pod's exec, a create with its patch) exits 1 naming the name, read from the cluster's roles and reviewed by no request that names a resource; create limited by name alone exits 0; and a bind of clusterroles in a namespace outside the guarded ones, outright or limited by name, exits 1 naming that namespace"
 fi
 
-# --- (bv) The roles' list, which the named rights are read from. ---
 roles_refused_row() {
   base_world
   case "$1" in
@@ -220,8 +221,6 @@ if row bv; then
   passed "(bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN naming the permission"
 fi
 
-# --- (cc) A token Secret of a guarded namespace no ServiceAccount lists, from the namespace's list of
-# that type, by name; a refused list reads UNKNOWN. ---
 listed_secret_row() {
   base_world
   case "$1" in

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Each task of a plan walks its own line: it stands at its own step, the issue's phase is derived from where its tasks stand, and only the task that merges, the one task no task needs, has a retro and a merge.
+    The merge of an issue is the pull request of its task that merges.
+    While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does, except the restart of its task whose first step is a role the deployment defines, which now starts that role.
+time: 2026-12-03T03:00:01Z
+custom:
+    Issue: INFRA-4113

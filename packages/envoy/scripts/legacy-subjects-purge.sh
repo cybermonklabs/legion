@@ -43,7 +43,6 @@
 # read the envoy-listener Deployment), jq, base64 and od.
 set -euo pipefail
 
-# The rule of a label value, which --owner and the project are each held to as given.
 readonly label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
 readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 

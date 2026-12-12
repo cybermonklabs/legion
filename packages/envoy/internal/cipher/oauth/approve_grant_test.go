@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -44,12 +45,14 @@ func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string
 // TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken: a person's sign-in that asks for the
 // proxy placeholder is answered the placeholder of a fresh approve grant - no access token, the
 // placeholder type, N_A, at most 900 seconds, the grant's id and the proxy release naming the
-// capability's one host - and the placeholder is no token introspection reads as live. The grant
-// it wrote is live by that placeholder, holds the scope approve alone, the person, the session and
+// capability's one host, whose entry names no variables, since a capability's name keeps its own
+// variable alone - and the placeholder is no token introspection reads as live. The grant it
+// wrote is live by that placeholder, holds the scope approve alone, the person, the session and
 // the capability's entry digest, and the token the broker mints for it introspects as an
 // approve-only token: the project scope person and the scope approve, bound to the pod's key. Once
 // the sign-in's credential is revoked, the grant is no longer live.
 func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	key := newKey(t)
 	before := f.count(t, "oauth_access_tokens")
@@ -67,6 +70,9 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
 	if release["proxy_password"] != held || name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
 		t.Errorf("the proxy release = %v; want the placeholder as the proxy password and DISPATCH_APPROVE_TOKEN's value", release)
+	}
+	if _, named := name["variables"]; named {
+		t.Errorf("DISPATCH_APPROVE_TOKEN's entry = %v; want no variables member, since a capability's name keeps its own variable alone", name)
 	}
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Fatalf("the trade stored %d access tokens; want none", after-before)
@@ -112,6 +118,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 // broker mints for it is the approve-only shape (a person, the scope approve, no project), which
 // is the one shape Dispatch serves on its approve routes alone.
 func TestAnApproveGrantNamesNoProject(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange.Projects = newFakeAccess()
 		c.Approve = approveSettings()
@@ -143,6 +150,7 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 // So a trade before the pod holds an intermediate carries no root, and each later trade the roots
 // as they are then.
 func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
+	t.Parallel()
 	roots := ""
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
 		c.Approve = approveSettings()
@@ -176,42 +184,52 @@ func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 // names a person, whose trade acts for that person and holds a launcher credential but carries no
 // sign-in of theirs.
 func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
-	plain := newSignInFixture(t)
-	status, body := plain.exchange(t, plain.placeholderForm(t, "ada-box-2"), newKey(t))
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the placeholder trade on a broker serving no approve capability = %d %v; want 400 invalid_request", status, body)
-	}
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
-	key := newKey(t)
-	form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
-	form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
-	status, body = f.exchange(t, form, key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("a machine token's placeholder trade = %d %v; want 400 invalid_request", status, body)
-	}
-	if n := f.count(t, "approve_grants"); n != 0 {
-		t.Fatalf("the refused trades wrote %d approve grants; want none", n)
-	}
-	// An entry names its person with a project, which the exchange holds to Dispatch's answer.
-	access := newFakeAccess()
-	access.sees[person] = []string{project}
-	fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
-		c.Exchange.Projects = access
-		c.Approve = approveSettings()
+	t.Parallel()
+	t.Run("a broker serving no approve capability", func(t *testing.T) {
+		t.Parallel()
+		plain := newSignInFixture(t)
+		status, body := plain.exchange(t, plain.placeholderForm(t, "ada-box-2"), newKey(t))
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("the placeholder trade on a broker serving no approve capability = %d %v; want 400 invalid_request", status, body)
+		}
 	})
-	form = exchangeForm(fleet.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
-	if traded := fleet.exchanged(t, form, key); traded == "" {
-		t.Fatal("the fleet's machine trade minted no token for its person; the row below would prove nothing")
-	}
-	form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
-	status, body = fleet.exchange(t, form, key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the placeholder trade of a machine whose fleet names %s = %d %v; want 400 invalid_request", person, status, body)
-	}
-	if n := fleet.count(t, "approve_grants"); n != 0 {
-		t.Fatalf("the fleet machine's refused trade wrote %d approve grants; want none", n)
-	}
+	t.Run("a dev box's machine token", func(t *testing.T) {
+		t.Parallel()
+		f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+		key := newKey(t)
+		form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
+		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+		status, body := f.exchange(t, form, key)
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("a machine token's placeholder trade = %d %v; want 400 invalid_request", status, body)
+		}
+		if n := f.count(t, "approve_grants"); n != 0 {
+			t.Fatalf("the refused trades wrote %d approve grants; want none", n)
+		}
+	})
+	t.Run("a machine whose fleet entry names a person", func(t *testing.T) {
+		t.Parallel()
+		// An entry names its person with a project, which the exchange holds to Dispatch's answer.
+		access := newFakeAccess()
+		access.sees[person] = []string{project}
+		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
+			c.Exchange.Projects = access
+			c.Approve = approveSettings()
+		}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person}))
+		key := newKey(t)
+		form := exchangeForm(fleet.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
+		if traded := fleet.exchanged(t, form, key); traded == "" {
+			t.Fatal("the fleet's machine trade minted no token for its person; the row below would prove nothing")
+		}
+		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+		status, body := fleet.exchange(t, form, key)
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("the placeholder trade of a machine whose fleet names %s = %d %v; want 400 invalid_request", person, status, body)
+		}
+		if n := fleet.count(t, "approve_grants"); n != 0 {
+			t.Fatalf("the fleet machine's refused trade wrote %d approve grants; want none", n)
+		}
+	})
 }
 
 // TestADispatchSignInIsNeverTradedForTheApprovePlaceholder: a Dispatch sign-in's access token, whose
@@ -222,6 +240,7 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 // that drops both lets it through. The same token's ordinary trade mints the consented token
 // first, so the refusal is not the one a dead or unknown token gets.
 func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
 	key := newKey(t)
 	signIn := f.signInToken(t, key, person, []string{oauthwire.ScopePerson})
@@ -247,6 +266,7 @@ func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 // grant of its own first, so it holds the credential a read trade names and the refusal is not
 // the one a sign-in holding none gets.
 func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	box := newKey(t)
 	if status, body := f.exchange(t, f.placeholderForm(t, "ada-box-read"), box); status != http.StatusOK {
@@ -285,6 +305,7 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 // expiry; an id that is no uuid is no grant. The row holds the placeholder's SHA-256 and never the
 // placeholder, and the delete of the sign-in's credential removes the grant made from it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
 	grants := oauthstore.ApproveGrants{Store: oauthstore.New(f.pool)}
@@ -361,6 +382,7 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 // its own writes the warning the exchange writes for the same take, once the claim has committed,
 // naming the session, whom it took the name from and who has it now.
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
+	// Not parallel: logtest.SetDefault
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"
 	ctx := context.Background()
@@ -384,6 +406,7 @@ func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 // past the grant's end, which is the expiry the grant sets on the trade's session. While the claim
 // lasts, an identity paired with no other is refused the name.
 func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session = "ada-box-held"
 	ctx := context.Background()
@@ -413,6 +436,7 @@ func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 // broker's sweep (oauthstore.Store.Sweep) deletes each grant past its end, through the table's
 // expires index, and keeps a live one, so the table does not grow with every review ever made.
 func TestTheSweepDeletesApproveGrantsThatHaveEnded(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
 	grantID := func(session string) string {

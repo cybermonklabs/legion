@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The merge window's `merge-window` check now holds a pull request that is not in the merge queue
+  while its merge would add a conflict to an entry that a queue read found in the queue at its head
+  and that lands on the default branch, whatever that entry's rank, and names that entry as the
+  holder; the pull request is free again once the entry leaves the queue. Before, only a ready pull
+  request of higher delivery rank held it, so a pull request that conflicted with a queued entry of
+  equal or lower rank passed, entered the queue, and GitHub took it out later. The evaluator asks
+  the conflict worker, at any rank, about each queue entry and each pull request whose queue place
+  is unread, where that pull request may land on the default branch, including both the pull
+  request's head and the head the last queue read found it at where they differ and that head is
+  not the head of the asking pull request or of the layer asked about. A conflict with either, or
+  an unanswered question, about such a pull request whose queue place was not read gives no new
+  success, and an entry with no head commit that may land on the default branch gives no new
+  success to any pull request outside its stack.
+time: 2026-12-04T09:57:23Z
+custom:
+    Issue: INFRA-7805

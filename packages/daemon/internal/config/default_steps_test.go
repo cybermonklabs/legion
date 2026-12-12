@@ -71,6 +71,15 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	if got := cfg.Projects["DEMO"].RunsByDefault(); !reflect.DeepEqual(got, todaysSteps(t)) {
 		t.Fatalf("DEMO, which names none, runs %+v, want today's line", got)
 	}
+	// A step's key names the agent that does it, so a key is taken on a role but acceptance; the
+	// key owner on a role but acceptance, and any other key on acceptance, are refused below.
+	keyed, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer:r]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load of a key: %v", err)
+	}
+	if got, want := keyed.Projects["ACME"].DefaultSteps, []plan.Step{{Role: "implementer"}, {Role: "reviewer", Key: "r"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps of a key = %+v, want %+v", got, want)
+	}
 
 	// The steps in another order than today's load as the list writes them.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer, tester]}")), noEnv)
@@ -106,7 +115,9 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps: task default has no step implementer." + yet +
 				" step 2 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
-		{name: "a key", value: "[implementer, reviewer:r]",
+		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
+			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
+		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",
 			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
@@ -145,9 +156,7 @@ func ownerKeyedSteps(role string, typ plan.Type) []string {
 // plan.BuiltinRoles lists but acceptance, built from the roles themselves so that a new role gets
 // its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (c) no
 // step implementer, (d) a review step before any implementer and (f) an acceptance with no step
-// before it. A project's default_steps names no role a plan defines, and readDefaultSteps judges
-// default_steps against Legion's own roles alone (plan.BuiltinRoles), so a role of `roles` named
-// there is refused as one nobody defines: family (a) has no row of either.
+// before it. A project's default_steps names no role a plan defines.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each row load.

@@ -96,7 +96,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 		}
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 
 	for _, deleted := range []string{"/api/v1/comments/" + comment, "/api/v1/comments/" + remark, "/api/v1/messages/" + message} {
 		asOfWrite(t, handler, http.MethodDelete, deleted, nil, "alice")
@@ -202,7 +202,7 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	}
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	for index := range 3 {
 		comment(fmt.Sprintf("Written after the cut, %d.", index))
 	}
@@ -335,7 +335,7 @@ func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	present := listETagOf(t, thenRead, "the issue's log at the cut")
 	then := thenRead.Body.Bytes()
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 
 	read := func(what, target, etag string) (int, string, []byte) {
 		t.Helper()

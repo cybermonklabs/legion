@@ -15,7 +15,7 @@ organization's deployment then needs only configuration, not new code.
 
 ## Decisions
 
-Decided on 2026-10-13 and 2026-10-14:
+The design makes these choices:
 
 - The components are written in Go and ship as an executable Pulumi plugin, so a consumer in any
   Pulumi language needs only the Pulumi CLI.

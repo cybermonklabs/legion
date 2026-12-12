@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/CommentBodyBlockV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "indexed": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "body",
+    "indexed",
+    "blocks"
+  ],
+  "type": "object"
+}

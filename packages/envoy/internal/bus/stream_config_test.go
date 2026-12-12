@@ -138,7 +138,7 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 	}
 	result := make(chan ended, 1)
 	go func() {
-		conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", urls, nil, nil, clock.Real(), nil, nil, nil, nil, nil)
+		conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", urls, nil, nil, clock.Real(), connectCallbacks{}, nil)
 		reachedAtReturn := reached.Load()
 		if conn != nil {
 			conn.Close()
@@ -169,9 +169,9 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	connectCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	reconnected := make(chan struct{}, 1)
-	conn, err := connectWithContext(connectCtx, slog.Default(), "reconnect-dialer-test", []string{uri}, nil, nil, clock.Real(), func(*nats.Conn) {
-		reconnected <- struct{}{}
-	}, nil, nil, nil, nil)
+	conn, err := connectWithContext(connectCtx, newCallbackLines(slog.Default(), "reconnect-dialer-test"), "reconnect-dialer-test", []string{uri}, nil, nil, clock.Real(), connectCallbacks{
+		reconnected: func(*nats.Conn) { reconnected <- struct{}{} },
+	}, nil)
 	if err != nil {
 		t.Fatalf("connect with deadline: %v", err)
 	}

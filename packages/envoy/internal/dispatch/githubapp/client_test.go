@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,9 +35,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
+// testKey is the one App key testKeyPEM answers every caller, generated once per test binary on
+// first use: generating a 2048-bit key costs 70-200 ms, more on a loaded runner, and no caller
+// needs a key of its own. A test only reads the key once it is made, and rsa.PrivateKey signs
+// safely from many goroutines, so parallel tests share it.
+var testKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+
 func testKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := testKey()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
@@ -821,6 +828,63 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and nothing noted", sent, failed, cause)
 		}
 	})
+}
+
+// Each attempt is observed once, redirects and an attempt with no answer included, with the App's
+// ID and the rate-limit headers its answer carried: a header that is there is read, a zero among
+// them, and one that is absent or holds no count stays absent, never zero.
+func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
+	const rules = "/repos/acme/web/rules/branches/feature%2Ftopic?per_page=100&page=2"
+	const pull = "/repos/acme/web/pulls/17"
+	refused := "http://" + testport.Refused(t) + pull
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/api/v3/repos/acme/web/rules/branches/feature%2Ftopic":
+			w.Header().Set("X-RateLimit-Resource", "core")
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "4999")
+			w.Header().Set("X-RateLimit-Used", "1")
+			w.Header().Set("X-RateLimit-Reset", "1765000000")
+			w.Header().Set("Location", "/api/v3"+pull)
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/api/v3" + pull:
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Used", "many")
+			w.Header().Set("X-RateLimit-Resource", "Core budget")
+			fmt.Fprint(w, `{"oversize":true}`)
+		case "/api/v3/repos/acme/web/pulls/18":
+			w.Header().Set("Location", refused)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	_, pemText := testKeyPEM(t)
+	client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base+"/api/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []RequestAnswer
+	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) { got = append(got, answer) })
+	if _, _, _, err := client.ReadWithin(ctx, "unregistered-token", rules, 4); err == nil {
+		t.Fatal("body past the limit was accepted")
+	}
+	if _, _, _, err := client.Read(ctx, "unregistered-token", "/repos/acme/web/pulls/18"); err == nil {
+		t.Fatal("redirect to a refused port succeeded")
+	}
+	const pullTemplate = "/repos/{owner}/{repo}/pulls/{number}"
+	want := []RequestAnswer{
+		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/rules/branches/{branch}", Answer: 301, AppID: 42, Rate: RateHeaders{
+			Resource: "core", Limit: 5000, Remaining: 4999, Used: 1, Reset: 1765000000,
+			HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
+		}},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 200, AppID: 42, Rate: RateHeaders{HasRemaining: true}},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 307, AppID: 42},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 0, AppID: 42},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("observed %+v, want %+v", got, want)
+	}
 }
 
 // hangingGitHub is a client, built with options, of a GitHub that answers no request until the

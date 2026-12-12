@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    A later version of a plan adds, changes and removes tasks by the state of each task.
+    Each task keeps its own counts of returns and review rounds. For an issue with plan rows, the `pr-blocked` notice of review_round_cap puts `task <id>: ` before its reason and the cap's message on the issue ends with ` Task: <id>.`; a work-back hook's prompt starts with `task <id>: `, its message on the issue ends with ` Task: <id>.`, and for a plan of several tasks the hook prompts only the agents of the task whose returns fired it.
+    The send of a claim's pending task gives it the newest text of the plan task its start named, found by its id and never read from the task's own words, the issue's title among them.
+    A reader of a pull request that acts for one task, a merge-forward ask among them, reads that task's own.
+    While an open Dispatch child holds a parent in awaiting_children, each task of a parent of several tasks keeps its own held start, and the return out of awaiting_children sends each one to its own task's agent; a parent of one task keeps its one wait on the issue, as before. The first step of a task that comes due while the parent waits, by a later version of the plan or by the done of a task it needs, is held the same way.
+    While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does, but for the words above that name its task.
+time: 2026-12-03T03:00:03Z
+custom:
+    Issue: INFRA-4113

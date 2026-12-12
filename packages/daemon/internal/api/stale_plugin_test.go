@@ -53,6 +53,25 @@ func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *ha
 	return h
 }
 
+// newCheckerHarnessInstallingNothing is newNoInstallHarness under a deployment that defines the
+// checker (checkerDeployment, newHarnessIn), on a daemon that can relaunch a stale-plugin process
+// or relaunches onto no plugin (relaunchable, wired onto supervise.Deps and Options alike), whose
+// daemon knows which claims a launch installs no plugin for (Options.NoPluginInstall).
+func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInstall func(supervise.Claim) bool) *harness {
+	t.Helper()
+	h := newHarnessIn(t, relaunchable, checkerDeployment())
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+		PromptAgents: testPromptAgents, PluginRelaunchable: relaunchable, NoPluginInstall: noInstall,
+		Deployment: checkerDeployment(),
+		State:      fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}).Handler
+	return h
+}
+
 // A claim whose launch installs no plugin is served on the contract it speaks, with no update
 // round open: a Claude Code role's plugin is its pod image's own claude-envoy, so no relaunch of
 // this daemon moves its contract — the stale-plugin lane posts it nothing and its registration

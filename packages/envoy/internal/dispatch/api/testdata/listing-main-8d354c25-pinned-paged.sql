@@ -193,6 +193,7 @@ with recursive advances_relations as (
 	       i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0),
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at
 	from listed join issues i on i.key = listed.key
 	left join (

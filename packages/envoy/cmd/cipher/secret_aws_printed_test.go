@@ -17,8 +17,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
@@ -87,9 +89,10 @@ func useAWSWebIdentity(t *testing.T, tokenFile string) func() []string {
 }
 
 // runOnTheSDKsSignIn runs `agent-secrets secret <args>` with the AWS SDK's own loading, the
-// production default, armed on purpose (awstest.UseSDKLoading): these tests are of that loading,
-// and each points every service it reaches at a stand-in or an address that does not answer
-// through its environment (SignInOnly and the variables each sets), as before.
+// production default with only the pause of its container-credentials endpoint client taken away,
+// armed on purpose (awstest.UseSDKLoading): these tests are of that loading, and each points every
+// service it reaches at a stand-in or an address that does not answer through its environment
+// (SignInOnly and the variables each sets), as before.
 func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	stores := newTestStores(t)
@@ -103,7 +106,7 @@ func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, co
 // error quotes ("unable to read file at <path>: open <path>: ..."). A file that holds a token is
 // still read and its token sent to STS (the control: the stand-in is the endpoint the form reached).
 func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.useAWSWebIdentity, t.Setenv at secret_aws_printed_test.go:56); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (main.useAWSWebIdentity, its t.Setenv of HOME and the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	const secret = "hunter2pw-webidentity-6d1f08"
 	for _, row := range []struct {
 		name  string
@@ -189,7 +192,7 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 // pasted a credential in the wrong place puts it. A profile the files hold still loads (the
 // control).
 func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:200); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (useProfiles, its t.Setenv of HOME and the AWS_ variables; t.Setenv of AWS_PROFILE and AWS_DEFAULT_PROFILE); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	const secret = "hunter2pw-awsprofile-3d90c4"
 	useProfiles := func(t *testing.T) {
 		t.Helper()
@@ -245,7 +248,7 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 // request's class or AWS's error code. The STS row is the control: AWS's code, which the server
 // wrote beside the echoed secret, still prints, so the check sees what AWS answered.
 func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:278); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (awstest.SignInOnly; each row's t.Setenv of the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	secret := "hunter2pw-" + "awssignin-" + "5c2e"
 	user := "tokuser" + "7d2a"
 	closing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -353,9 +356,27 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 			t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", filepath.Join(t.TempDir(), secret))
 		}, "read the file AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE names: open: no such file or directory"},
 		{"AWS_CONTAINER_CREDENTIALS_FULL_URI with a token in its query", func(t *testing.T) {
+			// The address drops each connection, as closing does, and counts the requests it
+			// took: the SDK's container-credentials endpoint client still makes every attempt of
+			// its own retryer, retry.DefaultMaxAttempts, with only the pause between them taken
+			// away (awstest.UseSDKLoading). The count is read once the address is closed, which
+			// ends every request it took.
+			var requests atomic.Int64
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}))
+			t.Cleanup(func() {
+				endpoint.Close()
+				if got := int(requests.Load()); got != retry.DefaultMaxAttempts {
+					t.Errorf("the container-credentials endpoint took %d requests, want %d (retry.DefaultMaxAttempts)", got, retry.DefaultMaxAttempts)
+				}
+			})
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", closing.URL+"/creds?token="+secret)
+			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", endpoint.URL+"/creds?token="+secret)
 		}, "read your AWS sign-in: a request the AWS SDK made failed: the request failed (the address is not printed; AWS_CONTAINER_CREDENTIALS_FULL_URI is set)"},
 		{"AWS_CONTAINER_CREDENTIALS_FULL_URI that does not parse", func(t *testing.T) {
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
@@ -475,7 +496,7 @@ func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL st
 // session nor as a sign-in with no role. Each server writes a made-up secret in its message. The
 // expired rows are the controls: the check sees an expired session where there is one.
 func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:501); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (awstest.SignInOnly, main.useSSOProfile, and stsRefusing's t.Setenv of AWS_ENDPOINT_URL_STS); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	planted := "hunter2pw-" + "ssoecho-" + "2b7e"
 	const expired = "the IAM Identity Center (SSO) session has expired or is invalid"
 	cachedToken := func(expiresAt string) map[string]string {

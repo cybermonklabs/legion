@@ -15,6 +15,13 @@ var (
 
 func Reason(err error) string { _, words := decode(err); return words }
 
+// AskTimeout is the ask's own bound and ReadReserve what the ask leaves of a caller's deadline, for
+// the tests that move the gate's Config.Clock to the moment the ask's timer is armed for.
+const (
+	AskTimeout  = askTimeout
+	ReadReserve = readReserve
+)
+
 // Check is the check's error, which the package's tests read by its sentinels. Every point that
 // serves a credential reads Decide's Verdict instead, which reads this error in the one order.
 func (g *Gate) Check(ctx context.Context, person string) error {

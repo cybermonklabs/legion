@@ -15,8 +15,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
-			"blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
-			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo or "+
+			"needs, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
+			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, "+
+			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+
+			"value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside "+
+			"status-change options) or "+
 			"components; design_gates, the whole set of documents its "+
 			"design-gate steps record, step one of decisions, criteria and spec, "+
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
@@ -34,10 +37,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
-			"that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would "+
+			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
 			"409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, "+
+			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
+			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
+			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
+			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
+			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
+			"With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
@@ -73,25 +81,28 @@ var _ = declareRow(func(s *server) routeRow {
 			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
 			"it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and "+
 			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of "+
-			"0 needs the p0 scope when the write makes the issue's own priority 0, from none or from another value: "+
-			"from a credential that does not hold p0 it is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
+			"0 needs the p0 scope or the project's registered controller on its own broker credential when the write "+
+			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
 			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
 			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
-			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority), "+
-			"and so does each issue under it that has none, so a move under a parent needs p0 where it makes the "+
-			"issue, or an issue under it that takes its priority from it, go from a resolved priority of 1 to 3, or "+
-			"none, to P0. A clear of the issue's own priority (priority null) needs p0 in the same way, where the "+
-			"issue would then take P0 from an issue above it. From a credential that does not hold p0, such a move "+
-			"or clear is 403 OAUTH_SCOPE_REQUIRED naming p0 at the same step as a priority of 0, and writes nothing; "+
-			"the check reads the whole chain above the issue as the write leaves it, its issues of projects the "+
-			"credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as "+
+			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
+			"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless "+
+			"the written project's registered controller uses its own broker credential. A clear of the issue's "+
+			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
+			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
+			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
+			"P0. The controller's credential must prove the registered session. Without either authority, Dispatch "+
+			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
+			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
+			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+
+			"A move that leaves each resolved priority as it was needs no scope, as "+
 			"a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) "+
 			"needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor "+
 			"does unlink_children, since a child it makes a root keeps its own priority and a child with none then "+
 			"takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from "+
-			"a credential without p0, the write reads the issue's priorities first, and where the write would make "+
-			"work P0 it refuses the close before it settles the issue's documents; a close whose priorities move "+
-			"between that read and the owner's lock can settle the documents and is then refused. A write that keeps "+
+			"a credential without p0, the write checks the issue's priorities and controller authority before it "+
+			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
+			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),

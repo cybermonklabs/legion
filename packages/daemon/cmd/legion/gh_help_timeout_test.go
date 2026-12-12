@@ -20,23 +20,24 @@ import (
 // before gh too, though each of those runs in a process group of its own, which no such signal
 // reaches: the git reads of the repository's configuration and remotes, the resolver's help read,
 // the shared check the leak guard runs, and the guard's read of the destination's visibility,
-// which goes back through `legion gh` to the real gh. `legion gh pr create` is started here as the
-// leader of a group of its own, with -R acme/widgets but in the row of the remotes read, which is
-// what reads the repository from the remotes, and in each row one stand-in holds that work
-// (signalWhileHeld): gh, the shared check, or a git ahead of the real one on PATH that holds the
-// one read and runs the real git for every other.
+// which the guard runs with the real gh itself (ghGuardRead), the pane's wrapper being first on
+// PATH. `legion gh pr create` is started here as the leader of a group of its own, with -R
+// acme/widgets but in the row of the remotes read, which is what reads the repository from the
+// remotes, and in each row one stand-in holds that work (signalWhileHeld): gh, the shared check,
+// or a git ahead of the real one on PATH that holds the one read and runs the real git for every
+// other.
 //
 // A SIGINT to the group, a Ctrl-C, cancels the command's context (main's signal.NotifyContext),
 // which stops the held work's group, and `legion gh` ends with 130. A SIGHUP
 // to the group, a pane that closes, is caught until gh would start (hangupCancels) and stops the
 // held work's group the same way, and `legion gh` ends with 129.
 //
-// Every row runs with the role's state directory set, so `legion gh` keeps the helps gh prints
-// (ghHelpKeep), and with the fixture's rule file named, since the guard reads the destination's
-// visibility only where the deployment names one. The help read's stand-in prints gh's whole
-// help before it holds the read, and the read the signal stopped leaves no copy: a stopped read
-// is an error, whatever gh printed before the stop, so it is never kept and no later call is
-// answered with it.
+// Every row runs with a role volume of its own (testRoleStateEnv), so `legion gh` keeps the helps
+// gh prints there (ghHelpKeep), and with the fixture's rule file named, since the guard reads the
+// destination's visibility only where the deployment names one. The help read's stand-in prints
+// gh's whole help before it holds the read, and the read the signal stopped leaves no copy: a
+// stopped read is an error, whatever gh printed before the stop, so it is never kept and no later
+// call is answered with it.
 //
 // On main the help read shared `legion gh`'s own process group, so the group's signal reached the
 // stand-in itself: a SIGINT ended it and `legion gh` refused the command with a help error, exit 2,
@@ -96,7 +97,7 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 		{
 			name: "the help read", seconds: "86397", check: passes, keepsNothing: true,
 			gh: func(pidFile, seconds string) string {
-				return "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  cat '" + filepath.Join(help, "gh.txt") + "'\n" +
+				return "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  cat " + shellprefix.Literal(filepath.Join(help, "gh.txt")) + "\n" +
 					ghroutetest.HoldsStandIn(pidFile, seconds) + "fi\nexit 0\n"
 			},
 		},
@@ -129,11 +130,12 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 				if err := execfile.Write(stub, []byte(held.gh(pidFile, held.seconds)), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				state := t.TempDir()
+				state, roleState := t.TempDir(), t.TempDir()
 				env := map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
 					"XDG_STATE_HOME":       state,
+					testRoleStateEnv:       roleState,
 					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				}
 				if held.git != nil {
@@ -149,7 +151,7 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 				}
 				command := legionGhCommand(t, t.TempDir(), env, args...)
 				signalWhileHeld(t, command, "legion gh", pidFile, held.seconds, held.name, tc.signal)
-				kept, err := os.ReadDir(filepath.Join(state, "legion-gh", "help"))
+				kept, err := os.ReadDir(filepath.Join(roleState, "legion-gh", "help"))
 				if err != nil && !errors.Is(err, fs.ErrNotExist) {
 					t.Fatal(err)
 				}

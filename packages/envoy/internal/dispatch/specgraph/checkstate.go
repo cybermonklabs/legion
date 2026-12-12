@@ -76,12 +76,6 @@ type Input struct {
 	Uncited  map[string]map[string]string `input:"nonzero"`
 }
 
-// CheckState is the state of one check at the subject (R7): State "true", "false" or "unknown",
-// with the Reason code of the step that decided it. From is the commit (production: the deploy;
-// the graph: the transaction) of the run that counts, for "true" and "false". Disagree marks
-// results that disagree (Reason "disagree"). Detail is what the reason names: the R48 rule for
-// "uncited", the statement whose text changed for "statement_changed", and for "ci_fault" the leg
-// that left no result, "" when the job left none at all.
 type CheckState struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`
@@ -273,8 +267,6 @@ func newCheckJudge(in Input) (*checkJudge, error) {
 	return j, nil
 }
 
-// states is the state of each check that deriveChecks judges, sorted by id, or the first error of
-// the history, with no state.
 func (j *checkJudge) states() ([]CheckState, error) {
 	var states []CheckState
 	for _, c := range j.current.Checks {
@@ -291,7 +283,6 @@ func (j *checkJudge) states() ([]CheckState, error) {
 	return states, nil
 }
 
-// checkJudge derives the state of each check of one Input.
 type checkJudge struct {
 	in         Input
 	current    Tree                // the current text of each node of the approved spec
@@ -480,13 +471,10 @@ func byAnotherAgent(fault Result) bool {
 		!slices.ContainsFunc(fault.TestAuthors, func(a string) bool { return strings.EqualFold(agentName(a), author) })
 }
 
-// agentName is a name of an agent as byAnotherAgent compares it: its words, one space between two.
 func agentName(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
-// newestApproval is the statement, of statement and each statement above it in the approved spec,
-// whose current text was approved last, and the time of that approval.
 func (j *checkJudge) newestApproval(statement string) (string, time.Time) {
 	newest, at := "", time.Time{}
 	for seen := map[string]bool{}; statement != "" && !seen[statement]; {
@@ -684,15 +672,10 @@ func isFaultPath(path string) bool {
 	return endsIn(".go", ".ts", ".tsx") && !endsIn("_test.go", ".test.ts", ".test.tsx", ".e2e.ts") && !slices.ContainsFunc(dirs, testDir)
 }
 
-// jobEnded is whether a run of job, in any leg, ended at the subject's commit (runCounts).
 func (j *checkJudge) jobEnded(job string) bool {
 	return slices.ContainsFunc(j.in.JobRuns, func(r JobRun) bool { return r.Job == job && r.Ended && j.runCounts(r.Commit) })
 }
 
-// legWithNoResult is the first leg, by name, of a run of job at the subject's commit (runCounts),
-// in which no run of the check counts, newest being the newest run of
-// each leg that counts: of the runs that ended, else of the runs that have not ended; ended is
-// whether its run ended, and found whether there is one.
 func (j *checkJudge) legWithNoResult(job string, newest map[string]Result) (leg string, ended, found bool) {
 	var silent, running []string
 	for _, r := range j.in.JobRuns {
@@ -770,7 +753,6 @@ func checkJob(c Check) string {
 	return c.Test.Job
 }
 
-// newestOfEachLeg is the newest of results in each leg, by leg.
 func newestOfEachLeg(results []Result) map[string]Result {
 	newest := map[string]Result{}
 	for _, r := range results {
@@ -781,7 +763,6 @@ func newestOfEachLeg(results []Result) map[string]Result {
 	return newest
 }
 
-// newestResult is the newest of results by (At, Seq), and false when there is none.
 func newestResult(results []Result) (Result, bool) {
 	if len(results) == 0 {
 		return Result{}, false
@@ -794,7 +775,6 @@ func byRecord(a, b Result) int {
 	return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Seq, b.Seq))
 }
 
-// resultsWhere is the results that keep accepts, in their order.
 func resultsWhere(results []Result, keep func(Result) bool) []Result {
 	var kept []Result
 	for _, r := range results {
@@ -805,7 +785,6 @@ func resultsWhere(results []Result, keep func(Result) bool) []Result {
 	return kept
 }
 
-// unknownCheck is the unknown state of a check with reason and detail.
 func unknownCheck(reason, detail string) CheckState {
 	return CheckState{State: checkUnknown, Reason: reason, Detail: detail}
 }

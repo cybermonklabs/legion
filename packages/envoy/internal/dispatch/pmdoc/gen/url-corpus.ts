@@ -1,6 +1,7 @@
 // url-corpus.ts - a corpus of bare-URL shapes for the pmdoc differential (differential.sh).
 //
 //   bun url-corpus.ts <out.jsonl> [count]
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 8000) distinct one-block documents as {"id", "md"} lines, each a URL
 // built from a scheme, a host, a path and trailing punctuation, with a character before it and
@@ -9,10 +10,13 @@
 // `http://` and itself), which holds trees a bare URL cannot make, such as a www link right after
 // a code span or inline HTML. The same arguments write the same file.
 import { writeFileSync } from "node:fs";
+import { parseScriptArgs } from "./args.ts";
 
-const [output, countArgument] = process.argv.slice(2);
+const usage = "usage: bun url-corpus.ts <out.jsonl> [count]";
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
+const [output, countArgument] = positionals;
 if (!output) {
-  console.error("usage: bun url-corpus.ts <out.jsonl> [count]");
+  console.error(usage);
   process.exit(2);
 }
 const count = Number(countArgument ?? 8000);

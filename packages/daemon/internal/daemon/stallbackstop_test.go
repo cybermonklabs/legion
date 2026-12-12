@@ -503,7 +503,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 	newer := stopAt("toolu_newer", time.Now().Add(-backstopBound-time.Hour))
 	for _, tc := range []struct {
 		name      string
-		newerOwed string // "during" the refused retry, "after" it, or "never"
+		newerOwed string
 		told      supervise.StallBackstopStop
 		untold    supervise.StallBackstopStop
 	}{
@@ -666,7 +666,7 @@ func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(
 
 // A tree architect's own stall whose replacement failed its claim over a stop the runtime
 // confirmed is the architect's alone: the controller answers the `worker-died` the failure sends
-// it (workflow's claimFailed; skill://legion-controller, the `worker-stalled` row) and does
+// it (workflow's claimFailed) and does
 // nothing on the stall's copy, so the copy would wake it for nothing (enqueueStallNotice).
 func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(t *testing.T) {
 	t.Parallel()

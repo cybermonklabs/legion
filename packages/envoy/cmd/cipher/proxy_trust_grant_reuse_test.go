@@ -25,6 +25,7 @@ import (
 // whose CURL_CA_BUNDLE names a private authority the first run's settings did not gets a bundle
 // that holds that authority, not the first run's bundle.
 func TestPrepareAirlockSecondRunOfAGrantGetsTheTrustItsOwnSettingsName(t *testing.T) {
+	t.Parallel()
 	authority, err := proxyrulestest.NewAuthority("test private authority of the second command")
 	if err != nil {
 		t.Fatal(err)

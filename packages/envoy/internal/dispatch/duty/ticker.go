@@ -9,6 +9,10 @@
 // change-driven loop, for work a Postgres notification can announce: one pass at start, then a pass
 // only when woken or when the last pass asked for one, so an idle database costs it nothing.
 // Exclusive is the lease and period gate a pass of any of them may run through.
+//
+// Work counts an owner's background work: Begin and Done count units, Go runs counted work,
+// and Wait waits until none remains while more work may begin. An owner that must refuse later
+// work calls Stop before Wait, or Close for both.
 package duty
 
 import (
@@ -33,7 +37,7 @@ var jitterN = func(n time.Duration) time.Duration {
 // Jittered is d plus up to a tenth of d again, drawn afresh each call, so the waits of processes
 // that booted together drift apart. The jitter only ever adds, so a jittered wait is never shorter
 // than the d it was asked for. RunWoken relies on that: a leased loop whose attempt did not run
-// waits Jittered(MinGap) before it tries again, so no retry comes sooner than its least gap. A loop
+// waits Jittered(Retry) before it tries again, so no retry comes sooner than its Retry. A loop
 // that must pass again within its interval waits JitteredWithin instead.
 func Jittered(d time.Duration) time.Duration {
 	return d + jitterN(d/10)

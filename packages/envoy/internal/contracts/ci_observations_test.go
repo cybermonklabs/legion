@@ -46,7 +46,7 @@ func TestGithubCIObservationsExtractCheckSuite(t *testing.T) {
 			"status":        "in_progress",
 			"conclusion":    nil,
 			"head_sha":      "abcdef1234567890abcdef1234567890abcdef12",
-			"app":           map[string]any{"id": float64(77)},
+			"app":           map[string]any{"id": float64(15368)},
 			"pull_requests": []any{map[string]any{"number": float64(42)}},
 			"updated_at":    "2026-09-07T03:01:00Z",
 		},
@@ -57,7 +57,7 @@ func TestGithubCIObservationsExtractCheckSuite(t *testing.T) {
 		t.Fatalf("observations = %d, want 1", len(observations))
 	}
 	observation := observations[0]
-	if observation.SuiteID != "123456789" || observation.AppID != "77" {
+	if observation.SuiteID != "123456789" || observation.AppID != "15368" {
 		t.Fatalf("suite identity = %+v", observation)
 	}
 	if observation.Status != "in_progress" || observation.Conclusion != "" {

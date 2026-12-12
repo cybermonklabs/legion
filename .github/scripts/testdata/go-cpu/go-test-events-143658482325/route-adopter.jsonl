@@ -1,0 +1,2 @@
+{"Time":"2026-12-02T18:15:26.66544303Z","Action":"start","Package":"github.com/sjawhar/envoy/cmd/dispatch-route-adopt"}
+{"Time":"2026-12-02T18:15:38.343257865Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/dispatch-route-adopt","Elapsed":11.678}

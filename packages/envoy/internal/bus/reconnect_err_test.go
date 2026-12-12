@@ -60,7 +60,7 @@ func (c *reconnectErrClock) Reads() int {
 // comes at once rather than after that wait. The client reads its seed from an environment of its
 // own (WithEnvironment) and logs to a logger of its own (WithLogger).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its quiet check reads every goroutine of the process (callbackLinesWritten).
 	seed, public := testnats.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
 	gate := testnats.StartGate(t, srv)
@@ -117,7 +117,9 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 			// The throttle: several more attempts add no line while the clock stands still. Each
 			// attempt reads the clock once, and nats.go runs the attempts' callbacks one after
 			// another on one goroutine, so once the attempt after the last of them has read the
-			// clock, each of them has written any line it was going to.
+			// clock, each of them has handed its connection's writer any line it was going to. The
+			// writer writes those lines on a goroutine of its own, so the count waits until no
+			// writer runs.
 			const quiet = 5
 			from := clock.Reads()
 			for n := 1; n <= quiet+1; n++ {
@@ -126,6 +128,7 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 					return clock.Reads() >= from+n
 				})
 			}
+			waitFor(t, "the connection's writer to have written the lines the attempts handed it", callbackLinesWritten)
 			if got := logs.count(name, reconnectFailed); got != 2+i {
 				t.Fatalf("%d reconnect failures logged while the clock stood still, want %d", got, 2+i)
 			}

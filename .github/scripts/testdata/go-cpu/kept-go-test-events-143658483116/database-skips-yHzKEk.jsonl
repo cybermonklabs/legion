@@ -1,0 +1,14 @@
+{"Time":"2026-12-02T18:11:42.055221223Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+{"Time":"2026-12-02T18:12:00.859223693Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen"}
+{"Time":"2026-12-02T18:12:00.859289017Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen"}
+{"Time":"2026-12-02T18:14:29.600597263Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen"}
+{"Time":"2026-12-02T18:14:30.521336057Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/issues/ASOE-1/messages"}
+{"Time":"2026-12-02T18:14:30.6042936Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/issues/ASOE-1/messages","Elapsed":0.08}
+{"Time":"2026-12-02T18:14:30.604321286Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/issues/ASOE-1/messages/9f4dfafc-8d86-477d-996b-84dd40806037"}
+{"Time":"2026-12-02T18:14:30.659851572Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/issues/ASOE-1/messages/9f4dfafc-8d86-477d-996b-84dd40806037","Elapsed":0.06}
+{"Time":"2026-12-02T18:14:30.661547434Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/messages/9f4dfafc-8d86-477d-996b-84dd40806037"}
+{"Time":"2026-12-02T18:14:30.710579126Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/messages/9f4dfafc-8d86-477d-996b-84dd40806037","Elapsed":0.05}
+{"Time":"2026-12-02T18:14:30.711979951Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen/its_history"}
+{"Time":"2026-12-02T18:14:30.810924383Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen/its_history","Elapsed":0.1}
+{"Time":"2026-12-02T18:14:30.855158614Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen","Elapsed":1.26}
+{"Time":"2026-12-02T18:18:05.830380572Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Elapsed":383.775}

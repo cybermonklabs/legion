@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ImageEnv are the variables the worker image's final stage sets (packages/daemon/docker/
@@ -92,17 +94,21 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // store's two variables named apart, since they are Legion's under either store, the controller's
 // Slack channel list, which the runtime sets in the controller's pod alone, the image probe's own
 // (probeOwned: LEGION_IMAGE_PROBE_RUN, which it sets in the image probe's pod alone, to tell
-// `legion probe-image` it is the daemon's boot run), Claude Code's three
+// `legion probe-image` it is the daemon's boot run), the pod launcher's own (launcherOwned: the
+// bytecode pair of the shared leak check its install built, which it sets on every role it
+// starts), Claude Code's three
 // (claudelaunch.Environment) and the session its launcher keeps (claudelaunch.SessionVariable),
 // which it tells a Claude role alone, in its start command, what holds a resumed Oh My Pi to the
 // session it resumes (runtime.SessionExclusiveVariable), which it tells a launch that resumes a
 // recorded Oh My Pi session alone, in its start command, and the name the
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
-// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
-// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
-// names, each with the text that names its setter here), and the operator's own pod env. The
+// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the git
+// base URL, runtime.GitBaseURLVariable, which a launch of a daemon with git_base_url alone
+// carries, and each launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this
+// runtime composes for each role out of the operator's own value (roleOperatorEnv builds each
+// value; composed holds the names, each with the text that names its setter here), and the
+// operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
 // that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
 // and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
@@ -111,7 +117,12 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // operator's, as it was before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable)
 // is named beside the session store's variables though nothing of Legion's sets it: from the
 // pinned Oh My Pi on it replaces the config root the agent directory and a session's path key sit
-// under, so it is refused like them. The first setter of a name is the one named.
+// under, so it is refused like them. runtime.GitBaseURLVariable is refused whether or not the
+// daemon has a base, as runtime.PaneVariableRefusal refuses it in a pane: a role's leak guard and a
+// pod reviewer's role-init read it, so an operator's value would name an origin the daemon was not
+// configured with, or reach a role beside the daemon's own (mainEnvironment puts the operator's
+// env before the spec's). It stays out of runtimeOwned and specOwned, as RoleIdentitiesVariable
+// does, since the daemon's own spec carries it. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -146,6 +157,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range slices.Sorted(maps.Keys(probeOwned)) {
 		add(name, "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run", false)
 	}
+	for _, name := range slices.Sorted(maps.Keys(launcherOwned)) {
+		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
+	}
 	if exchange != NoExchange {
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
 			add(name, "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience", false)
@@ -163,6 +177,8 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "every launch sets (the git identity the role's GitHub App commits as)", false)
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
+	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
+	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
 		add(name+"_FILE", "every launch sets (the pointer to the launch secret "+name+")", false)
 	}
@@ -198,7 +214,10 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // providers Secret's key that holds the session database's URL (Store.DSNSecretKey, which the
 // postgres store alone has: under cloudsql-iam each pod signs in as itself, or as the service
 // account it impersonates, and mounts no session key at all), which the shim would export into Oh
-// My Pi's environment under the provider key's name. launchSecrets are the secrets every launch's
+// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod of
+// the deployment, Legion's six and each role of `roles` in any order: their own volumes and the
+// controller's, whose launchers a pod of the deployment can run, the operator's may not name.
+// launchSecrets are the secrets every launch's
 // spec carries, by name, and providersSecrets those of them the providers Secret carries, none of
 // which may be the session database's URL key. exchange is what the deployment's pods trade
 // (PodExchange): only where they carry the exchange identity are its variables (exchangeOwned),
@@ -210,9 +229,11 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // ExchangeAndBroker it gives the broker's own reason for the two keys: each role trades its pod's
 // identity for its own Dispatch token, so the providers Secret may hold no shared one. The shim
 // refuses the two keys at each start under DISPATCH_TOKEN_BROKER=1 as well
-// (shim.ReadProviderEnv), as the last check. configure runs it, and the daemon before its boot
-// and for `legion config check`.
-func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+// (shim.ReadProviderEnv), as the last check. A volume named as the slot volume of an agent a plan
+// can name beside its role's own, such as `state-implementer-2`, is taken here, and
+// PodVolumeWarnings warns of it. configure runs it, and the daemon before its boot and for
+// `legion config check`.
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -233,7 +254,7 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", dashboardShown(value))
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(carriesIdentity)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
@@ -303,6 +324,30 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		}
 	}
 	return nil
+}
+
+// PodVolumeWarnings are the warnings of the operator's pod volumes (runtime.kubernetes.pod.volumes)
+// named as a volume Legion gives the slot of an agent an issue's plan can name beside its role's
+// own (agentSlotVolumeForm): `<prefix>-<role>-<n>`, a numbered agent's name of a role of roles,
+// the role cut so that the name holds at most 32 bytes (claim.NumberedAgentName), such as
+// `state-implementer-2`. The slot of such an agent, which has the agent's name, would hold a volume
+// of that name beside the operator's, which Kubernetes refuses when it builds the pod, and no check
+// at the daemon's boot can see the plans that come later. An operator's configuration may already
+// hold such a name, so the daemon takes it with a warning. A name no agent can take, such as
+// `gh-cache` where no role is `cache`, gets no warning, and neither does a role's own slot volume,
+// which CheckPod refuses for each role a launcher runs. roles are the roles of an issue the
+// deployment defines, Legion's and its own.
+func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
+	var warnings []string
+	for i, volume := range pod.Volumes {
+		prefix, agent := agentSlotVolumeForm(volume.Name, roles)
+		if prefix == "" {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			i, volume.Name, prefix, prefix, agent))
+	}
+	return warnings
 }
 
 // tokenVariable stands for a provider_keys variable that holds a token's run (redact.TokenShaped) in

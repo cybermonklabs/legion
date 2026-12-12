@@ -310,7 +310,6 @@ func createConsumers(t *testing.T, stream jetstream.Stream, names ...string) {
 	}
 }
 
-// requireConsumers fails t unless stream's consumers are want, whatever their order.
 func requireConsumers(t *testing.T, stream jetstream.Stream, want []string) {
 	t.Helper()
 	var got []string
@@ -336,8 +335,6 @@ type deleteWatch struct {
 	requests, replies *nats.Subscription
 }
 
-// watchedDelete is one consumer delete a client sent: its subject, whether JetStream's answer came,
-// and the API error code it carries, 0 for none.
 type watchedDelete struct {
 	subject  string
 	answered bool
@@ -398,7 +395,6 @@ func (w *deleteWatch) read(t *testing.T, client *nats.Conn) []watchedDelete {
 	return deletes
 }
 
-// queued is every message subscription holds now, taken off it in the order it arrived.
 func queued(t *testing.T, subscription *nats.Subscription) []*nats.Msg {
 	t.Helper()
 	held, _, err := subscription.Pending()

@@ -10,14 +10,16 @@
 #
 # Asserts that: (a) one round prints the exact readings of two containers and of the machine,
 # each ended by `end`: the container readings carry cpu.stat's usage_usec and throttled_usec,
-# cpu.max, memory.current and memory.stat's inactive_file; (b) a cgroup file the VM cannot read
-# is an `error` line of that reading, which still ends with `end`, so the collector writes a
-# failed read rather than dropping the reading; (c) the machine's reading is /proc/stat's busy
-# ticks in microseconds at CLK_TCK, no throttling, its processor count as a quota over the
+# cpu.max, memory.current, memory.stat's inactive_file and memory.max; (b) a cgroup file the VM
+# cannot read is an `error` line of that reading, which still ends with `end`, so the collector
+# writes a failed read rather than dropping the reading; (c) the machine's reading is /proc/stat's
+# busy ticks in microseconds at CLK_TCK, no throttling, its processor count as a quota over the
 # period the containers' cpu.max use, and MemTotal less MemFree with Inactive(file) from
-# /proc/meminfo; (d) a role given its own cgroup directory is read there and its reading names
-# that directory's container; (e) -n rounds are printed with one -i sleep between them, and not
-# after the last; (f) a run that names no role and an unknown flag are each refused with exit 2.
+# /proc/meminfo, and no memory_max; (d) a role given its own cgroup directory is read there and
+# its reading names that directory's container; (e) -n rounds are printed with one -i sleep
+# between them, and not after the last; (f) a run that names no role and an unknown flag are each
+# refused with exit 2; (g) memory.max is read as its text, a limit in bytes or max, and an
+# unreadable memory.max is an `error` line of that reading.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,8 +55,9 @@ chmod +x "${fake_bin_dir}/getconf" "${fake_bin_dir}/sleep"
 export PATH="${fake_bin_dir}:${PATH}"
 
 # The prepared cgroup v2 tree: dispatch has every file, postgres has no memory.stat, which is a
-# file sample.sh cannot read.
-mkdir -p "${cgroup_root}/dispatch" "${cgroup_root}/postgres" "${temporary_dir}/scope/dispatch.scope" "$proc_dir"
+# file sample.sh cannot read, and nats has every file but memory.max. dispatch's memory.max is a
+# limit in bytes (the 32g vm.sh gives it), and postgres's is max, a container with no memory limit.
+mkdir -p "${cgroup_root}/dispatch" "${cgroup_root}/postgres" "${cgroup_root}/nats" "${temporary_dir}/scope/dispatch.scope" "$proc_dir"
 cat >"${cgroup_root}/dispatch/cpu.stat" <<'EOF'
 usage_usec 123456789
 user_usec 100000000
@@ -65,6 +68,7 @@ throttled_usec 4321
 EOF
 echo '1600000 100000' >"${cgroup_root}/dispatch/cpu.max"
 echo '8000000' >"${cgroup_root}/dispatch/memory.current"
+echo '34359738368' >"${cgroup_root}/dispatch/memory.max"
 cat >"${cgroup_root}/dispatch/memory.stat" <<'EOF'
 anon 5000000
 file 3000000
@@ -77,10 +81,18 @@ throttled_usec 0
 EOF
 echo '400000 100000' >"${cgroup_root}/postgres/cpu.max"
 echo '2000000' >"${cgroup_root}/postgres/memory.current"
+echo 'max' >"${cgroup_root}/postgres/memory.max"
+cat >"${cgroup_root}/nats/cpu.stat" <<'EOF'
+usage_usec 3000000
+throttled_usec 0
+EOF
+echo 'max 100000' >"${cgroup_root}/nats/cpu.max"
+echo '1000000' >"${cgroup_root}/nats/memory.current"
+echo 'inactive_file 100000' >"${cgroup_root}/nats/memory.stat"
 # The same container read through a cgroup directory of its own, as a container runtime that
 # puts each scope under system.slice gives it.
 cp "${cgroup_root}/dispatch/cpu.stat" "${cgroup_root}/dispatch/cpu.max" "${cgroup_root}/dispatch/memory.current" \
-  "${cgroup_root}/dispatch/memory.stat" "${temporary_dir}/scope/dispatch.scope/"
+  "${cgroup_root}/dispatch/memory.stat" "${cgroup_root}/dispatch/memory.max" "${temporary_dir}/scope/dispatch.scope/"
 
 # /proc/stat's busy ticks are user 1000, nice 200, system 300, irq 10, softirq 20 and steal 5,
 # which is 1,535 ticks, 15,350,000 microseconds at 100 ticks a second; idle and iowait are not
@@ -128,6 +140,7 @@ throttled_usec 4321
 cpu_max 1600000 100000
 memory_current 8000000
 inactive_file 500000
+memory_max 34359738368
 end
 role postgres
 container postgres
@@ -136,6 +149,7 @@ throttled_usec 0
 cpu_max 400000 100000
 memory_current 2000000
 error ${cgroup_root}/postgres/memory.stat is not readable
+memory_max max
 end
 role vm-test
 container vm
@@ -163,6 +177,7 @@ throttled_usec 4321
 cpu_max 1600000 100000
 memory_current 8000000
 inactive_file 500000
+memory_max 34359738368
 end
 role vm-test
 container vm
@@ -200,5 +215,46 @@ expect_refused() { # WHAT PATTERN ARGS...
 expect_refused "a run that names no role" "name at least one ROLE" -n 1
 expect_refused "an unknown flag" "no flag -x" -n 1 -x dispatch
 expect_refused "a -n that is not a number" "-n takes a whole number" -n often dispatch
+
+# (g): memory.max, a limit in bytes and max, each as the file's text, and a memory.max the VM
+# cannot read, which is that reading's error; the machine's reading has no memory_max.
+run_sample -n 1 dispatch postgres nats
+expect_output "memory.max is read" <<EOF
+role dispatch
+container dispatch
+usage_usec 123456789
+throttled_usec 4321
+cpu_max 1600000 100000
+memory_current 8000000
+inactive_file 500000
+memory_max 34359738368
+end
+role postgres
+container postgres
+usage_usec 7000000
+throttled_usec 0
+cpu_max 400000 100000
+memory_current 2000000
+error ${cgroup_root}/postgres/memory.stat is not readable
+memory_max max
+end
+role nats
+container nats
+usage_usec 3000000
+throttled_usec 0
+cpu_max max 100000
+memory_current 1000000
+inactive_file 100000
+error ${cgroup_root}/nats/memory.max is not readable
+end
+role vm-test
+container vm
+usage_usec 15350000
+throttled_usec 0
+cpu_max 400000 100000
+memory_current 12582912000
+inactive_file 2097152000
+end
+EOF
 
 printf 'PASS: packages/envoy/loadtest/vm/sample.test.sh\n'
