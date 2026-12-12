@@ -237,3 +237,52 @@ test("a controlled tooltip appends and removes only its stable popup ID", () =>
       view.unmount();
     }
   }));
+
+test("a kept trigger stays one focused element, bare while empty, as its content comes, opens, goes and comes back", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const kept = (content: string) => (
+      <>
+        <span id="existing-description">Existing description</span>
+        <Tooltip content={content} keepTrigger>
+          <button type="button" aria-describedby="existing-description">
+            Time
+          </button>
+        </Tooltip>
+      </>
+    );
+    const view = render(kept(""));
+    try {
+      const trigger = screen.getByRole("button", { name: "Time" });
+      const expectBare = () => {
+        expect(screen.getByRole("button", { name: "Time" })).toBe(trigger);
+        expect(trigger).toHaveFocus();
+        expect(trigger.getAttributeNames().sort()).toEqual(["aria-describedby", "type"]);
+        expect(trigger).toHaveAttribute("aria-describedby", "existing-description");
+        expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      };
+      await user.tab();
+      await tick(0);
+      expectBare();
+      view.rerender(kept("Full timestamp"));
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Time" })).toBe(trigger);
+      expect(trigger).toHaveFocus();
+      await user.hover(trigger);
+      await tick(300);
+      const popup = screen.getByRole("tooltip");
+      expect(popup).toHaveTextContent("Full timestamp");
+      expect(trigger).toHaveAttribute("aria-describedby", `existing-description ${popup.id}`);
+      view.rerender(kept(""));
+      await tick(0);
+      expectBare();
+      view.rerender(kept("Full timestamp"));
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Time" })).toBe(trigger);
+      expect(trigger).toHaveFocus();
+      expect(trigger).toHaveAttribute("aria-describedby", "existing-description");
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }));
