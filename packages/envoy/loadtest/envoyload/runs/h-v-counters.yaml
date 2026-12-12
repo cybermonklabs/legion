@@ -17,11 +17,13 @@
 # the forget case on machine-3, a fourth replica no profile session registers with, refuses one
 # registration for each other cause the docs list, pauses the relays of 5% of the sessions, each
 # silent until the settle, makes the naks of nak_recipient, the expiries of expire_kept_copies past
-# the 30-second keep window the listener is built with, and the dead letters of dead_letters, and
-# sees the 3 sessions reaped. The causes that refuse every registration of their listener while
-# they last (the reload causes) and not_ready, which starts machine-2-b beside machine-2-a, go to
-# machine-2, which relays no profile session; the edge causes go to the edge listener edge-0. The
-# eight causes no request, stand-in answer or reload reaches are planted by
+# the 30-second keep window the listener is built with, and the dead letters of dead_letters, has
+# relay_refusal store 3 messages for a session of its own that its relay refuses as too large, the
+# one delivery refusal reason a stored message can cause, from 5 minutes 20 seconds and inside 20
+# seconds, and sees the 3 sessions reaped. The causes that refuse every registration of their
+# listener while they last (the reload causes) and not_ready, which starts machine-2-b beside
+# machine-2-a, go to machine-2, which relays no profile session; the edge causes go to the edge
+# listener edge-0. The eight causes no request, stand-in answer or reload reaches are planted by
 # cmd/listener/fault_refusal_<cause>.go, in the listener built with tags [envoyharnessrefusal], which
 # counts each frame at its receipt: six at machine-3 and the two edge causes at edge-0. COUNTERS.md,
 # "The checks of side B".
@@ -313,6 +315,10 @@ phases:
         at: 4m58s
         cause: edge_release_failed
         listener: edge-0-a
+      - event: relay_refusal
+        at: 5m20s
+        reason: too_large
+        count: 3
       - event: restart_lost
         at: 7m30s
         register_after_alert: true

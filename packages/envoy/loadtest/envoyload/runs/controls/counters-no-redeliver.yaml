@@ -297,6 +297,10 @@ phases:
         at: 4m58s
         cause: edge_release_failed
         listener: edge-0-a
+      - event: relay_refusal
+        at: 5m20s
+        reason: too_large
+        count: 3
       - event: restart_lost
         at: 7m30s
         register_after_alert: true

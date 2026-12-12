@@ -1950,6 +1950,44 @@
         "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
       }
     },
+    "relay_refusal_message": {
+      "$comment": "One message side B's relay_refusal stored for its session's relay to refuse: the session it was stored for, its envelope's event id, its stream sequence, when the stream stored it, and whether the session's transcript holds a frame of it 5 s after the event's last store.",
+      "type": "object",
+      "required": ["session", "event_id", "stream_seq", "stored_at", "frame_seen"],
+      "properties": {
+        "session": { "type": "string", "minLength": 1 },
+        "event_id": { "type": "string" },
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "stored_at": { "$ref": "#/$defs/time" },
+        "frame_seen": { "type": "boolean" }
+      }
+    },
+    "relay_refusal_event": {
+      "$comment": "Side B's relay_refusal: the delivery refusal reason it names. For a reason no harness input causes, not_exercised, the cause, and nothing made. Otherwise the messages it stored for its session's relay to refuse, which feed the refused outcome and the reason's refusals; its count, the session and its listener, the max payload of the harness's connection and each message's size, the session consumer's last read, when the session's transcript was read, and when the session was set absent.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["reason"],
+      "properties": {
+        "reason": { "type": "string" },
+        "not_exercised": { "type": "string", "minLength": 1 },
+        "refused": { "type": "array", "items": { "$ref": "#/$defs/relay_refusal_message" } },
+        "count": { "$ref": "#/$defs/count" },
+        "session_id": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "max_payload": { "$ref": "#/$defs/count" },
+        "size": { "type": "integer" },
+        "consumer": { "type": ["object", "null"] },
+        "frames_read_at": { "$ref": "#/$defs/nullable_time" },
+        "absent_at": { "$ref": "#/$defs/nullable_time" }
+      },
+      "oneOf": [
+        { "required": ["not_exercised"], "not": { "anyOf": [{ "required": ["refused"] }, { "required": ["count"] }] } },
+        {
+          "required": ["refused", "count", "session_id", "listener", "max_payload", "size", "consumer", "frames_read_at", "absent_at"],
+          "not": { "required": ["not_exercised"] }
+        }
+      ]
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -1994,7 +2032,8 @@
         "reap_sessions": { "type": "array", "items": { "$ref": "#/$defs/reap_sessions_event" } },
         "nak_recipient": { "type": "array", "items": { "$ref": "#/$defs/nak_recipient_event" } },
         "expire_kept_copies": { "type": "array", "items": { "$ref": "#/$defs/expire_kept_copies_event" } },
-        "dead_letters": { "type": "array", "items": { "$ref": "#/$defs/dead_letters_event" } }
+        "dead_letters": { "type": "array", "items": { "$ref": "#/$defs/dead_letters_event" } },
+        "relay_refusal": { "type": "array", "items": { "$ref": "#/$defs/relay_refusal_event" } }
       }
     },
     "comparison_side": {
