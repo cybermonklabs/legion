@@ -112,6 +112,15 @@ const (
 	// loadReportsEnv names the directory holding each arm's reports (base/ and head/), which the
 	// judge reads.
 	loadReportsEnv = "ADMISSION_LOAD_REPORTS"
+	// loadModeEnv is the script's mode (c-keeps-up-9x, say), which sets the stated rates
+	// (loadModeRates).
+	loadModeEnv = "ADMISSION_LOAD_MODE"
+	// loadGitHubMixEnv names the measured GitHub mix scripts/e2e/github_mix.py wrote
+	// (LOAD_GITHUB_MIX_FILE), which c-keeps-up-9x and c-hot-tree require.
+	loadGitHubMixEnv = "ADMISSION_LOAD_GITHUB_MIX_FILE"
+	// loadAckPatchEnv is the sha256 of the rig-only patch that logs each acknowledgement, which
+	// c-hot-tree's daemon runs with (scripts/e2e/admission-pass-load-ack.patch), or none.
+	loadAckPatchEnv = "ADMISSION_LOAD_ACK_PATCH"
 )
 
 // loadProject is the seeded project, the placeholder the fixtures captured from the rig name.
@@ -136,19 +145,20 @@ const loadPoolConns = 32
 // an hour after that, so a run sees one tick a boot (loadRig.awaitFirstTick).
 const loadControllerWake = time.Hour
 
-// The stated rates of R3: Dispatch issue events, GitHub check settlements and listener wakes a
-// second, and the share of a stated rate a run must reach to count.
-const (
-	loadDispatchRate = 1.0
-	loadGitHubRate   = 0.5
-	loadWakeRate     = 2.0
-	loadRateFloor    = 0.95
-)
+// loadRateFloor is the share of a stated rate a run must reach to count.
+const loadRateFloor = 0.95
 
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
-	delay                               time.Duration
+	// mode is the driver's mode (loadModeEnv), and dispatchRate, githubRate and wakeRate its stated
+	// rates a second (loadModeRates), the GitHub rate replaced by the measured mix's where one is
+	// given: nine times it in c-keeps-up-9x, once in c-hot-tree.
+	mode                               string
+	dispatchRate, githubRate, wakeRate float64
+	// githubMix is the measured GitHub mix (loadGitHubMixEnv), nil where none is given.
+	githubMix *loadGitHubMix
+	delay     time.Duration
 	// liveIssuesSleep is Y and passReadSleep X (loadLiveIssuesSleepEnv, loadPassReadSleepEnv), and
 	// turnHoldLong the turn line's threshold (loadTurnHoldLongEnv).
 	liveIssuesSleep, passReadSleep, turnHoldLong time.Duration
@@ -168,6 +178,26 @@ func loadInputsOf(t *testing.T) loadInputs {
 	in := loadInputs{natsURL: os.Getenv(liveNATSURLEnv)}
 	if in.natsURL == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh starts the rig's PostgreSQL and nats-server and runs this driver", liveNATSURLEnv)
+	}
+	in.mode = os.Getenv(loadModeEnv)
+	rates := loadModeRates(in.mode)
+	in.dispatchRate, in.githubRate, in.wakeRate = rates.dispatch, rates.github, rates.wake
+	if path := os.Getenv(loadGitHubMixEnv); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the GitHub mix %s: %v", path, err)
+		}
+		if in.githubMix, err = readGitHubMix(data); err != nil {
+			t.Fatalf("read the GitHub mix %s: %v", path, err)
+		}
+		switch in.mode {
+		case "c-keeps-up-9x":
+			in.githubRate = 9 * in.githubMix.Rate
+		case "c-hot-tree":
+			in.githubRate = in.githubMix.Rate
+		}
+	} else if in.mode == "c-keeps-up-9x" || in.mode == "c-hot-tree" {
+		t.Fatalf("%s runs the measured GitHub mix: %s is required", in.mode, loadGitHubMixEnv)
 	}
 	for _, required := range []struct {
 		name string
@@ -489,12 +519,13 @@ type loadRig struct {
 	in   loadInputs
 	seed *loadSeed
 	// seedMu holds the seed's map and the draw's source, which the publishers share.
-	seedMu  sync.Mutex
-	rng     *rand.Rand
-	board   *liveDispatch
-	notices *noticeListener
-	js      jetstream.JetStream
-	stream  jetstream.Stream
+	seedMu   sync.Mutex
+	rng      *rand.Rand
+	board    *liveDispatch
+	notices  *noticeListener
+	js       jetstream.JetStream
+	stream   jetstream.Stream
+	observer *loadEventObserver
 
 	database string
 	pool     *pgxpool.Pool
@@ -528,6 +559,141 @@ type loadRig struct {
 	series map[string]*os.File
 	// reports is each stand-in's report, by its claim token.
 	reports map[string]standinReport
+}
+
+type loadEventRef struct {
+	tree string
+	fact bool
+}
+
+type loadEventObserver struct {
+	mu     sync.Mutex
+	events []loadObservedEvent
+}
+
+func (o *loadEventObserver) add(event loadObservedEvent) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, event)
+}
+
+func (o *loadEventObserver) snapshot() []loadObservedEvent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.events)
+}
+
+// unfinished is how many published envelopes have no completion yet (loadObservedEvent.completed).
+func (o *loadEventObserver) unfinished() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, event := range o.events {
+		if event.completed().IsZero() {
+			n++
+		}
+	}
+	return n
+}
+
+// loadHotTreeDrain bounds c-hot-tree's wait, after its window, for the envelopes published by the
+// window's end to complete: twelve times the 10 s an other tree's fact may take at p99, so an
+// envelope still unfinished then is not one the window cut short.
+const loadHotTreeDrain = 2 * time.Minute
+
+func (r *loadRig) observeEvents(ctx context.Context) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		r.observeEventPoll(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// observeEventPoll is one poll of the hot-tree observer. A fact envelope completes at the first
+// poll that finds its processed_events row, which a transaction makes visible only at its commit;
+// the row's processed_at, the transaction's start, is never read. Each poll asks for at most the
+// 5,000 oldest envelopes still waiting for a row. An envelope with no fact transaction completes at
+// its acknowledgement, which the rig's acknowledgement record names by stream sequence; one the
+// rig expected a row of that was acknowledged a second ago with no row is left out of later
+// queries, since its commit would precede its acknowledgement. Each consumer's acknowledgement
+// floor is recorded as context only: it is the completed prefix, so it lags behind any unfinished
+// earlier message.
+func (r *loadRig) observeEventPoll(ctx context.Context) {
+	polled := time.Now()
+	events := r.observer.snapshot()
+	slices.SortFunc(events, func(a, b loadObservedEvent) int { return a.Published.Compare(b.Published) })
+	var ids []string
+	for _, event := range events {
+		if len(ids) == 5000 {
+			break
+		}
+		if event.Fact && event.Committed.IsZero() && (event.Acknowledged.IsZero() || polled.Sub(event.Acknowledged) < time.Second) {
+			ids = append(ids, event.ID)
+		}
+	}
+	seen := map[string]bool{}
+	if len(ids) != 0 {
+		rows, err := r.pool.Query(ctx, "select source, event_id from processed_events where event_id = any($1)", ids)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.t.Errorf("observe committed events: %v", err)
+			}
+			return
+		}
+		for rows.Next() {
+			var source, id string
+			if err := rows.Scan(&source, &id); err != nil {
+				rows.Close()
+				r.t.Errorf("observe committed events: %v", err)
+				return
+			}
+			seen[source+"\x00"+id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			r.t.Errorf("observe committed events: %v", err)
+			return
+		}
+	}
+	at := time.Now()
+	acks := make(map[uint64]time.Time)
+	for _, ack := range r.readLog().Acks {
+		if _, ok := acks[ack.Sequence]; !ok {
+			acks[ack.Sequence] = ack.At
+		}
+	}
+	floors := make(map[string]uint64)
+	for n, name := range loadConsumers {
+		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			continue
+		}
+		info, err := consumer.Info(ctx)
+		if err == nil {
+			floors[[]string{"dispatch", "github", "envoy"}[n]] = info.AckFloor.Stream
+		}
+	}
+	floorAt := time.Now()
+	r.observer.mu.Lock()
+	defer r.observer.mu.Unlock()
+	for n := range r.observer.events {
+		event := &r.observer.events[n]
+		if event.Committed.IsZero() && seen[event.Source+"\x00"+event.ID] {
+			event.Committed = at
+		}
+		if event.Acknowledged.IsZero() {
+			event.Acknowledged = acks[event.Sequence]
+		}
+		if event.Floor.IsZero() && floors[event.Source] >= event.Sequence {
+			event.Floor = floorAt
+		}
+	}
 }
 
 // loadLogTail is the daemon's log read up to offset: every whole line before it, read once, and
@@ -1255,7 +1421,7 @@ func (r *loadRig) count(kind string) {
 
 // publish puts one Envoy envelope on the stream in the fixtures' shape (intake/testdata), and
 // answers its event id.
-func (r *loadRig) publish(kind, subject, source, eventID, summary, payload string) string {
+func (r *loadRig) publish(kind, subject, source, eventID, summary, payload string, observation ...loadEventRef) string {
 	r.t.Helper()
 	now := time.Now()
 	envelope, err := json.Marshal(map[string]any{
@@ -1267,8 +1433,16 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 	}
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := r.js.Publish(ctx, subject, envelope); err != nil {
+	ack, err := r.js.Publish(ctx, subject, envelope)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
+	}
+	if r.observer != nil {
+		ref := loadEventRef{}
+		if len(observation) != 0 {
+			ref = observation[0]
+		}
+		r.observer.add(loadObservedEvent{ID: eventID, Source: source, Tree: ref.tree, Fact: ref.fact, Sequence: ack.Sequence, Published: now})
 	}
 	r.count(kind)
 	return eventID
@@ -1310,7 +1484,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 		},
 	})
 	return r.publish("dispatch", "notifications.dispatch.issue."+i.key+".issue.updated", "dispatch",
-		eventID, i.key+" issue updated", string(stored))
+		eventID, i.key+" issue updated", string(stored), loadEventRef{tree: cmp.Or(i.tree, i.key), fact: true})
 }
 
 // publishProjectUpdated publishes Dispatch's project.updated event of the project, stored on the
@@ -1329,6 +1503,10 @@ func (r *loadRig) publishProjectUpdated(seq int64) string {
 // publishChecks publishes the CI settlement of holder's pull request at its head, as Envoy relays
 // GitHub's check report (intake/testdata/github/checks.json), settled for the n-th time.
 func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
+	return r.publishChecksID(holder, n, fmt.Sprintf("checks-%s-%d", holder.key, n), "github")
+}
+
+func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) string {
 	group := func(names ...string) map[string]any {
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
@@ -1343,8 +1521,59 @@ func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
 		r.t.Fatal(err)
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d.checks", strings.ReplaceAll(liveRepo, "/", "."), holder.pr)
-	return r.publish("github", subject, "github", fmt.Sprintf("checks-%s-%d", holder.key, n),
-		fmt.Sprintf("checks settled on %s#%d", liveRepo, holder.pr), string(payload))
+	return r.publish(kind, subject, "github", id,
+		fmt.Sprintf("checks settled on %s#%d", liveRepo, holder.pr), string(payload), loadEventRef{tree: holder.tree, fact: true})
+}
+
+func (r *loadRig) publishPush(holder *loadIssue, n int) string {
+	return r.publishBranchPush("legion/"+holder.key, idleRigHead(holder.key), n)
+}
+
+func (r *loadRig) publishBasePush(n int) string {
+	return r.publishBranchPush("unrecorded-base", fmt.Sprintf("%040x", n+1), n)
+}
+
+func (r *loadRig) publishBranchPush(branch, head string, n int) string {
+	payload, err := json.Marshal(loadPushPayload(liveRepo, branch, head))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", strings.ReplaceAll(liveRepo, "/", "."), branch)
+	tree := strings.TrimPrefix(branch, "legion/")
+	if tree == branch {
+		tree = ""
+	}
+	return r.publish("github", subject, "github", fmt.Sprintf("push-%d", n), "branch push", string(payload), loadEventRef{tree: tree, fact: true})
+}
+
+// publishGitHubKind publishes one GitHub envelope of a measured mix's kind (loadGitHubMixKinds):
+// a settlement, an issue-branch push or a base push on the seed as the fixed-rate publishers make
+// them, and every other kind on an unrecorded pull request, run, branch or issue
+// (loadMixedGitHubEnvelope), as most of what GitHub sends names.
+func (r *loadRig) publishGitHubKind(kind string, n int) {
+	holder := func() *loadIssue {
+		return r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion })
+	}
+	switch kind {
+	case "settlement":
+		r.publishChecks(holder(), n+1)
+		return
+	case "issue_push":
+		r.publishPush(holder(), n)
+		return
+	case "base_push":
+		r.publishBasePush(n)
+		return
+	}
+	subject, payload, err := loadMixedGitHubEnvelope(kind, n, liveRepo)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.publish("github", subject, "github", fmt.Sprintf("mixed-%s-%d", kind, n), "GitHub "+kind, string(data))
 }
 
 // publishApproval publishes the review App's approval of reviewer's pull request head, with the
@@ -1377,7 +1606,11 @@ func (r *loadRig) publishWake(n int, holder *loadIssue) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", r.boots, n), "listener wake", string(payload))
+	tree := ""
+	if holder != nil {
+		tree = holder.tree
+	}
+	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", r.boots, n), "listener wake", string(payload), loadEventRef{tree: tree, fact: true})
 }
 
 // loadMixOf reads the committed mix of one hour of INFRA's Dispatch events (readLoadMix), from the
@@ -1465,12 +1698,13 @@ func pace(ctx context.Context, rate float64, send func(n int)) {
 	}
 }
 
-// load is the steady load of R3 for window: Dispatch issue events at 1/s by the mix's class shares,
-// GitHub check settlements at 0.5/s on the slot holders' pull requests, the first of every
-// tenth of the window an approval of a reviewer's head while any is left, and listener wakes at
-// 2/s, every other one a role message on a seeded claim; each minute (and at every interval of
-// read) onTick runs; and completions, the completion roots' planners, are spread over the window.
-// It answers when the window has passed and every publisher stopped.
+// load is the steady load of the run's mode for window, at its stated rates (loadInputs): Dispatch
+// issue events by the mix's class shares; GitHub envelopes, either check settlements on the slot
+// holders' pull requests with the first of every tenth of the window an approval of a reviewer's
+// head while any is left, or, with a measured GitHub mix, each envelope of a kind drawn by the
+// mix's shares (publishGitHubKind); and listener wakes, every other one a role message on a seeded
+// claim. Each interval of read onTick runs, and completions, the completion roots' planners, are
+// spread over the window. It answers when the window has passed and every publisher stopped.
 func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIssue, read time.Duration, onTick func()) []loadCompletionTiming {
 	ctx, cancel := context.WithTimeout(r.t.Context(), window)
 	defer cancel()
@@ -1495,13 +1729,21 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	}
 	run("Dispatch publisher", func() {
-		pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
+		pace(ctx, r.in.dispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
 	})
-	// Only the GitHub publisher takes approvals.
+	// Only the GitHub publisher takes approvals, and only where no measured mix is given: a measured
+	// mix draws each envelope's kind by its shares (loadMixKind).
 	approvals := slices.Clone(r.seed.reviewers)
 	run("GitHub publisher", func() {
-		pace(ctx, loadGitHubRate, func(n int) {
-			if len(approvals) > 0 && n%max(1, int(window.Seconds()*loadGitHubRate/10)) == 0 {
+		pace(ctx, r.in.githubRate, func(n int) {
+			if r.in.githubMix != nil {
+				r.seedMu.Lock()
+				draw := r.rng.Float64()
+				r.seedMu.Unlock()
+				r.publishGitHubKind(loadMixKind(r.in.githubMix.Shares, draw), n)
+				return
+			}
+			if len(approvals) > 0 && n%max(1, int(window.Seconds()*r.in.githubRate/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
 				r.publishApproval(reviewer)
@@ -1511,7 +1753,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	})
 	run("wake publisher", func() {
-		pace(ctx, loadWakeRate, func(n int) {
+		pace(ctx, r.in.wakeRate, func(n int) {
 			var holder *loadIssue
 			if n%2 == 1 {
 				holder = r.drawHolder(func(i *loadIssue) bool { return !i.completion })
@@ -1562,7 +1804,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 func (r *loadRig) rates(window time.Duration) []loadRateReading {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	stated := map[string]float64{"dispatch": loadDispatchRate, "github": loadGitHubRate, "wake": loadWakeRate}
+	stated := map[string]float64{"dispatch": r.in.dispatchRate, "github": r.in.githubRate, "wake": r.in.wakeRate}
 	var readings []loadRateReading
 	for _, kind := range []string{"dispatch", "github", "wake"} {
 		sent := r.published[kind]

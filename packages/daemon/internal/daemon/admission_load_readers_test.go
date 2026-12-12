@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -727,6 +729,8 @@ type loadLog struct {
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
 	NotStored     []loadNotStored
+	Minutes       []loadMinuteReading
+	Acks          []loadAckReading
 	RankFallbacks int
 	// Other counts the lines of every other message, which the rig reads nothing of.
 	Other int
@@ -737,6 +741,27 @@ type loadLog struct {
 func (g *loadLog) add(line loadLine) error {
 	var err error
 	switch line.Msg {
+	case "trees: facts in flight over the last minute":
+		var minute loadMinuteReading
+		var consumers map[string]struct {
+			PrefixLagSeconds *float64 `json:"prefixLagSeconds"`
+		}
+		if err = line.fields(map[string]any{"minute": &minute.Minute, "consumers": &consumers}); err != nil {
+			break
+		}
+		minute.Consumers = make(map[string]float64, len(consumers))
+		for name, consumer := range consumers {
+			if consumer.PrefixLagSeconds == nil || *consumer.PrefixLagSeconds < 0 {
+				return fmt.Errorf("minute line: invalid prefix lag for %s", name)
+			}
+			minute.Consumers[name] = *consumer.PrefixLagSeconds
+		}
+		g.Minutes = append(g.Minutes, minute)
+	case "intake: rig acknowledgement":
+		ack := loadAckReading{At: line.Time}
+		if err = line.field("stream_seq", &ack.Sequence); err == nil {
+			g.Acks = append(g.Acks, ack)
+		}
 	case loadPassMsg:
 		var p loadPass
 		if p, err = line.pass(); err == nil {
@@ -845,6 +870,518 @@ func readLoadLog(r io.Reader) (loadLog, error) {
 	var log loadLog
 	err := log.read(r)
 	return log, err
+}
+
+func TestTheLoadRigReadsTreeMinuteLines(t *testing.T) {
+	t.Parallel()
+	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"trees: facts in flight over the last minute","minute":"2026-01-01T00:00:00Z","revision":"abc","peak":2,"exclusiveWaits":0,"exclusiveWaitMaxSeconds":0,"exclusiveWaitingOldestSeconds":0,"consumers":{"legion-go-ACME-github":{"prefixLagSeconds":7}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log.Other != 0 {
+		t.Fatalf("minute line was not read: %d unrecognized lines", log.Other)
+	}
+	if len(log.Minutes) != 1 || log.Minutes[0].Consumers["legion-go-ACME-github"] != 7 || log.Minutes[0].Minute.Format(time.RFC3339) != "2026-01-01T00:00:00Z" {
+		t.Fatalf("minute reading = %+v", log.Minutes)
+	}
+}
+
+func TestTheLoadRigReadsAcknowledgementLines(t *testing.T) {
+	t.Parallel()
+	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"intake: rig acknowledgement","subject":"notifications.github.example.repo.workflow.ci_yaml.completed","stream_seq":42,"delivery_seq":7}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log.Other != 0 {
+		t.Fatalf("acknowledgement was not read: %d unrecognized lines", log.Other)
+	}
+	if len(log.Acks) != 1 || log.Acks[0].Sequence != 42 || log.Acks[0].At.Format(time.RFC3339) != "2026-01-01T00:01:00Z" {
+		t.Fatalf("acknowledgement reading = %+v", log.Acks)
+	}
+}
+
+// loadRates is one mode's stated rates a second: Dispatch issue events, GitHub messages and
+// listener wakes.
+type loadRates struct {
+	dispatch, github, wake float64
+}
+
+// loadModeRates is mode's stated rates: c-keeps-up-9x's 2/s, 4.5/s and 1.5/s, and every other
+// mode's c-keeps-up rates, 1/s, 0.5/s and 2/s. A measured GitHub mix replaces the GitHub rate of
+// c-keeps-up-9x and c-hot-tree (loadInputsOf).
+func loadModeRates(mode string) loadRates {
+	if mode == "c-keeps-up-9x" {
+		return loadRates{2, 4.5, 1.5}
+	}
+	return loadRates{1, 0.5, 2}
+}
+
+func TestTheLoadRigReadsItsRatesFromItsMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode string
+		want loadRates
+	}{
+		{"c-keeps-up", loadRates{1, 0.5, 2}},
+		{"c-hot-tree", loadRates{1, 0.5, 2}},
+		{"c-keeps-up-9x", loadRates{2, 4.5, 1.5}},
+	} {
+		if got := loadModeRates(tc.mode); got != tc.want {
+			t.Errorf("%s rates = %+v, want %+v", tc.mode, got, tc.want)
+		}
+	}
+}
+
+// loadPushPayload is the payload Envoy's listener publishes for a push of one commit to branch of
+// repo (intake/testdata/github/push.json's fields).
+func loadPushPayload(repo, branch, head string) map[string]string {
+	return map[string]string{
+		"kind": "push", "repo": repo, "ref": "refs/heads/" + branch, "after": head,
+		"before": "before", "pusher": "author", "sender": "author",
+		"head_subject": "Update branch", "commit_count": "1",
+	}
+}
+
+// loadGitHubMixKinds is every kind of stored GitHub envelope scripts/e2e/github_mix.py counts, by
+// the subject the listener stored it on: a workflow run, its default-branch copy, an Actions job,
+// a merge group, a mention copy, a push to an issue's branch, to another branch and of a tag, a
+// checks settlement, a review, a comment, a pull request's lifecycle and an issue's.
+var loadGitHubMixKinds = []string{"base_push", "comment", "default_branch_workflow", "issue", "issue_push", "job",
+	"mention", "merge_group", "pull_request", "push_other", "review", "settlement", "workflow"}
+
+// loadMixedGitHubEnvelope is the subject and payload of the n-th envelope of kind that names no
+// seeded issue: a run, a job, a merge group, a tag push, an issue, and a pull request with its
+// review, comment or mention copy that no issue records. The daemon acknowledges each with no
+// fact transaction. The seed's own kinds (settlement, issue_push, base_push) are the publishers'.
+func loadMixedGitHubEnvelope(kind string, n int, repo string) (string, map[string]string, error) {
+	prefix := "notifications.github." + strings.ReplaceAll(strings.ReplaceAll(repo, ".", "_"), "/", ".") + "."
+	number := strconv.Itoa(900000 + n)
+	payload := map[string]string{"repo": repo}
+	var subject string
+	switch kind {
+	case "workflow", "default_branch_workflow":
+		subject = prefix + "workflow.ci_yaml.completed"
+		if kind == "default_branch_workflow" {
+			subject = prefix + "default_branch.workflow.ci_yaml.completed.push"
+		}
+		maps.Copy(payload, map[string]string{"kind": "workflow", "action": "completed", "workflow": "ci", "path": ".github/workflows/ci.yaml",
+			"branch": "main", "head_branch": "main", "status": "completed", "conclusion": "success", "event": "push",
+			"run_id": number, "run_attempt": "1", "head_sha": fmt.Sprintf("%040x", n+1)})
+	case "job":
+		subject = prefix + "job." + number + ".completed"
+		maps.Copy(payload, map[string]string{"kind": "job", "run_id": number, "job_id": number, "name": "unit", "status": "completed",
+			"conclusion": "success", "head_sha": fmt.Sprintf("%040x", n+1)})
+	case "pull_request":
+		subject = prefix + "pr." + number
+		maps.Copy(payload, map[string]string{"kind": "pr", "action": "synchronize", "number": number, "head_ref": "feature/unrecorded",
+			"head_repo": repo, "head_sha": fmt.Sprintf("%040x", n+1), "base_ref": "main", "title": "unrecorded", "author": "author"})
+	case "review":
+		subject = prefix + "pr." + number + ".review"
+		maps.Copy(payload, map[string]string{"kind": "review", "action": "submitted", "number": number, "parent_kind": "pr", "state": "commented",
+			"author": "reviewer", "commit_id": fmt.Sprintf("%040x", n+1), "head_sha": fmt.Sprintf("%040x", n+1), "review_id": number, "body": "review"})
+	case "comment", "mention":
+		subject = prefix + "pr." + number + "." + kind
+		maps.Copy(payload, map[string]string{"kind": "comment", "action": "created", "number": number, "parent_kind": "pr", "author": "author", "body": "comment"})
+	case "issue":
+		subject = prefix + "issue." + number
+		maps.Copy(payload, map[string]string{"kind": "issue", "action": "opened", "number": number, "title": "unrecorded", "author": "author"})
+	case "merge_group":
+		subject = prefix + "merge_group"
+		maps.Copy(payload, map[string]string{"kind": "merge_group", "action": "checks_requested", "head_sha": fmt.Sprintf("%040x", n+1),
+			"head_ref": "gh-readonly-queue/main/pr-1", "base_sha": fmt.Sprintf("%040x", n+2), "base_ref": "refs/heads/main"})
+	case "push_other":
+		subject = prefix + "push.tag.v" + number
+		maps.Copy(payload, loadPushPayload(repo, "unused", fmt.Sprintf("%040x", n+1)))
+		payload["ref"] = "refs/tags/v" + number
+	default:
+		return "", nil, fmt.Errorf("no envelope of GitHub mix kind %q names no seeded issue", kind)
+	}
+	return subject, payload, nil
+}
+
+// Each kind the mix counter writes has a publisher, and each envelope of no seeded issue is on its
+// kind's subject, with its payload's kind and repository.
+func TestTheLoadRigPublishesEveryGitHubMixKind(t *testing.T) {
+	t.Parallel()
+	want := map[string][2]string{
+		"workflow":                {"notifications.github.example.my_repo.workflow.ci_yaml.completed", "workflow"},
+		"default_branch_workflow": {"notifications.github.example.my_repo.default_branch.workflow.ci_yaml.completed.push", "workflow"},
+		"job":                     {"notifications.github.example.my_repo.job.900003.completed", "job"},
+		"pull_request":            {"notifications.github.example.my_repo.pr.900003", "pr"},
+		"review":                  {"notifications.github.example.my_repo.pr.900003.review", "review"},
+		"comment":                 {"notifications.github.example.my_repo.pr.900003.comment", "comment"},
+		"mention":                 {"notifications.github.example.my_repo.pr.900003.mention", "comment"},
+		"issue":                   {"notifications.github.example.my_repo.issue.900003", "issue"},
+		"merge_group":             {"notifications.github.example.my_repo.merge_group", "merge_group"},
+		"push_other":              {"notifications.github.example.my_repo.push.tag.v900003", "push"},
+	}
+	for _, kind := range loadGitHubMixKinds {
+		subject, payload, err := loadMixedGitHubEnvelope(kind, 3, "example/my.repo")
+		expected, mixed := want[kind]
+		switch {
+		case !mixed && err == nil:
+			t.Errorf("%s: a seeded kind built an unseeded envelope %s", kind, subject)
+		case !mixed:
+		case err != nil:
+			t.Errorf("%s: %v", kind, err)
+		case subject != expected[0] || payload["kind"] != expected[1] || payload["repo"] != "example/my.repo":
+			t.Errorf("%s = %s %v, want %s of kind %s", kind, subject, payload, expected[0], expected[1])
+		}
+	}
+	if _, _, err := loadMixedGitHubEnvelope("check_run", 3, "example/repo"); err == nil {
+		t.Error("an unknown kind built an envelope")
+	}
+}
+
+// loadMixKind is the kind a draw in [0, 1) picks by shares: the kinds in name order, each taking a
+// slice of [0, 1) as wide as its share, the last taking whatever rounding leaves.
+func loadMixKind(shares map[string]float64, draw float64) string {
+	kinds := slices.Sorted(maps.Keys(shares))
+	for _, kind := range kinds {
+		if draw -= shares[kind]; draw < 0 {
+			return kind
+		}
+	}
+	return kinds[len(kinds)-1]
+}
+
+func TestTheLoadRigDrawsEachGitHubKindByItsShare(t *testing.T) {
+	t.Parallel()
+	shares := map[string]float64{"workflow": 0.5, "job": 0.2, "settlement": 0.3}
+	for draw, want := range map[float64]string{0: "job", 0.1999: "job", 0.2: "settlement", 0.45: "settlement", 0.4999: "settlement", 0.5: "workflow", 0.9999: "workflow"} {
+		if got := loadMixKind(shares, draw); got != want {
+			t.Errorf("draw %v = %s, want %s", draw, got, want)
+		}
+	}
+}
+
+// loadGitHubMix is the measured GitHub mix scripts/e2e/github_mix.py writes: the window [From, To)
+// of the listener's log it read, its subject filters and its two log queries, each kind's count
+// (loadGitHubMixKinds) and each subject's, their total, each kind's share and the rate a second.
+// The head run and each planted-fault run read one recorded file, and each report keeps it.
+type loadGitHubMix struct {
+	From          time.Time          `json:"from"`
+	To            time.Time          `json:"to"`
+	Filters       []string           `json:"filters"`
+	Queries       []string           `json:"queries"`
+	Counts        map[string]int     `json:"counts"`
+	SubjectCounts map[string]int     `json:"subjectCounts"`
+	Total         int                `json:"total"`
+	Shares        map[string]float64 `json:"shares"`
+	Rate          float64            `json:"rate"`
+	Source        string             `json:"source"`
+}
+
+// readGitHubMix reads a measured mix and refuses one whose window is not 24 hours, that names no
+// filter, not both queries or a kind with no publisher, or whose counts, total, shares and rate
+// disagree.
+func readGitHubMix(data []byte) (*loadGitHubMix, error) {
+	var mix loadGitHubMix
+	if err := json.Unmarshal(data, &mix); err != nil {
+		return nil, fmt.Errorf("decode the GitHub mix: %w", err)
+	}
+	if mix.To.Sub(mix.From) != 24*time.Hour || len(mix.Filters) == 0 || len(mix.Queries) != 2 || mix.Total <= 0 || len(mix.Counts) == 0 {
+		return nil, errors.New("the GitHub mix needs a 24-hour window, its subject filters, its two queries and a total above 0")
+	}
+	total := 0
+	for kind, count := range mix.Counts {
+		if !slices.Contains(loadGitHubMixKinds, kind) {
+			return nil, fmt.Errorf("the GitHub mix names kind %q, which no publisher sends", kind)
+		}
+		if count <= 0 || math.Abs(mix.Shares[kind]-float64(count)/float64(mix.Total)) > 1e-9 {
+			return nil, fmt.Errorf("the GitHub mix's count or share of %s is wrong", kind)
+		}
+		total += count
+	}
+	if total != mix.Total || len(mix.Shares) != len(mix.Counts) || math.Abs(mix.Rate-float64(total)/86400) > 1e-9 {
+		return nil, errors.New("the GitHub mix's counts, total, shares and rate disagree")
+	}
+	return &mix, nil
+}
+
+func TestTheLoadRigReadsOnlyAConsistentGitHubMix(t *testing.T) {
+	t.Parallel()
+	mix := func(edit func(map[string]any)) []byte {
+		value := map[string]any{"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z", "filters": []string{"notifications.github.>"},
+			"queries": []string{"webhooks", "settlements"}, "counts": map[string]int{"workflow": 3, "settlement": 1}, "total": 4,
+			"shares": map[string]float64{"workflow": 0.75, "settlement": 0.25}, "rate": 4.0 / 86400}
+		edit(value)
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	read, err := readGitHubMix(mix(func(map[string]any) {}))
+	if err != nil || read.Total != 4 || read.Shares["workflow"] != 0.75 {
+		t.Fatalf("a consistent mix = %+v, %v", read, err)
+	}
+	for name, edit := range map[string]func(map[string]any){
+		"a 23-hour window": func(v map[string]any) { v["to"] = "2026-01-01T23:00:00Z" },
+		"no filter":        func(v map[string]any) { v["filters"] = []string{} },
+		"one query":        func(v map[string]any) { v["queries"] = []string{"webhooks"} },
+		"an unknown kind": func(v map[string]any) {
+			v["counts"] = map[string]int{"check_run": 3, "settlement": 1}
+			v["shares"] = map[string]float64{"check_run": 0.75, "settlement": 0.25}
+		},
+		"a wrong share": func(v map[string]any) { v["shares"] = map[string]float64{"workflow": 0.5, "settlement": 0.5} },
+		"a wrong total": func(v map[string]any) { v["total"] = 5 },
+		"a wrong rate":  func(v map[string]any) { v["rate"] = 1.0 },
+		"an empty measurement": func(v map[string]any) {
+			v["counts"] = map[string]int{}
+			v["shares"] = map[string]float64{}
+			v["total"] = 0
+		},
+	} {
+		if _, err := readGitHubMix(mix(edit)); err == nil {
+			t.Errorf("%s was read", name)
+		}
+	}
+}
+
+func TestTheLoadRigPublishesIssueAndBasePushShapes(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"legion/ACME-1", "unrecorded-base"} {
+		payload := loadPushPayload("example/repo", branch, "head123")
+		for key, want := range map[string]string{"kind": "push", "repo": "example/repo", "ref": "refs/heads/" + branch, "after": "head123", "commit_count": "1"} {
+			if got := payload[key]; got != want {
+				t.Errorf("%s %s = %q, want %q", branch, key, got, want)
+			}
+		}
+	}
+}
+
+// loadObservedEvent is one envelope the hot-tree rig published: its event id, the source and tree
+// it names (none for an envelope of no tree), its stream sequence, whether the rig expects a
+// processed_events row of it, its publish time, the first observer poll that found its row, its
+// acknowledgement in the rig's acknowledgement record, and the first poll at which its consumer's
+// acknowledgement floor covered it (context only).
+type loadObservedEvent struct {
+	ID, Source, Tree                          string
+	Sequence                                  uint64
+	Fact                                      bool
+	Published, Committed, Acknowledged, Floor time.Time
+}
+
+// completed is when the envelope completed: the poll that found its processed_events row, else, for
+// an envelope the daemon acknowledged with no fact transaction, its acknowledgement; zero when
+// neither was seen.
+func (e loadObservedEvent) completed() time.Time {
+	if !e.Committed.IsZero() {
+		return e.Committed
+	}
+	return e.Acknowledged
+}
+
+// hotTreeFailures is what of c-hot-tree's rule events break: an envelope with no completion, a hot
+// burst event completing more than 10 minutes after the burst ends, and the p99 completion of the
+// other trees' facts published during the burst and the 10 minutes after it above 10 s.
+func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEnd time.Time) []string {
+	var failures, unfinished []string
+	var other []time.Duration
+	hotCount, hotLate := 0, 0
+	for _, event := range events {
+		done := event.completed()
+		if done.IsZero() {
+			unfinished = append(unfinished, event.ID)
+			continue
+		}
+		if event.Tree == hot && strings.HasPrefix(event.ID, "hot-") {
+			hotCount++
+			if done.After(burstEnd.Add(10 * time.Minute)) {
+				hotLate++
+			}
+		} else if event.Tree != "" && event.Tree != hot && !event.Published.Before(burstStart) && event.Published.Before(burstEnd.Add(10*time.Minute)) {
+			other = append(other, done.Sub(event.Published))
+		}
+	}
+	if len(unfinished) > 0 {
+		failures = append(failures, fmt.Sprintf("%d envelopes never completed, the first %s", len(unfinished), strings.Join(unfinished[:min(5, len(unfinished))], ", ")))
+	}
+	if hotLate > 0 {
+		failures = append(failures, fmt.Sprintf("%d hot events completed more than 10 minutes after the burst", hotLate))
+	}
+	if hotCount == 0 {
+		failures = append(failures, "no completed hot events")
+	}
+	if len(other) == 0 {
+		failures = append(failures, "no completed other-tree events")
+	} else {
+		slices.Sort(other)
+		p99 := other[(99*len(other)+99)/100-1]
+		if p99 > 10*time.Second {
+			failures = append(failures, fmt.Sprintf("other-tree completion p99 is %s", p99))
+		}
+	}
+	return failures
+}
+
+func TestTheHotTreeJudgeIncludesUnfinishedAndSlowEvents(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Minute)
+	hot := loadObservedEvent{ID: "hot-0", Tree: "A", Fact: true, Published: start, Committed: end}
+	other := loadObservedEvent{ID: "other", Tree: "B", Fact: true, Published: start, Committed: start.Add(2 * time.Second)}
+	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) != 0 {
+		t.Fatalf("healthy events: %v", got)
+	}
+	nofact := loadObservedEvent{ID: "workflow", Published: start, Acknowledged: start.Add(time.Second)}
+	if got := hotTreeFailures([]loadObservedEvent{hot, other, nofact}, "A", start, end); len(got) != 0 {
+		t.Errorf("acknowledged no-fact event = %v", got)
+	}
+	nofact.Acknowledged = time.Time{}
+	if got := hotTreeFailures([]loadObservedEvent{hot, other, nofact}, "A", start, end); len(got) == 0 {
+		t.Error("unacknowledged no-fact event passed")
+	}
+	other.Committed = start.Add(30 * time.Second)
+	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+		t.Error("a slow other tree passed")
+	}
+	other.Committed = time.Time{}
+	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+		t.Error("an unfinished event passed")
+	}
+	hot.Committed = end.Add(11 * time.Minute)
+	other.Committed = start.Add(time.Second)
+	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+		t.Error("a hot backlog that drained late passed")
+	}
+}
+
+type loadMinuteReading struct {
+	Minute    time.Time
+	Consumers map[string]float64
+}
+
+type loadAckReading struct {
+	At       time.Time
+	Sequence uint64
+}
+
+type loadPendingReading struct {
+	At       time.Time
+	Consumer string
+	Pending  uint64
+}
+
+// judgeNineX applies c-load-github-9x's rule to a run of [start, end): each consumer's
+// prefixLagSeconds in the daemon's minute lines at most 10 s at every minute after minute 5, and no
+// consumer's JetStream pending count higher at the end than at minute 10. A broken pending rule or
+// lag bound fails the run whatever else is missing. A missing minute line, or a consumer a line
+// does not name, leaves the lag bound UNKNOWN and the run not-run; so do missing pending samples.
+// The reason names each consumer's pending count at minute 10 and at the end.
+func judgeNineX(start, end time.Time, minutes []loadMinuteReading, pending []loadPendingReading, consumers []string) (string, string) {
+	if len(consumers) == 0 {
+		return "not-run", "no consumers"
+	}
+	var failed, unknown, read []string
+	for _, consumer := range consumers {
+		var first, last *loadPendingReading
+		for n := range pending {
+			sample := &pending[n]
+			if sample.Consumer != consumer || sample.At.Before(start.Add(10*time.Minute)) {
+				continue
+			}
+			if first == nil || sample.At.Before(first.At) {
+				first = sample
+			}
+			if last == nil || sample.At.After(last.At) {
+				last = sample
+			}
+		}
+		switch {
+		case first == nil || last.At.Before(end):
+			unknown = append(unknown, "pending of "+consumer+" was not read at minute 10 and at the end")
+		case last.Pending > first.Pending:
+			failed = append(failed, fmt.Sprintf("%s pending grew %d -> %d", consumer, first.Pending, last.Pending))
+		default:
+			read = append(read, fmt.Sprintf("%s pending %d -> %d", consumer, first.Pending, last.Pending))
+		}
+	}
+	byMinute := make(map[time.Time]loadMinuteReading, len(minutes))
+	for _, minute := range minutes {
+		byMinute[minute.Minute.UTC()] = minute
+	}
+	firstMinute := start.Add(5 * time.Minute).Truncate(time.Minute)
+	if firstMinute.Before(start.Add(5 * time.Minute)) {
+		firstMinute = firstMinute.Add(time.Minute)
+	}
+	worst := map[string]float64{}
+	missing := 0
+	for at := firstMinute.UTC(); at.Add(time.Minute).Compare(end) <= 0; at = at.Add(time.Minute) {
+		minute, ok := byMinute[at]
+		if !ok {
+			missing++
+			continue
+		}
+		for _, consumer := range consumers {
+			lag, ok := minute.Consumers[consumer]
+			if !ok {
+				unknown = append(unknown, "the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
+				continue
+			}
+			worst[consumer] = max(worst[consumer], lag)
+			if lag > 10 {
+				failed = append(failed, fmt.Sprintf("%s prefix lag %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
+			}
+		}
+	}
+	if missing > 0 {
+		unknown = append(unknown, fmt.Sprintf("prefix lag UNKNOWN: %d minute lines missing after minute 5", missing))
+	}
+	for _, consumer := range consumers {
+		if lag, ok := worst[consumer]; ok {
+			read = append(read, fmt.Sprintf("%s prefix lag <= %.3fs", consumer, lag))
+		}
+	}
+	reason := func(parts ...string) string {
+		if len(read) > 0 {
+			parts = append(parts, strings.Join(read, ", "))
+		}
+		return strings.Join(parts, "; ")
+	}
+	switch {
+	case len(failed) > 0:
+		return "fail", reason(append(failed, unknown...)...)
+	case len(unknown) > 0:
+		return "not-run", reason(unknown...)
+	}
+	return "pass", reason()
+}
+
+func TestNineXJudgeRejectsMissingLagAndGrowingBacklog(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	consumers := []string{"github"}
+	var minutes []loadMinuteReading
+	for n := 5; n < 30; n++ {
+		minutes = append(minutes, loadMinuteReading{Minute: start.Add(time.Duration(n) * time.Minute), Consumers: map[string]float64{"github": 2}})
+	}
+	pending := []loadPendingReading{{start.Add(10 * time.Minute), "github", 1}, {end, "github", 1}}
+	if got, reason := judgeNineX(start, end, minutes, pending, consumers); got != "pass" {
+		t.Fatalf("healthy input = %s %s", got, reason)
+	}
+	if got, reason := judgeNineX(start, end, nil, pending, consumers); got != "not-run" || !strings.Contains(reason, "UNKNOWN") {
+		t.Errorf("missing minute lines = %s %q, want not-run naming UNKNOWN", got, reason)
+	}
+	if got, _ := judgeNineX(start, end, minutes[1:], pending, consumers); got != "not-run" {
+		t.Errorf("one missing minute line = %s, want not-run", got)
+	}
+	grown := []loadPendingReading{pending[0], {end, "github", 2}}
+	const grownReason = "github pending grew 1 -> 2; prefix lag UNKNOWN: 25 minute lines missing after minute 5"
+	if got, reason := judgeNineX(start, end, nil, grown, consumers); got != "fail" || reason != grownReason {
+		t.Errorf("growing backlog with no minute lines = %s %q, want fail %q", got, reason, grownReason)
+	}
+	minutes[0].Consumers["github"] = 11
+	if got, _ := judgeNineX(start, end, minutes, pending, consumers); got != "fail" {
+		t.Errorf("lag above 10 s = %s, want fail", got)
+	}
+	minutes[0].Consumers["github"] = 2
+	pending[1].Pending = 2
+	if got, _ := judgeNineX(start, end, minutes, pending, consumers); got != "fail" {
+		t.Errorf("growing backlog = %s, want fail", got)
+	}
 }
 
 // readLoadConsumers reads the consumers member of GET /legion/v1/state, alone (`jq .consumers`) or

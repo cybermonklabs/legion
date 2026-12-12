@@ -22,6 +22,17 @@
   ],
   "hosted": [
     {
+      "script": "trees-in-flight-judge-fixtures.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 5,
+      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/trees-in-flight-judge.sh over the committed fixtures of scripts/e2e/testdata/trees-in-flight/ and reaches no service.",
+      "jj": false
+    },
+    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -570,6 +581,10 @@
     {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
+    },
+    {
+      "script": "trees-in-flight-judge.sh",
+      "needs": "the JSON array that gcloud logging read --format=json prints for the daemon's per-minute tree lines, on its standard input, with its --revision, --from and --to, and jq"
     },
     {
       "script": "approved-version-news.sh",

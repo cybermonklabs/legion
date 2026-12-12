@@ -2,7 +2,7 @@
 
 - `admission-pass-load.sh`
 
-  The real daemon of two commits, the base and the head, at INFRA's size and under R3's load, each on a PostgreSQL 18 and a JetStream of its own.
+  The real daemon of one or two commits, at INFRA's size and under the selected load, each on a PostgreSQL 18 and a JetStream of its own.
   It reads every admission pass, each consumer's lag and each completion's next start, and prints one `RESULT` line per check and arm and a closing `VERDICT`.
   No model, GitHub App, deployed Dispatch or Docker.
 
@@ -14,8 +14,8 @@ It runs as a Job on the build farm, never on a shared host: a check's run takes 
 
 ## What it runs
 
-For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch to it (below), and the turn and rank patches to the arms each names, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
-It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so both arms are seeded and driven by the same code.
+For each arm the script archives its commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch and the selected turn and rank patches, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
+It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so two-arm runs are seeded and driven by the same code.
 It refuses an arm whose tree the sleeps patch, the turn patch, the rank patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
 A run whose two trees' migrations differ prints `VERDICT not-run` before any build and exits 0, since one seed serves both arms.
 
@@ -115,6 +115,33 @@ A smoke requires one such line of each arm that ran with the patch.
 
 - `c-keeps-up`: 30 minutes of Dispatch events at 1/s, GitHub check settlements at 0.5/s (5 of them review approvals) and listener wakes at 2/s, with the 20 completions spread over the window and each consumer read every minute.
 
+- `c-keeps-up-9x`: the head arm alone, for 30 minutes: Dispatch events at 2/s, GitHub envelopes at
+  nine times the measured rate in the measured mix (`LOAD_GITHUB_MIX_FILE`), and listener wakes at
+  1.5/s. After minute 5 each consumer's `prefixLagSeconds` in the daemon's minute lines must stay at
+  most 10 s, and no consumer's JetStream pending count may be higher at the end than at minute 10. A
+  daemon that writes no minute lines leaves the lag bound `UNKNOWN`: the result is `not-run` unless
+  the pending rule already failed, and its reason names each consumer's pending counts.
+
+- `c-hot-tree`: the head arm alone, for 20 minutes: Dispatch events at 1/s, GitHub envelopes at the
+  measured rate in the measured mix, and listener wakes at 2/s, and from minute 5 a burst of 1,000
+  check settlements for one tree in 60 s. The script applies
+  `scripts/e2e/admission-pass-load-ack.patch`, so the daemon logs each acknowledgement with its
+  stream sequence. A fact envelope completes at the first 100 ms poll that finds its
+  `processed_events` row (never its `processed_at`); an envelope with no fact completes at its
+  logged acknowledgement. Each consumer's acknowledgement floor is recorded as context only. After
+  the window the run waits up to 2 minutes for every published envelope to complete; an envelope
+  still without a completion then is a failure. The other trees' facts published during the burst
+  and the 10 minutes after it must complete within 10 s at p99, and the hot tree's backlog within
+  10 minutes after the burst.
+
+  Make the measured mix just before the run with `python3 scripts/e2e/github_mix.py --to <T>`, where
+  `<T>` is the run's start in UTC. The script counts the Envoy listener's `github published ...
+  result=stored` lines and its `checks settlement published` lines in `[T-24h, T)`. It writes the
+  window, the two log queries, the subject filters, each kind's count, the total, the shares and the
+  rate. It exits nonzero for an empty window or a subject it cannot classify. Use the same file for
+  the head run and each planted-fault run. `python3 -m unittest scripts/e2e/test_github_mix.py`
+  tests the counter.
+
 - `measure`: the three checks, each arm in turn.
 
 With `LOAD_HEAD`, `LOAD_BASE` and a new `LOAD_WORK` set for each run:
@@ -153,7 +180,7 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 - `LOAD_HEAD`, required: the head commit.
 
-- `LOAD_BASE`: the base commit, required unless `LOAD_BASE_REPORTS` names a directory of an earlier run's base reports, which runs the head arm alone and judges it against them.
+- `LOAD_BASE`: the base commit, required unless `LOAD_BASE_REPORTS` names an earlier run's base reports or the mode is `c-keeps-up-9x` or `c-hot-tree`.
 
 - `LOAD_SOURCE`: the git repository holding both commits, this checkout when unset.
 
@@ -177,6 +204,9 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 - `LOAD_SCALE`: the seed's share of INFRA's size, 1 when unset, 0.05 for a smoke.
 
 - `LOAD_WINDOW`: a Go duration replacing each mode's own load window.
+
+- `LOAD_GITHUB_MIX_FILE`: the measured GitHub mix `scripts/e2e/github_mix.py` wrote, which
+  `c-keeps-up-9x` and `c-hot-tree` require; the head run and each planted-fault run read the same file.
 
 - `LOAD_OUT_URL`: a `gs://` prefix each run's output is copied to as it ends.
 
@@ -222,3 +252,27 @@ The log is the evidence, never the Job's phase.
 
 Each run's output, under `out/<check>/<arm>/` and copied to `LOAD_OUT_URL`, holds the daemon's log, the driver's output (`proof.log`), the report the judge reads, the raw series (`consumers.jsonl`, `state-consumers.jsonl`, `statement-reads.jsonl`, `completions.jsonl`, and a burst's `statements.jsonl`), `pg-stat-statements.csv`, the OMP stand-in's log, and the PostgreSQL, `initdb` and nats-server logs.
 A reading of `state-consumers.jsonl` whose state route answered other than 200 holds `refused`, its status and body, in place of `consumers`: the route answers `500 state unavailable` once its read waits out its own 60 s bound.
+
+## Production minute-line judge
+
+Pipe the JSON array returned by `gcloud logging read --format=json` for the daemon's minute lines into
+`bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end>`.
+The interval is UTC, start inclusive and end exclusive. An empty log is `UNKNOWN` and exits nonzero.
+Run `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
+
+## Hot-tree controls
+
+The hot-tree commit-delay control applies `scripts/e2e/admission-pass-load-commit-delay.patch` to a
+scratch commit with `treelock.Take` before building its daemon. The patch refuses to apply where
+that insertion point is absent. It delays other trees by 30 seconds after their locks are taken;
+compare the observed completion times with `processed_events.processed_at`, which is the transaction
+start time, not the commit time. Run this control on the concurrent-trees head, not on main before
+the tree-lock module exists.
+
+For the one-key control, replace `hashtext('tree/' || t)` with `hashtext('tree/project')` in
+the tree-lock migration, leaving the write fence unchanged. For the stop-before-drain control,
+set `LOAD_WINDOW=6m`, so the run ends immediately after the burst. For the acknowledgement-record
+control, set `LOAD_ACK_RECORD=off`: the daemon logs no acknowledgement, so every envelope with no
+fact has no completion and counts as a failure. Run each control with the head run's
+`LOAD_GITHUB_MIX_FILE`, in a separate scratch change or load window, and keep its result with the
+ordinary run.

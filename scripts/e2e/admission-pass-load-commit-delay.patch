@@ -1,0 +1,33 @@
+diff --git a/packages/daemon/internal/treelock/treelock.go b/packages/daemon/internal/treelock/treelock.go
+--- a/packages/daemon/internal/treelock/treelock.go
++++ b/packages/daemon/internal/treelock/treelock.go
+@@ -1 +1,2 @@
+ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
++	defer rigDelayAfterTake(ctx, tx)
+diff --git a/packages/daemon/internal/treelock/rig_commit_delay.go b/packages/daemon/internal/treelock/rig_commit_delay.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/treelock/rig_commit_delay.go
+@@ -0,0 +1,22 @@
++package treelock
++
++import (
++	"context"
++	"strings"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++)
++
++func rigDelayAfterTake(ctx context.Context, tx pgx.Tx) {
++	var fence string
++	if err := tx.QueryRow(ctx, "select coalesce(current_setting('legion.fence', true), '')").Scan(&fence); err != nil || !strings.HasPrefix(fence, "trees:") || fence == "trees:" {
++		return
++	}
++	for _, root := range strings.Split(strings.TrimPrefix(fence, "trees:"), ",") {
++		if root == "ACME-1" {
++			return
++		}
++	}
++	time.Sleep(30 * time.Second)
++}

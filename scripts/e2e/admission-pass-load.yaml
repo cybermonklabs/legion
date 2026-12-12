@@ -30,11 +30,14 @@
 # duration replacing each mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
 # `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports,
 # `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
+# MIX_GENERATION and MIX_SHA256 name the measured GitHub mix `scripts/e2e/github_mix.py --to <T>`
+# wrote, staged as `github-mix.json` under the run's input prefix, which c-keeps-up-9x and c-hot-tree
+# require and the head run and each planted-fault run reuse; both are `none` for every other mode.
 #   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> \
 #     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none TURN_PATCH_ARMS='base head' RANK_PATCH_ARMS='base head' \
-#     DELAY_MS=1 LIVE_ISSUES_SLEEP=0s PASS_READ_SLEEP=0s SCALE=0.05 ARMS='base head' WINDOW=mode BASE_REPORTS=none \
+#     DELAY_MS=1 LIVE_ISSUES_SLEEP=0s PASS_READ_SLEEP=0s SCALE=0.05 ARMS='base head' WINDOW=mode BASE_REPORTS=none MIX_GENERATION=none MIX_SHA256=none \
 #     OWNER=<person> PROJECT=<project> OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
+#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "MIX_GENERATION", "MIX_SHA256", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
 #     < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
@@ -120,6 +123,8 @@ spec:
         - {name: ARMS, value: "${ARMS}"}
         - {name: WINDOW, value: "${WINDOW}"}
         - {name: BASE_REPORTS, value: "${BASE_REPORTS}"}
+        - {name: MIX_GENERATION, value: "${MIX_GENERATION}"}
+        - {name: MIX_SHA256, value: "${MIX_SHA256}"}
         - {name: GOFLAGS, value: "-p=2"}
         - name: NODE_NAME
           valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
@@ -145,6 +150,12 @@ spec:
             gcloud storage cp "gs://$BUCKET/out/builds/$BASE_REPORTS" /scratch/base-reports.tgz
             tar -xzf /scratch/base-reports.tgz -C /scratch/base-reports
             LOAD_BASE_REPORTS=/scratch/base-reports
+          fi
+          export LOAD_GITHUB_MIX_FILE=''
+          if [ "$MIX_GENERATION" != none ]; then
+            gcloud storage cp "gs://$BUCKET/in/builds/$RUN/github-mix.json#$MIX_GENERATION" /scratch/github-mix.json
+            echo "$MIX_SHA256  /scratch/github-mix.json" | sha256sum --check
+            LOAD_GITHUB_MIX_FILE=/scratch/github-mix.json
           fi
           git clone --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion /scratch/src
           cd /scratch/src

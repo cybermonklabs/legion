@@ -251,6 +251,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the load cell's GitHub mix counter
+        run: python3 -m unittest -v test_github_mix
+        working-directory: scripts/e2e
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go
