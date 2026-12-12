@@ -1,0 +1,170 @@
+package daemon
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// The owning architect's done on a child held with its task stopped, whose own pull request merged,
+// stands the child in verifying, and Dispatch ends at the child's testing once the status writes the
+// daemon queued for it have run, also where an event that moves no status lands on the issue between
+// a write's read and its request, as the upload of the child's close-wait.md that the same move
+// queues can: the write reads the issue again and lands. Dispatch must not be left at the done
+// while the record holds the child in verifying, since the status repair passes over an issue
+// Dispatch shows out of the workflow.
+//
+// The fault it catches is a set-back no write of which survives a refused request: the move's
+// testing queued as an ordinary status row observed at the done, whose retry after Dispatch's
+// ISSUE_CHANGED finishes unwritten while Dispatch shows a status out of the workflow
+// (statusStillWanted), the case a re-assert's own rule exists for (record.ReassertStatusWrite).
+func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	baseURL, token := startScratchDispatch(t)
+	child := createScratchDispatchIssue(t, baseURL, dispatch.LegionLabel)
+	setDispatchStatus(t, baseURL, child, "todo")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const root, repo, number = "LEGION-9000", "acme/widgets", 43
+	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger())
+	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
+		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
+		t.Fatalf("apply the merge: %v", err)
+	}
+
+	// The owning architect writes done on the child in Dispatch, and the daemon applies its event.
+	setDispatchStatus(t, baseURL, child, "done")
+	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
+	if err != nil {
+		t.Fatalf("read %s: %v", child, err)
+	}
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: shown.LastSeq,
+		Type: "issue.updated", Status: "done", Title: child, Parent: root, Rank: "V", ActorSession: "session-architect", HandedOver: true,
+		StatusChanged: true}, engine); err != nil {
+		t.Fatalf("apply the architect's done: %v", err)
+	}
+	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying {
+		t.Fatalf("after the architect's done %s stands in %s, want verifying", child, got.Phase)
+	}
+
+	// A comment lands on the child while the first status row is between its read and its request.
+	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
+		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
+	}}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
+		now: time.Now, log: quietLogger()}
+	// The child's status rows and close-wait.md uploads run as the outbox's lanes run them: oldest
+	// first among those due (record's outboxInOrder holds a status row behind an older unfinished
+	// one and behind an older unfinished upload), each finished before the next is read; a row that
+	// answers an error is due again, as its backoff makes it.
+	ran := 0
+	for range 8 {
+		var due []record.OutboxRow
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			due, err = records.DueRows(ctx, tx, "LEGION", child,
+				[]record.OutboxKind{record.OutboxKindDispatchStatus, record.OutboxKindCloseWaitPublish}, time.Now())
+			return err
+		}); err != nil {
+			t.Fatalf("read the due rows of %s: %v", child, err)
+		}
+		if len(due) == 0 {
+			break
+		}
+		row := due[0]
+		if row.Kind == record.OutboxKindDispatchStatus {
+			ran++
+		}
+		t.Logf("%s row %d: %s", row.Kind, row.ID, row.Payload)
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+		if err := runner.execute(ctx, row); err != nil {
+			t.Logf("%s row %d answered %v", row.Kind, row.ID, err)
+			if _, err := pool.Exec(ctx, "update outbox set lease_token = null, lease_until = null where id = $1", row.ID); err != nil {
+				t.Fatalf("release row %d: %v", row.ID, err)
+			}
+			continue
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}); err != nil {
+			t.Fatalf("finish row %d: %v", row.ID, err)
+		}
+	}
+	if ran == 0 {
+		t.Fatalf("the architect's done queued no status write of %s", child)
+	}
+	if !client.done {
+		t.Fatal("the comment was never made, so nothing overtook the row's read")
+	}
+	if got := dispatchStatusOf(t, baseURL, token, child); got != "testing" {
+		t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want testing: the record holds it in verifying", child, got)
+	}
+}
+
+// seedHeldMergedChildRecord records root as a tree in implementing and child under it, held from
+// admitted with its one task stopped before its first step, the task holding child's own branch,
+// whose pull request number is open on it, and the root's architect claim as session-architect.
+func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.Store, root, child, repo string, number int) {
+	t.Helper()
+	ctx := context.Background()
+	parent := root
+	roles := planwords.BuiltinRoles()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
+			Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}); err != nil {
+			return err
+		}
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
+			Title: child, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}, HandedOver: true,
+			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, child, claim.RoleArchitect), GivenAt: time.Now()}
+		tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskStopped}}
+		var steps []record.PlanStep
+		for i, role := range []string{"implementer", "reviewer"} {
+			steps = append(steps, record.PlanStep{Issue: child, Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type, Agent: claim.Agent(role)})
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "update plan_tasks set branch = $3 where issue = $1 and task = $2", child, "a", claim.IssueBranch(child)); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,
+			Branch: claim.IssueBranch(child), Base: "main", HeadSHA: "head-43", Failing: []string{}, MergeState: record.MergeStateClean}); err != nil {
+			return err
+		}
+		project, err := claim.ProjectToken("LEGION")
+		if err != nil {
+			return err
+		}
+		architect, err := claim.NewToken(project, root, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, 'session-architect', '', 'working', 0, 0, 0, 0)`, string(architect), root)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the held merged child: %v", err)
+	}
+}
