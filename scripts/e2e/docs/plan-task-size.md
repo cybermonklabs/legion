@@ -1,7 +1,7 @@
 # plan-task-size.sh
 
 `bash scripts/e2e/plan-task-size.sh` runs `TestPlanTaskSizeLive`, a focused real-process proof of a plan task's `size`, a whole number of minutes from 1 to 10000, and of a size-only change of a running plan.
-It uses the existing `ownerStepsRig`: real Dispatch subprocesses, real HTTP registration, the whole daemon and the claimant worker stream.
+It uses `ownerStepsRig`: real Dispatch subprocesses, real HTTP registration, the whole daemon and the claimant worker stream.
 GitHub, Envoy's listener and the worker runtime are the rig's stand-ins; no model, Docker, user namespace or external service account is used.
 The project uses `config.Project{}`, with no experiment override.
 
@@ -87,13 +87,13 @@ The ordinary build then reads every version the candidate stored, and the live d
 
 `c-size-plan` creates a separate plan with `size="45"`, registers version 1, opens its gate and holds the implementer working without completing it.
 It publishes version 2, changing only the task's size to 90 through the edit route, and registers it through the daemon's HTTP route.
-It asserts version advancement, that version 2 reads `size="90"` and that every attribute list gives the JSON number 90, and compares task state/counts, plan-step rows, the phase-entry row, worker claim, claim token, session, locator, working state, step-start records and Spawn/Resume counts before and after registration and the existing settle interval.
+It asserts version advancement, that version 2 reads `size="90"` and that every attribute list gives the JSON number 90, and compares task state/counts, plan-step rows, the phase-entry row, worker claim, session, locator, working state, step-start records and Spawn/Resume counts before and after registration and the settle interval (`liveSettle`).
 It also refuses any new task sent to that implementer and records both registration responses and the identity observations.
 Nothing calls `stop_task`, finishes the task or replaces its worker, and no production issue is used.
 
 The wrapper requires the driver's own PASS line; a skip or an unmatched test name is not a successful proof.
 The evidence records observations, not a production deployment result.
-The read of the three texts that tell owners and planners about `size` and production's `/healthz` are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
+The read of the three texts that no longer ask for a `size` and production's `/healthz` are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
 
 ## External controls
 
@@ -103,17 +103,17 @@ Build the reader and the writer from the mutated source as above, and the driver
 - Accept the unit form in a write: let `minutesAttributeValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, which checks the value an edit gives, take a string in the unit form as its minutes.
   The ordinary build's checks still pass; the candidate's refusal of the edit giving the first unit-form value must fail, and that of `90m` with it.
 
-- Keep the unit-form reader: let `parseTypedAttributeValue` in the same file read a `minutes` value that `strconv.ParseUint` refuses with the duration grammar `main` has (`parseMinutesAttributeValue`).
+- Keep the unit-form reader: let `parseTypedAttributeValue` in the same file read a `minutes` value that `strconv.ParseUint` refuses with the duration grammar `6cece6d2631c` has (`git show 6cece6d2631c:packages/envoy/internal/dispatch/pmdoc/schema.go`, `parseMinutesAttributeValue`).
   The ordinary build's refused parse of `size="90m"` must fail.
 
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write a `minutes` value as the JSON string it writes for every other kind.
   The ordinary build's checks still pass; the candidate's first read of the plan it created must fail its JSON-number assertion.
 
-- Make size creatable at the size pull request's version: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+- Make size creatable at 16, as `20261210181500` made it: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
   The ordinary build's refusal of the edit that adds a size must fail.
 
-- Restore main's three texts: check out `main`'s `packages/daemon/internal/prompts/go/architect-common.md`, `packages/daemon/internal/prompts/roles/planner.md` and `skills/legion-architect/references/plan.md`.
-  This control is a read of those three files, not the driver: `git grep -n size -- <the three files>` must find main's request for a size and its example, where the head holds none.
+- Restore the three texts of `6cece6d2631c`: check out `6cece6d2631c`'s `packages/daemon/internal/prompts/go/architect-common.md`, `packages/daemon/internal/prompts/roles/planner.md` and `skills/legion-architect/references/plan.md`.
+  This control is a read of those three files, not the driver: `git grep -n size -- <the three files>` must find that commit's request for a size and its example, where this change holds none.
 
 - Refuse a size-only change in the running-task comparison: let `compareVersion` in `packages/daemon/internal/workflow/plan_given.go` refuse a later version that changes no task (`plan.ChangedTasks` empty) while a task of the plan runs, with `intake.PlanRefused`.
   The daemon's plan reads no size, so a size-only version changes no task, and `plan.RunningChange` alone is never reached for it.

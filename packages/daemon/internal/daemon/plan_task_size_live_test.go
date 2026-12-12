@@ -137,15 +137,15 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
-		// The ordinary build reads every version the candidate stored, and the live document, at its
-		// own version over the raised store.
+		// The ordinary build reads every version the candidate stored, the newest with the live
+		// document, at its own version over the raised store.
 		if !d.stop() {
 			t.Fatal("stop the candidate writer")
 		}
 		d.binary = reader
 		d.start()
 		requireSizeSchema(doc, schema.Version)
-		for index, held := range sizes {
+		for index, held := range sizes[:len(sizes)-1] {
 			read := readSizeDocument(doc, conn, plan, index+1)
 			requireSizeVersion(t, fmt.Sprintf("the ordinary build's read of version %d", index+1), read, held)
 		}
@@ -253,11 +253,11 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 	t.Helper()
 	plan := r.document("size-values.md", sizePlan("90"))
 	sizes := []string{"90"}
-	created := requireSizeDocument(r, conn, plan, 1, "90")
+	latest := requireSizeDocument(r, conn, plan, 1, "90")
 	if cli == "" {
 		r.note("%s is unset: the deployed dispatch command's doc-read --blocks of the document that holds size=\"90\" was not run, and stays a person's record", sizeDispatchCLIEnv)
 	} else {
-		readSizeBlocksWithCLI(r, cli, issue, "size-values.md", created.Listed)
+		readSizeBlocksWithCLI(r, cli, issue, "size-values.md", latest.Listed)
 	}
 	for _, size := range sizeChanges {
 		status, body := sizeEdit(r, plan, size)
@@ -266,25 +266,24 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 			t.Fatalf("the candidate's edit giving size %q = %d %s, want 200", size, status, body)
 		}
 		sizes = append(sizes, size)
-		requireSizeDocument(r, conn, plan, len(sizes), size)
+		latest = requireSizeDocument(r, conn, plan, len(sizes), size)
 	}
+	count := sizeArtifactCount(t, conn, issue)
 	for index, size := range sizeRefused {
-		before := readSizeDocument(r, conn, plan, len(sizes))
 		for _, write := range []struct {
 			name string
 			send func() (int, []byte)
 		}{
-			{"the candidate's replacement holding", func() (int, []byte) { return sizeReplace(r, issue, "size-values.md", before.Live.Token, size) }},
+			{"the candidate's replacement holding", func() (int, []byte) { return sizeReplace(r, issue, "size-values.md", latest.Live.Token, size) }},
 			{"the candidate's edit giving", func() (int, []byte) { return sizeEdit(r, plan, size) }},
 		} {
 			status, body := write.send()
 			requireSizeRefusal(r, write.name, size, sizeRule, status, body)
-			if after := readSizeDocument(r, conn, plan, len(sizes)); !reflect.DeepEqual(after, before) {
+			if after := readSizeDocument(r, conn, plan, len(sizes)); !reflect.DeepEqual(after, latest) {
 				t.Fatalf("%s size %q changed the live text, its token or version, the stored versions or the attributes: before %+v, after %+v",
-					write.name, size, before, after)
+					write.name, size, latest, after)
 			}
 		}
-		count := sizeArtifactCount(t, conn, issue)
 		status, body := sizeCreate(r, issue, fmt.Sprintf("refused-size-%d.md", index), size)
 		requireSizeRefusal(r, "the candidate's creation holding", size, sizeRule, status, body)
 		if after := sizeArtifactCount(t, conn, issue); after != count {
@@ -667,15 +666,13 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 
 // sizeRunObservation is where task a of the walk's issue stands and who works it: the task's row
 // and its steps' rows, the implementer's phase row and entry, the worker its row names, the
-// claim's token, session, state and locator, the step starts, and the runtime's launches of the
-// claim.
+// claim's session, state and locator, the step starts, and the runtime's launches of the claim.
 type sizeRunObservation struct {
 	Task    string
 	Steps   string
 	Phases  string
 	Entry   int64
 	Worker  claim.Token
-	Token   claim.Token
 	Session string
 	State   string
 	Locator string
@@ -688,7 +685,7 @@ type sizeRunObservation struct {
 // its runtime and its operator API, which must agree with the store.
 func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 	r.t.Helper()
-	got := sizeRunObservation{Task: r.taskRow("a"), Token: worker.token, Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
+	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(jsonb_agg(to_jsonb(s) order by position), '[]'::jsonb)::text
 		from plan_steps s where issue = $1 and task = 'a'`, r.key).Scan(&got.Steps); err != nil {
 		r.t.Fatal(err)

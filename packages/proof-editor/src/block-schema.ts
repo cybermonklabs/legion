@@ -8,7 +8,6 @@ import type {
   BlockTypeSchema,
 } from "@legion/contracts";
 import { PARENT_ATTRIBUTE } from "@legion/contracts";
-import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -24,6 +23,7 @@ import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import { lineFeedText, lineNumber } from "./line-feeds.js";
+import { minutesValue, parseMinutesAttribute } from "./minutes-attribute.js";
 import { paragraphLineReader } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -236,25 +236,6 @@ export function typedBlockContent(type: BlockTypeSchema, admitted: readonly stri
   return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
-/**
- * `value` as a `minutes` attribute holds it: a whole number of minutes from 1 to
- * `MINUTES_ATTRIBUTE_MAX`, as pmdoc's validateAttributeValue holds it; any other value is refused
- * in the words pmdoc refuses it with.
- */
-export function minutesValue(typeName: string, name: string, value: unknown): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isInteger(value) ||
-    value < 1 ||
-    value > MINUTES_ATTRIBUTE_MAX
-  ) {
-    throw new Error(
-      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`
-    );
-  }
-  return value;
-}
-
 function parseAttribute(
   typeName: string,
   name: string,
@@ -281,9 +262,7 @@ function parseAttribute(
         );
       return value === "true";
     case "minutes":
-      // A base-10 integer, digits alone, as pmdoc reads it with strconv.ParseUint: no sign, unit,
-      // fraction or space.
-      return minutesValue(typeName, name, /^[0-9]+$/.test(value) ? Number(value) : Number.NaN);
+      return parseMinutesAttribute(typeName, name, value);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(

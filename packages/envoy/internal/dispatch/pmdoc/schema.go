@@ -436,12 +436,12 @@ func validateBlockPointerValues(values []string) error {
 }
 
 // A `minutes` attribute holds a whole number of minutes from 1 to contracts.MinutesAttributeMax,
-// the one bound the editor's block-schema.ts holds too. The read of a written value
+// the one bound the editor's minutes-attribute.ts holds too. The read of a written value
 // (parseTypedAttributeValue), the check of a held one (validateAttributeValue) and the writer
 // (encodeTypedAttribute) each refuse a value outside it.
 //
 // minutesAttributeRule is what a refusal of a `minutes` value says the value must be, in the words
-// the editor's block-schema.ts refuses one with.
+// the editor's minutes-attribute.ts refuses one with.
 var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax)
 
 // minutesAttributeValue is value as a `minutes` attribute holds it: a whole number of minutes from
@@ -474,12 +474,13 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		return value, nil
 	case BlockAttributeMinutes:
 		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
-		// space, and the bound refuses zero and more than contracts.MinutesAttributeMax.
-		minutes, err := strconv.ParseUint(text, 10, 64)
-		if err != nil || minutes < 1 || minutes > contracts.MinutesAttributeMax {
+		// space, and minutesAttributeValue refuses zero and more than contracts.MinutesAttributeMax.
+		parsed, err := strconv.ParseUint(text, 10, 64)
+		minutes, ok := minutesAttributeValue(float64(parsed))
+		if err != nil || !ok {
 			return nil, fmt.Errorf("attribute %q %s", name, minutesAttributeRule)
 		}
-		return float64(minutes), nil
+		return minutes, nil
 	case BlockAttributeStringList:
 		var value []string
 		if err := json.Unmarshal([]byte(text), &value); err != nil {

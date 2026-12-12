@@ -1146,10 +1146,6 @@ func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
 	if version := SchemaVersion(); version >= planTaskSizeCreatableSince {
 		t.Fatalf("this build's manifest is at version %d, which creates size", version)
 	}
-	refusal := "this Dispatch build reads " + size.String() + " but cannot write it yet"
-	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-		t.Errorf("this build creating size = %v, want ErrSchema saying %q", err, refusal)
-	}
 	requireReadFromAndWrittenFrom(t, size, 16, planTaskSizeCreatableSince, markdown, "More.\n")
 	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
 	if err != nil {
@@ -1173,8 +1169,9 @@ func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at planTaskSizeCreatableSince.
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
+	corpus := minutesTestCorpus(t)
 	for name, values := range map[string][]string{
-		"size":   minutesInvalid,
+		"size":   corpus.Invalid,
 		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
 		"docs":   {"not-json", "[1]", "{}"},
 	} {
@@ -1189,13 +1186,13 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range minutesValid {
-		tree, err := Parse(":::plan_task{#task size=\"" + row.written + "\"" + lists + "}\nBody.\n:::\n")
+	for _, row := range corpus.Valid {
+		tree, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n")
 		if err != nil {
-			t.Fatalf("this build reading size=%q: %v", row.written, err)
+			t.Fatalf("this build reading size=%q: %v", row.Written, err)
 		}
-		if got := tree.Children[0].Attrs.Block["size"]; got != row.minutes {
-			t.Errorf("this build reads size=%q as %v (%T), want the number %v", row.written, got, got, row.minutes)
+		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
+			t.Errorf("this build reads size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
 		}
 	}
 	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
@@ -1224,8 +1221,8 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
-	for _, row := range minutesValid {
-		written, minutes := row.written, row.minutes
+	for _, row := range corpus.Valid {
+		written, minutes := row.Written, row.Minutes
 		t.Run(written, func(t *testing.T) {
 			tree, err := ParseForWrite(":::plan_task{#task size=\""+written+"\""+lists+"}\nBody.\n:::\n", nil)
 			if err != nil {

@@ -27,9 +27,7 @@ Legion does in its place.
 ```
 
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
-  A change of `serves` alone changes no task.
-
-- A change of `size` alone changes no task.
+  A change of `serves` or `size` alone changes no task.
 
 - List the repository guides the task's change matches by name in `skills` and the agent files of the directories it touches by path in `docs`, as `skill://legion-worker/references/repository-guides.md` says.
   Read the release's block schema with `curl -fsS "$DISPATCH_URL/api/v1/schema/blocks" | jq '.types[] | select(.name == "plan_task") | .attributes'`.

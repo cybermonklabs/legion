@@ -101,18 +101,11 @@ const KEPT_BUILD_WAIT_MS = 900_000;
 const KEPT_BUILD_POLL_MS = 250;
 
 /** A typed block's attribute as Dispatch's blocks read lists it (model.BlockAttributeValue): its
- *  name, its value unescaped and unquoted, and the kind the block schema declares it. A `minutes`
- *  attribute's value, a task's size, comes as the JSON number of whole minutes and is held here as
- *  its decimal text, as the opening line writes it. */
+ *  name, its value unescaped and unquoted (a `minutes` attribute's, a task's size, the JSON number
+ *  of whole minutes Dispatch serves), and the kind the block schema declares it. */
 const BlockAttribute = z.strictObject({
   name: z.string(),
-  value: z.union([
-    z.string(),
-    z
-      .number()
-      .int()
-      .transform((minutes) => String(minutes)),
-  ]),
+  value: z.union([z.string(), z.number().int()]),
   kind: z.string(),
 });
 

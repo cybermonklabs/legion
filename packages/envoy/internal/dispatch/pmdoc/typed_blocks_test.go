@@ -65,44 +65,49 @@ func minutesTestSchema(defaultValue any) BlockSchema {
 	}
 }
 
-// minutesTestRow is a written `minutes` value and the minutes it reads as. The editor's
-// block-schema.test.ts holds the same rows.
-type minutesTestRow struct {
-	written string
-	minutes float64
+// minutesAttributeTestRow is a written `minutes` value and the minutes it reads as.
+type minutesAttributeTestRow struct {
+	Written string  `json:"written"`
+	Minutes float64 `json:"minutes"`
 }
 
-// minutesValid is each written value the kind reads: the least, whole hours, the most, and an
-// integer with leading zeros, which the integer parser reads as the number it spells.
-var minutesValid = []minutesTestRow{
-	{"1", 1}, {"45", 45}, {"90", 90}, {"120", 120}, {"10000", 10000}, {"090", 90},
+type minutesAttributeTestCases struct {
+	Valid   []minutesAttributeTestRow `json:"valid"`
+	Invalid []string                  `json:"invalid"`
 }
 
-// minutesInvalid is each written value the kind refuses: a unit or a duration, a fraction, a sign,
-// zero, more than the bound, nothing, a space, a line ending, an exponent, a base prefix, a digit
-// separator, a word, and digits past what an unsigned 64-bit integer holds.
-var minutesInvalid = []string{
-	"90m", "1h30m", "30s", "2h", "1.5", "-1", "+5", "0", "10001", "", " ", " 90", "90 ", "90\n",
-	"1e2", "0x10", "1_000", "NaN", "99999999999999999999999",
+// minutesTestCorpus is the written `minutes` values the kind reads (Valid) and those it refuses
+// (Invalid), from the corpus the editor's block-schema.test.ts and manifest-schema.test.ts read too.
+func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../contracts/fixtures/minutes-attribute-values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases minutesAttributeTestCases
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	return cases
 }
 
 func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
-	for _, row := range minutesValid {
-		t.Run(row.written, func(t *testing.T) {
-			value, err := parseTypedAttributeValue("timed", "duration", attr, row.written)
-			if err != nil || value != row.minutes {
-				t.Fatalf("parse minutes %q = %v, %v; want %v", row.written, value, err, row.minutes)
+	for _, row := range minutesTestCorpus(t).Valid {
+		t.Run(row.Written, func(t *testing.T) {
+			value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
+			if err != nil || value != row.Minutes {
+				t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
 			}
-			tree, err := Parse(":::timed{#timed-1 duration=\"" + row.written + "\"}\nBody.\n:::\n")
+			tree, err := Parse(":::timed{#timed-1 duration=\"" + row.Written + "\"}\nBody.\n:::\n")
 			if err != nil {
 				t.Fatalf("parse fixture markdown: %v", err)
 			}
-			if got := tree.Children[0].Attrs.Block["duration"]; got != row.minutes {
-				t.Fatalf("parsed duration = %v (%T), want %v", got, got, row.minutes)
+			if got := tree.Children[0].Attrs.Block["duration"]; got != row.Minutes {
+				t.Fatalf("parsed duration = %v (%T), want %v", got, got, row.Minutes)
 			}
-			for _, value := range []any{row.minutes, int64(row.minutes)} {
+			for _, value := range []any{row.Minutes, int64(row.Minutes)} {
 				if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
 					t.Fatalf("validate %v (%T): %v", value, value, err)
 				}
@@ -110,12 +115,12 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
 				}
-				if want := fmt.Sprintf("%.0f", row.minutes); text != want {
+				if want := fmt.Sprintf("%.0f", row.Minutes); text != want {
 					t.Fatalf("encode %v (%T) = %q, want the plain integer %q", value, value, text, want)
 				}
 				back, err := parseTypedAttributeValue("timed", "duration", attr, text)
-				if err != nil || back != row.minutes {
-					t.Fatalf("encoded %q reads as %v, %v; want %v", text, back, err, row.minutes)
+				if err != nil || back != row.Minutes {
+					t.Fatalf("encoded %q reads as %v, %v; want %v", text, back, err, row.Minutes)
 				}
 			}
 			raw, err := tree.JSON()
@@ -145,7 +150,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render numeric attribute: %v", err)
 			}
-			want := fmt.Sprintf(":::timed{#timed-1 duration=\"%.0f\"}\nBody.\n:::\n", row.minutes)
+			want := fmt.Sprintf(":::timed{#timed-1 duration=\"%.0f\"}\nBody.\n:::\n", row.Minutes)
 			if rendered != want {
 				t.Fatalf("canonical minutes = %q, want %q", rendered, want)
 			}
@@ -275,7 +280,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	// A default, so a null the tree holds is a value refused rather than one read as absent.
 	useTestBlockSchema(t, minutesTestSchema(float64(45)))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
-	for _, raw := range minutesInvalid {
+	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}

@@ -4,6 +4,7 @@ import { DOMParser, DOMSerializer, Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
+import minutesAttributeValues from "../../../contracts/fixtures/minutes-attribute-values.json";
 import { withMarksEditor } from "../../tests/marks-editor.js";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "../../tests/paste.js";
 import {
@@ -502,38 +503,6 @@ function thrownBy(run: () => unknown): Error | undefined {
   return undefined;
 }
 
-// The written `minutes` values the kind reads, and the minutes each reads as, and the ones it
-// refuses: pmdoc's typed_blocks_test.go holds the same rows (minutesValid, minutesInvalid).
-const minutesValid: readonly { written: string; minutes: number }[] = [
-  { written: "1", minutes: 1 },
-  { written: "45", minutes: 45 },
-  { written: "90", minutes: 90 },
-  { written: "120", minutes: 120 },
-  { written: "10000", minutes: 10000 },
-  { written: "090", minutes: 90 },
-];
-const minutesInvalid: readonly string[] = [
-  "90m",
-  "1h30m",
-  "30s",
-  "2h",
-  "1.5",
-  "-1",
-  "+5",
-  "0",
-  "10001",
-  "",
-  " ",
-  " 90",
-  "90 ",
-  "90\n",
-  "1e2",
-  "0x10",
-  "1_000",
-  "NaN",
-  "99999999999999999999999",
-];
-
 await test("minutes attributes parse, edit and serialize whole minutes", async () => {
   const schemaWithDefault = (value?: string | boolean | number): BlockSchema => ({
     version: 1,
@@ -551,7 +520,8 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
   const minutesSchema = schemaWithDefault();
   const proof = await createHeadlessProof({ blockSchema: minutesSchema });
   const markdown = (value: string) => `:::timed{#timed-1 duration="${value}"}\nBody.\n:::\n`;
-  for (const { written, minutes } of minutesValid) {
+  const { valid, invalid: invalidWritten } = minutesAttributeValues;
+  for (const { written, minutes } of valid) {
     const doc = proof.parseMarkdown(markdown(written));
     assert(doc.child(0).attrs.duration === minutes, `${written} did not parse to ${minutes}`);
     const json = proof.schema.nodeFromJSON(JSON.parse(JSON.stringify(doc.toJSON())));
@@ -592,7 +562,7 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
       `edited duration ${value} did not round-trip`
     );
   }
-  for (const value of minutesInvalid) {
+  for (const value of invalidWritten) {
     const error = thrownBy(() => proof.parseMarkdown(markdown(value.replaceAll("\n", "&#xA;"))));
     assert(error?.message.includes('"duration"') === true, `accepted written minutes ${value}`);
   }
@@ -641,7 +611,7 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
     markdown("45"),
     ({ handle, view }) => {
       const container = document.createElement("div");
-      for (const { written, minutes } of minutesValid) {
+      for (const { written, minutes } of valid) {
         handle.setMarkdown(markdown(written));
         assert(view.state.doc.child(0).attrs.duration === minutes, `live parse of ${written}`);
         assert(handle.setBlockAttributes("timed-1", { duration: minutes }), "live minutes edit");
@@ -676,7 +646,7 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
         );
       }
       const element = container.querySelector("section")!;
-      for (const value of minutesInvalid) {
+      for (const value of invalidWritten) {
         element.setAttribute("data-proof-block-attr-duration", value);
         const refused = DOMParser.fromSchema(view.state.schema).parse(container);
         assert(refused.child(0).type.name !== "timed", `DOM accepted minutes ${value}`);

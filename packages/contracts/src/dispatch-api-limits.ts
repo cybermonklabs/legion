@@ -66,8 +66,8 @@ export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
  * holds at least one. The plan document writes the value as a base-10 integer (`size="90"`), the
  * document holds the number, and Dispatch refuses a unit, a fraction, a sign, zero and more than
  * this, in a read and in a write. Generated into Go as `contracts.MinutesAttributeMax`, which
- * pmdoc enforces; the document editor (`packages/proof-editor/src/block-schema.ts`) refuses past
- * the same number.
+ * pmdoc enforces; the document editor (`packages/proof-editor/src/minutes-attribute.ts`) refuses
+ * past the same number.
  */
 export const MINUTES_ATTRIBUTE_MAX = 10_000;
 

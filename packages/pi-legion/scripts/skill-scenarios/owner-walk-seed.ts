@@ -39,7 +39,7 @@ import { Captured, OwnerWalkFixture } from "./owner-walk-contracts";
 import { type PlanTask, planTasks } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
-import { OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
+import { blockAttributeText, OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
 import { agentGet, fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
 /** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
@@ -156,9 +156,7 @@ export async function ownerWalkIssues(
   );
 }
 
-/** One text read supplies both the Markdown and its canonical block ranges and decoded attributes.
- *  A `minutes` attribute's value, a task's size, comes as the JSON number of whole minutes and is
- *  held as its decimal text. */
+/** One text read supplies both the Markdown and its canonical block ranges and decoded attributes. */
 const TextWithBlocks = z.looseObject({
   markdown: z.string(),
   blocks: z.array(
@@ -168,18 +166,7 @@ const TextWithBlocks = z.looseObject({
       from: z.number().int(),
       to: z.number().int(),
       attributes: z
-        .array(
-          z.looseObject({
-            name: z.string(),
-            value: z.union([
-              z.string(),
-              z
-                .number()
-                .int()
-                .transform((minutes) => String(minutes)),
-            ]),
-          })
-        )
+        .array(z.looseObject({ name: z.string(), value: blockAttributeText }))
         .optional(),
     })
   ),

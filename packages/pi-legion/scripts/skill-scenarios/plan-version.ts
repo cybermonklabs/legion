@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import { PlanRequest, positive } from "./scored-runs-contracts";
+import { blockAttributeText, PlanRequest, positive } from "./scored-runs-contracts";
 
 /** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as it is read here:
  * the issue the document is on, null for a document on no issue, and its latest version. */
@@ -17,9 +17,7 @@ export const DispatchDocument = z.object({
 
 /** What Dispatch's version read answers (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`):
  * the version's markdown, its number, and each typed block's byte range in that markdown and its
- * attributes. A Dispatch that predates the blocks answers no `blocks`. A `minutes` attribute's
- * value, a task's size, comes as the JSON number of whole minutes and is held as its decimal text,
- * as the label's Dispatch client holds it (`attributeValue`). */
+ * attributes. A Dispatch that predates the blocks answers no `blocks`. */
 export const DispatchVersion = z.object({
   markdown: z.string(),
   number: z.number().int(),
@@ -31,18 +29,7 @@ export const DispatchVersion = z.object({
         from: z.number().int(),
         to: z.number().int(),
         attributes: z
-          .array(
-            z.object({
-              name: z.string().min(1),
-              value: z.union([
-                z.string(),
-                z
-                  .number()
-                  .int()
-                  .transform((minutes) => String(minutes)),
-              ]),
-            })
-          )
+          .array(z.object({ name: z.string().min(1), value: blockAttributeText }))
           .nullish(),
       })
     )

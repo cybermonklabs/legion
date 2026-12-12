@@ -15,9 +15,9 @@ import {
   type BlockTypeSchema,
   creatable,
   creatableValue,
-  minutesValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
+import { minutesValue } from "./minutes-attribute.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;

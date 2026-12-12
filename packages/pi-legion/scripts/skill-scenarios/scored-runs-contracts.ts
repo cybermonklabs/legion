@@ -615,6 +615,18 @@ export const LaunchAnswer = z.strictObject({
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
 
+/** A typed block attribute's value as a Dispatch read of a document's blocks answers it, held as
+ * text: the JSON string of every kind but `minutes`, and the decimal text of the JSON number of
+ * whole minutes Dispatch answers for a `minutes` attribute, a task's size, as the plan document
+ * writes it and the label's Dispatch client holds it (`attributeValue`). */
+export const blockAttributeText = z.union([
+  z.string(),
+  z
+    .number()
+    .int()
+    .transform((minutes) => String(minutes)),
+]);
+
 /** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it. */
 export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
