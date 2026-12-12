@@ -3372,12 +3372,24 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
-	beforeRestore := len(slots)
+	// The restore writes only the rows it gives back and the release marks of their issues
+	// (grantSlot), so where the read the line was judged from still stood before it (lastStands),
+	// the read after it is that read with the restored issues read again by key (refreshRestored)
+	// rather than a second read of the project; otherwise it is the project's full read.
+	stood, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return 0, released, err
+	}
+	restoredFrom := len(slots)
 	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, &moves); err != nil {
 		return 0, released, err
 	}
-	if len(slots) != beforeRestore {
-		if read, err = a.readPass(ctx, tx); err != nil {
+	if len(slots) != restoredFrom {
+		restored := make([]string, 0, len(slots)-restoredFrom)
+		for _, slot := range slots[restoredFrom:] {
+			restored = append(restored, slot.Issue)
+		}
+		if read, err = a.refreshRestored(ctx, tx, read, restored, stood); err != nil {
 			return 0, released, err
 		}
 		issues, slots = read.issues, read.slots

@@ -430,6 +430,61 @@ func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 	}
 }
 
+// A pass that gives a permitted run its row back after its wait (restoreContinuations) reads the
+// project once: the restore writes only that row and the run's release mark, so the read after it
+// is the read the line was judged from with the run read again by key (refreshRestored), and the
+// pass's final judgement is the judgement of a fresh read of the transaction.
+func TestARestoredRowsRefreshMatchesTheFinalSnapshot(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-100"
+	pool := migratedPool(t)
+	a, reads := passCounted(t, 1)
+	reads.Store = publishingStore()
+	firstAdmissionProject(t, pool, testProject)
+	putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
+	seedLifecycle(t, pool, root)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := record.NewStore().GrantRunPermit(t.Context(), tx, root, record.RunPermit{Generation: 1, GrantedAt: fixedNow,
+			Source: record.RunPermitAdmission}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `update issues set released_for_wait_at = $1 where key = $2`, fixedNow, root); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seedFixtureRank(t, pool, a)
+	reads.live = 0
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		ctx = record.WithIssueWrites(ctx)
+		handlers := Handlers(reads, testProject, a.engine, a)
+		ctx, settle := intake.OpenSettlers(ctx, handlers...)
+		if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
+			return err
+		}
+		if err := settle(ctx, tx); err != nil {
+			return err
+		}
+		final, err := a.finalJudgement(ctx, tx)
+		if err != nil {
+			return err
+		}
+		assertFreshPass(t, ctx, tx, a, final)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the restore's pass read the project %d times, want one read and a keyed refresh", reads.live)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	if got := issue(t, pool, root); got.ReleasedForWaitAt != nil {
+		t.Fatalf("the restored run keeps its release mark %v, want it cleared with its row's return", got.ReleasedForWaitAt)
+	}
+}
+
 func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"

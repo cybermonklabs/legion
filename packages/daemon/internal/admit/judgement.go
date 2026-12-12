@@ -243,16 +243,42 @@ func (a *Admission) refreshPromoted(ctx context.Context, tx pgx.Tx, read passRea
 	return a.readPass(ctx, tx)
 }
 
+// refreshRestored is the read after restoreContinuations gave the rows of restored back. The
+// restore writes those rows and its issues' release marks and nothing else (grantSlot), so where
+// read stood immediately before it (stood, lastStands), every other write of the transaction is
+// already in read, and read with the issues of restored read again by key (refreshIssues) is what
+// a full read would answer. Otherwise, or where that refresh cannot stand, it is the project's
+// full read (readPass).
+func (a *Admission) refreshRestored(ctx context.Context, tx pgx.Tx, read passRead, restored []string, stood bool) (passRead, error) {
+	if stood {
+		refreshed, ok, err := a.refreshIssues(ctx, tx, read, restored)
+		if err != nil || ok {
+			return refreshed, err
+		}
+	}
+	return a.readPass(ctx, tx)
+}
+
 // refreshKeyed is the keyed refresh of read after a round's promotions: the issues of keys and of
-// IssuesWritten read again by key (record.Store.IssuesOf) into a copy of read's issues, and the
-// pass read built over that copy (passReadOf), so slots and line facts are always read afresh.
-// IssuesOf also reads permit, handout, hold and running-plan columns that IssuesWritten alone
-// cannot account for. The transaction's count is taken before IssuesOf, as readPass takes it
-// before its read. It answers false, and its caller reads the project in full, where the refresh
-// cannot stand for that read: read is uncounted or another transaction's, the transaction keeps no
-// count, a key names no issue of read, IssuesOf answers more or fewer rows than keys, or a
-// refreshed issue is unknown to read or done.
+// IssuesWritten read again by key (refreshIssues). IssuesOf also reads permit, handout, hold and
+// running-plan columns that IssuesWritten alone cannot account for.
 func (a *Admission) refreshKeyed(ctx context.Context, tx pgx.Tx, read passRead, keys []string) (passRead, bool, error) {
+	for _, key := range record.IssuesWritten(ctx) {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return a.refreshIssues(ctx, tx, read, keys)
+}
+
+// refreshIssues is read with the issues of keys read again by key (record.Store.IssuesOf) into a
+// copy of read's issues, and the pass read built over that copy (passReadOf), so slots and line
+// facts are always read afresh. The transaction's count is taken before IssuesOf, as readPass
+// takes it before its read. It answers false, and its caller reads the project in full, where the
+// refresh cannot stand for that read: read is uncounted or another transaction's, the transaction
+// keeps no count, a key names no issue of read, IssuesOf answers more or fewer rows than keys, or
+// a refreshed issue is unknown to read or done.
+func (a *Admission) refreshIssues(ctx context.Context, tx pgx.Tx, read passRead, keys []string) (passRead, bool, error) {
 	if !read.counted || read.tx != tx {
 		return passRead{}, false, nil
 	}
@@ -264,11 +290,6 @@ func (a *Admission) refreshKeyed(ctx context.Context, tx pgx.Tx, read passRead, 
 	for i := range read.issues {
 		positions[read.issues[i].Key] = i
 	}
-	for _, key := range record.IssuesWritten(ctx) {
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
-	}
 	for _, key := range keys {
 		if _, known := positions[key]; !known {
 			return passRead{}, false, nil
@@ -276,7 +297,7 @@ func (a *Admission) refreshKeyed(ctx context.Context, tx pgx.Tx, read passRead, 
 	}
 	refreshed, err := a.store.IssuesOf(ctx, tx, a.project, keys)
 	if err != nil {
-		return passRead{}, false, fmt.Errorf("refresh promoted admission issues: %w", err)
+		return passRead{}, false, fmt.Errorf("refresh admission issues %v by key: %w", keys, err)
 	}
 	if len(refreshed) != len(keys) {
 		return passRead{}, false, nil

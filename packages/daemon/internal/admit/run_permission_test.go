@@ -20,6 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// countReads makes a's store count the reads of the project's live records it makes from here on
+// (passReads), so a case asserts the reads of one fact's transaction.
+func countReads(a *Admission) *passReads {
+	reads := &passReads{Store: a.store}
+	a.store = reads
+	return reads
+}
+
 // A wait gives back capacity, not permission. Each return commits its next start without a
 // free row or a new rank answer, including above the ceiling, without displacing another run.
 func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
@@ -44,12 +52,20 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			t.Fatalf("rows = %+v, want only the new run using the freed row", before)
 		}
 		// No seedFixtureRank: the old rank is no permission to delay this continuation.
+		// The close's own pass reads the project once: its first read, then the waiter it gave a
+		// row back read again by key (refreshRestored). main's pass over the same close, which
+		// gives the held waiter its row in the promotion, reads it twice: its first read and the
+		// re-read after that return.
+		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "blocker-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2,
 			Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
 		}, Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("finish the prerequisite = %+v, %v", result.Refusal, err)
+		}
+		if reads.live != 1 {
+			t.Fatalf("the prerequisite's close read the project %d times, want 1 (main's pass for the same steps: 2)", reads.live)
 		}
 		if got := slots(t, pool); len(got) != 2 || !holdsSlot(t, pool, waiter) ||
 			!slices.ContainsFunc(got, func(s record.Slot) bool {
@@ -87,12 +103,20 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		assertRowHolders(t, pool, spFiller)
 		held := slots(t, pool)[0]
+		// The completion's own pass reads the project twice: its first read and the re-read after
+		// childrenWaits takes the parent back, then the parent it gave a row back read again by key
+		// (refreshRestored). main's pass over the same completion reads it twice at those two
+		// steps, and gives the parent its row in a later rank answer's pass.
+		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
 			Title: spChild, Parent: spParent, Rank: "z",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("finish the child = %+v, %v", result.Refusal, err)
+		}
+		if reads.live != 2 {
+			t.Fatalf("the child's completion read the project %d times, want 2 (main's pass for the same steps: 2)", reads.live)
 		}
 		assertRowHolders(t, pool, spParent, spFiller)
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil ||
@@ -237,11 +261,17 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if beforeRank.Decision == nil {
 			t.Fatal("the blocked run has no accepted rank decision before its prerequisite closes")
 		}
+		// The close reads the project once, as the prerequisite's close above does; main's pass
+		// for the same steps reads it twice.
+		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "prerequisite-after-send-back-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("finish the prerequisite after the send-back = %+v, %v", result.Refusal, err)
+		}
+		if reads.live != 1 {
+			t.Fatalf("the prerequisite's close read the project %d times, want 1 (main's pass for the same steps: 2)", reads.live)
 		}
 
 		returned := issue(t, pool, back)
@@ -299,12 +329,21 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 		}
 		assertRowHolders(t, pool, spChild)
 		unstartedAtCeiling(t, pool, spFiller)
+		// The completion's own pass reads the project three times: its first read, the re-read
+		// after childrenWaits takes the parent back and the re-read after the fence repair ends a
+		// start of the closed child (finishFencedStarts), then the parent it gave a row back read
+		// again by key (refreshRestored). main's pass over the same completion reads it three times
+		// at those steps, and gives the parent its row in a later rank answer's pass.
+		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-finishes", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: spChild,
 			Parent: spParent, Rank: "A",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("finish child = %+v, %v", result.Refusal, err)
+		}
+		if reads.live != 3 {
+			t.Fatalf("the child's completion read the project %d times, want 3 (main's pass for the same steps: 3)", reads.live)
 		}
 		assertRowHolders(t, pool, spParent)
 		onItsSlot(t, pool, spParent, claim.RoleImplementer, "the parent resumes at count one when its child ends")
