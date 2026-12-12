@@ -74,3 +74,11 @@ func (c Conclusion) Class() ConclusionClass {
 	}
 	return ClassFail
 }
+
+// RanNothing reports whether the run did no work: GitHub concluded it skipped. This is narrower
+// than ClassNoResult, which also includes neutral: a neutral run ran and its job chose that
+// conclusion. A skipped run says nothing of its check's verdict beside a run of the same name that
+// did run, so readers that keep that verdict use this test rather than the no-result class.
+func (c Conclusion) RanNothing() bool {
+	return c == ConclusionSkipped
+}

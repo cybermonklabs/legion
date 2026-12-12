@@ -64,7 +64,8 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
   The head is red while any check-run failure remains, or while a status you keep is `failure` or `error`.
 
 - A run GitHub concluded `skipped` ran nothing, so it says nothing of what its check came to.
-  The check keeps the verdict of its `concluded_runs` entry, or else the one you stored from an earlier settlement of the commit.
+  Keep, beside the fence, each check's newest run that was not `skipped`: its id and its verdict, from `check_runs` or `concluded_runs`, whichever has the higher id.
+  That run decides the check while its newest run is `skipped`, and an older run reported later, in either field, changes nothing.
   A `neutral` run is a verdict its job chose, and decides.
   Keep the skipped run in the fence all the same: a newer settlement is still ordered by the highest id, and GitHub's branch protection takes a skipped required check as passing.
 

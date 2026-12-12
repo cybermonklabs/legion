@@ -8,7 +8,9 @@ body: |-
     field, also when that run arrives after the skipped one, and the settlement names it in
     `concluded_runs` with the group it is in. `check_runs`, every group and `failing_checks` are as
     before, so a consumer of an earlier release decides as it did. A `neutral` run is not
-    `skipped` here. A record without `concluded` has the snapshot it had.
+    `skipped` here: `cievidence.Conclusion.RanNothing`, used by the listener and daemon, gives
+    that distinction beside the conclusion table's existing classes. A record without
+    `concluded` has the snapshot it had.
 time: 2026-12-12T17:54:24Z
 custom:
     Issue: INFRA-6469

@@ -190,7 +190,7 @@ func SummaryOf(s State) Summary {
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
 		}
-		if check.Status == "completed" && check.Conclusion == string(cievidence.ConclusionSkipped) && check.Concluded != (ConcludedRun{}) {
+		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
 			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
 			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
 		}

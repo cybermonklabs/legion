@@ -18,12 +18,13 @@ func keptRunIDs(runs []record.AttemptRun) map[string]int64 {
 	return kept
 }
 
-// withoutConclusions is runs with the conclusion of each and the word GitHub gave it left out, so
-// two fences compare by the runs they keep: which run, of which head, for which name.
+// withoutConclusions is runs with the conclusion of each, the word GitHub gave it and the verdict it
+// keeps left out, so two fences compare by the runs they keep: which run, of which head, for which
+// name.
 func withoutConclusions(runs []record.AttemptRun) []record.AttemptRun {
 	bare := make([]record.AttemptRun, 0, len(runs))
 	for _, run := range runs {
-		run.Conclusion, run.GitHubConclusion = "", ""
+		run.Conclusion, run.GitHubConclusion, run.Verdict = "", "", record.RunVerdict{}
 		bare = append(bare, run)
 	}
 	return bare

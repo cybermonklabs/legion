@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -155,6 +156,103 @@ func TestARunThatConcludedAfterTheFailureDecidesItAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A run that did not skip decides its check only where it is newer than the run that decided it
+// before: the verdict of a check whose newest run GitHub skipped is its newest run that did not
+// skip (record.AttemptRun.Verdict), and an older run reported after it says nothing new. Three
+// roads bring such an older run after a failure the skipped run stands over: a settlement that is
+// newer for another check (a mixed view, which the daemon applies) and reports an older run of the
+// check that passed; a listener's concluded run older than the failure, where the listener's
+// record lost the failure (a listener of the release before writes the record without
+// `concluded`) and took the older run as its concluded run when it arrived late; and the same
+// after a settlement whose concluded run was the failure. Each leaves the check failing. With no
+// skipped run in the way, the fence's own newest run decides, as it always did.
+//
+// Negative control: at e772cc04 the fence's skipped run decided nothing and the older run was
+// taken as the settlement's report of the check, so the first three rows left daemon-go passed
+// after their last settlement.
+func TestAnOlderRunThanTheVerdictOfACheckDecidesNothing(t *testing.T) {
+	failing := CiOutcome{Failing: []string{"daemon-go"}, Cancelled: []string{}}
+	for _, tc := range []struct {
+		name        string
+		settlements []SettlementCandidate
+	}{
+		{"an older pass in a settlement newer for another check", []SettlementCandidate{failedAt200, skippedAt300, olderPassAt100}},
+		{"a concluded run older than the failure", []SettlementCandidate{failedAt200,
+			{CheckRuns: []record.AttemptRun{skippedRun("daemon-go", 300), wordedRun("lint", 11, "success")},
+				Concluded: []record.AttemptRun{{Name: "daemon-go", ID: 100, Conclusion: record.RunSucceeded, GitHubConclusion: "success"}}},
+		}},
+		{"a concluded pass older than a concluded failure", []SettlementCandidate{
+			{CheckRuns: []record.AttemptRun{skippedRun("daemon-go", 300), wordedRun("lint", 11, "success")},
+				Concluded: []record.AttemptRun{{Name: "daemon-go", ID: 200, Conclusion: record.RunFailed, GitHubConclusion: "failure"}}},
+			{CheckRuns: []record.AttemptRun{skippedRun("daemon-go", 300), wordedRun("lint", 11, "success")},
+				Concluded: []record.AttemptRun{{Name: "daemon-go", ID: 100, Conclusion: record.RunSucceeded, GitHubConclusion: "success"}}},
+		}},
+		{"an older pass with no skipped run in the way", []SettlementCandidate{failedAt200, olderPassAt100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i, pr := range settled(t, tc.settlements...) {
+				if got := listsOf(pr); !reflect.DeepEqual(got, failing) {
+					t.Fatalf("after settlement %d the roles read %+v; want %+v: no run newer than the failure passed", i+1, got, failing)
+				}
+			}
+		})
+	}
+}
+
+// failedAt200, skippedAt300 and olderPassAt100 are the settlements of a failure of daemon-go at
+// run 200, a newer run of it at 300 that GitHub skipped, and an older run of it at 100 that passed,
+// reported beside a newer run of lint, so that its settlement is newer for lint and is applied.
+var (
+	failedAt200 = SettlementCandidate{CheckRuns: []record.AttemptRun{wordedRun("daemon-go", 200, "failure"), wordedRun("lint", 11, "success")},
+		Failing: []string{"daemon-go"}}
+	skippedAt300   = SettlementCandidate{CheckRuns: []record.AttemptRun{skippedRun("daemon-go", 300), wordedRun("lint", 11, "success")}}
+	olderPassAt100 = SettlementCandidate{CheckRuns: []record.AttemptRun{wordedRun("daemon-go", 100, "success"), wordedRun("lint", 400, "success")}}
+)
+
+// The verdict of a check whose newest run GitHub skipped is part of the fence, so it goes where
+// the fence goes: into the fence the pull request remembers of a settled head, which a reopen
+// puts back for the head's next settlement (SettlementFor), and into a head run, whose replay
+// applies every settlement again from its anchor (ApplyCheckSettlement). The pull request is read
+// back as the store gives it (stored) after each step. Either way the older pass that a settlement
+// newer for another check reports after the failure and its skipped run leaves the check failing.
+//
+// Negative control: at e772cc04 both rows left daemon-go passed after the older pass.
+func TestTheVerdictOfACheckGoesWhereTheFenceGoes(t *testing.T) {
+	failing := CiOutcome{Failing: []string{"daemon-go"}, Cancelled: []string{}}
+	apply := func(t *testing.T, pr record.PullRequest, generation int64, settlement SettlementCandidate) record.PullRequest {
+		t.Helper()
+		settlement.Head, settlement.Generation, settlement.Snapshot = skippedHead, generation, fmt.Sprintf("snapshot-%d", generation)
+		applied, _ := ApplyCheckSettlement(pr, settlement)
+		return stored(t, applied)
+	}
+	t.Run("the fence a reopen puts back", func(t *testing.T) {
+		pr := record.PullRequest{HeadSHA: skippedHead, Failing: []string{}, Cancelled: []string{}}
+		pr = apply(t, pr, 1, failedAt200)
+		pr = apply(t, pr, 2, skippedAt300)
+		pr = stored(t, Reopen(pr, skippedHead))
+		if pr.CheckedHead != "" || len(pr.CheckRuns) != 0 {
+			t.Fatalf("the reopen left the fence %+v at %q, want it reset", pr.CheckRuns, pr.CheckedHead)
+		}
+		pr = apply(t, pr, 3, olderPassAt100)
+		if got := listsOf(pr); pr.CheckedHead != skippedHead || !reflect.DeepEqual(got, failing) {
+			t.Fatalf("after the older pass the roles read %+v at %q; want %+v at %s", got, pr.CheckedHead, failing, skippedHead)
+		}
+	})
+	t.Run("a head run's replay", func(t *testing.T) {
+		pr := record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{}, Cancelled: []string{}, Generation: 1,
+			CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "h0", Conclusion: record.RunSucceeded}}}
+		pr = stored(t, AdvancePullRequestHead(pr, Arrival{}, skippedHead))
+		for generation, settlement := range []SettlementCandidate{failedAt200, skippedAt300, olderPassAt100} {
+			if pr = apply(t, pr, int64(generation+1), settlement); pr.Run == nil {
+				t.Fatalf("settlement %d closed the head run, want it open, its push not arrived", generation+1)
+			}
+		}
+		if got := listsOf(pr); pr.CheckedHead != skippedHead || !reflect.DeepEqual(got, failing) {
+			t.Fatalf("after the older pass the replay reads %+v at %q; want %+v at %s", got, pr.CheckedHead, failing, skippedHead)
+		}
+	})
 }
 
 // A check whose only runs GitHub skipped, or whose earlier run passed, is in neither list: a

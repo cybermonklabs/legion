@@ -1072,9 +1072,10 @@ func boundedPushes(pushes []record.ClassifiedPush, head string) ([]record.Classi
 // (concludedBy over EffectiveOutcome). So a check re-run and passed is no longer failing however
 // the older run ended, and one that failed on the head whose settlement arrived last is failing
 // even when the settlement applied after it reported nothing of that name. A name whose newest run
-// GitHub concluded skipped is decided by no run of the fence: it keeps what an older run of it came
-// to, the run the settlement names in Concluded or else the lists as they stood (EffectiveOutcome),
-// while the fence keeps the skipped run and the merge gate reads it green (GreenContexts).
+// GitHub concluded skipped is decided by that run's Verdict, the newest run of the name the head's
+// settlements reported that was not skipped (mergeAttemptSets), or, with none, by the lists as they
+// stood (EffectiveOutcome); the fence keeps the skipped run and the merge gate reads it green
+// (GreenContexts).
 //
 // The listener's generation and snapshot number the settlements of one head's own record, so they
 // are taken only from a settlement of the head the fence stands at (SettlementFor, which moves

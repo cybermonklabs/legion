@@ -1316,7 +1316,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 // writes a concluded run's id even when it is 0, which checkRunID refuses to read back. A neutral
 // run concludes: its job chose that conclusion, where a skipped job ran nothing.
 func concludes(c Check) bool {
-	return c.CheckRunID > 0 && c.Status == "completed" && c.Conclusion != string(cievidence.ConclusionSkipped) && classify(c) != catRunning
+	return c.CheckRunID > 0 && c.Status == "completed" && !cievidence.Conclusion(c.Conclusion).RanNothing() && classify(c) != catRunning
 }
 
 // concludedRun is c as the concluded run of a newer run of its name (Check.Concluded).

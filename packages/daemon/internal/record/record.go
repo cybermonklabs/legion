@@ -32,8 +32,8 @@ import (
 // names are green on the pull request's current head (classify.GreenContexts), and whether GitHub
 // has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
 // answers the last two exactly as a succeeded one does (RunConclusion says why); for the first, a
-// run GitHub concluded skipped by its word says nothing, and its name stays as an older run of it
-// left it (classify's ranNothing).
+// run GitHub concluded skipped by its word says nothing, and its name comes to what Verdict says
+// (classify's ranNothing).
 //
 // Both are optional in the stored JSON, so a row written before dispatch://INFRA-714 added them
 // still parses, and such a row carries neither. It fails closed on both readings: an empty Head
@@ -51,11 +51,32 @@ import (
 // too, and a neutral run is a conclusion its job chose. It is optional in the stored
 // JSON too: a row written before dispatch://INFRA-4135 added it carries no word and reads as it
 // did, a run named by its conclusion, and a daemon of the release before this one ignores it.
+//
+// Verdict is kept on a run GitHub concluded skipped (classify's ranNothing) alone: the newest run
+// of its name below it that the settlements of the head reported and that was not skipped, which is
+// what the name comes to in the failing and cancelled lists (classify's concludedBy), and the run
+// a later report of the name must be newer than to change that (mergeAttemptSets). It is no run of
+// the fence: the fence's run of the name is this skipped one, and the merge gate reads it as it
+// reads any skipped run. It is zero where no such run was reported, and on every run that did not
+// skip, which decides its name itself. It travels with the run wherever the fence goes - the
+// pull request's row, the fences it remembers of its settled heads, a head run's anchor - and is
+// optional in the stored JSON, so a row written before it reads as one that knows no such run, and
+// a daemon of the release before ignores it and drops it at its next write.
 type AttemptRun struct {
 	Name             string        `json:"name"`
 	ID               int64         `json:"id"`
 	Head             string        `json:"head,omitempty"`
 	Conclusion       RunConclusion `json:"conclusion,omitempty"`
+	GitHubConclusion string        `json:"githubConclusion,omitempty"`
+	Verdict          RunVerdict    `json:"verdict,omitzero"`
+}
+
+// RunVerdict is a run of a check name as it decides that name beside a newer run of the name that
+// GitHub skipped (AttemptRun.Verdict): its id, what it concluded, and GitHub's word for it where
+// the settlement carried one. A value, so two runs compare whole.
+type RunVerdict struct {
+	ID               int64         `json:"id"`
+	Conclusion       RunConclusion `json:"conclusion"`
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
 }
 
@@ -2083,9 +2104,9 @@ type PullRequest struct {
 	// (SettledHeads), or to an empty one where it remembers none (classify.SettlementFor). A run's
 	// own conclusion is what puts its name in Failing, in Cancelled, or in neither
 	// (classify.ApplySettlement), so a name whose newest run passed is in none of them however an
-	// older run of it concluded. A name whose newest run GitHub concluded skipped keeps what an
-	// older run of it came to - the one the settlement names as concluded, else the lists as they
-	// stood - since a skipped run ran nothing (classify.EffectiveOutcome); CheckRuns keeps the
+	// older run of it concluded. A name whose newest run GitHub concluded skipped takes that run's
+	// Verdict, the newest run of its name the settlements reported that was not skipped, or, with
+	// none, the lists as they stood (classify.EffectiveOutcome); CheckRuns keeps the
 	// skipped run all the same. A name the settlements report no run for at all - a check GitHub
 	// never started - keeps the conclusion the lists were given (classify.EffectiveOutcome), and a
 	// check with no concluded run anywhere is in none of them.
