@@ -8,6 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingStatements counts, on every connection of a pool, the queries whose text is one of its
@@ -101,6 +105,91 @@ func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T
 	}
 	if !made {
 		t.Errorf("table f is not there: the boot skipped a migration its prepare did not read as recorded")
+	}
+}
+
+// Another boot can record a nontransactional migration after this run's prepare read the table.
+// Drive that post-prepare state directly: an ordinary boot now skips versions its prepare found
+// recorded, so a second migrate would not exercise applyNonTransactionalMigration's give-back.
+// The pool holds one connection, and the next operation must get that same pgx connection without
+// a new dial. Counting the build's own SQL proves it ran once, not again on the recorded path.
+//
+// Control: replace the applied branch's give-back with return nil, letting freeKeyThenClose end
+// the connection, and the next acquisition fails the warm-reuse assertion below.
+func TestARecordedNonTransactionalMigrationReturnsItsConnectionWarm(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const statement = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists recorded_warm_id on recorded_warm (id);"
+	executed := &countingStatements{text: statement}
+	store := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		countingPool(executed)(config)
+	})
+	store.locking.Deadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+	set := fstest.MapFS{
+		"migrations/0001_recorded_warm.up.sql": {Data: []byte(statement)},
+	}
+	migrations, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
+		t.Fatalf("load the set: %v", err)
+	}
+	migration := migrations[0]
+	if _, err := store.Pool.Exec(ctx, "create table recorded_warm (id integer)"); err != nil {
+		t.Fatalf("create the index's table: %v", err)
+	}
+	recorded, err := store.prepareVersionTable(ctx, migrations)
+	if err != nil {
+		t.Fatalf("prepare the version table: %v", err)
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("prepare found versions %v recorded; want none before the other boot applies the migration", recorded)
+	}
+	// Apply and record exactly as the other boot would, after this run's prepare has finished.
+	if err := store.applyMigration(ctx, migrations, migration); err != nil {
+		t.Fatalf("apply the migration after prepare: %v", err)
+	}
+	if got := executed.count.Load(); got != 1 {
+		t.Fatalf("the first apply sent the build's SQL %d times; want once, so the later count proves it is not executed twice", got)
+	}
+
+	pooled, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the connection to keep warm: %v", err)
+	}
+	warm := pooled.Conn()
+	var name, checksum, appliedChecksum string
+	err = pooled.QueryRow(ctx, "select name, checksum, applied_checksum from schema_migrations where version = $1::bigint", migration.Version).
+		Scan(&name, &checksum, &appliedChecksum)
+	pooled.Release()
+	if err != nil {
+		t.Fatalf("read the recorded identity: %v", err)
+	}
+	identity := migration.RecordedIdentity()
+	if name != identity.Name || checksum != identity.Checksum || appliedChecksum != migration.Checksum {
+		t.Fatalf("the recorded identity is (%q, %q, %q); want (%q, %q, %q)", name, checksum, appliedChecksum, identity.Name, identity.Checksum, migration.Checksum)
+	}
+	made := store.Pool.Stat().NewConnsCount()
+
+	if err := store.applyNonTransactionalMigration(ctx, store.locking, migrations, migration); err != nil {
+		t.Fatalf("find the nontransactional migration already recorded: %v", err)
+	}
+	next, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire for the next operation: %v", err)
+	}
+	defer next.Release()
+	if got := store.Pool.Stat().NewConnsCount(); next.Conn() != warm || got != made {
+		t.Fatalf("the next operation got connection %p instead of %p, with new connections %d -> %d; want the recorded migration's connection returned warm", next.Conn(), warm, made, got)
+	}
+	if got := executed.count.Load(); got != 1 {
+		t.Errorf("the build's SQL ran %d times; want the first apply alone, not a second execution of the recorded migration", got)
+	}
+	var rows int
+	if err := next.QueryRow(ctx, "select count(*) from schema_migrations").Scan(&rows); err != nil {
+		t.Fatalf("read the versions on the reused connection: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("schema_migrations holds %d rows on the reused connection; want the one already recorded", rows)
 	}
 }
 
