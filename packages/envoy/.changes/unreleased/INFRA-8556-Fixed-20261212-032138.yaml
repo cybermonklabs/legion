@@ -8,11 +8,13 @@ body: |-
   indexes that are built and marks its answer `degraded: indexes_building`, unless its meaning half
   already marked it `embedder_unavailable` or `meaning_timeout`: a kind's keyword hits once that
   kind's own bm25 index is built, issues and documents by their titles once the three name indexes
-  are, each candidate scored on its own kind's index until the index over every kind is built, a
-  `total` of the hits found until the GIN index is, and the newest items of a query of conditions
-  alone once their btree index is. The meaning half reads none of these indexes and answers as
-  before. The search record includes a `search_indexes` step with outcome `indexes_building`
-  while an index is missing, including when the meaning half gives the answer a different mark.
+  are, and each body candidate scored by its own kind's ordered index scan until the index over
+  every kind is built. A title-only candidate is scored from text if its kind's index is built.
+  The `total` counts the hits found until the GIN index is built, and a query of conditions alone
+  reads the newest items once their btree index is built. The meaning half reads none of these indexes
+  and answers as before. The search record includes a `search_indexes` step with outcome
+  `indexes_building` while an index is missing, including when the meaning half gives the answer a
+  different mark.
   `503 SEARCH_ITEMS_NOT_FILLED` remains only for a search table whose fill has not finished or
   whose fill record is missing. The build's order is now the order search gets them
   back in, cheapest first: the btree index of each kind's newest items, the three name indexes,
