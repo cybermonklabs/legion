@@ -46,6 +46,8 @@ import { issueStatuses, statusLabel } from "../web/src/features/project/board-mo
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
+import { drawnField, readAtHostWidth } from "./ask-header-reader";
+import { CARD_BYLINE } from "./ask-header-rows";
 import { recordClipboard } from "./clipboard";
 import { pageIds } from "./dismissed-seed";
 import { documentEditor, marginCard } from "./editor";
@@ -3902,6 +3904,15 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       // One box: the field, then one line with what the box reaches at its left and what sends
       // it at its right (CR-8).
       const settledHere = seed === seeds.settled;
+      // Answer stands once an option is picked: until then the card's split action asks back
+      // (`expectNoAnswerBeforePick`). So the open question's first option is picked, which sends
+      // nothing (`pickFirstOption`), before its box and controls are read. The pick opens no
+      // field of its own: only an approval's Request changes asks for a reason, so the box after
+      // the pick is the answer box it was before, and the card still draws one box. A pick is
+      // the ask's draft, which the tab keeps for every card of the ask
+      // (`inbox/answer-drafts.ts`), so at the next width the card draws it picked already, and a
+      // press on a radio already picked keeps it picked.
+      if (!settledHere) await pickFirstOption(page, card, seed.askId, named);
       const box = writingBoxOf(card, settledHere);
       await expect(box, `${named}: the box`).toBeVisible();
       await expect(card.getByRole("textbox"), `${named}: the card draws one box`).toHaveCount(1);
@@ -7897,10 +7908,11 @@ test("row 24: Escape closes each list of the new page's header @phone", async ({
   }
 });
 
-/** What row 25 reads of an agent's name inside its chip: how many lines the name's own text
- *  takes, the whole text it carries, and the box that cuts it - the first box above the name,
- *  inside the card, that clips what runs past it - with how that box cuts, whether the name
- *  runs past it and whether the box itself stays inside the card.
+/** What row 25 reads of an agent's name inside the turn line's chip, which holds it to one
+ *  line: how many lines the name's own text takes, the whole text it carries, and the box that
+ *  cuts it - the first box above the name, inside the card, that clips what runs past it - with
+ *  how that box cuts, whether the name runs past it and whether the box itself stays inside the
+ *  card.
  *
  *  The lines are counted off the text's own rectangles, one per line box, so a name on two
  *  lines reads as two whatever the box around it is; rectangles whose tops stand within 6 px
@@ -7943,20 +7955,112 @@ async function agentChip(name: Locator) {
   });
 }
 
-// Verification v38 row 25: an agent's name wraps inside its chip at 390 px, on `main` too.
-// The card's layout rule governs this. A Legion role's title holds an issue key, so a wrap
-// inside it reads as another name.
-test("row 25: at 390 px an agent's name stands on one line in its chip @phone @phone-only", async ({
+/** What rows 25 and 63 read of the byline's asker name besides what the shared reader reads of
+ *  it (`ask-header-reader.ts`'s `readAtHostWidth`, which holds the name drawn whole and every
+ *  wrapped line of the byline at the avatar's 28 px indent, as `ask-header-sweep.e2e.ts` does):
+ *
+ *  - `breaks`: each place a line of the name breaks inside a word or inside the issue key. A word
+ *    breaks where its own text rectangles stand on more than one line, as
+ *    `ask-body-today.e2e.ts`'s `wordFaults` reads a word; the key a title ends in
+ *    (`data-name-key`) breaks where its rectangles do, as row 43 reads the Claimed by row's key.
+ *    A word that holds an issue key is named as the key, since a title can hold its key among
+ *    its words.
+ *  - `cut`: each element of the asker's box, the box included, that draws an ellipsis or clamps
+ *    its lines, as `ask-card-badge-notooltips.e2e.ts` reads who asked. */
+async function readBylineName(byline: Locator): Promise<{ breaks: string[]; cut: string[] }> {
+  return byline.evaluate((root) => {
+    const asker = root.querySelector("[data-ask-asker-name]");
+    const name = asker?.querySelector("[data-agent-name]");
+    if (asker == null || name == null) {
+      return { breaks: ["the byline draws no asker's name"], cut: [] };
+    }
+    const lines = (range: Range) =>
+      new Set(
+        [...range.getClientRects()]
+          .filter((rect) => rect.width > 0)
+          .map((rect) => Math.round(rect.top))
+      ).size;
+    const breaks: string[] = [];
+    const texts = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        if (lines(range) > 1) {
+          const inside = /[A-Z][A-Z0-9]*-\d+/u.test(word[0]) ? "the issue key" : "the word";
+          breaks.push(`inside ${inside} "${word[0]}"`);
+        }
+      }
+    }
+    const key = name.querySelector("[data-name-key]");
+    if (key !== null) {
+      const range = document.createRange();
+      range.selectNodeContents(key);
+      if (lines(range) > 1) breaks.push(`inside the key "${(key.textContent ?? "").trim()}"`);
+    }
+    const cut: string[] = [];
+    for (const each of [asker, ...asker.querySelectorAll("*")]) {
+      const style = getComputedStyle(each);
+      const part = each === asker ? "the asker's box" : `its ${each.tagName.toLowerCase()}`;
+      const clamp = style.getPropertyValue("-webkit-line-clamp");
+      if (clamp !== "" && clamp !== "none") cut.push(`${part} clamps the name to ${clamp} lines`);
+      if (style.textOverflow === "ellipsis") cut.push(`${part} draws an ellipsis`);
+    }
+    return { breaks, cut: [...new Set(cut)] };
+  });
+}
+
+/** Holds the byline's asker name in `card` to Verification v104's rule, as rows 25 and 63 read
+ *  it: the name is drawn whole and never cut, with no ellipsis and none of its text clipped by
+ *  its box; where it takes more than one line, each break falls between whole words, never
+ *  inside a word or the issue key, and each wrapped line starts at the byline's 28 px text
+ *  indent; and its link is named by the whole name, `title`. */
+async function expectBylineNameWhole(card: Locator, named: string, title: string): Promise<void> {
+  const says = (read: string) => `${named}: ${read}`;
+  const byline = card.locator("[data-ask-byline]").first();
+  const name = byline.locator("[data-agent-name]").first();
+  await expect(name, says("the name")).toBeVisible();
+  const read = await readBylineName(byline);
+  expect(
+    read.breaks,
+    says("each line of the name breaks between whole words, never inside a word or the issue key")
+  ).toEqual([]);
+  expect(read.cut, says("nothing in the asker's box draws an ellipsis or clamps it")).toEqual([]);
+  const reading = await readAtHostWidth(byline, CARD_BYLINE);
+  const asker = drawnField(reading, "asker");
+  expect(
+    asker.drawn,
+    says("the name's whole text is drawn, none of it clipped by its box")
+  ).toBeGreaterThanOrEqual(asker.whole - 0.5);
+  expect(
+    reading.failures,
+    says("the shared reader: the asker whole, each wrapped line at the 28 px indent")
+  ).toEqual([]);
+  await expect(
+    name.getByRole("link").first(),
+    says("the name's accessible name is the whole name")
+  ).toHaveAccessibleName(title);
+}
+
+// Verification v104 row 25: at 390 px the byline's asker name is drawn whole and never cut;
+// where the run does not fit, it wraps only between whole words at the 28 px indent, never
+// inside a word or the issue key. The turn line's chip, the agent the question waits on, which
+// Verification calls the Asked of chip, keeps its one-line cut. A Legion role's title holds an
+// issue key, so a break inside it reads as another issue.
+test("row 25: at 390 px the byline draws an agent's name whole, wrapping between words, and the turn's chip cuts it on one line @phone @phone-only", async ({
   page,
 }) => {
   // Five surfaces, seven cards, each let go quiet before it is read.
   test.slow();
   const seed = await seedNamedAgents();
   await at(page, 390);
-  /** Reads every chip of `card` that names an agent: the byline's, who asked, and the turn's,
-   *  the agent the question waits on, which the card's turn line names over its thread, "Waiting
-   *  on ‹agent›" (`ask-body/AskTurnLine.tsx`). `turn` is the title that chip names, or undefined
-   *  where the question waits on the reader and the card draws no turn line. */
+  /** Reads every chip of `card` that names an agent. The byline's, who asked, draws the whole
+   *  name and wraps it between words (`expectBylineNameWhole`). The turn's, the agent the
+   *  question waits on, which the card's turn line names over its thread, "Waiting on ‹agent›"
+   *  (`ask-body/AskTurnLine.tsx`), holds the name to one line and cuts it with an ellipsis.
+   *  `turn` is the title that chip names, or undefined where the question waits on the reader
+   *  and the card draws no turn line. */
   const readChips = async (
     card: Locator,
     askId: string,
@@ -7964,27 +8068,17 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
     titles: { byline: string; turn?: string }
   ): Promise<void> => {
     await expect(card, `${where}: the card`).toBeVisible();
-    const chips: [string, string, Locator][] = [
-      ["the byline's chip", titles.byline, card.locator("[data-ask-byline] [data-agent-name]")],
-    ];
-    if (titles.turn !== undefined) {
-      chips.push([
-        "the turn's chip",
-        titles.turn,
-        card.locator(`[data-testid="turn-${askId}"] [data-agent-name]`),
-      ]);
-    }
-    for (const [what, title, chip] of chips) {
-      const named = (read: string) => `${where}, ${what}: ${read}`;
-      const drawn = chip.first();
-      await expect(drawn, named("the name")).toBeVisible();
-      const read = await agentChip(drawn);
-      expect(read.lines, named(`the name stands on ${read.lines} lines`)).toBe(1);
-      expect(read.nowrap, named("its box holds it on one line")).toBe(true);
-      expect(read.ellipsis, named("what does not fit is cut with an ellipsis")).toBe("ellipsis");
-      expect(read.inTheCard, named("the chip stays inside the card")).toBe(true);
-      expect(read.text, named("the whole name is the chip's own text")).toContain(title);
-    }
+    await expectBylineNameWhole(card, `${where}, the byline's chip`, titles.byline);
+    if (titles.turn === undefined) return;
+    const named = (read: string) => `${where}, the turn's chip: ${read}`;
+    const drawn = card.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
+    await expect(drawn, named("the name")).toBeVisible();
+    const read = await agentChip(drawn);
+    expect(read.lines, named(`the name stands on ${read.lines} lines`)).toBe(1);
+    expect(read.nowrap, named("its box holds it on one line")).toBe(true);
+    expect(read.ellipsis, named("what does not fit is cut with an ellipsis")).toBe("ellipsis");
+    expect(read.inTheCard, named("the chip stays inside the card")).toBe(true);
+    expect(read.text, named("the whole name is the chip's own text")).toContain(titles.turn);
   };
   const both = { byline: AGENT_TITLES.askedBack, turn: AGENT_TITLES.askedBack };
   const open = { byline: AGENT_TITLES.open };
@@ -12752,16 +12846,17 @@ test("row 62: at 390 px every phone Inbox row's key starts on one column and eve
 // The triage's item 12 (CDM 1, CIA 1, CTA 2, VIA 9, VDM 3, VTB1 10, all BLOCKING): a byline cut
 // inside the issue key its role's title ends in reads as another issue
 // (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). The design's
-// 9.2 row 4 ("The name is never cut") and c-fixes row 25 ("never broken inside a word or inside
-// the issue key") hold it: the name gives way in its role's words and keeps the key whole
-// (`refs/SessionName.tsx`'s `splitKeyTail`). Row 25 reads the chips at 390 px; this reads the
-// two surfaces the pictures name, the block's byline on a phone and the margin's card at
-// 1440 px.
-test("row 63: a byline cuts an agent's name in its words and never inside its key @phone", async ({
+// 9.2 row 4 ("The name is never cut") and Verification v104 row 25 hold it: the byline draws the
+// name whole and never cuts it, and where the name wraps, it wraps only between whole words and
+// never inside the issue key, which stands in a run of its own (`refs/SessionName.tsx`'s
+// `splitKeyTail`). Row 25 reads the chips at 390 px; this reads the two surfaces the pictures
+// name, the block's byline on a phone and the margin's card at 1440 px.
+test("row 63: a byline draws an agent's name whole, wrapping only between its words and never inside its key @phone", async ({
   page,
 }) => {
   const seed = await seedKeyNamedAsks();
-  /** What the byline's name draws: the words the cut falls in, and the key beside them. */
+  /** What the byline's name draws: the whole name, the key apart from the role's words, and the
+   *  name held whole, wrapped only between its words (`expectBylineNameWhole`). */
   const readName = async (card: Locator, named: string) => {
     const name = card.locator("[data-ask-byline] [data-agent-name]").first();
     await expect(name, `${named}: the byline's name`).toBeVisible();
@@ -12769,13 +12864,11 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
     // this row reads: nothing under the name is waiting on a read of its own.
     const read = await name.evaluate((node) => {
       const key = node.querySelector("[data-name-key]");
-      const lead = node.querySelector("[data-name-cut]");
       const box = (part: Element | null) =>
         part === null ? null : { clientWidth: part.clientWidth, scrollWidth: part.scrollWidth };
       return {
         key: key === null ? null : (key.textContent ?? ""),
         keyBox: box(key),
-        lead: lead === null ? null : (lead.textContent ?? ""),
         whole: node.textContent ?? "",
       };
     });
@@ -12789,7 +12882,7 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
       read.keyBox === null ? 0 : read.keyBox.scrollWidth - read.keyBox.clientWidth,
       `${named}: the key is drawn whole, never cut`
     ).toBeLessThanOrEqual(1);
-    expect(read.lead, `${named}: the role's words are the part the cut falls in`).not.toBeNull();
+    await expectBylineNameWhole(card, named, KEY_ENDED_TITLE);
   };
 
   // The margin's card on the Spec view at 1440 px, where the picture showed a cut issue key.
