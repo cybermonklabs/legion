@@ -177,24 +177,6 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
 	pr.Conflicting = f.Conflicting
-	if f.approvalHistory != nil {
-		pr.ApprovalReads = []mergewindow.Approval{}
-		for _, review := range f.approvalHistory.Reviews {
-			if review.State == "APPROVED" && review.opinion() && review.CanPush != nil && *review.CanPush {
-				pr.ApprovalReads = append(pr.ApprovalReads, mergewindow.Approval{Reviewer: review.Author.Login, Commit: review.Commit.OID, ReviewID: review.DatabaseID})
-			}
-		}
-		if first := f.approvalHistory.First; first != nil {
-			pr.FirstApproved = first.Commit.OID
-		}
-		// A history paged across a newer approval is not a complete read of these opinions.
-		for _, approval := range pr.Approvals {
-			if !slices.ContainsFunc(pr.ApprovalReads, func(read mergewindow.Approval) bool { return read.ReviewID == approval.ReviewID }) {
-				pr.ApprovalReads, pr.FirstApproved = nil, ""
-				break
-			}
-		}
-	}
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}
