@@ -620,14 +620,14 @@ restart_postgres() {
 }
 
 probe_textsearch() {
+  # The head's migrations create pg_textsearch (20261208053027_pg_textsearch), so the probe builds
+  # and drops a bm25 index of its own on the restored rows and leaves the extension in place.
   psql_copy >> "$report" <<'SQL'
 BEGIN;
-CREATE EXTENSION pg_textsearch;
 CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
 DROP INDEX public.copy_run_probe_bm25;
-DROP EXTENSION pg_textsearch;
 COMMIT;
 SQL
 }
