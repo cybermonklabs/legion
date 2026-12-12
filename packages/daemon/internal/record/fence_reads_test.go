@@ -220,12 +220,12 @@ func walkName(function *ast.FuncDecl) string {
 	}
 }
 
-// guardedAt is whether the read at line, inside function, runs under the guard: the innermost
-// function literal around line that takes a context, as a transaction the function opens runs its
-// body (`func(ctx context.Context, tx pgx.Tx) error`), or else the function itself, has the guard
-// on that context as its first statement. A guarded literal elsewhere in the function guards no
-// read outside it.
-func guardedAt(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
+// guardedAt is whether the read at line, inside function, runs under guard, a function guard of
+// treelock: the innermost function literal around line that takes a context, as a transaction the
+// function opens runs its body (`func(ctx context.Context, tx pgx.Tx) error`), or else the function
+// itself, has the guard on that context as its first statement. A guarded literal elsewhere in the
+// function guards no read outside it.
+func guardedAt(function *ast.FuncDecl, fset *token.FileSet, line int, guard string) bool {
 	context, body := contextParam(function.Type), function.Body
 	ast.Inspect(function.Body, func(node ast.Node) bool {
 		literal, ok := node.(*ast.FuncLit)
@@ -240,7 +240,7 @@ func guardedAt(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
 		}
 		return true
 	})
-	return context != "" && guardedByProjectRead(body, context)
+	return context != "" && guardedBy(body, context, guard)
 }
 
 // within is whether line is one of function's lines.
@@ -260,10 +260,11 @@ func contextParam(function *ast.FuncType) string {
 	return ""
 }
 
-// guardedByProjectRead is whether body's first statement is the read fence's guard on context,
-// which returns the fence's refusal before anything is read: `if err :=
-// treelock.ProjectRead(context); err != nil { return …, err }`.
-func guardedByProjectRead(body *ast.BlockStmt, context string) bool {
+// guardedBy is whether body's first statement is the read fence's guard on context through
+// treelock's function guard, which returns the fence's refusal before anything is read: `if err :=
+// treelock.ProjectRead(context); err != nil { return …, err }`, or `treelock.<guardName>(context,
+// …)` for a guard that also takes what the read names.
+func guardedBy(body *ast.BlockStmt, context, guardName string) bool {
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -277,7 +278,8 @@ func guardedByProjectRead(body *ast.BlockStmt, context string) bool {
 	}
 	name, ok := assign.Lhs[0].(*ast.Ident)
 	call, isCall := assign.Rhs[0].(*ast.CallExpr)
-	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") || len(call.Args) != 1 || !isIdent(call.Args[0], context) {
+	if !ok || !isCall || !isTreelockCall(call, guardName) || len(call.Args) == 0 || !isIdent(call.Args[0], context) ||
+		(guardName == "ProjectRead" && len(call.Args) != 1) {
 		return false
 	}
 	condition, ok := guard.Cond.(*ast.BinaryExpr)
@@ -323,6 +325,11 @@ var fencedByName = map[string]string{
 	"internal/record Postgres.TreeTold": "reads design_news_told_in, a SQL function the walk does not see into, whose body reads " +
 		"every confirmed delivery's carried news in the database (design_news_standing) to answer for one tree",
 }
+
+// guardedByBase are the project reads whose guard is treelock.ProjectReadOfBase rather than
+// ProjectRead: the read of the open pull requests on a base, which a linked head's push makes for
+// the base its scope names (treelock.ForPullRequestHead) and refuses under any other tree scope.
+var guardedByBase = map[string]bool{"internal/record Postgres.OpenPullRequestsOnBase": true}
 
 // listedFencedReads are the other functions the plan names as project reads of tree state, which
 // the walk must class as such or the list has lost one, less those fenced by name.
@@ -446,7 +453,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			continue
 		}
 		function, ok := functions[key]
-		if !ok || !guardedByProjectRead(function.Body, contextParam(function.Type)) {
+		if !ok || !guardedBy(function.Body, contextParam(function.Type), "ProjectRead") {
 			t.Errorf("%s is fenced by name (%s), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fencedByName[key])
 		}
 	}
@@ -456,13 +463,17 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s reads tree state project-wide, and the test finds no declaration of it to read", key)
 			continue
 		}
+		guard := "ProjectRead"
+		if guardedByBase[key] {
+			guard = "ProjectReadOfBase"
+		}
 		for _, statement := range fenced[key] {
 			if !within(function, fset, statement.Line) {
 				t.Errorf("%s reads tree state project-wide at %s:%d, outside the lines of the declaration the test finds", key, statement.File, statement.Line)
 				continue
 			}
-			if !guardedAt(function, fset, statement.Line) {
-				t.Errorf("%s reads tree state project-wide at %s:%d (%q), and the first statement of the innermost function around it that takes a context is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }` on that context. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, filepath.Base(statement.File), statement.Line, statement.Text, keyColumns)
+			if !guardedAt(function, fset, statement.Line, guard) {
+				t.Errorf("%s reads tree state project-wide at %s:%d (%q), and the first statement of the innermost function around it that takes a context is not `if err := treelock.%s(ctx…); err != nil { return …, err }` on that context. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, filepath.Base(statement.File), statement.Line, statement.Text, guard, keyColumns)
 			}
 		}
 	}
@@ -563,7 +574,7 @@ func TestTheGuardIsOnTheContextTheReadRunsUnder(t *testing.T) {
 		for i, line := range strings.Split(source, "\n") {
 			if strings.HasSuffix(line, "// read") {
 				reads++
-				got = got && guardedAt(file.Decls[0].(*ast.FuncDecl), fset, i+1)
+				got = got && guardedAt(file.Decls[0].(*ast.FuncDecl), fset, i+1, "ProjectRead")
 			}
 		}
 		if reads == 0 {
