@@ -108,7 +108,7 @@ const DOCUMENTS = [
 function deepSampleCount(): number {
   const requested = process.env.DISPATCH_E2E_DEEP_SAMPLES;
   if (requested === undefined || requested === "") return 1;
-  if (/^[1-9][0-9]*$/.test(requested)) return Number(requested);
+  if (/^[0-9]+$/.test(requested) && Number(requested) >= 1) return Number(requested);
   throw new Error(
     "DISPATCH_E2E_DEEP_SAMPLES must be a whole number above 0 written in digits alone, such as " +
       `20, or unset, not ${JSON.stringify(requested)}. Leave it unset for one sample a step, or ` +
