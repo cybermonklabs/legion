@@ -50,6 +50,16 @@ Each field of each input is equal, uncompared, or a difference of one kind:
   - the write's read-back check (`written`, `written_replacement`): the base refuses a text because its writing misreads it, and the candidate's writing reads back under one of the writer rules.
 - **(c)** every other difference, in text, marks, attributes, node structure, ids, source facts, refusals or bytes, in a class named by its field and the shape of the difference: the first place two trees differ (`node paragraph≠code_block`, `marks -strong`, `attrs list_item.spread`, `text`), which side refuses, or for bytes whose read-backs are equal the kinds of their differing places (`spelling, read-backs equal: literal/reference` is the engine writing a character where the base writes its reference).
 
+A byte difference that is not of kind (a) is counted apart, as **pending spelling** (`spelling under the pending kind (a) rule: <shape>`), only where all of these hold, until the rule that would make it kind (a) is approved:
+
+- both writings read back as the same tree: text, marks and their markers, attributes, node structure and ids;
+- neither writing, nor its read-back, is refused;
+- each block the base's writing identifies is identified, in the same order and with its type, in the candidate's block offsets (a writing that identifies no block meets this; one whose engine gives no offsets does not);
+- writing the candidate's read-back again gives the candidate's bytes.
+
+Any other byte difference stays kind (c).
+The report prints the pending count beside the three kinds, a column of its own in the table, and each pending class with its count and smallest example.
+
 ## The inputs
 
 `collect-inputs.ts` writes the input sets, each line naming its source:

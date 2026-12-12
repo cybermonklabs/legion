@@ -67,6 +67,7 @@ interface Write {
   refusal?: Refusal;
   facts?: Record<string, Fact>;
   read_back?: Read;
+  rewrites_same?: boolean;
 }
 interface DumpRecord {
   id: string;
@@ -84,7 +85,9 @@ interface Input {
   expect?: { reading?: unknown; readsBack?: unknown };
 }
 
-type Kind = "a" | "b" | "c";
+/** The kinds, and "pending": a spelling difference that meets every condition of the pending
+ *  kind (a) rule (pendingSpelling), counted apart from (a) and (c) until that rule is approved. */
+type Kind = "a" | "b" | "c" | "pending";
 type Outcome = { equal: true } | { uncompared: string } | { kind: Kind; class: string };
 const EQUAL: Outcome = { equal: true };
 
@@ -570,6 +573,37 @@ function compareDisplayJSON(input: Input, reference?: Fact, candidate?: Read): O
   return compareReads(input, { tree }, candidate);
 }
 
+/** Each identified block's id and type, in order, from a writing's offsets fact: pmdoc's
+ *  {offsets: [{ID, Type, ...}]} or the engine's [{ID, Type, ...}]; undefined where the writing
+ *  gives none (a refusal, or an engine with no offsets). */
+function identifiedBlocks(fact: Fact | undefined): string[] | undefined {
+  const value = fact?.value;
+  let offsets: unknown = value;
+  if (value !== null && typeof value === "object" && "offsets" in value) offsets = value.offsets;
+  if (offsets === null || offsets === undefined) return value === undefined ? undefined : [];
+  if (!Array.isArray(offsets)) return undefined;
+  return offsets.map((offset) => `${String(offset?.ID).replace(MINTED, "minted")} ${offset?.Type}`);
+}
+
+/** Whether a spelling difference meets every condition of the pending kind (a) rule: both
+ *  writings read back as the same tree, markers and ids included; neither writing, nor its
+ *  read-back, is refused; each block the base's writing identifies is identified in the same
+ *  order, with its type, in the candidate's offsets; and writing the candidate's read-back again
+ *  gives the candidate's bytes. A condition the dumps cannot show (the engine gives no offsets
+ *  for a writing that identifies blocks) fails it, so such a difference stays kind (c). */
+function pendingSpelling(reference: Write, candidate: Write): boolean {
+  const left = reference.read_back?.tree;
+  const right = candidate.read_back?.tree;
+  if (!left || !right || reference.refusal || candidate.refusal) return false;
+  if (stableJSON(canonical(left)) !== stableJSON(canonical(right))) return false;
+  if (candidate.rewrites_same !== true) return false;
+  const identified = identifiedBlocks(reference.facts?.offsets);
+  if (identified === undefined) return false;
+  if (identified.length === 0) return true;
+  const located = identifiedBlocks(candidate.facts?.offsets);
+  return located !== undefined && stableJSON(located) === stableJSON(identified);
+}
+
 function compareWrites(written: JSONNode | undefined, reference?: Write, candidate?: Write) {
   const outcomes: [string, Outcome][] = [];
   if (!reference || !candidate) {
@@ -607,12 +641,13 @@ function compareWrites(written: JSONNode | undefined, reference?: Write, candida
     outcomes.push(["write:markdown", EQUAL]);
   } else if (backsEqual) {
     const shape = spelling(markdownLeft, markdownRight);
-    outcomes.push([
-      "write:markdown",
-      shape === "escape/reference"
-        ? { kind: "a", class: "escape where the base writes a character reference" }
-        : { kind: "c", class: `spelling, read-backs equal: ${shape}` },
-    ]);
+    let outcome: Outcome = { kind: "c", class: `spelling, read-backs equal: ${shape}` };
+    if (shape === "escape/reference") {
+      outcome = { kind: "a", class: "escape where the base writes a character reference" };
+    } else if (pendingSpelling(reference, candidate)) {
+      outcome = { kind: "pending", class: `spelling under the pending kind (a) rule: ${shape}` };
+    }
+    outcomes.push(["write:markdown", outcome]);
   } else {
     outcomes.push([
       "write:markdown",
@@ -761,6 +796,7 @@ const totals: Record<Kind | "equal" | "uncompared", number> = {
   a: 0,
   b: 0,
   c: 0,
+  pending: 0,
   equal: 0,
   uncompared: 0,
 };
@@ -785,7 +821,7 @@ for (const reference of records<DumpRecord>(values.reference)) {
   const group = inputClass(input.source);
   for (const [field, outcome] of compareRecord(input, reference, candidate)) {
     const key = `${group}\t${field}`;
-    const row = table.get(key) ?? { a: 0, b: 0, c: 0, uncompared: 0 };
+    const row = table.get(key) ?? { a: 0, b: 0, c: 0, pending: 0, uncompared: 0 };
     table.set(key, row);
     if ("equal" in outcome) {
       totals.equal++;
@@ -827,18 +863,20 @@ lines.push(
   `engine-parity compare: stage ${stage}, ${texts + trees} inputs (${texts} texts, ${trees} trees)`
 );
 lines.push(
-  `kinds: a=${totals.a} b=${totals.b} c=${totals.c}; fields equal=${totals.equal}, uncompared=${totals.uncompared}`
+  `kinds: a=${totals.a} b=${totals.b} c=${totals.c}; pending spelling=${totals.pending}; ` +
+    `fields equal=${totals.equal}, uncompared=${totals.uncompared}`
 );
-lines.push("", "input class\tfield\ta\tb\tc\tuncompared");
+lines.push("", "input class\tfield\ta\tb\tc\tpending spelling\tuncompared");
 for (const [key, row] of [...table].sort(([a], [b]) => (a < b ? -1 : 1))) {
-  if (row.a + row.b + row.c + row.uncompared === 0) continue;
-  lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.uncompared}`);
+  if (row.a + row.b + row.c + row.pending + row.uncompared === 0) continue;
+  lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.pending}\t${row.uncompared}`);
 }
 if (!countsOnly) {
-  for (const kind of ["b", "c", "a"] as const) {
+  for (const kind of ["b", "c", "a", "pending"] as const) {
     const held = [...classes].filter(([name]) => name.startsWith(`(${kind})`));
     if (held.length === 0) continue;
-    lines.push("", `kind (${kind}) classes:`);
+    const heading = kind === "pending" ? "pending kind (a) spelling classes:" : `kind (${kind}) classes:`;
+    lines.push("", heading);
     for (const [name, entry] of held.sort(([, x], [, y]) => y.count - x.count)) {
       lines.push(`${String(entry.count).padStart(8)}  ${name}`);
       if (entry.example) {

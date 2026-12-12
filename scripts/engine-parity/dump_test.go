@@ -70,6 +70,8 @@ type parityWrite struct {
 	Refusal  *parityRefusal        `json:"refusal,omitempty"`
 	Facts    map[string]parityFact `json:"facts,omitempty"`
 	ReadBack *parityRead           `json:"read_back,omitempty"`
+	// RewritesSame is whether writing the read-back tree again gives the same bytes.
+	RewritesSame bool `json:"rewrites_same"`
 }
 
 type parityRecord struct {
@@ -187,8 +189,8 @@ func paritySorted[V any](registry map[string]V) []string {
 	return names
 }
 
-// parityWriteOf writes tree, with each registered writing fact, and reads the bytes back under
-// the policy "parse".
+// parityWriteOf writes tree, with each registered writing fact, reads the bytes back under the
+// policy "parse" and writes that read-back again.
 func parityWriteOf(tree *Node) *parityWrite {
 	if parityRender == nil {
 		return nil
@@ -201,10 +203,22 @@ func parityWriteOf(tree *Node) *parityWrite {
 	for _, name := range paritySorted(parityWriteFacts) {
 		write.Facts[name] = parityFactOf(func() (any, error) { return parityWriteFacts[name](tree) })
 	}
-	if read := parityReaders["parse"]; read != nil {
-		back := parityReadOf(func() (*Node, error) { return read(markdown) }, markdown)
-		write.ReadBack = &back
+	read := parityReaders["parse"]
+	if read == nil {
+		return write
 	}
+	back := parityReadOf(func() (*Node, error) { return read(markdown) }, markdown)
+	write.ReadBack = &back
+	var again string
+	refusal := parityCall(func() error {
+		backTree, err := read(markdown)
+		if err != nil {
+			return err
+		}
+		again, err = parityRender(backTree)
+		return err
+	})
+	write.RewritesSame = refusal == nil && again == markdown
 	return write
 }
 

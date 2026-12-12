@@ -101,6 +101,8 @@ interface Write {
   refusal?: { message: string };
   facts?: Record<string, unknown>;
   read_back?: Read;
+  /** Whether writing the read-back tree again gives the same bytes. */
+  rewrites_same?: boolean;
 }
 
 /** Each identified block of `tree` the engine wrote, as pmdoc's BlockOffset names it (ID, Type,
@@ -126,10 +128,13 @@ function writeOf(tree: JSONNode): Write {
     answer.blocks === undefined
       ? { unsupported: "the engine gives no block offsets" }
       : { value: offsetsOf(written, answer.blocks) };
+  const back = engine.read(answer.markdown, strict);
+  const again = "doc" in back ? engine.write(withoutAnchorMarks(back.doc)) : undefined;
   return {
     markdown: answer.markdown,
     facts: { offsets, layout: { unsupported: "the engine gives no layout" } },
-    read_back: readOf(engine.read(answer.markdown, strict), answer.markdown),
+    read_back: readOf(back, answer.markdown),
+    rewrites_same: again !== undefined && "markdown" in again && again.markdown === answer.markdown,
   };
 }
 
