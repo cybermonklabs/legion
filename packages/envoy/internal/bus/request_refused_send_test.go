@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,11 +85,12 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 					}); err != nil {
 						t.Fatalf("subscribe the direct responder on %s: %v", subject, err)
 					}
-					if err := responder.Flush(); err != nil {
+					flushCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+					if err := responder.FlushWithContext(flushCtx); err != nil {
 						t.Fatalf("flush the direct responder on %s: %v", subject, err)
 					}
 
-					ctx, cancel := context.WithCancel(testwait.Context(t))
+					ctx, cancel := context.WithCancel(flushCtx)
 					t.Cleanup(cancel)
 
 					var (

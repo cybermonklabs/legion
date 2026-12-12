@@ -23,7 +23,7 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 		t.Fatalf("parse the server's URL: %v", err)
 	}
 	proxy := testsocks5.Start(t, parsed.Host)
-	proxied, err := socks5Proxy(proxiedLookup(proxy.Addr))
+	proxied, err := socks5Proxy(proxiedLookup(proxy.Addr), connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
