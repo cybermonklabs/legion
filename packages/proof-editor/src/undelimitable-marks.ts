@@ -273,7 +273,9 @@ function failingRuns({ tokens, runs }: { tokens: Token[]; runs: Run[] }): Failur
           run.char === ASTERISK &&
           (inside?.kind === "run" ||
             (!opening &&
-              (inside?.code === ASTERISK || inside?.code === UNDERSCORE || inside?.code === TILDE)));
+              (inside?.code === ASTERISK ||
+                inside?.code === UNDERSCORE ||
+                inside?.code === TILDE)));
         if (
           !afterAttention &&
           (run.char === UNDERSCORE ||

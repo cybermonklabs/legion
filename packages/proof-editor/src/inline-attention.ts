@@ -1055,7 +1055,15 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
       const next = starredAfter(parent, index, state, info);
       if (next !== undefined) joined.push([node, next, "end"]);
       const holders = joined.flatMap(([first, second, edge]) => {
-        const holder = joinedRunReference(first, second, parent, between, edge, state, info)?.nested;
+        const holder = joinedRunReference(
+          first,
+          second,
+          parent,
+          between,
+          edge,
+          state,
+          info
+        )?.nested;
         return holder === undefined || referencedEdges[edge].has(holder) ? [] : [{ holder, edge }];
       });
       if (holders.length > 0) {

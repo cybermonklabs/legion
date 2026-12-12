@@ -81,7 +81,12 @@ if (scope.TextDecoder === undefined) {
           point = (point << 6) | (byte & 0x3f);
         }
         const smallest = [0, 0, 0x80, 0x800, 0x10000][length] ?? 0;
-        if (!valid || point < smallest || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) {
+        if (
+          !valid ||
+          point < smallest ||
+          point > 0x10ffff ||
+          (point >= 0xd800 && point <= 0xdfff)
+        ) {
           text += "\ufffd";
           index += 1;
           continue;

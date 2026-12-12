@@ -148,11 +148,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     return engine;
   };
 
-  const read = (
-    markdown: string,
-    policy: ReadPolicy,
-    syntax: boolean
-  ): EngineAnswer => {
+  const read = (markdown: string, policy: ReadPolicy, syntax: boolean): EngineAnswer => {
     const engine = assembly(policy.typedBlocks, policy.mintIds);
     const trace = new ReadTrace(markdown, syntax);
     tracer.read = trace;
@@ -229,7 +225,8 @@ const REFUSED_LINE = /^line (\d+): /;
 /** The strict typed-block step's refusal messages: the directive and attribute refusals
  *  (./block-schema.ts), paragraph-line refusals (./paragraph-lines.ts), and definition and unclosed
  *  block refusals (./strict-typed-refusals.ts). A plain Error with another message is a defect. */
-const TYPED_REFUSAL = /^(?:(?:unknown )?typed block |a footnote definition inside a typed block |line \d+: )/;
+const TYPED_REFUSAL =
+  /^(?:(?:unknown )?typed block |a footnote definition inside a typed block |line \d+: )/;
 
 /**
  * A parse's throw as the answer it gives. The parse's documented refusals (`parseMarkdown` of
@@ -388,7 +385,9 @@ class Tracer {
 
 /** Whether a writer runner was handed a block node: a mark's runner is handed the mark. */
 function isBlockNode(value: unknown): value is ProseMirrorNode {
-  return typeof value === "object" && value !== null && "isBlock" in value && value.isBlock === true;
+  return (
+    typeof value === "object" && value !== null && "isBlock" in value && value.isBlock === true
+  );
 }
 
 /** The UTF-8 byte offsets of UTF-16 offsets into `text`: a table of every 64th offset's, and a

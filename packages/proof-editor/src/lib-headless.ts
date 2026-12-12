@@ -236,10 +236,8 @@ export async function createHeadlessProof(
   /** The syntax tree `processor` reads `markdown` into: what `ParserState` runs before it builds
    *  a document, the source's file being its text, which the steps that read the source take
    *  from it. */
-  const syntaxOf = (
-    processor: ReturnType<typeof buildProcessor>,
-    markdown: string
-  ): SyntaxTree => processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
+  const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
+    processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
 
   /** The parsers built so far, one per pair of policies, each over that pair's processor with the
    *  typed-block step. */
@@ -293,9 +291,7 @@ export async function createHeadlessProof(
         // spaces and a line ending, as the Go renderer writes it. Whether a line of HTML would
         // change its paragraph is read off this engine's own syntax tree, without the typed-block
         // step (./hard-break-before-html.ts).
-        ...hardBreakHandlers((source) =>
-          syntaxOf(processorOf("space", "refuse", false), source)
-        ),
+        ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
         // Text and the delimiter-run marks, as the live editor writes them: a character beside a
         // run that would keep it from opening or closing is a character reference, and a line
         // ending beside it is as it is (./inline-attention.ts).
