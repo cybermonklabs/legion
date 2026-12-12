@@ -188,7 +188,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		failures.Jobs = make([]mergebot.FailedJob, 0, cancelled)
 		for _, job := range jobs {
 			if job.Conclusion != nil && *job.Conclusion == "cancelled" {
-				failures.Jobs = append(failures.Jobs, mergebot.FailedJob{Name: job.Name})
+				failures.Jobs = append(failures.Jobs, mergebot.FailedJob{CheckRunID: job.CheckRunID, Name: job.Name})
 			}
 		}
 		return failures, nil
@@ -205,6 +205,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	for k, job := range failed {
 		entry := &failures.Jobs[k]
 		entry.Name = job.Name
+		entry.CheckRunID = job.CheckRunID
 		artifact, uploaded := byName[mergebot.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
 		entry.SetupOnly = job.CheckRunID != 0 && !uploaded && failedInSetup(job)
 		if job.CheckRunID == 0 || !uploaded || !explains(job) {

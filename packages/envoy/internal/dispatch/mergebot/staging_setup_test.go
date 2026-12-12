@@ -84,6 +84,9 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, map[string]any{"name": "shard", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
 		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
+		if testFailure == "duplicate_name" {
+			testJob = job(502, "setup shard", "Run tests")
+		}
 		if conclusion, changed := strings.CutPrefix(testFailure, "conclusion:"); changed {
 			testJob["conclusion"] = conclusion
 			testJob["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": conclusion}}
@@ -271,5 +274,17 @@ func TestStagingUnrelatedFailFastRestartsOnItsSingleJobsRead(t *testing.T) {
 	}
 	if reads := g.jobReads.Load(); reads != 1 {
 		t.Fatalf("ordinary fail-fast recovery made %d jobs reads, want the single observing read", reads)
+	}
+}
+
+func TestStagingSetupEvidenceUsesCheckRunIdentity(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	setupEvidence(t, r, "Run actions/checkout", "duplicate_name", false)
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1 || len(st.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("a setup job's display name hid different failed work: %+v; %s", st, r.logs.String())
 	}
 }

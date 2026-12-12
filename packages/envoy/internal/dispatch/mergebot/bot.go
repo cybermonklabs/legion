@@ -57,6 +57,7 @@ type RemovalEvent struct {
 // FailedJob keeps a job's evidence and classification together. A nil TargetsFile
 // is unexplained work; SetupOnly identifies a known setup step with no artifact.
 type FailedJob struct {
+	CheckRunID  int64
 	Name        string
 	TargetsFile []byte
 	SetupOnly   bool

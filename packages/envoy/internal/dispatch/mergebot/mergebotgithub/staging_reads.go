@@ -61,7 +61,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	}
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
-		j := mergebot.RunJob{Name: job.Name, Status: job.Status, Steps: len(job.Steps)}
+		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, Status: job.Status, Steps: len(job.Steps)}
 		if job.Conclusion != nil {
 			j.Conclusion = *job.Conclusion
 		}

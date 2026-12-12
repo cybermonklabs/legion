@@ -24,6 +24,7 @@ type StagingRun struct {
 	Branch string
 }
 type RunJob struct {
+	CheckRunID               int64
 	Name, Status, Conclusion string
 	CompletedAt              time.Time
 	Steps, FailedSteps       int
