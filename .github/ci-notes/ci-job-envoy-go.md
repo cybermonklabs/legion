@@ -155,13 +155,21 @@ Measured and observer PIDs come only from BackendKeyData metadata.
 Before the first measured statement, an observer sample pins the live connection's `backend_start`; this adds no SQL or warmup on that connection.
 Recorded samples retrospectively classify startup, and each measured connection has its own startup, connect, close and observed-absence boundaries.
 A changed `backend_start` or a PID after observed exit is not exempt.
-A parallel worker is measured only when its own database, PID and `backend_start` identify its incarnation and its `leader_pid` resolves in that same sample to a fixture-database leader whose exact PID and pinned `backend_start` pass the measured lifetime's startup and exit gates.
-The observer revalidates that relationship in every sample showing the worker and records its verified leader identity and first/last observation bounds.
-Missing, invisible, ambiguous or changed leader identity, a database mismatch, ambiguous worker identity and reappearance after observed exit fail the collection under worker-specific reasons.
-Each measured worker must disappear in a later successful sample, or its PID must appear with a different `backend_start`, within the existing endpoint bound; client close, leader exit and an idle visit do not prove worker exit.
-Worker attribution bypasses no state, visibility, tracking, liveness, vacuum or other independent failure.
-Workers of unmeasured leaders remain unmeasured and active ones fail for their own PIDs.
-Historical samples without `leader_pid` remain failed and gain no retrospective attribution.
+The observer accepts a parallel worker as measured only when its database, PID and `backend_start` identify its incarnation and its `leader_pid` resolves in the same sample to a visible fixture-database leader whose exact PID and pinned `backend_start` pass a measured lifetime's startup and exit gates.
+Because `pg_stat_get_activity` does not read a worker and its leader atomically, worker ownership rests on consistent samples rather than an atomic witness.
+If later evidence shows consistent samples cannot distinguish a foreign worker from a measured worker, treat that finding as a design conflict rather than relaxing these rules.
+During startup, a worker incarnation whose state is NULL before its first active sample is owned only if every sample containing that incarnation names the same exact measured leader.
+The observer tracks that startup worker's own disappearance even if it is never observed active, and NULL state never proves activity.
+During shutdown, a missing `leader_pid` continues ownership only for the same worker incarnation of a pair already verified while active, and only while that exact measured leader stays visible.
+The shutdown rule never waives the startup rule's every-sample link requirement.
+The observer revalidates the worker-to-leader pair in every sample showing the worker and records its verified leader identity, startup-NULL flag, first active send time and observation bounds.
+Timing, wait events, query IDs, database OID and `backend_type` alone never establish ownership.
+Missing, invisible, ambiguous or changed leader identity, an inconsistent startup link, a database mismatch, ambiguous worker identity, PID reuse and reappearance after observed exit fail the collection under worker-specific reasons.
+Each measured worker must disappear in a later successful sample, or its PID must appear with a different `backend_start`, within the existing endpoint bound.
+Client close, leader exit and an idle visit do not prove worker exit.
+Worker attribution bypasses no visibility, tracking, liveness, vacuum, unattributed-actor or other independent failure.
+Workers of unmeasured leaders remain unmeasured, and active or NULL-state ones fail for their own PIDs.
+No historical collection becomes valid under this method, and earlier samples without `leader_pid` gain no retrospective attribution.
 The observer continues through the final b4 and server-side close, including first_base, first_head and every within-collection gap.
 The two original pool reuse lookups stay in their original position between collections, explicitly unobserved and with no pool-PID exemption.
 SET, prepare, EXPLAIN, counters, deallocation, slot order, exact per-statement and total stability checks, and the head-to-base bound remain unchanged.
@@ -181,8 +189,11 @@ Focused real controls use separate disposable databases, a file-copy clone with 
 They assert own-relation vacuum reasons separately from active-client reasons and exclude the witnessed other-database vacuum.
 Other focused controls cover a real catalog vacuum, idle/active visits, metadata-confirmed startup and exit, lost or blocked observation, restricted statistics visibility, tracer separation and server-enforced read-only startup.
 Parallel-worker controls force workers through settings on their own sessions and a small disposable control table, then assert actual sampled worker, leader PID and leader `backend_start` identities rather than plan text.
-The accepted control requires each attributed worker's observed server disappearance; the unmeasured-leader control requires rejection for the worker's own PID.
-Hand-built sample controls cover invalid identities, database mismatch, missing or changed leaders, lifecycle gates, PID reuse, ambiguous state and unresolved worker exits.
+The real measured-leader control assesses worker ownership separately from whole-collection validity.
+It verifies every witnessed measured worker's exact worker and leader incarnations, ordered observation bounds, active witness bound and observed server disappearance, and fails on any worker-specific, leader-lifetime or observer-premise failure.
+It logs any unrelated foreign-actor or vacuum failure with its original PID, relation and reason while keeping the collection invalid, and it never publishes a passing ownership control as valid performance data.
+The unmeasured-leader control requires rejection for each active worker's own PID.
+Deterministic sample controls cover startup NULL-to-active and never-active-NULL exits, shutdown missing-link continuity, other-leader NULL-state workers, gone leaders, PID reuse, startup link inconsistencies, invalid identities, database mismatch, changed leaders, lifecycle gates, ambiguous state, unresolved worker exits and mixed-observation regressions that fail if independent foreign-actor or catalog-vacuum guards are suppressed.
 These controls grant no full-corpus or performance result.
 No lower-selection or physical-preservation credit, whether attributed to SQL, the fixture or both, is available before a paired full-corpus physical-state/backend-history report and parent review.
 

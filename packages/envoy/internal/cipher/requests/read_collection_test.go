@@ -124,11 +124,17 @@ type readLifetime struct {
 
 // Worker ownership is checked against the visible leader in every sample.
 // Absence belongs to this incarnation, never just its PID or its leader's exit.
+// StartupNull marks a worker first owned while its state was NULL, before any
+// active sample. NULL state is not activity: FirstActiveSent is the send time
+// of the first active sample, and it stays zero for a worker never seen active.
 type readWorkerLifetime struct {
 	PID, LeaderPID                   uint32
 	BackendStart, LeaderBackendStart time.Time
+	StartupNull                      bool
 	FirstSent, FirstReturned         time.Time
+	FirstActiveSent                  time.Time
 	LastSent, LastReturned, Absent   time.Time
+	seenNonNullState                 bool
 }
 
 type readFailure struct {
@@ -531,7 +537,7 @@ func (c *readCollection) end() []readFailure {
 			}
 			c.t.Logf("collection failure=%s", raw)
 		}
-		c.t.Logf("collection endpoint=%s samples=%d failures=%d; guard verdict covers recorded samples only, not an absence proof or physical-preservation credit", time.Now().Format(time.RFC3339Nano), len(c.observations), len(c.failures))
+		c.t.Logf("collection endpoint=%s samples=%d failures=%d; guard verdict covers recorded samples only, not an absence proof or physical-preservation credit; worker ownership rests on consistent samples, since pg_stat_get_activity does not read a worker and its leader atomically", time.Now().Format(time.RFC3339Nano), len(c.observations), len(c.failures))
 	})
 	return c.failures
 }
@@ -586,7 +592,7 @@ func (c *readCollection) judgeSamples() {
 				observerSeen = true
 				continue
 			}
-			worker := c.measuredWorker(s, a, add)
+			worker := c.measuredWorker(c.observations[:i], s, a, add)
 			if worker || a.BackendType != "parallel worker" && c.measuredActor(s, a) {
 				continue
 			}
@@ -635,7 +641,26 @@ func (c *readCollection) measuredActor(s readObservation, a readActor) bool {
 	return false
 }
 
-func (c *readCollection) measuredWorker(s readObservation, a readActor, add func(string, uint32, uint32, uint32)) bool {
+// A parallel worker is owned only through its own database, PID and
+// backend_start and a leader row in the same sample whose exact PID and
+// backend_start pass a measured lifetime's gates. pg_stat_get_activity does
+// not read a worker row and its leader atomically. So ownership rests on
+// consistent samples, not on an atomic witness. If consistent samples cannot
+// tell a foreign worker from a measured one, that is a design conflict, not a
+// reason to relax these rules.
+//
+// Only two transitions keep ownership:
+//   - Startup: a worker incarnation first seen with NULL state, before any
+//     active sample, is owned when its row names an exact measured leader.
+//     Every sample of that incarnation must name the same exact leader, so an
+//     earlier or later missing or different link fails. NULL is not activity.
+//   - Shutdown: a missing link continues a pair that was verified while the
+//     worker was active, for the same worker incarnation, while that exact
+//     leader incarnation is still visible. This rule never excuses a worker
+//     that the startup rule admitted.
+//
+// Timing, waits, query IDs, the database or backend_type alone give no ownership.
+func (c *readCollection) measuredWorker(earlier []readObservation, s readObservation, a readActor, add func(string, uint32, uint32, uint32)) bool {
 	var tracked *readWorkerLifetime
 	for _, w := range c.workers {
 		if a.PID == w.PID && (a.BackendStart == nil || w.BackendStart.Equal(*a.BackendStart)) {
@@ -645,7 +670,10 @@ func (c *readCollection) measuredWorker(s readObservation, a readActor, add func
 		}
 	}
 	active := a.State != nil && (*a.State == "active" || *a.State == "fastpath function call")
-	if tracked == nil && (a.BackendType != "parallel worker" || !active) {
+	// NULL state is startup only before the incarnation's first non-NULL state.
+	startup := a.State == nil && a.BackendType == "parallel worker" &&
+		(tracked == nil || tracked.StartupNull && !tracked.seenNonNullState)
+	if tracked == nil && (a.BackendType != "parallel worker" || !active && !startup) {
 		// An idle visit is not evidence of measured ownership.
 		return false
 	}
@@ -661,19 +689,26 @@ func (c *readCollection) measuredWorker(s readObservation, a readActor, add func
 	if a.Datid != c.inventory.Database {
 		return fail("parallel_worker_database_mismatch")
 	}
-	if a.LeaderPID == nil || *a.LeaderPID == 0 {
+	var leaderPID uint32
+	switch {
+	case a.LeaderPID != nil && *a.LeaderPID != 0:
+		leaderPID = *a.LeaderPID
+	case a.LeaderPID == nil && tracked != nil && !tracked.StartupNull:
+		// Shutdown continuity: every exact leader check below still applies.
+		leaderPID = tracked.LeaderPID
+	default:
 		return fail("parallel_worker_missing_leader")
 	}
-	if tracked != nil && (a.BackendType != "parallel worker" || *a.LeaderPID != tracked.LeaderPID) {
+	if tracked != nil && (a.BackendType != "parallel worker" || leaderPID != tracked.LeaderPID) {
 		return fail("parallel_worker_relationship_changed")
 	}
-	leaderIndex := slices.IndexFunc(s.Actors, func(row readActor) bool { return row.PID == *a.LeaderPID })
+	leaderIndex := slices.IndexFunc(s.Actors, func(row readActor) bool { return row.PID == leaderPID })
 	if leaderIndex < 0 {
 		return fail("parallel_worker_leader_not_visible")
 	}
 	leader := s.Actors[leaderIndex]
 	if leader.BackendStart == nil || leader.BackendStart.IsZero() ||
-		slices.ContainsFunc(s.Actors[leaderIndex+1:], func(row readActor) bool { return row.PID == *a.LeaderPID }) {
+		slices.ContainsFunc(s.Actors[leaderIndex+1:], func(row readActor) bool { return row.PID == leaderPID }) {
 		return fail("ambiguous_parallel_worker_leader")
 	}
 	if leader.Datid != c.inventory.Database {
@@ -688,17 +723,37 @@ func (c *readCollection) measuredWorker(s readObservation, a readActor, add func
 	if tracked != nil && !tracked.Absent.IsZero() {
 		return fail("parallel_worker_reappeared_after_exit")
 	}
-	if !active {
+	if !active && !startup {
+		if tracked != nil && a.State != nil {
+			tracked.seenNonNullState = true
+		}
 		// Revalidate tracked idle/ambiguous rows without giving them new credit.
 		return false
 	}
 	if tracked == nil {
-		c.workers = append(c.workers, &readWorkerLifetime{
+		// An earlier sample of this incarnation was not owned. The startup
+		// rule needs the owned link in every sample, so it does not apply.
+		if startup && slices.ContainsFunc(earlier, func(o readObservation) bool {
+			return slices.ContainsFunc(o.Actors, func(row readActor) bool {
+				return row.PID == a.PID && (row.BackendStart == nil || row.BackendStart.Equal(*a.BackendStart))
+			})
+		}) {
+			return fail("parallel_worker_startup_link_inconsistent")
+		}
+		tracked = &readWorkerLifetime{
 			PID: a.PID, BackendStart: *a.BackendStart,
 			LeaderPID: leader.PID, LeaderBackendStart: *leader.BackendStart,
 			FirstSent: s.Sent, FirstReturned: s.Returned,
-			LastSent: s.Sent, LastReturned: s.Returned,
-		})
+			StartupNull: startup,
+			LastSent:    s.Sent, LastReturned: s.Returned,
+		}
+		c.workers = append(c.workers, tracked)
+	}
+	if a.State != nil {
+		tracked.seenNonNullState = true
+	}
+	if active && tracked.FirstActiveSent.IsZero() {
+		tracked.FirstActiveSent = s.Sent
 	}
 	return true
 }
