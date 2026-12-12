@@ -175,13 +175,21 @@ const ClaimsToRefreshField = "claimsToRefresh"
 // messages waiting and none handled for 60 seconds; and Unavailable, what NATS did not answer or
 // refused, absent when every read answered.
 type ConsumerLagView struct {
-	Name             string     `json:"name"`
-	Waiting          uint64     `json:"waiting"`
-	OldestAt         *time.Time `json:"oldestAt"`
-	OldestAgeSeconds *int64     `json:"oldestAgeSeconds"`
-	LastHandledAt    *time.Time `json:"lastHandledAt"`
-	Stalled          bool       `json:"stalled"`
-	Unavailable      string     `json:"unavailable,omitempty"`
+	Name             string               `json:"name"`
+	Waiting          uint64               `json:"waiting"`
+	OldestAt         *time.Time           `json:"oldestAt"`
+	OldestAgeSeconds *int64               `json:"oldestAgeSeconds"`
+	LastHandledAt    *time.Time           `json:"lastHandledAt"`
+	Stalled          bool                 `json:"stalled"`
+	Unavailable      string               `json:"unavailable,omitempty"`
+	CoverageGap      *ConsumerCoverageGap `json:"coverageGap,omitempty"`
+}
+
+// ConsumerCoverageGap is an unresolved range of stream messages.
+type ConsumerCoverageGap struct {
+	From   uint64 `json:"from"`
+	To     uint64 `json:"to"`
+	Reason string `json:"reason"`
 }
 
 // ConsumerLagViewsOf is lags as the state shows them, consumer for consumer; no lags is an empty
@@ -190,6 +198,9 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 	views := make([]ConsumerLagView, len(lags))
 	for i, lag := range lags {
 		view := ConsumerLagView{Name: lag.Name, Waiting: lag.Waiting, Stalled: lag.Stalled, Unavailable: lag.Unavailable}
+		if lag.Gap != nil {
+			view.CoverageGap = &ConsumerCoverageGap{From: lag.Gap.From, To: lag.Gap.To, Reason: string(lag.Gap.Reason)}
+		}
 		if !lag.OldestAt.IsZero() {
 			oldestAt, age := lag.OldestAt, int64(lag.OldestAge/time.Second)
 			view.OldestAt, view.OldestAgeSeconds = &oldestAt, &age

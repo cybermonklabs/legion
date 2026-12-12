@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -108,7 +107,7 @@ func (c *Consumers) openConsumer(ctx context.Context, config jetstream.ConsumerC
 		}
 	}
 	if epoch.StreamCreated.IsZero() {
-		at, id := c.checkpointMetadata(ctx, fresh, name, ack, epoch.CheckpointTime, 0)
+		at, id := c.checkpointMetadata(ctx, fresh, name, ack, time.Time{}, 0)
 		if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 			return record.PutIntakeCheckpoint(ctx, tx, name, epoch.Epoch, ack, at, id)
 		}); err != nil {

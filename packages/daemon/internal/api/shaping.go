@@ -2411,6 +2411,22 @@ func withoutDispatchCredential(state State) (State, bool) {
 	return state, moved
 }
 
+// withoutIntakeCoverageGaps removes coverage gaps for a caller predating that field.
+func withoutIntakeCoverageGaps(state State) (State, bool) {
+	var copied bool
+	for i, consumer := range state.Consumers {
+		if consumer.CoverageGap == nil {
+			continue
+		}
+		if !copied {
+			state.Consumers = slices.Clone(state.Consumers)
+			copied = true
+		}
+		state.Consumers[i].CoverageGap = nil
+	}
+	return state, copied
+}
+
 // withoutIntakeGiveUps is state with no `intakeGiveUps`, the one key intakeGiveUpsContract added
 // to the state; the rest of that contract is two answers of their own routes, which no older
 // plugin calls. The key is left off rather than emptied, because the strict reader before the

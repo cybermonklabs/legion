@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Intake stores a completed-prefix checkpoint for each durable consumer, recreates a missing
+  consumer from that checkpoint, and records and repairs coverage lost to stream retention.
+  The daemon state reports unresolved coverage gaps.
+time: 2026-12-12T07:43:54Z
+custom:
+    Issue: INFRA-8387
