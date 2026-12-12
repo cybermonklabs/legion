@@ -26,8 +26,9 @@
 #   4. a body it cannot scrub whole is refused with exit 1, writing nothing to standard output and
 #      naming the field on standard error: a host outside a URL in a text, also after an `@` that
 #      begins no email, the rest of a host after a URL's host that ends at a backtick, a `]` or
-#      an escaped period (`\.`), and an email kept whole in a URL's query key, whose scrubbed
-#      `example.invalid` an `=` follows, each refused by the generator's scan, as is a bare host
+#      an escaped period (`\.`), and an email kept whole in a URL's query, whose scrubbed
+#      `example.invalid` an `=` (in a query key) or an `&` (in a query value) follows, each
+#      refused by the generator's scan, as is a bare host
 #      under any public suffix outside a URL's scheme and authority, an email or a git address
 #      (`mycompany.de`, and `notes.md` in a text and in a URL's path), also one written in Unicode
 #      (`evil.рф`, `пример.рф`, `evil.中国`, and `evil。de` and `evil．de`, whose labels an
@@ -464,13 +465,17 @@ scrub bare-host-after-url
 judge "$([ "$(refused bare-host-after-url '.body: a host other than example.invalid (corp.mycompany.com)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host other than example.invalid (internal.mycorp.io)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host other than example.invalid (example.invalid\.corp-internal\.mycompany\.com)')" = 0 ] && echo 0 || echo 1)" \
   "4: the rest of a host after a URL's host that ends at a backtick, a ] or an escaped period is refused, naming its field" "$(seen bare-host-after-url)"
 # An email in a URL's query key is kept whole, so no login rewrite breaks it, and the email
-# rewrite writes its host as example.invalid; the generator's scan then refuses the `=` after that
-# host, since only a path, query or fragment, a `](`, or closing punctuation before whitespace or
-# the end of the text may follow example.invalid.
+# rewrite writes its host as example.invalid; the generator's scan then refuses the `=` or `&`
+# after that host, since only a path, query or fragment, a `](`, or closing punctuation before
+# whitespace or the end of the text may follow example.invalid.
 printf '%s\n' '{"id":5,"t":"mail alice@corp.com, see https://github.com/x?alice@corp.com=5"}' >"$WORK/query-key-email.in"
 scrub query-key-email
 judge "$(refused query-key-email '.t: a host other than example.invalid (example.invalid=1000001)')" \
   "4: an email kept whole in a URL's query key is refused by the scan for the = after its example.invalid, naming its field" "$(seen query-key-email)"
+printf '%s\n' '{"id":5,"t":"mail alice@corp.com, see https://github.com/x?u=alice@corp.com&v=1"}' >"$WORK/query-value-email.in"
+scrub query-value-email
+judge "$(refused query-value-email '.t: a host other than example.invalid (example.invalid&v=1)')" \
+  "4: an email kept whole in a URL's query value is refused by the scan for the & after its example.invalid, naming its field" "$(seen query-value-email)"
 # A host outside a URL, an email or a git address is refused under any public suffix, through
 # the generator's scan, and so is a file name that its exemption list does not hold.
 for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https://github.com/x then www.evil.de|evil.de' 'cc-scheme-relative //evil.de/x|evil.de' 'cc-newline see https://github.com/x\n.corp.mycompany.de|corp.mycompany.de' 'cc-file see notes.md|notes.md'; do
