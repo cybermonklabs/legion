@@ -109,4 +109,4 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	return nil
 }
 
-var _ natsprobe.JetStreamContext
+var _ = natsprobe.Connect
