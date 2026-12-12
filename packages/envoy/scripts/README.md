@@ -2714,6 +2714,35 @@ The old main is the split commit's parent, or the new main of the last such merg
 stands in the merge for the new main. Every conflict it prints is resolved by hand in that merge,
 as above, and the pull request body names each such merge.
 
+## wire-capture.sh
+
+`scripts/wire-capture.sh --base <commit> --head <commit> --out <dir>` records what each program sends to NATS and receives from it at two commits on one fixed input, and compares the two records, with the store each run leaves.
+It builds `envoy-listener`, `envoy-dispatch` and `natstail` at each commit, and `envoy-catchup` at both commits where the base carries `packages/envoy/cmd/catchup`, each commit in a worktree of its own under `$TMPDIR` and each program stamped with its commit as `packages/envoy/docker/Dockerfile` stamps it.
+It then runs `go test -tags wirecapture -count=1 -run '^TestWireCapture$' ./scripts/wire-capture/` from the checkout it is in, with `WIRE_CAPTURE_BASE_BINS`, `WIRE_CAPTURE_HEAD_BINS` and `WIRE_CAPTURE_OUT` set.
+
+The test runs each program through a recording proxy of its own (`internal/testnats/wirerecord`, on `testnats.WithOperationRecorder`) and takes the steps of `scripts/wire-capture/inputs.json` in order:
+
+1. The base programs run every step on a fresh store S1, a NATS server of the test's own and a Dispatch database of its own on the server `LEGION_TEST_PG_DSN` names (`base.json`); S1 is read (`x0.json`).
+2. The base programs stop, the head programs start on S1, and S1 is read again before any step (`x1.json`; the head programs' start is in `restart.json`).
+3. The head programs run every step on a fresh store S2 (`head.json`).
+
+`x0` and `x1` must hold each stream's identity, creation time, subjects and config, and each durable's name, filters, policies and config, as they were, with no first sequence, delivered sequence or ack floor gone back; a stream's last sequence and a durable's pending count may move with the programs' own start writes.
+`base.json` and `head.json` must hold the same operation forms (`wirerecord.Compare`), but for the differences `scripts/wire-capture/deltas.json` declares.
+Every difference goes to `differences.json` and to the test's output.
+
+The script writes the test's output to `<dir>/go-test.log`, prints it and every file of `<dir>`, each program's log among them, and ends with `wire-capture: PASS` (exit 0) or `wire-capture: FAIL` (exit 1).
+A commit the clone lacks is fetched by its whole id, from the remote `github` where the clone has one and from `origin` otherwise.
+
+It needs PostgreSQL beside it, so it runs in a builds Job:
+
+```
+legion-remote-test.sh --ref <head> --title infra-8588-wire --out <log> \
+  --sh 'packages/envoy/scripts/wire-capture.sh --base <baseline> --head <commit> --out "$RUNNER_TEMP/wire"'
+```
+
+`TestWireCaptureFailsWithNoBaseline` is the comparison's missing-surface control: with `WIRE_CAPTURE_HEAD_BINS` set, it starts the head programs on a store of their own and requires the comparison with a base capture of no program to fail.
+`TestTheFixtureHoldsEachStepKind`, untagged, holds `inputs.json` to the closed list of step kinds `fixture_test.go` declares.
+
 ## consumer-snapshot.sh
 
 Records, before a change to Envoy's bus merges, what is deployed and where each consumer of the production store stands: the store's identity and every consumer of every stream, with its position.
