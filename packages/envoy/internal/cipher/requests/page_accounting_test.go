@@ -359,6 +359,7 @@ func accountingTracePool(t testing.TB, m *Machine, mode string, trace *accountin
 
 func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 	t.Helper()
+	stages := storetest.NewSetupStages(t, "accounting_fixture")
 	var m *Machine
 	var login string
 	if large {
@@ -375,22 +376,34 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 	if err := m.Store.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil || version/10000 != 18 {
 		t.Fatalf("page accounting requires PostgreSQL 18: version=%d err=%v", version, err)
 	}
-	group := func(label, operator, secret, reason string, count int) []string {
+	group := func(name, label, operator, secret, reason string, count int) []string {
 		t.Helper()
-		enrollment, key := newEnrollment(t, m.Store, "session", "accounting-"+label, new(operator), nil)
-		req, err := m.Create(ctx, enrollment, signRequest(t, m, key, reason, secret), "")
-		if err != nil || req.RecordID == nil || req.State != "pending" {
-			t.Fatalf("%s seed: %+v: %v", label, req, err)
+		var ids []string
+		if err := stages.Run(name, func() error {
+			enrollment, key := newEnrollment(t, m.Store, "session", "accounting-"+label, new(operator), nil)
+			req, err := m.Create(ctx, enrollment, signRequest(t, m, key, reason, secret), "")
+			if err != nil || req.RecordID == nil || req.State != "pending" {
+				t.Fatalf("%s seed: %+v: %v", label, req, err)
+			}
+			ids = storetest.ClonePendingRecords(t, m.Store, *req.RecordID, count)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return storetest.ClonePendingRecords(t, m.Store, *req.RecordID, count)
+		return ids
 	}
 	// Live rows are separated into runs of visible/hidden candidates with ties.
-	f.bodyIDs, f.boundaryIDs = accountingBodies(t, m)
+	if err := stages.Run("body_matrix", func() error {
+		f.bodyIDs, f.boundaryIDs = accountingBodies(t, m)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, f.boundaryIDs); err != nil {
 		t.Fatal(err)
 	}
 	// The oldest run spans every stored state, hold and dismissal distinction.
-	va := group("visible-old", fixtureOperator, "DEEL_API_KEY", "old visible", 24)
+	va := group("visible_old", "visible-old", fixtureOperator, "DEEL_API_KEY", "old visible", 24)
 	exec := func(sql string, ids []string) {
 		t.Helper()
 		if _, err := m.Store.Pool.Exec(ctx, sql, ids); err != nil {
@@ -406,11 +419,11 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 	exec(`update requests set created_at=(select applied_at from broker_schema_migrations where version=13)-interval '1 hour' where record_id=any($1::text[])`, va[20:])
 	exec(expired, va[17:20])
 	exec(`insert into credential_request_dismissals(record_id,dismissed_by) select unnest($1::text[]),'broker'`, va[17:20])
-	ha := group("hidden-anyone", alice, "SHARED_KEY", "another responsible person", 12)
+	ha := group("hidden_anyone", "hidden-anyone", alice, "SHARED_KEY", "another responsible person", 12)
 	exec(expired, ha[6:])
-	vb := group("visible-new", fixtureOperator, "DEEL_API_KEY", "new visible", 12)
+	vb := group("visible_new", "visible-new", fixtureOperator, "DEEL_API_KEY", "new visible", 12)
 	exec(expired, vb[6:])
-	hb := group("hidden-private", fixtureOperator, "DEEL_API_KEY", "PRIV-1 private text", 12)
+	hb := group("hidden_private", "hidden-private", fixtureOperator, "DEEL_API_KEY", "PRIV-1 private text", 12)
 	exec(expired, hb[6:])
 	fixtureStore(m).Put(policytest.Secret("ACCOUNTING_TEAM", approversForm, policy.TierHuman, "team"))
 	directory := groupstest.New()
@@ -423,13 +436,13 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 		t.Fatal(err)
 	}
 	m.Policy = current
-	hg := group("hidden-group", alice, "ACCOUNTING_TEAM", "group queue other responsible person", 12)
+	hg := group("hidden_group", "hidden-group", alice, "ACCOUNTING_TEAM", "group queue other responsible person", 12)
 	exec(expired, hg[6:])
 	// Supported inputs are generated through the actual real writer, not captures.
 	// The body corpus was written first so the boundary approver's two
 	// maximum-sized bodies follow every shared candidate in creation order.
 	exec(expired, f.bodyIDs[len(f.bodyIDs)/2:])
-	other := group("other-approver", fixtureOperator, "ALICE_KEY", "other approver", 1)
+	other := group("other_approver", "other-approver", fixtureOperator, "ALICE_KEY", "other approver", 1)
 	f.otherSeed = other[0]
 	if _, err := m.Store.Pool.Exec(ctx, `insert into credential_requests(id,body,kind,approver,expires_at,created_at)
 		select encode(sha256(('unverifiable-'||i)::bytea),'hex'),'unverifiable','launcher_credential',$1,
@@ -437,7 +450,12 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 		from generate_series(1,5) i`, login); err != nil {
 		t.Fatal(err)
 	}
-	accountingObstructions(t, f, 1, large)
+	if err := stages.Run("obstructions", func() error {
+		accountingObstructions(t, f, 1, large)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.access = &accountingAccess{trace: f.trace, t: t}
 	m.Projects = f.access
 	return f
@@ -558,6 +576,7 @@ func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 func accountingObstructions(t *testing.T, f *accountingFixture, factor int, large bool) {
 	t.Helper()
 	start := time.Now()
+	stages := storetest.NewSetupStages(t, "accounting_obstructions")
 	count := 12000
 	if large {
 		count = 100000
@@ -567,62 +586,82 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 		delta = factor - 1
 	}
 	storetest.BulkFixture(t, f.m.Store, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `create temporary table accounting_obstructions on commit drop as
+		if err := stages.Exec("create_obstructions", tx, `create temporary table accounting_obstructions on commit drop as
 			select i,gen_random_uuid() request_id,encode(sha256(('accounting-'||$1::text||'-'||i)::bytea),'hex') record_id
-			from generate_series(1,$2::int) i;
-			insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
+			from generate_series(1,$2::int) i`, pgx.QueryExecModeSimpleProtocol, factor, count*delta); err != nil {
+			return err
+		}
+		if err := stages.Exec("obstruction_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
 			select h.record_id,'irrelevant decided history','agent_secret',cr.approver,cr.enrollment_id,now()-interval '30 days',now()-interval '1 day'
-			from accounting_obstructions h cross join lateral(select * from credential_requests where id=$3) cr;
-			insert into requests(id,enrollment_id,record_id,reason,state,decided_at,pending_expires_at,rules_version,created_at)
+			from accounting_obstructions h cross join lateral(select * from credential_requests where id=$1) cr`, pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
+			return err
+		}
+		if err := stages.Exec("obstruction_requests", tx, `insert into requests(id,enrollment_id,record_id,reason,state,decided_at,pending_expires_at,rules_version,created_at)
 			select h.request_id,cr.enrollment_id,h.record_id,'accounting obstruction',case when i%2=0 then 'expired' else 'granted' end,now()-interval '1 day',now()-interval '2 days','v1',now()-interval '30 days'
-			from accounting_obstructions h join credential_requests cr on cr.id=h.record_id;
-			insert into credential_request_dismissals(record_id,dismissed_by) select record_id,'broker' from accounting_obstructions where i%2=0;
-			insert into bulk_fixture_affected(record_id) select record_id from accounting_obstructions on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, count*delta, f.bodyIDs[0])
-		if err != nil {
+			from accounting_obstructions h join credential_requests cr on cr.id=h.record_id`, pgx.QueryExecModeSimpleProtocol); err != nil {
+			return err
+		}
+		if err := stages.Exec("obstruction_dismissals", tx, `insert into credential_request_dismissals(record_id,dismissed_by) select record_id,'broker' from accounting_obstructions where i%2=0`, pgx.QueryExecModeSimpleProtocol); err != nil {
+			return err
+		}
+		if err := stages.Exec("obstruction_affected_keys", tx, `insert into bulk_fixture_affected(record_id) select record_id from accounting_obstructions on conflict do nothing`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
 		if large && factor == 10 {
-			if _, err := tx.Exec(t.Context(), `create temporary table accounting_grants on commit drop as
+			if err := stages.Exec("create_history_grants", tx, `create temporary table accounting_grants on commit drop as
 				select h.*,replace(request_id::text,'-','')||replace(grant_id::text,'-','') record_id from (
 					select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
 					from hot_history h cross join generate_series(1,9) copies
-				) h;
-				insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
+				) h`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			if err := stages.Exec("history_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
 				select record_id,'historical','agent_secret',
 					case when i%10=0 then (select approver from credential_requests where id=$1) else 'history@example.com' end,
-					enrollment_id,now()-interval '2 days',now()-interval '1 day' from accounting_grants;
-				insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
+					enrollment_id,now()-interval '2 days',now()-interval '1 day' from accounting_grants`, pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
+				return err
+			}
+			if err := stages.Exec("history_requests", tx, `insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
 				select request_id,enrollment_id,record_id,'hot-history','granted','v1',
 					case when i%4=0 then 43200 else 900 end,
-					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from accounting_grants;
-				insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants;
-				insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
+					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			if err := stages.Exec("history_request_secrets", tx, `insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			if err := stages.Exec("history_grants", tx, `insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants;
-				insert into bulk_fixture_affected(record_id) select record_id from accounting_grants on conflict do nothing`,
-				pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
+					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			if err := stages.Exec("history_affected_keys", tx, `insert into bulk_fixture_affected(record_id) select record_id from accounting_grants on conflict do nothing`,
+				pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
 		}
 		// Other approvers' newer live rows and sparse interleaved live keys
 		// obstruct a global scan without changing the measured candidate stream.
-		_, err = tx.Exec(t.Context(), `with changed as (
+		if err := stages.Exec("other_credential_requests", tx, `with changed as (
 			insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
 			select encode(sha256(('other-'||$1::text||'-'||i)::bytea),'hex'),'other approver live','agent_secret',cr.approver,cr.enrollment_id,now()+i*interval '1 microsecond',now()+interval '1 day'
 			from generate_series(1,$2::int) i cross join lateral(select * from credential_requests where id=$3) cr returning id
-			) insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing;
-			with changed as (
+			) insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, 5000*delta, f.otherSeed); err != nil {
+			return err
+		}
+		return stages.Exec("other_requests", tx, `with changed as (
 				insert into requests(id,enrollment_id,record_id,reason,state,pending_expires_at,rules_version,created_at)
 				select gen_random_uuid(),cr.enrollment_id,cr.id,'other approver live','pending',now()+interval '1 day','v1',cr.created_at
 				from credential_requests cr where cr.body='other approver live' and not exists(select 1 from requests r where r.record_id=cr.id) returning record_id
-			) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, 5000*delta, f.otherSeed)
-		return err
+			) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol)
 	})
-	if _, err := f.m.Store.Pool.Exec(t.Context(), `analyze pending_memberships,credential_requests,requests,grants,enrollments,request_secrets,credential_request_dismissals`); err != nil {
+	if err := stages.Exec("analyze", f.m.Store.Pool, `analyze pending_memberships,credential_requests,requests,grants,enrollments,request_secrets,credential_request_dismissals`); err != nil {
 		t.Fatal(err)
 	}
 	var records, anchors, grants, enrollments int64
-	if err := f.m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from credential_requests),(select count(*) from pending_memberships),(select count(*) from grants),(select count(*) from enrollments)`).Scan(&records, &anchors, &grants, &enrollments); err != nil {
+	if err := stages.Run("counts", func() error {
+		return f.m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from credential_requests),(select count(*) from pending_memberships),(select count(*) from grants),(select count(*) from enrollments)`).Scan(&records, &anchors, &grants, &enrollments)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("obstruction factor=%d build_duration=%s records=%d anchors=%d grants=%d enrollments=%d", factor, time.Since(start), records, anchors, grants, enrollments)

@@ -459,3 +459,353 @@ func TestReadCollectionVisibilityPostgres18(t *testing.T) {
 		t.Fatalf("real restricted role did not fail closed on statistics visibility: %+v", failures)
 	}
 }
+
+func readAwaitParallelWorker(t testing.TB, c *readCollection, leaderPID uint32, command *readControlCommand) readObservation {
+	t.Helper()
+	return testwait.Until(t, "an actual parallel worker of the control leader", func() (readObservation, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, s := range c.observations {
+			if slices.ContainsFunc(s.Actors, func(a readActor) bool {
+				return a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == leaderPID
+			}) {
+				return s, true
+			}
+		}
+		select {
+		case <-command.done:
+			t.Fatalf("parallel statement ended without an observed worker: %s", readObservationError(command.err))
+		case <-c.done:
+			t.Fatal("observer ended without an observed parallel worker")
+		default:
+		}
+		return readObservation{}, false
+	})
+}
+
+func TestReadCollectionParallelWorkersPostgres18(t *testing.T) {
+	t.Parallel()
+	for _, measured := range []bool{true, false} {
+		name := "unmeasured"
+		if measured {
+			name = "measured"
+		}
+		t.Run(name, func(t *testing.T) {
+			config := readControlConfig(t)
+			setup := readControlConnect(t, config)
+			readControlExec(t, setup, `create table read_parallel_control(id int, pad text)
+				with (autovacuum_enabled=false,toast.autovacuum_enabled=false,parallel_workers=1);
+				insert into read_parallel_control select i,repeat('p',128) from generate_series(1,512)i`)
+			if err := setup.Close(t.Context()); err != nil {
+				t.Fatal(readObservationError(err))
+			}
+			// Only these disposable control sessions force parallel execution.
+			// The observer and every measured-workload connection keep their settings.
+			parallel := config.Copy()
+			for key, value := range map[string]string{
+				"max_parallel_workers_per_gather": "1",
+				"parallel_setup_cost":             "0",
+				"parallel_tuple_cost":             "0",
+				"min_parallel_table_scan_size":    "0",
+				"debug_parallel_query":            "on",
+				"parallel_leader_participation":   "off",
+			} {
+				parallel.RuntimeParams[key] = value
+			}
+			c := readControlObserver(t, config, []string{"read_parallel_control"})
+			var actor *pgx.Conn
+			var life *readLifetime
+			if measured {
+				var err error
+				actor, life, err = c.connect(t.Context(), parallel)
+				if err != nil {
+					t.Fatalf("measured parallel control connection: %s", readObservationError(err))
+				}
+				t.Cleanup(func() {
+					if !actor.IsClosed() {
+						c.closing(life)
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if err := actor.Close(ctx); err != nil {
+							t.Errorf("close measured parallel control: %s", readObservationError(err))
+						}
+						c.closed(life)
+					}
+				})
+			} else {
+				actor = readControlConnect(t, parallel) // deliberately not c.connect
+			}
+			pid := actor.PgConn().PID()
+			command := readRunControl(t, actor, `select id,pg_sleep(0.002) from read_parallel_control`)
+			witness := readAwaitParallelWorker(t, c, pid, command)
+			leaderIndex := slices.IndexFunc(witness.Actors, func(a readActor) bool { return a.PID == pid })
+			if leaderIndex < 0 || witness.Actors[leaderIndex].BackendStart == nil {
+				t.Fatal("actual parallel worker lacked its visible leader incarnation")
+			}
+			leader := witness.Actors[leaderIndex]
+			if measured && (life.PID != leader.PID || !life.BackendStart.Equal(*leader.BackendStart)) {
+				t.Fatal("parallel leader did not match measured metadata and pinned backend_start")
+			}
+			var workers []readActor
+			for _, a := range witness.Actors {
+				if a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == pid {
+					if a.PID == pid || a.PID == 0 || a.BackendStart == nil || a.Datid != c.inventory.Database ||
+						leader.Datid != c.inventory.Database || a.State == nil || *a.State != "active" {
+						t.Fatalf("incomplete actual worker witness: %+v", a)
+					}
+					workers = append(workers, a)
+					t.Logf("parallel worker observation sent=%s returned=%s pid=%d leader_pid=%d backend_type=%q backend_start=%s leader_backend_start=%s measured=%t",
+						witness.Sent.Format(time.RFC3339Nano), witness.Returned.Format(time.RFC3339Nano),
+						a.PID, *a.LeaderPID, a.BackendType, a.BackendStart.Format(time.RFC3339Nano),
+						leader.BackendStart.Format(time.RFC3339Nano), measured)
+				}
+			}
+			if len(workers) == 0 {
+				t.Fatal("control recorded no actual parallel worker")
+			}
+			if measured {
+				<-command.done
+				if command.err != nil {
+					t.Fatalf("measured parallel statement: %s", readObservationError(command.err))
+				}
+				c.closing(life)
+				if err := actor.Close(t.Context()); err != nil {
+					t.Fatal(readObservationError(err))
+				}
+				c.closed(life)
+			}
+			failures := c.end()
+			if measured {
+				if len(failures) != 0 {
+					t.Fatalf("measured parallel workers rejected: %+v", failures)
+				}
+				for _, a := range workers {
+					if !slices.ContainsFunc(c.workers, func(w *readWorkerLifetime) bool {
+						return w.PID == a.PID && w.BackendStart.Equal(*a.BackendStart) &&
+							w.LeaderPID == life.PID && w.LeaderBackendStart.Equal(*life.BackendStart) &&
+							w.FirstSent.Equal(witness.Sent) && !w.LastReturned.Before(w.FirstReturned) &&
+							w.Absent.After(w.LastReturned)
+					}) {
+						t.Fatalf("actual measured worker lacked exact attribution and observed exit: %+v", a)
+					}
+				}
+			} else {
+				command.cancel()
+				<-command.done
+				for _, a := range workers {
+					if !readHasFailure(failures, "other_active_backend", a.PID, 0) {
+						t.Fatalf("unmeasured worker's own PID was not rejected: worker=%d failures=%+v", a.PID, failures)
+					}
+				}
+				if len(c.workers) != 0 {
+					t.Fatal("unmeasured workers gained measured identities")
+				}
+			}
+		})
+	}
+}
+
+// These impossible or unreliable catalog transitions are plain judge inputs,
+// not claims that the real server produced them. Server and Go clocks differ.
+func readWorkerJudgeControl() *readCollection {
+	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	leaderStart := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	workerStart := leaderStart.Add(time.Second)
+	enabled, active := true, "active"
+	leaderPID := uint32(20)
+	observer := readActor{PID: 10, Datid: 1, BackendType: "client backend", State: &active, BackendStart: &leaderStart}
+	leader := readActor{PID: leaderPID, Datid: 1, BackendType: "client backend", State: &active, BackendStart: &leaderStart}
+	worker := readActor{PID: 30, LeaderPID: &leaderPID, Datid: 1, BackendType: "parallel worker", State: &active, BackendStart: &workerStart}
+	c := &readCollection{inventory: readInventory{Database: 1}, observerPID: observer.PID,
+		lifetimes: []*readLifetime{{PID: leaderPID, Began: at, Connected: at.Add(time.Millisecond),
+			Closed: at.Add(7 * time.Millisecond), BackendStart: &leaderStart}}}
+	for i, actors := range [][]readActor{{observer, leader, worker}, {observer, leader, worker}, {observer, leader}, {observer}} {
+		c.observations = append(c.observations, readObservation{
+			Sent: at.Add(time.Duration(2+2*i) * time.Millisecond), Returned: at.Add(time.Duration(3+2*i) * time.Millisecond),
+			ReadOnly: &enabled, StatsVisible: &enabled, TrackActivities: &enabled, TrackCounts: &enabled, Actors: actors,
+		})
+	}
+	return c
+}
+
+func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*readCollection)
+		reason string
+		pid    uint32
+	}{
+		{name: "exact_leader_and_observed_exit"},
+		{name: "leader_backend_start_mismatch", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
+			start := c.lifetimes[0].BackendStart.Add(time.Second)
+			for i := range 2 {
+				c.observations[i].Actors[1].BackendStart = &start
+			}
+		}},
+		{name: "worker_other_database", reason: "parallel_worker_database_mismatch", pid: 30, change: func(c *readCollection) {
+			for i := range 2 {
+				c.observations[i].Actors[2].Datid = 2
+			}
+		}},
+		{name: "leader_other_database", reason: "parallel_worker_database_mismatch", pid: 30, change: func(c *readCollection) {
+			for i := range 2 {
+				c.observations[i].Actors[1].Datid = 2
+			}
+		}},
+		{name: "leader_not_visible", reason: "parallel_worker_leader_not_visible", pid: 30, change: func(c *readCollection) {
+			for i := range 2 {
+				c.observations[i].Actors = slices.Delete(c.observations[i].Actors, 1, 2)
+			}
+		}},
+		{name: "tracked_leader_disappears", reason: "parallel_worker_leader_not_visible", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors = slices.Delete(c.observations[1].Actors, 1, 2)
+		}},
+		{name: "historical_missing_leader_pid", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			for i := range 2 {
+				c.observations[i].Actors[2].LeaderPID = nil
+			}
+		}},
+		{name: "tracked_missing_leader_pid", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].LeaderPID = nil
+		}},
+		{name: "changed_leader_pid", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
+			other := uint32(40)
+			c.observations[1].Actors[2].LeaderPID = &other
+		}},
+		{name: "changed_leader_backend_start", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
+			start := c.lifetimes[0].BackendStart.Add(time.Second)
+			c.observations[1].Actors[1].BackendStart = &start
+		}},
+		{name: "changed_backend_type", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].BackendType = "client backend"
+		}},
+		{name: "unobserved_worker_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
+			c.observations = c.observations[:2]
+		}},
+		{name: "tracked_idle_does_not_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
+			idle := "idle"
+			c.observations[1].Actors[2].State = &idle
+			c.observations = c.observations[:2]
+		}},
+		{name: "idle_visit_gains_no_identity", change: func(c *readCollection) {
+			idle := "idle"
+			for i := range 2 {
+				c.observations[i].Actors[2].State = &idle
+				c.observations[i].Actors[2].LeaderPID = nil
+			}
+		}},
+		{name: "missing_worker_backend_start", reason: "ambiguous_parallel_worker_identity", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].BackendStart = nil
+		}},
+		{name: "zero_worker_pid", reason: "ambiguous_parallel_worker_identity", change: func(c *readCollection) {
+			c.observations[1].Actors[2].PID = 0
+		}},
+		{name: "duplicate_worker_pid", reason: "ambiguous_parallel_worker_identity", pid: 30, change: func(c *readCollection) {
+			other := c.observations[1].Actors[2]
+			start := other.BackendStart.Add(time.Second)
+			other.BackendStart = &start
+			c.observations[1].Actors = append(c.observations[1].Actors, other)
+		}},
+		{name: "ambiguous_leader_identity", reason: "ambiguous_parallel_worker_leader", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[1].BackendStart = nil
+		}},
+		{name: "missing_worker_state", reason: "ambiguous_backend_activity", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].State = nil
+		}},
+		{name: "unknown_worker_state", reason: "ambiguous_backend_activity", pid: 30, change: func(c *readCollection) {
+			state := "disabled"
+			c.observations[1].Actors[2].State = &state
+		}},
+		{name: "worker_pid_reuse_not_inherited", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			start := c.observations[1].Actors[2].BackendStart.Add(time.Second)
+			c.observations[1].Actors[2].BackendStart = &start
+			c.observations[1].Actors[2].LeaderPID = nil
+		}},
+		{name: "worker_reappears_after_exit", reason: "parallel_worker_reappeared_after_exit", pid: 30, change: func(c *readCollection) {
+			worker := c.observations[1].Actors[2]
+			c.observations[1].Actors = c.observations[1].Actors[:2]
+			c.observations[2].Actors = append(c.observations[2].Actors, worker)
+		}},
+		{name: "leader_before_startup_gate", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
+			c.lifetimes[0].Began = c.observations[1].Returned.Add(time.Nanosecond)
+		}},
+		{name: "leader_after_exit_gate", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
+			c.lifetimes[0].Closed = c.observations[0].Returned
+			worker := c.observations[1].Actors[2]
+			start := worker.BackendStart.Add(time.Second)
+			worker.BackendStart = &start
+			c.observations[1].Actors = c.observations[1].Actors[:1]
+			c.observations[2].Actors = append(c.observations[2].Actors, worker)
+		}},
+		{name: "visibility_failure_is_retained", reason: "insufficient_statistics_visibility", pid: 10, change: func(c *readCollection) {
+			disabled := false
+			c.observations[1].StatsVisible = &disabled
+		}},
+		{name: "tracking_failure_is_retained", reason: "disabled_activity_or_statistics_tracking", pid: 10, change: func(c *readCollection) {
+			disabled := false
+			c.observations[1].TrackActivities = &disabled
+		}},
+		{name: "observer_visibility_failure_is_retained", reason: "observer_identity_not_visible", pid: 10, change: func(c *readCollection) {
+			c.observations[1].Actors = c.observations[1].Actors[1:]
+		}},
+		{name: "lost_interval_is_retained", reason: "lost_observation_interval", pid: 10, change: func(c *readCollection) {
+			c.observations[1].Sent = c.observations[1].Returned.Add(-readObserverLost - time.Nanosecond)
+		}},
+		{name: "vacuum_failure_is_retained", reason: "system_catalog_vacuum", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Vacuums = []readVacuum{{PID: 30, Datid: 1, Relid: 100, Catalog: true}}
+		}},
+		{name: "failed_sample_is_not_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
+			c.observations[2].Failure = "control"
+			c.observations = c.observations[:3]
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readWorkerJudgeControl()
+			if tc.change != nil {
+				tc.change(c)
+			}
+			c.judge()
+			if tc.reason == "" {
+				if len(c.failures) != 0 {
+					t.Fatalf("valid judge control rejected: %+v", c.failures)
+				}
+				if tc.name == "idle_visit_gains_no_identity" {
+					if len(c.workers) != 0 {
+						t.Fatal("idle worker visit gained a measured identity")
+					}
+				} else if len(c.workers) != 1 || c.workers[0].Absent.IsZero() {
+					t.Fatal("exact measured worker was not tracked through server absence")
+				}
+			} else if !readHasFailure(c.failures, tc.reason, tc.pid, 0) {
+				t.Fatalf("missing %s for pid=%d: %+v", tc.reason, tc.pid, c.failures)
+			}
+			if tc.name == "worker_pid_reuse_not_inherited" &&
+				(len(c.workers) != 1 || !c.workers[0].Absent.Equal(c.observations[1].Returned)) {
+				t.Fatal("PID reuse inherited earlier credit or failed to close the old incarnation")
+			}
+			t.Logf("judge control failures=%+v", c.failures)
+		})
+	}
+}
+
+func TestReadCollectionParallelWorkerEndpoint(t *testing.T) {
+	t.Parallel()
+	c := readWorkerJudgeControl()
+	c.lifetimes[0].Closed = c.observations[0].Returned
+	c.observations[1].Actors = slices.Delete(c.observations[1].Actors, 1, 2)
+	endpoint := c.observations[3]
+	c.observations = c.observations[:2]
+	if !c.measuredPresent() || c.lifetimes[0].Absent.IsZero() {
+		t.Fatal("endpoint stopped with a measured worker still visible after its leader exited")
+	}
+	c.observations = append(c.observations, endpoint)
+	if c.measuredPresent() || len(c.workers) != 1 || !c.workers[0].Absent.Equal(endpoint.Returned) {
+		t.Fatal("endpoint did not cover the worker's own later server absence")
+	}
+	c.judge()
+	if !readHasFailure(c.failures, "parallel_worker_leader_not_visible", 30, 0) ||
+		readHasFailure(c.failures, "unobserved_measured_worker_exit", 30, 0) {
+		t.Fatalf("endpoint erased relationship failure or lost the worker's observed exit: %+v", c.failures)
+	}
+}

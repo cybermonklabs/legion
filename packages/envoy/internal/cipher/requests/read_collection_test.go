@@ -51,7 +51,7 @@ const readObserverSampleSQL = `select jsonb_build_object(
 	'track_activities',current_setting('track_activities')::boolean,
 	'track_counts',current_setting('track_counts')::boolean,
 	'actors',coalesce((select jsonb_agg(jsonb_build_object(
-		'pid',pid,'datid',datid::bigint,'backend_type',backend_type,'state',state,
+		'pid',pid,'leader_pid',leader_pid,'datid',datid::bigint,'backend_type',backend_type,'state',state,
 		'wait_type',wait_event_type,'wait',wait_event,'query_id',query_id,
 		'backend_start',backend_start,'xact_start',xact_start,'query_start',query_start,
 		'state_change',state_change) order by pid)
@@ -81,6 +81,7 @@ type readInventory struct {
 
 type readActor struct {
 	PID          uint32
+	LeaderPID    *uint32 `json:"leader_pid"`
 	Datid        uint32
 	BackendType  string `json:"backend_type"`
 	State        *string
@@ -121,6 +122,15 @@ type readLifetime struct {
 	BackendStart                                 *time.Time
 }
 
+// Worker ownership is checked against the visible leader in every sample.
+// Absence belongs to this incarnation, never just its PID or its leader's exit.
+type readWorkerLifetime struct {
+	PID, LeaderPID                   uint32
+	BackendStart, LeaderBackendStart time.Time
+	FirstSent, FirstReturned         time.Time
+	LastSent, LastReturned, Absent   time.Time
+}
+
 type readFailure struct {
 	Reason            string
 	PID, Datid, Relid uint32
@@ -140,6 +150,8 @@ type readCollection struct {
 	observerPID  uint32
 	observations []readObservation
 	lifetimes    []*readLifetime
+	workers      []*readWorkerLifetime
+	judged       int
 	failures     []readFailure
 }
 
@@ -236,9 +248,9 @@ func openReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string
 		for {
 			select {
 			case <-c.stop:
-				// Close() ends the client socket before the server necessarily exits.
-				// Continue observing that metadata-confirmed backend until absence,
-				// with every sample retained and no exemption for a different actor.
+				// Client close proves neither leader nor worker server exit.
+				// Classify the completed history, then keep sampling every
+				// unresolved measured incarnation within the same endpoint bound.
 				end := time.Now().Add(readObserverLost)
 				for {
 					if !c.sample() || !c.measuredPresent() {
@@ -399,12 +411,18 @@ func (c *readCollection) closed(l *readLifetime) {
 func (c *readCollection) measuredPresent() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.judgeSamples()
 	s := c.observations[len(c.observations)-1]
 	for _, l := range c.lifetimes {
 		if l.Closed.IsZero() {
 			return false
 		} // judge reports an incomplete lifetime
 		if slices.ContainsFunc(s.Actors, func(a readActor) bool { return a.PID == l.PID }) {
+			return true
+		}
+	}
+	for _, w := range c.workers {
+		if w.Absent.IsZero() {
 			return true
 		}
 	}
@@ -499,18 +517,31 @@ func (c *readCollection) end() []readFailure {
 			}
 			c.t.Logf("collection measured_lifetime=%s", raw)
 		}
+		for _, w := range c.workers {
+			raw, err := json.Marshal(w)
+			if err != nil {
+				panic(err)
+			}
+			c.t.Logf("collection measured_worker_lifetime=%s", raw)
+		}
+		for _, f := range c.failures {
+			raw, err := json.Marshal(f)
+			if err != nil {
+				panic(err)
+			}
+			c.t.Logf("collection failure=%s", raw)
+		}
 		c.t.Logf("collection endpoint=%s samples=%d failures=%d; guard verdict covers recorded samples only, not an absence proof or physical-preservation credit", time.Now().Format(time.RFC3339Nano), len(c.observations), len(c.failures))
 	})
 	return c.failures
 }
 
-func (c *readCollection) judge() {
-	for _, l := range c.lifetimes {
-		if l.PID == 0 || l.Connected.IsZero() || l.Closed.IsZero() {
-			c.failures = append(c.failures, readFailure{Reason: "incomplete_measured_lifetime", PID: l.PID, Sent: l.Began, Returned: l.Closed})
-		}
-	}
-	for i, s := range c.observations {
+// Both endpoint polling and the final verdict use this classification, after
+// measured connection metadata has been pinned. Each sample is judged once.
+func (c *readCollection) judgeSamples() {
+	for ; c.judged < len(c.observations); c.judged++ {
+		i := c.judged
+		s := c.observations[i]
 		add := func(reason string, pid, datid, relid uint32) {
 			c.failures = append(c.failures, readFailure{Reason: reason, PID: pid, Datid: datid, Relid: relid, Sent: s.Sent, Returned: s.Returned})
 		}
@@ -555,16 +586,8 @@ func (c *readCollection) judge() {
 				observerSeen = true
 				continue
 			}
-			measured := false
-			for _, l := range c.lifetimes {
-				if a.PID != l.PID || s.Returned.Before(l.Began) || !l.Absent.IsZero() {
-					continue
-				}
-				if a.BackendStart != nil && l.BackendStart != nil && l.BackendStart.Equal(*a.BackendStart) {
-					measured = true
-				}
-			}
-			if measured {
+			worker := c.measuredWorker(s, a, add)
+			if worker || a.BackendType != "parallel worker" && c.measuredActor(s, a) {
 				continue
 			}
 			if a.State == nil || a.BackendStart == nil {
@@ -588,6 +611,104 @@ func (c *readCollection) judge() {
 				l.Absent = s.Returned
 			}
 		}
+		for _, w := range c.workers {
+			if w.Absent.IsZero() && s.Sent.After(w.LastReturned) && !slices.ContainsFunc(s.Actors, func(a readActor) bool {
+				// A hidden backend_start is ambiguous, not an exit witness.
+				return a.PID == w.PID && (a.BackendStart == nil || w.BackendStart.Equal(*a.BackendStart))
+			}) {
+				w.Absent = s.Returned
+			}
+		}
+	}
+}
+
+func (c *readCollection) measuredActor(s readObservation, a readActor) bool {
+	if a.Datid != c.inventory.Database || a.PID == 0 || a.BackendStart == nil {
+		return false
+	}
+	for _, l := range c.lifetimes {
+		if a.PID == l.PID && !s.Returned.Before(l.Began) && l.Absent.IsZero() &&
+			l.BackendStart != nil && l.BackendStart.Equal(*a.BackendStart) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *readCollection) measuredWorker(s readObservation, a readActor, add func(string, uint32, uint32, uint32)) bool {
+	var tracked *readWorkerLifetime
+	for _, w := range c.workers {
+		if a.PID == w.PID && (a.BackendStart == nil || w.BackendStart.Equal(*a.BackendStart)) {
+			tracked = w
+			tracked.LastSent, tracked.LastReturned = s.Sent, s.Returned
+			break
+		}
+	}
+	active := a.State != nil && (*a.State == "active" || *a.State == "fastpath function call")
+	if tracked == nil && (a.BackendType != "parallel worker" || !active) {
+		// An idle visit is not evidence of measured ownership.
+		return false
+	}
+	fail := func(reason string) bool {
+		add(reason, a.PID, a.Datid, 0)
+		return false
+	}
+	actorIndex := slices.IndexFunc(s.Actors, func(row readActor) bool { return row.PID == a.PID })
+	if a.PID == 0 || a.BackendStart == nil || a.BackendStart.IsZero() ||
+		slices.ContainsFunc(s.Actors[actorIndex+1:], func(row readActor) bool { return row.PID == a.PID }) {
+		return fail("ambiguous_parallel_worker_identity")
+	}
+	if a.Datid != c.inventory.Database {
+		return fail("parallel_worker_database_mismatch")
+	}
+	if a.LeaderPID == nil || *a.LeaderPID == 0 {
+		return fail("parallel_worker_missing_leader")
+	}
+	if tracked != nil && (a.BackendType != "parallel worker" || *a.LeaderPID != tracked.LeaderPID) {
+		return fail("parallel_worker_relationship_changed")
+	}
+	leaderIndex := slices.IndexFunc(s.Actors, func(row readActor) bool { return row.PID == *a.LeaderPID })
+	if leaderIndex < 0 {
+		return fail("parallel_worker_leader_not_visible")
+	}
+	leader := s.Actors[leaderIndex]
+	if leader.BackendStart == nil || leader.BackendStart.IsZero() ||
+		slices.ContainsFunc(s.Actors[leaderIndex+1:], func(row readActor) bool { return row.PID == *a.LeaderPID }) {
+		return fail("ambiguous_parallel_worker_leader")
+	}
+	if leader.Datid != c.inventory.Database {
+		return fail("parallel_worker_database_mismatch")
+	}
+	if tracked != nil && !tracked.LeaderBackendStart.Equal(*leader.BackendStart) {
+		return fail("parallel_worker_relationship_changed")
+	}
+	if !c.measuredActor(s, leader) {
+		return fail("parallel_worker_leader_not_measured")
+	}
+	if tracked != nil && !tracked.Absent.IsZero() {
+		return fail("parallel_worker_reappeared_after_exit")
+	}
+	if !active {
+		// Revalidate tracked idle/ambiguous rows without giving them new credit.
+		return false
+	}
+	if tracked == nil {
+		c.workers = append(c.workers, &readWorkerLifetime{
+			PID: a.PID, BackendStart: *a.BackendStart,
+			LeaderPID: leader.PID, LeaderBackendStart: *leader.BackendStart,
+			FirstSent: s.Sent, FirstReturned: s.Returned,
+			LastSent: s.Sent, LastReturned: s.Returned,
+		})
+	}
+	return true
+}
+
+func (c *readCollection) judge() {
+	c.judgeSamples()
+	for _, l := range c.lifetimes {
+		if l.PID == 0 || l.Connected.IsZero() || l.Closed.IsZero() {
+			c.failures = append(c.failures, readFailure{Reason: "incomplete_measured_lifetime", PID: l.PID, Sent: l.Began, Returned: l.Closed})
+		}
 	}
 	if len(c.observations) == 0 {
 		c.failures = append(c.failures, readFailure{Reason: "no_observations"})
@@ -595,6 +716,11 @@ func (c *readCollection) judge() {
 	for _, l := range c.lifetimes {
 		if l.Absent.IsZero() {
 			c.failures = append(c.failures, readFailure{Reason: "unobserved_measured_exit", PID: l.PID, Sent: l.Closed})
+		}
+	}
+	for _, w := range c.workers {
+		if w.Absent.IsZero() {
+			c.failures = append(c.failures, readFailure{Reason: "unobserved_measured_worker_exit", PID: w.PID, Datid: c.inventory.Database, Sent: w.LastSent, Returned: w.LastReturned})
 		}
 	}
 }
