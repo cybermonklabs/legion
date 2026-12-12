@@ -10761,7 +10761,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
     A let-out that wins the race with the suspension or stop spends the position.
 
-    The claim stores the kept place until its next let-out or ready agent.
+    The claim stores the kept place until its next let-out, an unpaced launch run, or a ready agent.
     After a daemon restart, it returns ahead of places joined by later boots; other launches are restored in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
