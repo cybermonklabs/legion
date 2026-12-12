@@ -321,8 +321,8 @@ func request(seq, generation, epoch uint64) native.RoleReceiptRequest {
 func (r *roleRig) wantReceipt(effects []nativeclient.Effect, seq uint64) nativeclient.SendReceipt {
 	r.t.Helper()
 	s := one[nativeclient.SendReceipt](r.t, effects)
-	if want := request(seq, r.generation, r.epoch); s.Request != want {
-		r.t.Fatalf("receipt %+v, want %+v", s.Request, want)
+	if want := request(seq, r.generation, r.epoch); !s.Request.Equal(want) {
+		r.t.Fatalf("receipt %+v (refusal %+v), want the handled receipt %+v", s.Request, s.Request.Refusal, want)
 	}
 	return s
 }
@@ -350,31 +350,38 @@ func refused(seq uint64, reason string) string {
 	return fmt.Sprintf(`{"protocol":1,"outcome":"refused","receipt_seq":%d,"reason":%q}`, seq, reason)
 }
 
-// lease answers lease read rd with a held lease of holder at (generation, epoch), as the
-// contracts' canonical codec writes and reads it, and carries out what follows.
+// lease answers lease read rd with a lease held by holder at (generation, epoch).
 func (r *roleRig) lease(rd nativeclient.ReadLease, holder string, generation, epoch uint64) []nativeclient.Effect {
 	r.t.Helper()
-	if rd.Role != roleName {
-		r.t.Fatalf("lease read %+v, want role %s", rd, roleName)
-	}
-	text, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{
-		Role:             roleName,
-		Lease:            native.LeaseHeld,
-		Holder:           holder,
-		ClientInstanceID: "instance-1",
-		HolderState:      native.HolderLive,
+	return r.answerLease(rd, native.RoleLeaseRead{
+		Result:           native.LeaseResultLease,
+		Holder:           &native.RoleLeaseHolder{Session: holder, ClientInstanceID: "instance-1", HolderState: native.HolderLive},
 		HolderGeneration: generation,
 		HolderEpoch:      epoch,
 		ServingSide:      native.ServingRoleService,
 	})
+}
+
+// answerLease answers lease read rd, whose body must name the rig's role mailbox, with read, as
+// the contracts' canonical codec writes and reads both, and carries out what follows.
+func (r *roleRig) answerLease(rd nativeclient.ReadLease, read native.RoleLeaseRead) []nativeclient.Effect {
+	r.t.Helper()
+	body, err := native.EncodeRoleLeaseReadRequest(rd.Request)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	read, err := native.DecodeRoleLeaseRead(text)
+	if want := `{"protocol":1,"role":"architect","project":"INFRA"}`; string(body) != want {
+		r.t.Fatalf("lease read body %s, want %s", body, want)
+	}
+	text, err := native.EncodeRoleLeaseRead(read)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return r.run(r.step(nativeclient.LeaseAnswer{Now: r.now, Context: r.ctx, Attempt: rd.Attempt, Read: read}))
+	decoded, err := native.DecodeRoleLeaseRead(text)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return r.run(r.step(nativeclient.LeaseAnswer{Now: r.now, Context: r.ctx, Attempt: rd.Attempt, Read: decoded}))
 }
 
 // claim gives the context a claim answer of the role at (generation, epoch) naming position, and

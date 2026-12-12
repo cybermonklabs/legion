@@ -318,10 +318,17 @@ func (r *rig) subscribe() string {
 // tailOK answers tail request id: stream at tail, at the rig's now.
 func (r *rig) tailOK(id, stream string, tail uint64) []nativeclient.Effect {
 	r.t.Helper()
+	return r.tailRestored(id, stream, tail, nil)
+}
+
+// tailRestored answers tail request id: stream at tail, at the rig's now, naming through as the
+// restored_through of a new mailbox identity (nil for none).
+func (r *rig) tailRestored(id, stream string, tail uint64, through *uint64) []nativeclient.Effect {
+	r.t.Helper()
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: id,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now},
-	}})
+	}, RestoredThrough: through})
 }
 
 // connect subscribes and answers the tail request with streamA at tail; it returns the catch-up

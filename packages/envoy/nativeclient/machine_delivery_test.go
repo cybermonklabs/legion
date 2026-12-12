@@ -322,23 +322,139 @@ func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
 	}
 }
 
-// Rule 7, markers and gaps: after a restore, the context's activation point is the
-// rebuild_complete marker fan-out writes into its mailbox. The bug it catches is a context that
-// keeps the replaced stream's activation and takes live copies of the rebuilt stream by their
-// predecessor before the rebuild passed the restore boundary.
-func TestTheRebuildCompleteMarkerIsTheActivationPointAfterARestore(t *testing.T) {
-	t.Parallel()
+// restoredRig is a rig whose context, activated at position (7, 7) under streamA with
+// registration registrationSeq, connects to a mailbox stream a restore replaced: the tail answer
+// names the new identity streamB with through as its restored_through (nil for none), and the host
+// holds the stream_replaced gap. It returns the rig and the request id of the merged read from 0
+// under streamB that follows.
+func restoredRig(t *testing.T, through *uint64) (*rig, string) {
+	t.Helper()
 	r := newRig(t, activatedAt(7))
-	_, effects := r.handled(r.tailOK(r.subscribe(), streamB, 9))
-	read := one[nativeclient.SendCatchup](t, effects)
+	_, effects := r.handled(r.tailRestored(r.subscribe(), streamB, 9, through))
+	read := one[nativeclient.SendCatchup](t, effects).Request
+	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
+		t.Fatalf("catch-up %+v, want the merged view from read_seq 0 under %s", read, streamB)
+	}
 	if v := r.view(); v.Activated || v.MailboxStreamID != streamB {
 		t.Fatalf("view %+v, want the view under %s and not activated", v, streamB)
 	}
-	id := read.Request.RequestID
-	r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 2, streamB, id, 0, nil))
-	if v := r.view(); !v.Activated || v.MailboxSeq != 2 {
-		t.Fatalf("view %+v, want the context activated at its rebuild_complete marker 2", v)
+	return r, read.RequestID
+}
+
+// restoredMarker passes the marker with header stored at seq of the context's own mailbox under
+// streamB, a frame of read id chained to last, and requires it passed with nothing counted and the
+// context activated after it or not.
+func (r *rig) restoredMarker(id string, stored map[string][]string, seq, last uint64, activated bool) {
+	r.t.Helper()
+	effects := r.live(serviceFrame(r.t, stored, r.mailbox, seq, streamB, id, last, nil))
+	none[nativeclient.Deliver](r.t, effects)
+	wantCounts(r.t, effects)
+	if v := r.view(); v.ReadSeq != seq || v.MailboxSeq != seq || v.Activated != activated {
+		r.t.Fatalf("view %+v after marker %d, want it passed and the context activated %t", v, seq, activated)
 	}
+}
+
+// restoredSibling has the host handle the sibling's copy of source seq, stored at seq under
+// streamB, a frame of read id chained to last, and requires the context not activated after it.
+// The restored view's watermark is void, so its read shows a retention gap before its first copy,
+// which the host records first.
+func (r *rig) restoredSibling(id string, seq, last uint64) {
+	r.t.Helper()
+	effects := r.live(serviceFrame(r.t, copyHeader(r.t, r.siblingMailbox, streamB, seq), r.siblingMailbox, seq, streamB, id, last, envelopeBody(r.t, seq)))
+	if gaps := all[nativeclient.ReportGap](effects); len(gaps) == 1 && gaps[0].Gap.Kind == native.GapKindRetention {
+		effects = r.host(gaps[0].Ticket, nativeclient.HostApplied)
+	}
+	r.handled(effects)
+	if v := r.view(); v.ReadSeq != seq || v.Activated {
+		r.t.Fatalf("view %+v after the sibling's copy %d, want it handled and the context not activated", v, seq)
+	}
+}
+
+// Rule 7, markers and gaps: after a restore whose restored_through is 1, a context whose
+// registration marker the restore kept, at 1, activates at the first rebuild_complete marker above
+// it. The bug it catches is a context that keeps the replaced stream's activation and takes live
+// copies of the rebuilt stream by their predecessor before the rebuild passed the restore boundary.
+func TestTheRebuildCompleteMarkerIsTheActivationPointAfterARestore(t *testing.T) {
+	t.Parallel()
+	through := uint64(1)
+	r, id := restoredRig(t, &through)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
+}
+
+// Rule 7, restore case O: a context whose registration marker the restore kept, stored at
+// restored_through 3, reads its merged view past that marker and past the sibling's copies on
+// both sides of it, and activates at the first rebuild_complete marker above restored_through. The
+// bugs it catches are a context that activates at a kept marker, which the restore's snapshot holds
+// from before the restore, and one that takes a marker at restored_through for one above it.
+func TestARestoredContextWhoseMarkerTheRestoreKeptWaitsForTheRebuildCompleteAboveIt(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 2, 0)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 3, 2, false)
+	r.restoredSibling(id, 4, 3)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 5, 4, true)
+}
+
+// Rule 7: a rebuild_complete marker at or below restored_through, which an earlier restore's
+// rebuild wrote and this restore kept, activates nothing; the first one above it activates the
+// context. The bugs it catches are a context that activates at any rebuild_complete marker, and one
+// that takes a marker at restored_through for one above it.
+func TestARebuildCompleteMarkerAtOrBelowRestoredThroughActivatesNothing(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 4, 3, true)
+}
+
+// Rule 7, restore case N: a context whose registration fan-out applied only after the rebuild has
+// its registration marker above restored_through, and no stream_replaced or rebuild_complete
+// marker in its mailbox: it reads the sibling's copies before its marker and activates at the
+// marker. The bug it catches is a context that activates only at a rebuild_complete marker, and so
+// reads its merged view for ever.
+func TestARestoredContextRegisteredAfterTheRebuildActivatesAtItsMarker(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 2, 0)
+	r.restoredSibling(id, 4, 2)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 5, 4, true)
+}
+
+// Rule 7, restore case of a re-stored marker: a registration marker the restore lost and the
+// rebuild stores again is above restored_through, after the sibling's copies of earlier sources,
+// which fan-out writes before it in source order. The context reads those copies, activates at the
+// marker in its place in stored order, and takes no sibling copy after it, the rebuild_complete
+// marker that follows changing nothing. The bugs it catches are a context that activates before it
+// read the copies ahead of its marker, and one that activates only at the rebuild_complete marker,
+// so that its view takes the sibling's copy after its activation point.
+func TestARegistrationMarkerTheRebuildStoresAgainActivatesInItsPlace(t *testing.T) {
+	t.Parallel()
+	through := uint64(2)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 3, 0)
+	r.restoredSibling(id, 4, 3)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 5, 4, true)
+	effects := r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 6), r.siblingMailbox, 6, streamB, id, 5, envelopeBody(t, 6)))
+	none[nativeclient.Deliver](t, effects)
+	wantCounts(t, effects, nativeclient.CountNotInView)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 7, 6, true)
+}
+
+// Rule 7: a tail answer for a new identity that names no restored_through leaves the context no
+// way to tell a marker the restore kept from a new one: no marker activates it, it counts nothing
+// for that, and it reads its merged view on. The bug it catches is a context that guesses, and
+// activates at a marker the restore kept.
+func TestWithNoRestoredThroughNoMarkerActivatesARestoredContext(t *testing.T) {
+	t.Parallel()
+	r, id := restoredRig(t, nil)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredSibling(id, 2, 1)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 4, 3, false)
 }
 
 // Rule 7, markers and gaps: a retention gap a read's answer names goes to the host before the

@@ -3,24 +3,32 @@
 
 package native
 
-// The protocol version of a role receipt request and of a lease read; a decoder refuses any other.
-// Generated from ROLE_RECEIPT_REQUEST_PROTOCOL and ROLE_LEASE_READ_PROTOCOL.
+// The protocol version of a role receipt request and of a lease read's request and answer; a
+// decoder refuses any other. Generated from ROLE_RECEIPT_REQUEST_PROTOCOL and
+// ROLE_LEASE_READ_PROTOCOL.
 const (
 	RoleReceiptRequestProtocol = 1
 	RoleLeaseReadProtocol      = 1
 )
 
-// LeaseKind is the kind of lease a lease read answers, and leaseKinds every kind. Generated from
-// ROLE_LEASE_KINDS.
-type LeaseKind string
-
+// The bounds of a refusal receipt's reason and detail, which are a dead letter's: the reason's
+// bytes, and the detail's UTF-8 bytes. Generated from CATCHUP_LIMITS.reason_bytes and
+// CATCHUP_LIMITS.detail_bytes.
 const (
-	LeaseHeld    LeaseKind = "held"
-	LeaseVacant  LeaseKind = "vacant"
-	LeaseNoLease LeaseKind = "no_lease"
+	RoleReceiptRefusalReasonMaxBytes = 64
+	RoleReceiptRefusalDetailMaxBytes = 1024
 )
 
-var leaseKinds = []LeaseKind{LeaseHeld, LeaseVacant, LeaseNoLease}
+// LeaseResult is the result a lease read answers, and leaseResults every result. Generated from
+// ROLE_LEASE_RESULTS.
+type LeaseResult string
+
+const (
+	LeaseResultLease   LeaseResult = "lease"
+	LeaseResultNoLease LeaseResult = "no_lease"
+)
+
+var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
 // Generated from ROLE_HOLDER_STATES.

@@ -15,29 +15,62 @@ import (
 // and a receipt moves the position of its one message's project. A number is a whole number from 0
 // to JSONSequenceMax (wholeNumber).
 //
+// A receipt with no more fields is a handled receipt: the host handled the message. A refusal
+// receipt carries refusal last: the holder's library refused the message permanently, as one the
+// host must never see (a copy of the daemon's agent-input family, which a role mailbox never holds
+// by right, or a body that is no envelope), and refusal says why: reason, one lowercase word such
+// as AgentInputRefused, then detail, text a person reads such as an agent-input refusal's case,
+// which a refusal with nothing more to say leaves out. The role service stores the dead-letter
+// record, moves the project's position past the message in one compare-and-set on the lease, and
+// answers as it answers any receipt. A refused role message goes to the role service and not to
+// catch-up's dead-letter intake because only the role service moves a role mailbox's position:
+// catch-up could store the record, but the mailbox would stop at the message.
+//
 // The codecs of the role service's wire and of the token answer (this file, leaseread.go and
 // tokenanswer.go) write one text for each value, their strings as appendJSONString writes them. A
 // decoder reads the fields, writes them again and takes the text only when it is what it wrote, so
-// white space, another field order, a field twice, an unknown field, a field of another lease kind
-// and an escape the writer does not write are each refused, in both languages alike, and one value
-// has one text.
+// white space, another field order, a field twice, an unknown field, a field of another lease
+// result and an escape the writer does not write are each refused, in both languages alike, and
+// one value has one text.
 //
 // The TypeScript twin is packages/contracts/src/envoy-native-roles.ts, and both run
 // fixtures/envoy-native/role-receipt-request.json.
 
+// RoleReceiptRefusal is why a refusal receipt's message was refused, in a dead letter's bounds:
+// Reason, one lowercase word of at most RoleReceiptRefusalReasonMaxBytes, and Detail, text of at
+// most RoleReceiptRefusalDetailMaxBytes UTF-8 bytes with no control character, "" for a refusal
+// with nothing more to say, whose text leaves detail out.
+type RoleReceiptRefusal struct {
+	Reason string
+	Detail string
+}
+
 // RoleReceiptRequest is a role receipt request: the one message it names, by its role mailbox and
-// its sequence there, and the lease's epoch pair its holder holds.
+// its sequence there, the lease's epoch pair its holder holds, and for a refusal receipt why the
+// message was refused.
 type RoleReceiptRequest struct {
 	Role             string
 	Project          string
 	ReceiptSeq       uint64
 	HolderGeneration uint64
 	HolderEpoch      uint64
+	// Refusal is set for a refusal receipt, nil for a handled one.
+	Refusal *RoleReceiptRefusal
 }
 
 // MailboxSubject is the role mailbox the receipt's message is in (RoleMailboxSubject).
 func (r RoleReceiptRequest) MailboxSubject() (string, error) {
 	return RoleMailboxSubject(r.Project, r.Role)
+}
+
+// Equal reports whether r and o are one request: each field alike, the refusal compared by its
+// reason and detail rather than by its pointer.
+func (r RoleReceiptRequest) Equal(o RoleReceiptRequest) bool {
+	if (r.Refusal == nil) != (o.Refusal == nil) || (r.Refusal != nil && *r.Refusal != *o.Refusal) {
+		return false
+	}
+	r.Refusal, o.Refusal = nil, nil
+	return r == o
 }
 
 // notCanonical is the refusal of text whose fields a decoder read but which is not the text its
@@ -50,7 +83,17 @@ func appendRoleReceiptRequest(dst []byte, r RoleReceiptRequest) []byte {
 	dst = appendJSONString(dst, r.Role)
 	dst = append(dst, `,"project":`...)
 	dst = appendJSONString(dst, r.Project)
-	return fmt.Appendf(dst, `,"receipt_seq":%d,"holder_generation":%d,"holder_epoch":%d}`, r.ReceiptSeq, r.HolderGeneration, r.HolderEpoch)
+	dst = fmt.Appendf(dst, `,"receipt_seq":%d,"holder_generation":%d,"holder_epoch":%d`, r.ReceiptSeq, r.HolderGeneration, r.HolderEpoch)
+	if f := r.Refusal; f != nil {
+		dst = append(dst, `,"refusal":{"reason":`...)
+		dst = appendJSONString(dst, f.Reason)
+		if f.Detail != "" {
+			dst = append(dst, `,"detail":`...)
+			dst = appendJSONString(dst, f.Detail)
+		}
+		dst = append(dst, '}')
+	}
+	return append(dst, '}')
 }
 
 // EncodeRoleReceiptRequest is the JSON text of r, which DecodeRoleReceiptRequest takes back. It
@@ -65,11 +108,11 @@ func EncodeRoleReceiptRequest(r RoleReceiptRequest) ([]byte, error) {
 
 // DecodeRoleReceiptRequest reads a role receipt request, refusing one the role service must not
 // act on: text checkJSONText refuses, not a JSON object, another protocol, a missing, unknown or
-// malformed field, a role or project RoleMailboxSubject refuses, a receipt_seq of 0, and any text
-// but the one EncodeRoleReceiptRequest writes for what it holds.
+// malformed field, a role or project RoleMailboxSubject refuses, a receipt_seq of 0, a refusal
+// readRefusal refuses, and any text but the one EncodeRoleReceiptRequest writes for what it holds.
 func DecodeRoleReceiptRequest(data []byte) (RoleReceiptRequest, error) {
 	r := readRecord("role receipt request", data, 0)
-	r.keys([]string{"protocol", "role", "project", "receipt_seq", "holder_generation", "holder_epoch"})
+	r.keys([]string{"protocol", "role", "project", "receipt_seq", "holder_generation", "holder_epoch"}, "refusal")
 	r.protocol(RoleReceiptRequestProtocol)
 	var req RoleReceiptRequest
 	if r.decode("role", &req.Role, "a string") && r.decode("project", &req.Project, "a string") {
@@ -83,6 +126,9 @@ func DecodeRoleReceiptRequest(data []byte) (RoleReceiptRequest, error) {
 	}
 	req.HolderGeneration = r.integer("holder_generation", JSONSequenceMax)
 	req.HolderEpoch = r.integer("holder_epoch", JSONSequenceMax)
+	if r.failed() == nil && r.has("refusal") {
+		req.Refusal = readRefusal(r)
+	}
 	if r.failed() == nil && !bytes.Equal(appendRoleReceiptRequest(make([]byte, 0, len(data)), req), data) {
 		r.fail(notCanonical)
 	}
@@ -90,4 +136,20 @@ func DecodeRoleReceiptRequest(data []byte) (RoleReceiptRequest, error) {
 		return RoleReceiptRequest{}, err
 	}
 	return req, nil
+}
+
+// readRefusal reads the refusal of r's request, refusing one that is no object, a field outside
+// reason and detail, a reason that is no lowercase word (the rule of a catch-up verb and of a dead
+// letter's reason, catchupVerbPattern) or is past RoleReceiptRefusalReasonMaxBytes, and a detail
+// that is empty, holds a control character or is past RoleReceiptRefusalDetailMaxBytes.
+func readRefusal(r *recordReader) *RoleReceiptRefusal {
+	f := r.object("refusal", r.fields["refusal"])
+	f.keys([]string{"reason"}, "detail")
+	refusal := &RoleReceiptRefusal{Reason: f.matching("reason", func(reason string) bool {
+		return len(reason) <= RoleReceiptRefusalReasonMaxBytes && catchupVerbPattern.MatchString(reason)
+	}, "one lowercase word")}
+	if f.has("detail") {
+		refusal.Detail = f.text("detail", RoleReceiptRefusalDetailMaxBytes, true)
+	}
+	return refusal
 }

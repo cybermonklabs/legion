@@ -193,10 +193,12 @@ type contextState struct {
 	// subscription was confirmed, "" until then.
 	held string
 	// replacing is the new identity a stream_replaced gap resets the view to, "" when none is
-	// owed; replaceQueued says its notice waits in notices.
-	replacing     string
-	replaceQueued bool
-	act           activation
+	// owed; replaceQueued says its notice waits in notices; restoredThrough is the restored_through
+	// the tail answer that named that identity gave, nil when it named none.
+	replacing       string
+	replaceQueued   bool
+	restoredThrough *uint64
+	act             activation
 
 	tail *tailRequest
 	// serviceAt is the latest catch-up service time an answer named.
@@ -248,12 +250,19 @@ type contextState struct {
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
-// the marker it waits for: the registration marker of the registration in force, or the
-// rebuild_complete marker fan-out writes after a rebuild.
+// the marker it waits for. That is the registration marker of the registration in force, the one
+// whose Envoy-Source-Seq is registration_seq, unless replaced: on the stream_replaced path, after
+// a new mailbox identity, it is that marker when it is stored above restored_through (through),
+// and otherwise the first rebuild_complete marker stored above it. A marker at or below
+// restored_through is one the restore kept, from before the restore, and activates no context; a
+// marker the restore lost and the rebuild stores again is above it, in its own place in stored
+// order. With no restored_through (through nil) no marker activates the context, which keeps
+// reading its merged view rather than guess which markers the restore kept.
 type activation struct {
-	known  bool
-	point  uint64
-	marker string
+	known    bool
+	point    uint64
+	replaced bool
+	through  *uint64
 }
 
 type tailPurpose int
@@ -462,7 +471,6 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
 		topics:     slices.Clone(cc.Topics),
 		registered: cc.Position != nil || cc.Activated,
-		act:        activation{marker: native.MarkerRegistration},
 	}
 	if cc.Activated {
 		c.act = activation{known: true}
@@ -523,7 +531,7 @@ func (m *Machine) Step(in Input) []Effect {
 	case LiveMessage:
 		m.take(c, now, in.Header, in.Data)
 	case TailAnswer:
-		m.tailAnswer(c, now, in.Answer)
+		m.tailAnswer(c, now, in.Answer, in.RestoredThrough)
 	case CatchupAnswer:
 		m.catchupAnswer(c, now, in.Answer)
 	case RegistrationAnswer:

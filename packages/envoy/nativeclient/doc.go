@@ -4,8 +4,9 @@
 // its host with its verified origin, dead-letters each copy it refuses permanently, and commits
 // each receipt to the context's position in envoy_session_positions. For each role the session
 // holds, it reads the role's mailboxes in stored order, shows the host each gap in them, and sends
-// the role service each role receipt, one at a time. It moves the session from one context to
-// another in the scope change's order, and retires every context when the session itself ends.
+// the role service each role receipt, one at a time, a refused role copy's as a refusal receipt,
+// whose dead letter the role service stores. It moves the session from one context to another in
+// the scope change's order, and retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries

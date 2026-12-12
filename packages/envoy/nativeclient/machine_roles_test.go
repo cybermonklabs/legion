@@ -239,9 +239,10 @@ func TestRoleRetentionCase4AReconnectReadsTheLeaseAndSendsTheSameReceiptAgain(t 
 // later claim at a newer pair whose lease still names 20 reads 30 and 40 again, which the host
 // answers already_applied; the old pair's late success for 30 then completes nothing and releases
 // no receipt 40, and only the newer pair's own answer to 30 releases 40, which commits at that
-// pair. A lease read naming another holder ends the pair the same way. The bugs it catches are a
-// client that keeps the old pair's queue, and one that lets the old success release the newer
-// pair's queue.
+// pair. A lease read naming another holder ends the pair the same way, and so does one that names
+// a vacant lease (a null holder) or no lease. The bugs it catches are a client that keeps the old
+// pair's queue, one that lets the old success release the newer pair's queue, and one that takes a
+// vacant lease at its own pair for its own.
 func TestRoleRetentionCase5ARefusedPairEndsItsQueueAndALaterEpochStartsFromItsLease(t *testing.T) {
 	t.Parallel()
 	// pending handles 30 and 40 at position 20 and returns receipt 30's send.
@@ -300,6 +301,17 @@ func TestRoleRetentionCase5ARefusedPairEndsItsQueueAndALaterEpochStartsFromItsLe
 		effects := r.fireRole(nativeclient.TimerReceipt, r.now.Add(nativeclient.DefaultRoleAnswer))
 		ended(t, r, r.lease(one[nativeclient.ReadLease](t, effects), "s2", 1, 8))
 	})
+	for name, read := range map[string]native.RoleLeaseRead{
+		"a lease read naming a vacant lease at the held pair": {Result: native.LeaseResultLease, HolderGeneration: 1, HolderEpoch: 7, ServingSide: native.ServingRoleService},
+		"a lease read naming no lease":                        {Result: native.LeaseResultNoLease},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := pending(t)
+			effects := r.fireRole(nativeclient.TimerReceipt, r.now.Add(nativeclient.DefaultRoleAnswer))
+			ended(t, r, r.answerLease(one[nativeclient.ReadLease](t, effects), read))
+		})
+	}
 }
 
 // libs-v-role-retention case 6: the context reconnects at an authoritative position of 20 that an

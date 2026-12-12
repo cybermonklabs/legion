@@ -48,6 +48,15 @@ type TailAnswer struct {
 	Now     time.Time
 	Context string
 	Answer  listenerwire.CatchupTailAnswer
+	// RestoredThrough is the restored_through a tail answer for a new mailbox identity names: the
+	// restored stream's last sequence while its writers were held, so a copy at or below it is one
+	// the restore kept and a copy above it is new. nil is an answer that names none. The catch-up
+	// answer's contract does not carry the field yet; the driver fills it from the decoded answer
+	// once it does. On the stream_replaced path the context's activation point is its registration
+	// marker in force when that marker is stored above RestoredThrough, and otherwise the first
+	// rebuild_complete marker stored above it; with none named, no marker activates the context,
+	// which waits rather than guess which markers the restore kept.
+	RestoredThrough *uint64
 }
 
 // CatchupAnswer is the answer to a SendCatchup or a SendRoleCatchup request, which comes after the
@@ -262,21 +271,23 @@ type SendRoleCatchup struct {
 	Request listenerwire.CatchupCatchupRequest
 }
 
-// SendReceipt sends one role receipt, envoy.roles.v1.receipt.session.<sid>.<ctx>. The driver
-// answers with ReceiptAnswer naming Attempt; each send of a receipt, a resend of the same one too,
-// is an attempt of its own.
+// SendReceipt sends one role receipt, envoy.roles.v1.receipt.session.<sid>.<ctx>: a handled copy's,
+// or the refusal receipt of a copy the context refused permanently, whose Request carries the
+// refusal. The driver answers with ReceiptAnswer naming Attempt; each send of a receipt, a resend
+// of the same one too, is an attempt of its own.
 type SendReceipt struct {
 	Context string
 	Attempt uint64
 	Request native.RoleReceiptRequest
 }
 
-// ReadLease reads role Role's lease, envoy.roles.v1.read.session.<sid>. The driver answers with
-// LeaseAnswer naming Attempt.
+// ReadLease reads the lease of the role a role mailbox is of, envoy.roles.v1.read.session.<sid>,
+// with Request, that mailbox's role and project, as its body. The driver answers with LeaseAnswer
+// naming Attempt.
 type ReadLease struct {
 	Context string
 	Attempt uint64
-	Role    string
+	Request native.RoleLeaseReadRequest
 }
 
 // SendRegistration sends the context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>.
@@ -393,12 +404,14 @@ const (
 	CountFrameRefused = "frame_refused"
 	// CountWrongMailbox: the frame names a mailbox the context may not read.
 	CountWrongMailbox = "wrong_mailbox"
-	// CountEnvelopeRefused: a copy's body is no envelope. A permanent refusal, whose dead letter
-	// names this reason and its decoder's error; a replay's copy is dropped. Detail is the error.
+	// CountEnvelopeRefused: a copy's body is no envelope. A permanent refusal, whose dead letter, or
+	// a role copy's refusal receipt, names this reason and its decoder's error; a replay's copy is
+	// dropped. Detail is the error.
 	CountEnvelopeRefused = "envelope_refused"
 	// CountAgentInputRefused: a copy of the daemon's agent-input family the host must not see
-	// (native.ReadOrigin). A permanent refusal, whose dead letter names this reason and its case; a
-	// replay's copy is dropped. Detail is the case, one of the native.AgentInputRefusal* words.
+	// (native.ReadOrigin). A permanent refusal, whose dead letter, or a role copy's refusal receipt,
+	// names this reason and its case; a replay's copy is dropped. Detail is the case, one of the
+	// native.AgentInputRefusal* words.
 	CountAgentInputRefused = native.AgentInputRefused
 	// CountWrongIdentity: a tail answer named another mailbox_stream_id than the frame's.
 	CountWrongIdentity = "wrong_identity"
@@ -434,8 +447,8 @@ const (
 	// holds, or one of a role whose held pair ended; Detail is its Envoy-Frame-Request.
 	CountWrongPair = "wrong_pair"
 	// CountRoleEnded: a receipt refusal, or a lease read naming another holder or pair, ended the
-	// held pair with its pending and queued receipts; Detail is the refusal's reason or the lease
-	// read's kind.
+	// held pair with its pending and queued receipts; Detail is the refusal's reason or what the
+	// lease read named.
 	CountRoleEnded = "role_ended"
 	// CountPredecessorMissing: a complete role read that brought neither the item a frame's
 	// predecessor names nor a gap for it; the mailbox is read again after Periods.Retry.
@@ -536,7 +549,7 @@ type Timer struct {
 	Kind    TimerKind
 	Context string
 	// Mailbox is the role mailbox subject of a role mailbox's timer (TimerHost, TimerRoleRead,
-	// TimerReceipt, TimerLease and TimerDeadLetter), "" for the context's own.
+	// TimerReceipt and TimerLease), "" for the context's own.
 	Mailbox string
 }
 

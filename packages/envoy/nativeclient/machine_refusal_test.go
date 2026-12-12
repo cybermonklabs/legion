@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -258,56 +259,172 @@ func TestAFamilyCopyTheHostMustNotSeeIsRefusedAndDeadLetteredBeforeThePositionMo
 	}
 }
 
-// libs-v-protocol-go, agent input: a family copy planted in the mailbox of a role the context
-// holds never reaches the host, even one for this session at its own project: it is a permanent
-// refusal with the reason agent_input_refused and the case role_mailbox, dead-lettered before the
-// mailbox passes it, so its receipt, and the copy after it, wait for the dead letter. The bug it
-// catches is a client that accepts a family copy from a role mailbox, which every holder of the
-// role reads and the daemon never addresses.
-func TestAFamilyCopyInARoleMailboxIsRefusedAndDeadLetteredBeforeItsReceipt(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
+// roleFamilyFrame is the live role frame, at the rig's epoch pair, of a family copy for this
+// session at its own project, planted at seq of the rig's role mailbox with stored predecessor
+// pred.
+func (r *roleRig) roleFamilyFrame(seq, pred uint64) message {
+	r.t.Helper()
 	h, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   familySubject(t, session, native.AgentInputInstruction),
+		OriginSubject:   familySubject(r.t, session, native.AgentInputInstruction),
 		Sender:          "s9",
-		PublicationID:   native.MsgIDPublicationID("role-family-11"),
+		PublicationID:   native.MsgIDPublicationID(fmt.Sprintf("role-family-%d", seq)),
 		OriginProject:   roleProject,
 		MailboxSubject:  r.subject,
 		MailboxStreamID: r.stream,
-		Predecessor:     10,
+		Predecessor:     pred,
 	})
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	frame, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:             native.FrameKindRole,
-		Stored:           native.StoredCopy{Subject: r.subject, Sequence: 11, StoredAt: storedAt(11), Headers: h.Map()},
+		Stored:           native.StoredCopy{Subject: r.subject, Sequence: seq, StoredAt: storedAt(seq), Headers: h.Map()},
 		ReadStreamID:     r.stream,
 		Holder:           session,
 		HolderGeneration: r.generation,
 		HolderEpoch:      r.epoch,
 	})
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	effects := r.run(r.live(message{header: frame.Map(), data: envelopeBody(t, 11)}))
-	dl := wantDeadLetter(t, effects, 11, native.AgentInputRefused, native.AgentInputRefusalRoleMailbox)
-	none[nativeclient.SendReceipt](t, effects)
-	effects = r.push(roleCopy(12, 11))
-	if got := r.deliveredSeqs(effects); len(got) != 0 {
-		t.Fatalf("delivered %v, want nothing past the refused copy 11", got)
-	}
-	if v := r.roleView(); v.Passed != 10 || v.Pending != 0 {
-		t.Fatalf("role view %+v, want the mailbox passed to 10 with no receipt until the dead letter is durable", v)
-	}
+	return message{header: frame.Map(), data: envelopeBody(r.t, seq)}
+}
 
-	effects = r.run(r.deadLettered(dl))
-	r.wantReceipt(effects, 11)
-	if got := r.deliveredSeqs(effects); len(got) != 1 || got[0] != 12 {
-		t.Fatalf("delivered %v, want copy 12 once 11's refusal is durable", got)
+// wantRefusalReceipt requires effects to send exactly one receipt: the refusal receipt of seq at
+// the rig's epoch pair carrying refusal, which the contracts' encoder takes; it returns it.
+func (r *roleRig) wantRefusalReceipt(effects []nativeclient.Effect, seq uint64, refusal native.RoleReceiptRefusal) nativeclient.SendReceipt {
+	r.t.Helper()
+	s := one[nativeclient.SendReceipt](r.t, effects)
+	want := request(seq, r.generation, r.epoch)
+	want.Refusal = &refusal
+	if !s.Request.Equal(want) {
+		r.t.Fatalf("receipt %+v (refusal %+v), want the refusal receipt %+v (refusal %+v)", s.Request, s.Request.Refusal, want, refusal)
 	}
-	r.wantShown("copy 12")
+	if _, err := native.EncodeRoleReceiptRequest(s.Request); err != nil {
+		r.t.Fatalf("EncodeRoleReceiptRequest of the refusal receipt: %v", err)
+	}
+	return s
+}
+
+// libs-v-protocol-go, agent input: a family copy planted in the mailbox of a role the context
+// holds never reaches the host, even one for this session at its own project: it is a permanent
+// refusal with the reason agent_input_refused and the case role_mailbox. It goes to the role
+// service as a refusal receipt, never to catch-up's dead-letter intake, which cannot move a role
+// mailbox's position: the receipt names the copy's sequence at the lease's epoch pair and carries
+// the reason and the case, and it goes in stored order, after receipt 11 of the copy before it
+// completes and before receipt 13 of the copy after it. The mailbox gives the host nothing past the
+// refused copy until its refusal receipt succeeds: a receipt with no answer is recovered through
+// the lease read and sent again, and a retry answer sends it again after its interval, while copy
+// 13 waits. A refusal answer ends the pair as it ends one for a handled receipt, and a copy whose
+// body is no envelope goes the same way with the reason envelope_refused. The bugs it catches are a
+// client that dead-letters a role copy through catch-up, where the role mailbox stops at it, one
+// that sends the refusal receipt before the receipts in front of it or gives the host a copy past
+// it before its success, and one that drops it when its answer is lost.
+func TestARefusedRoleCopyGoesToTheRoleServiceAsARefusalReceiptInStoredOrder(t *testing.T) {
+	t.Parallel()
+	refusal := native.RoleReceiptRefusal{Reason: native.AgentInputRefused, Detail: native.AgentInputRefusalRoleMailbox}
+	// queued handles copy 11, whose receipt it leaves pending, then takes the family copy 12 and
+	// live copy 13 behind it; it returns receipt 11's send and every effect.
+	queued := func(t *testing.T) (*roleRig, nativeclient.SendReceipt, []nativeclient.Effect) {
+		r := newRoleRig(t, 10)
+		r.connect()
+		effects := r.push(roleCopy(11, 10))
+		s11 := r.wantReceipt(effects, 11)
+		refused := r.run(r.live(r.roleFamilyFrame(12, 11)))
+		if c := one[nativeclient.Count](t, refused); c.Reason != native.AgentInputRefused || c.Detail != native.AgentInputRefusalRoleMailbox {
+			t.Fatalf("count %+v, want %s with %s", c, native.AgentInputRefused, native.AgentInputRefusalRoleMailbox)
+		}
+		none[nativeclient.SendReceipt](t, refused)
+		effects = append(effects, refused...)
+		effects = append(effects, r.push(roleCopy(13, 12))...)
+		if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{11}) {
+			t.Fatalf("delivered %v, want copy 11 alone, nothing of or past the refused copy 12", got)
+		}
+		if v := r.roleView(); v.Pending != 11 || !slices.Equal(v.Queued, []uint64{12}) || v.Passed != 11 {
+			t.Fatalf("role view %+v, want receipt 11 pending and the refusal receipt of 12 queued behind it", v)
+		}
+		return r, s11, effects
+	}
+	t.Run("in stored order, recovered, retried, and nothing past it before its success", func(t *testing.T) {
+		t.Parallel()
+		r, s11, effects := queued(t)
+		step := r.answer(s11, success(11, 11))
+		effects = append(effects, step...)
+		first := r.wantRefusalReceipt(step, 12, refusal)
+
+		step = r.fireRole(nativeclient.TimerReceipt, r.armedAt(step, nativeclient.TimerReceipt))
+		effects = append(effects, step...)
+		none[nativeclient.SendReceipt](t, step)
+		step = r.lease(one[nativeclient.ReadLease](t, step), session, 1, 7)
+		effects = append(effects, step...)
+		second := r.wantRefusalReceipt(step, 12, refusal)
+		if second.Attempt == first.Attempt {
+			t.Fatalf("the resend %+v reuses attempt %d", second, first.Attempt)
+		}
+
+		step = r.answer(second, retry(12, 1500))
+		effects = append(effects, step...)
+		none[nativeclient.SendReceipt](t, step)
+		step = r.fireRole(nativeclient.TimerReceipt, r.armedAt(step, nativeclient.TimerReceipt))
+		effects = append(effects, step...)
+		third := r.wantRefusalReceipt(step, 12, refusal)
+		if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{11}) {
+			t.Fatalf("delivered %v before the refusal receipt of 12 succeeded, want copy 11 alone", got)
+		}
+		if v := r.roleView(); v.Committed != 11 || v.Passed != 11 || v.Pending != 12 {
+			t.Fatalf("role view %+v, want the refusal receipt of 12 pending at position 11", v)
+		}
+
+		step = r.answer(third, success(12, 12))
+		effects = append(effects, step...)
+		if got := r.deliveredSeqs(step); !slices.Equal(got, []uint64{13}) {
+			t.Fatalf("delivered %v, want copy 13 once the refusal receipt of 12 succeeded", got)
+		}
+		r.wantReceipt(step, 13)
+		var order []uint64
+		for _, s := range all[nativeclient.SendReceipt](effects) {
+			order = append(order, s.Request.ReceiptSeq)
+		}
+		if !slices.Equal(order, []uint64{11, 12, 12, 12, 13}) {
+			t.Fatalf("receipts sent in the order %v, want 11, 12 three times, then 13", order)
+		}
+		none[nativeclient.SendDeadLetter](t, effects)
+		r.wantShown("copy 11", "copy 13")
+	})
+	t.Run("a refusal answer ends the pair", func(t *testing.T) {
+		t.Parallel()
+		r, s11, _ := queued(t)
+		s12 := r.wantRefusalReceipt(r.answer(s11, success(11, 11)), 12, refusal)
+		effects := r.answer(s12, refused(12, native.ReceiptRefusalOtherPair))
+		if !hasCount(effects, nativeclient.CountRoleEnded) {
+			t.Fatalf("counts %q, want the pair ended", counts(effects))
+		}
+		none[nativeclient.SendReceipt](t, effects)
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendDeadLetter](t, effects)
+		if v := r.roleView(); !v.Ended || v.Pending != 0 || len(v.Queued) != 0 || v.Committed != 11 {
+			t.Fatalf("role view %+v, want the pair ended with no receipt and the position at 11", v)
+		}
+	})
+	t.Run("a body that is no envelope", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		r.connect()
+		msg := r.liveRole(roleCopy(11, 10))
+		msg.data = []byte("not json")
+		effects := r.run(r.live(msg))
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendDeadLetter](t, effects)
+		c := one[nativeclient.Count](t, effects)
+		if c.Reason != nativeclient.CountEnvelopeRefused || c.Detail == "" {
+			t.Fatalf("count %+v, want %s with the decoder's error", c, nativeclient.CountEnvelopeRefused)
+		}
+		s := r.wantRefusalReceipt(effects, 11, native.RoleReceiptRefusal{Reason: nativeclient.CountEnvelopeRefused, Detail: c.Detail})
+		none[nativeclient.SendReceipt](t, r.answer(s, success(11, 11)))
+		if v := r.roleView(); v.Committed != 11 || v.Passed != 11 || v.Pending != 0 {
+			t.Fatalf("role view %+v, want the refused copy passed at the role service's position 11", v)
+		}
+	})
 }
 
 // replayFrame is the frame of the operator's replay identity of the item stored at seq on mailbox

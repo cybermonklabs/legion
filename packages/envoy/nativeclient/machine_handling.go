@@ -227,22 +227,28 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 	}
 }
 
-// activatesAt says frame f, of the context's own mailbox, is the marker its activation waits for:
-// the rebuild_complete marker after a rebuild, or else the registration marker that names the
-// registration in force, whose Envoy-Source-Seq is registration_seq. A registration marker of
-// another registration, an earlier one or one that never came into force, passes without
-// activating. The marker's Envoy-Source-Stream-Id is not compared: the registration record's
-// stream identity is on no registration answer or position record yet, so registration_seq is
-// all the context knows of its registration.
+// activatesAt says frame f, of the context's own mailbox, is the marker its activation waits for
+// (activation): the registration marker that names the registration in force, whose
+// Envoy-Source-Seq is registration_seq, and on the stream_replaced path a rebuild_complete marker
+// too, each only when it is stored above restored_through. A registration marker of another
+// registration, an earlier one or one that never came into force, passes without activating. The
+// marker's Envoy-Source-Stream-Id is not compared: the registration record's stream identity is
+// on no registration answer or position record yet, so registration_seq is all the context knows
+// of its registration.
 func (c *contextState) activatesAt(f *native.Frame) bool {
-	if f.Item.Type != native.ItemTypeMarker || f.Item.Marker != c.act.marker {
+	if f.Item.Type != native.ItemTypeMarker {
 		return false
 	}
-	if f.Item.Marker != native.MarkerRegistration {
+	if c.act.replaced && (c.act.through == nil || f.Sequence <= *c.act.through) {
+		// A marker the restore kept activates no context, and with no restored_through the
+		// context cannot tell a kept marker from a new one.
+		return false
+	}
+	if c.act.replaced && f.Item.Marker == native.MarkerRebuildComplete {
 		return true
 	}
 	src := f.Item.MarkerSource
-	return src != nil && src.Seq == c.pos.RegistrationSeq
+	return f.Item.Marker == native.MarkerRegistration && src != nil && src.Seq == c.pos.RegistrationSeq
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
@@ -290,7 +296,8 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 
 // replace restarts the view under the new identity once the host holds the stream_replaced gap:
 // mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark void, and the
-// activation point the rebuild_complete marker fan-out writes after its rebuild.
+// activation point the stream_replaced path's rule finds through the restored_through the tail
+// answer named (activation).
 func (m *Machine) replace(c *contextState, now time.Time) bool {
 	id := c.replacing
 	if id == "" {
@@ -300,7 +307,8 @@ func (m *Machine) replace(c *contextState, now time.Time) bool {
 	c.pos.MailboxStreamID = id
 	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
-	c.act = activation{marker: native.MarkerRebuildComplete}
+	c.act = activation{replaced: true, through: c.restoredThrough}
+	c.restoredThrough = nil
 	m.startRead(c, now)
 	return true
 }

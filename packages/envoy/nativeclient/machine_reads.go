@@ -36,7 +36,9 @@ func (m *Machine) heartbeat(c *contextState, now time.Time) {
 	}
 }
 
-func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.CatchupTailAnswer) {
+// tailAnswer takes a tail request's answer, whose restored_through, for a new mailbox identity,
+// is restored (nil for none).
+func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.CatchupTailAnswer, restored *uint64) {
 	t := c.tail
 	if t == nil || !t.pending || ans.RequestID != t.id {
 		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbTail))
@@ -50,7 +52,7 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	}
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
-	m.decide(c, r.MailboxStreamID, t.sentAt)
+	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
 	if t.purpose == tailConnect {
 		// Live role frames go to the connected subscription only, so each held role mailbox reads
 		// what it missed.
@@ -294,8 +296,9 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 // admit takes a registration in force. A new one sets registration_seq and starts read_seq again
 // at 0, since its topic set can admit copies below the earlier cursor, with the first watermark
 // its answer returns and, as the activation point, its own registration marker: the one whose
-// Envoy-Source-Seq is the new registration_seq. A retry of the same registration keeps them. A
-// context that had a position writes the new registration at once, with the outcome of the
+// Envoy-Source-Seq is the new registration_seq, which fan-out writes after the registration and so
+// above any restore's restored_through. A retry of the same registration keeps them. A context
+// that had a position writes the new registration at once, with the outcome of the
 // context_retired or context_unknown gap that led to it.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
@@ -309,7 +312,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 		if r.MailboxStreamID == c.pos.MailboxStreamID {
 			c.pos.AccountedSeq, c.pos.AccountedAt = r.AccountedSeq, r.AccountedAt
 		}
-		c.act = activation{marker: native.MarkerRegistration}
+		c.act = activation{}
 		if c.hasRecord() {
 			m.queueWrite(c, native.OutcomeGap)
 		}

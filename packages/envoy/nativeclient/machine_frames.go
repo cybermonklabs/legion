@@ -266,8 +266,9 @@ func (m *Machine) chain(c *contextState, e *entry) bool {
 // decide takes a tail answer naming identity id, sent when frame sentAt was the last to arrive. It
 // drops and counts each buffered frame of another identity that arrived before the request was
 // sent, with no use of its sequence; one that arrived later waits for a tail answer of its own. A
-// new identity takes the stream_replaced path before any frame's sequence is used.
-func (m *Machine) decide(c *contextState, id string, sentAt uint64) {
+// new identity takes the stream_replaced path before any frame's sequence is used, with restored,
+// the restored_through the answer names, as the bound of what the restore kept.
+func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *uint64) {
 	for i := 0; i < len(c.buf); {
 		e := c.buf[i]
 		if e.gap != nil || e.frame.MailboxStreamID == id {
@@ -290,7 +291,7 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64) {
 		c.pos.MailboxStreamID = id
 	case id:
 		// The identity the view is bound to stands: no replacement is owed.
-		c.replacing = ""
+		c.replacing, c.restoredThrough = "", nil
 	default:
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
 		// accepted frames were of that stream, and the loop above settled them. So does a dead
@@ -305,6 +306,15 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64) {
 			m.disarm(c, TimerDeadLetter)
 		}
 		m.dropGapEntries(c)
+		if c.replacing != id || restored != nil {
+			// A later answer naming the same new identity but no restored_through keeps the one an
+			// earlier answer named.
+			c.restoredThrough = nil
+			if restored != nil {
+				through := *restored
+				c.restoredThrough = &through
+			}
+		}
 		c.replacing = id
 		if !c.replaceQueued {
 			c.replaceQueued = true
