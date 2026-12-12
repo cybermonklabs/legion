@@ -5,13 +5,15 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AgentThread } from "./AgentThread";
+import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 
@@ -118,4 +120,103 @@ test("a user part type this build does not know is dropped rather than handed to
   expect(converted[0]?.content).toEqual([{ text: "hello", type: "text" }]);
   expect(() => render(<Harness messages={converted} />)).not.toThrow();
   expect(screen.getByTestId("agent-composer")).toBeTruthy();
+});
+
+/** A turn that called a tool, which answered: the call's arguments and its result each draw in a
+ *  box of their own once the reader opens the call. */
+const toolTurn: KeyedMessage = {
+  content: [
+    {
+      argsText: '{"path":"notes.md"}',
+      isError: false,
+      result: "- the relay",
+      toolCallId: "call-1",
+      toolName: "read",
+      type: "tool-call",
+    },
+  ],
+  createdAt: new Date(10),
+  id: "a10",
+  role: "assistant",
+  status: { reason: "stop", type: "complete" },
+};
+
+// Each box is no taller than 16 rem and scrolls once its text runs past it, holding no control,
+// and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named for
+// what it holds. The test's DOM loads no stylesheet and lays nothing out, so the case gives the
+// boxes their scroll and their overflow.
+test("a tool call's arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const sheet = document.createElement("style");
+  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing('[data-testid="agent-tool-call"] pre');
+  try {
+    render(<Harness messages={[toolTurn]} />);
+    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    // The boxes are named in the microtask after the commit that draws them.
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+      '{"path":"notes.md"}'
+    );
+    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.result })).toBe(
+      screen.getByTestId("agent-tool-result")
+    );
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
+
+/** The tool call of `toolTurn` with its arguments as `argsText`: the turn as a live session
+ *  sends it again and again while the call's arguments stream in. */
+function withArguments(argsText: string): KeyedMessage {
+  return {
+    ...toolTurn,
+    content: [
+      {
+        argsText,
+        isError: false,
+        result: "- the relay",
+        toolCallId: "call-1",
+        toolName: "read",
+        type: "tool-call",
+      },
+    ],
+  };
+}
+
+// A live session's tool call streams its arguments in, and each longer text
+// is written into the same box's one text node. The box stops growing at its 16 rem, so from the
+// frame after the one that filled it the text runs past it while nothing the box holds was added
+// or removed and its size did not change. Firefox makes it a Tab stop from then on, and it must be
+// named from then on (measured in Firefox: 15 lines of `text-xs` fill the 16 rem exactly, and at
+// 16 lines the box ran past it with no role and no name, a Tab stop of the page).
+test("a tool call's arguments that grow in place past their box are named once they run past it", async () => {
+  const user = userEvent.setup();
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  let restore = (): void => {};
+  try {
+    const view = render(<Harness messages={[withArguments('{"path":"notes.md"}')]} />);
+    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    await act(async () => {});
+    // It fits its box, so it is no stop and takes no name.
+    expect(screen.queryByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toBeNull();
+
+    // The next frame's longer text runs past the box, and the box keeps its size.
+    restore = overflowing('[data-testid="agent-tool-call"] pre');
+    view.rerender(
+      <Harness messages={[withArguments('{"path":"notes.md","lines":"one line past the box"}')]} />
+    );
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+      "one line past the box"
+    );
+  } finally {
+    restore();
+    sheet.remove();
+  }
 });

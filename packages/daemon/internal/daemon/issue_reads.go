@@ -76,14 +76,14 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 }
 
 // readRecordedPullRequest reads pr, an open pull request the record holds, from GitHub in its own
-// repository and applies what it shows, as the webhook would have: the head GitHub holds it at
-// (followHead, and the pushes that reached it), whether that head can be merged into its base and
-// GitHub's own merge state (applyMergeability), and a deciding review the daemon has not recorded
+// repository and applies what it shows, as the webhook would have: a merge at GitHub's actual
+// head ends the read; otherwise the open head (followHead, and the pushes that reached it),
+// whether it can merge into its base (applyMergeabilityAnswer), and an unrecorded deciding review
 // (readReviews), in that order.
 //
 // Every fact it applies goes through intake.ApplyFact under an event id of its own, and the
 // workflow's own fences decide each against the record: a second read of a pull request nothing
-// changed on records the moment of the read and nothing else (applyMergeability,
+// changed on records the moment of the read and nothing else (applyMergeabilityAnswer,
 // record.PullRequest.StateReadAt), which is what tells a head read a minute ago from one nothing
 // has read for a day.
 //
@@ -103,26 +103,33 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	}
 	// The moment GitHub's answer was in hand, taken before the head follow below: that follow can
 	// make more GitHub calls and wait on the fact lock, and the stamp is the age of this answer, not
-	// of the work that came after it (applyMergeability, record.PullRequest.StateReadAt).
+	// of the work that came after it (applyMergeabilityAnswer, record.PullRequest.StateReadAt).
 	answeredAt := time.Now().UTC()
-	if pr, err = w.followHead(ctx, github, pr, pull); err != nil {
-		if ctx.Err() != nil {
-			return false, nil
+	readAt := answeredAt
+	if !pull.Merged {
+		if pr, err = w.followHead(ctx, github, pr, pull); err != nil {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			// The reads below go on against the record as it stands when a comparison GitHub keeps
+			// failing stops this one following the head: the next read of the issue follows it.
+			w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
+				"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
 		}
-		// The reads below go on against the record as it stands when a comparison GitHub keeps
-		// failing stops this one following the head: the next read of the issue follows it.
-		w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
-			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
+		pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	}
-	// The reads after the head start their bound only now: following a head waits on the fact lock,
-	// which the GitHub consumer's backlog can hold for a while.
-	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
-	defer cancelReads()
-	fact, err := w.applyMergeability(ctx, github, pr, pull, answeredAt, w.mergeabilityEventID(pr, answeredAt))
+	if pull.Merged {
+		return false, w.recordReadMerge(ctx, pr, pull, "merged:"+w.mergeabilityEventID(pr, answeredAt))
+	}
+	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
 	}
+	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
+	// only after that apply returns.
+	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
+	defer cancelReads()
 	if w.readReviews(ctx, prCtx, github, pr) {
 		return false, nil
 	}

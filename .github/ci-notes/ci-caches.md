@@ -1,8 +1,8 @@
 # Notes for the cache fills
 
-The derivations and the history behind `.github/workflows/ci-caches.yaml` and
-`.github/workflows/ci-caches-changes.yaml`, the workflows that fill the Actions caches ci.yaml's
-jobs restore. A `# why:` line of either file that names this file names the section here that
+The derivations and the history behind `.github/workflows/ci-caches.yaml`,
+the workflow that fills the Actions caches ci.yaml's jobs restore. A `# why:` line of that file
+that names this file names the section here that
 holds the derivation or the record its text rests on; its other `# why:` lines name sections of
 `.github/ci-notes/ci.md`.
 A derivation or a history of ci-caches.yaml comes here, and the workflow keeps a line or two beside
@@ -82,7 +82,7 @@ more, and build nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
+go-daemon (typecheck, text-checks, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build and its readme-guard job, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
@@ -115,12 +115,13 @@ compiled them: an entry an x86_64 runner filled gives an arm64 job its modules a
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
-ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
+ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
-runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
+runner's readers build and no more: go-daemon's arm64 readers are typecheck and text-checks, whose
+host-go tests load the daemon module against the export data typecheck's vet compiles, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
 x86_64 leg leaves both agent-secrets' builds
 (#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test binary
@@ -674,8 +675,7 @@ The entries ci-caches.yaml fills outside the Go families include the elan home t
 job restores, keyed on the model's Lean toolchain pin, and the two earlier Dispatch builds
 dispatch-two-builds restores, each keyed on a release commit and the build script's hash.
 The Bazel repository and per-job disk caches are described in #the-bazel-caches.
-The changes job's entry is ci-caches-changes.yaml's, which runs once per commit rather than one run
-at a time (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
+The `changes` job restores only the shared Bazel repository cache (`restore-disk-cache: 'false'`).
 
 ## No entry holds the browsers or the browser suite's apt packages
 
@@ -737,8 +737,8 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
-job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+those of envoy-infra-superseded, dispatch-builds-superseded and codeql.yaml's gomod-superseded,
+run .github/scripts/cache-superseded.sh, which took the
 three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
 size moves its bodies to .github/scripts).
 A cache key is text any build that saves on this ref chose, so the
@@ -878,45 +878,10 @@ that saves.
 
 ## The entry the changes job restores
 
-.github/workflows/ci-caches-changes.yaml fills, on every push to main and on ubuntu-24.04-arm, the
-runner of ci.yaml's changes job, the `changes-git` entry that job restores. Rule 14 of
-check-workflow-files.sh reads its save as it reads ci-caches.yaml's
-(`.github/scripts/ci_workflow_rules.py#CACHE_WORKFLOWS`), and holds each save's key and path to
-ci.yaml's restore. It saves no other entry: `bazel/affected.sh` runs bazel-diff over the base and
-head in the first job and stores no result between runs.
-
-It is a workflow of its own, one run per commit in a concurrency group of its own, because
-ci-caches.yaml runs one at a time and a newer push replaces its waiting run. There an entry keyed
-on one commit would land only after the whole run of the push before it, a median of 7.4 min (p90
-13.9) over main's 100 runs from 2026-11-25 12:00 UTC, and never for a replaced run, 12 of the 71
-push runs of that window.
-
-changes-git-<os>-<arch>-<commit> is the `.git` of a one-commit checkout of the pushed commit. The
-changes job restores it before its checkout, by the key without the commit, which GitHub matches
-as a prefix and answers with the newest entry; actions/checkout finds a repository of the same URL
-there and fetches only what the run's commit adds to main's objects. The checkout's fetch was 13.0
-s for 91 MB (18,368 objects at 15.45 MiB/s, run 45766372051, job fetch), most of the job's 15 s
-checkout, and the restore of the 96 MB entry took 0.8 s, the fetch after it 1.0 s and the checkout
-1.3 s (the same run, job restore). The fill keeps the commit under refs/ci-cache/main as well:
-the fetch offers the server the refs it holds as the commits it has, never a detached HEAD, and
-actions/checkout removes a remote branch that conflicts with the ref it checks out, so an entry
-saved from a detached checkout was fetched whole again (13 s in demo run 45781883565's first
-attempt), and one with a ref of that name in 0.3 s (its second attempt, job 139787204657).
-changes-git is saved under the key form of the refilled families, the readers' key and the commit,
-though its fill restores nothing to build on. A restore that misses, or an entry the checkout
-cannot use, leaves the checkout to fetch everything, as it did before.
-
-## Which changes-git entry stays
-
-ci-caches-changes.yaml's superseded job runs cache-superseded.sh's commit mode, as
-refill-superseded does: it deletes this ref's changes-git entries created before the one its fill
-saved, and none created after it. That workflow's runs of two commits can overlap, and a later
-commit's fill can save first; then the earlier commit's job, which saved last, deletes the later
-commit's entry. So the entry that stays is the one saved last, whichever commit it is. That is the
-one the changes job's restore picks, as it takes the newest entry by prefix, and the checkout fetches
-what that entry lacks, so a run that stays on an earlier commit's objects costs it only a larger
-fetch. ci-caches.yaml's fills run one at a time, so there no entry is newer than the kept one and
-the same mode deletes every other.
+The configured planner in `changes` restores the shared Bazel repository cache, with
+`restore-disk-cache: 'false'`; it has no separate `changes-git` cache or companion fill workflow.
+`bazel-shards plan` runs bazel-diff between base and head on pull requests and stores no diff
+result between runs. Merge groups, schedules and ordinary dispatches request the full eligible population.
 
 ## The Bazel caches
 
@@ -950,7 +915,7 @@ For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates
 
 Each push of a pull request of this repository saves one disk entry for each job and architecture its run ran, under that push's merge commit, and a restore reads only the newest entry of the prefix, so the entries of the pushes before are read by nothing.
 The `.github/workflows/ci.yaml#bazel-disk-superseded` job deletes them: it needs `ci-ok`, which needs every job, so each job's post-job save has ended, and it pipes the per-job disk bases of `bazel/cache-fill.sh matrix` to `.github/scripts/cache-superseded.sh commit-batch bazel-disk-` with the pull request's merge ref as `REF` and its merge commit as `SHA`.
-It runs where `changes` says the run selects as a pull request, as `changelog-fragments` does; a dispatch that selects as one saves no disk entry, so no `<base>-$SHA` of its ref is there and it deletes nothing.
+It runs on pull-request events, as `changelog-fragments` does. Dispatches save no pull-request disk entry and do not run this cleanup job.
 For each base whose `<base>-$SHA` entry is among the ref's entries it deletes the ref's entries of that base created before it; a job whose save did not land keeps its old entry, which its next run restores.
 It is a job of its own, as `bazel-superseded` is, so the token that may delete caches (`actions: write`) is in no job that builds code.
 A fork's pull request saves nothing and gets a read-only token, so the job finds nothing of its ref to delete.
@@ -1065,7 +1030,7 @@ Each ci.yaml job whose called job uses the cache passes the three cache secrets 
 The job `.github/workflows/ci.yaml#test` passes no secret, and of the file it calls it runs only `.github/workflows/ci-job-test.yaml#test`, which uses no cache.
 The called workflows declare the three as optional `workflow_call` secrets.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml, release.yaml's of worker-image.yaml and large-pr-lanes.yaml's of ci.yaml.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml.
 No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`), and from `cache-upload.yaml` at `refs/heads/main`.
 Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.
 A sign-in that does not succeed fails setup.

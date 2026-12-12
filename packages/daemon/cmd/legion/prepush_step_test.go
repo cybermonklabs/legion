@@ -38,14 +38,17 @@ echo "the stand-in ran" >&2
 exit ` + strconv.Itoa(prepushStandInStatus) + `
 `
 
-// prepushLegion is a `legion` built with legionLinkFlags and the push step's two paths moved, as
-// only a build moves them (-ldflags -X): the script it execs to script, and the trusted list it
-// reads to list. The exec replaces the process, so the command runs as a process of its own. The
-// build runs in the checkout's directory of this package, as legionBuild's does (goBuildLegion).
+// prepushLegion is a `legion` built with leakguardtest.LegionLinkFlags and the same role state,
+// TLS stamps and deadline as legionLinkFlags, but with script as the push step it execs and list
+// as the trusted list it reads. Only a build moves these paths (-ldflags -X). The exec replaces
+// the process, so the command runs as a process of its own. The build runs in the checkout's
+// directory of this package, as legionBuild's does (goBuildLegion).
 func prepushLegion(t *testing.T, script, list string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "legion")
-	if err := goBuildLegion(testcheckout.Dir(t), binary, legionLinkFlags()+" -X main.prepushCheckPath="+script+" -X main.prepushRepositoriesFile="+list); err != nil {
+	deadline, _ := os.LookupEnv(testDeadlineEnv)
+	ldflags := leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, list, script, deadline)
+	if err := goBuildLegion(testcheckout.Dir(t), binary, ldflags); err != nil {
 		t.Fatal(err)
 	}
 	return binary

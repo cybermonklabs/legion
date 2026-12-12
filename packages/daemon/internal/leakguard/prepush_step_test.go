@@ -61,7 +61,8 @@ import (
 //
 // The harness's parts are files of their own: the kits (prepush_kit_test.go), the rig, the push
 // runner and the checks of what a push did (prepush_rig_test.go), the /proc census and the strace
-// parser (prepush_census_test.go), and G's rig (prepush_github_test.go); the tests are here.
+// parser with the parser's own tests (prepush_census_test.go), and G's rig
+// (prepush_github_test.go); the push's tests are here.
 
 // A push of a commit that holds FAIL, from a clean checkout, is refused before any ref reaches
 // Q, and the refusal names the commit with FAIL and its failing check.

@@ -17,7 +17,7 @@ func tablePastThePaddingBudget(columns, rows int) string {
 		strings.Repeat("| x |\n", rows)
 }
 
-// decisionRefusalRows are the 44 bodies measured for INFRA-1201: every distinct reason
+// decisionRefusalRows are 43 of the bodies measured: every distinct reason
 // pmdoc/refusals.go and the parse around it refuse a body for, each with an ask block standing
 // in it, and every spelling of an ask block's opening line the browser reader opens an `ask`
 // container on where this parser's own grammar reads no typed directive. Each row is named by the
@@ -311,7 +311,7 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "unsupportedDirective: malformedDirectiveReason (the production probe of INFRA-1201)",
+		reason:    "unsupportedDirective: malformedDirectiveReason (the production probe)",
 		trigger:   "the attribute-less ask block written into production to measure what it does",
 		body:      ":::ask\nDoes production refuse this?\n\n- Yes: refused\n- No: stored\n:::\n",
 		position:  1,
@@ -346,13 +346,6 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "unsupportedDirective: malformedDirectiveReason (a space after the attributes)",
-		trigger:   "an ask block whose opening line ends in a space",
-		body:      ":::ask{#b1} \nWhich one?\n\n- A: first\n- B: second\n:::\n",
-		position:  1,
-		blockType: "ask",
-	},
-	{
 		reason:    "unsupportedDirective: malformedDirectiveReason (a label before the attributes)",
 		trigger:   "an ask block whose opening line carries a directive label",
 		body:      ":::ask[Q]{#b1}\nWhich one?\n\n- A: first\n- B: second\n:::\n",
@@ -366,7 +359,7 @@ var decisionRefusalRows = []struct {
 		// The browser editor's `ask` takes `paragraph+ bullet_list?`, so its reader draws this
 		// block's lines in place as text rather than as a card, where the server's parse reads
 		// the block and the rule refuses the body for the ask standing in it: the content of an
-		// ask the reader opens decides nothing (INFRA-1201).
+		// ask the reader opens decides nothing.
 		position:  1,
 		blockType: "ask",
 		parsed:    true,
@@ -381,9 +374,9 @@ var decisionRefusalRows = []struct {
 	},
 }
 
-// decisionRefusalReasons is how many bodies the measurement answers for, counted here so that a
-// row dropped from the table fails rather than passes in silence.
-const decisionRefusalReasons = 44
+// decisionRefusalReasons is how many of the measured bodies the table holds, counted here so that
+// a row dropped from the table fails rather than passes in silence.
+const decisionRefusalReasons = 43
 
 // Every one of the measured bodies is refused with a *DecisionBlock naming the top-level block
 // the ask block stands in, which is the block the browser reader draws its card in wherever

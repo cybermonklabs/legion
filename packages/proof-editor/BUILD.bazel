@@ -82,6 +82,18 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The modules the e2e drivers' typecheck compiles (scripts/e2e/typed-block-parity.ts imports the
+# strict reader from src/ and the server's block schema and the reading digest from
+# tests/block-schema-fixture.ts), for //scripts/e2e/lib:typecheck.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        ":srcs",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

@@ -10,12 +10,12 @@ name: CI job envoy-e2e-local
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
 # natsd from the go-envoy cache.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
-# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -59,13 +59,10 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The job's work is its acceptance step, and its one unit's target is the step files' own,
-      # which holds every file that step reads (e2e-local.sh, its GitHub fixtures, the Go sources
-      # it builds, the install's inputs and the Bun sources it imports), so a change to any of them
-      # reaches it and ci.yaml's first job starts this job. No step runs that target: it checks
-      # only that the step files parse, which the steps prove by running.
-      BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
-      BAZEL_TARGETS: //.github/ci/jobs:envoy-e2e-local_steps
+      # The native acceptance step reads the inputs held by this configured population's
+      # step target: e2e-local.sh, its GitHub fixtures, the Go sources it builds, and the
+      # install and Bun sources it imports. The target supplies graph admission, not execution.
+      CONFIGURED_GROUP: envoy-e2e-local/envoy-e2e-local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,10 +117,7 @@ jobs:
     # 5 minutes. The budget adds 6 minutes for them.
     timeout-minutes: 46
     env:
-      BAZEL_UNIT: envoy-refill/envoy-refill
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:e2e_refill
-        //.github/ci/jobs:envoy-refill_steps
+      CONFIGURED_GROUP: envoy-refill/envoy-refill
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

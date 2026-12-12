@@ -43,8 +43,7 @@
  *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
  *     ahead: a group then holds every entry ahead of it to the ratchet too,
  *     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against), the first parent of a
- *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
- *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), the
+ *     pull request's merge ref (on `pull_request` or `pull_request_review`), the
  *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
  *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
  *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run

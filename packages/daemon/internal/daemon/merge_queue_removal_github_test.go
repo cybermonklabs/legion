@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -44,6 +45,8 @@ type dequeuePull struct {
 	issue  dequeueIssue
 	answer dequeueAnswer
 	reads  int
+	// mergedAt is set by cases that assert the authoritative merge time.
+	mergedAt time.Time
 	// reviewReads counts the reads of its reviews, the per-issue read's last call (readReviews).
 	reviewReads int
 	// hold is what the next read of the pull request waits for before it is answered (holdRead),
@@ -177,6 +180,9 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	switch pull.answer {
 	case dequeueMerged:
 		answer["state"], answer["merged"], answer["merge_commit_sha"] = "closed", true, dequeueHead(7000+n)
+		if !pull.mergedAt.IsZero() {
+			answer["merged_at"] = pull.mergedAt
+		}
 	case dequeueUnavailable:
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = io.WriteString(w, `{"message":"Server Error"}`)
