@@ -68,6 +68,10 @@ type Options struct {
 	// INTAKE_CI_EVENTS_MAX_BYTES, the run descriptor's input, and keeps the declaration's limit
 	// where that is unset. Every other setting of the stream stays the declaration's.
 	CIEventsMaxBytes int64
+
+	// onInitialized gives an archive cleanup the partial stack, including secrets added later.
+	// It runs synchronously after stack cleanup is installed, before the first child starts.
+	onInitialized func(*Stack)
 }
 
 // Stack exposes the run's files without exposing credential contents.
@@ -226,6 +230,9 @@ func Start(t testing.TB, o Options) *Stack {
 		s.secrets = append(s.secrets, dispatchDatabase)
 	}
 	t.Cleanup(func() { s.cleanup(t) })
+	if o.onInitialized != nil {
+		o.onInitialized(s)
+	}
 	buildEnv := append(os.Environ(), "GOWORK="+workspace, "GOMAXPROCS=2")
 	for _, target := range []struct{ name, target string }{{"envoy-intake-processor", "./cmd/intake-processor"}, {"envoy-intake-receiver", "./cmd/intake-receiver"}, {"envoy-dispatch", "./cmd/dispatch"}, {"nats-server", "github.com/nats-io/nats-server/v2"}} {
 		s.Binaries[target.name] = cmdtest.BuildCommand(t, cmdtest.Command{Name: target.name, Dir: module, Target: target.target, Flags: []string{"-p=1"}, Env: buildEnv})

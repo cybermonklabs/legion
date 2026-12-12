@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTenfoldFollowAdvancesSeenOnlyAfterVisitReturns(t *testing.T) {
@@ -715,6 +717,186 @@ func TestTenfoldStackLogArchiveHoldsScrubbedProgramLogs(t *testing.T) {
 			t.Fatalf("the long log's record %+v does not name its cut", log)
 		}
 	}
+}
+
+const (
+	tenfoldStartupFailureOptIn         = "INTAKE_TENFOLD_STARTUP_FAILURE"
+	tenfoldStartupFailureChild         = "INTAKE_TENFOLD_STARTUP_FAILURE_CHILD"
+	tenfoldStartupFailureInitialSecret = "tenfold-startup-initial-credential"
+	tenfoldStartupFailureLaterSecret   = "tenfold-startup-accumulated-credential"
+)
+
+// TestIntakeTenfoldStartupFailureKeepsScrubbedLogs needs the compiled native stack and a
+// disposable Postgres server. Run it through external_test in a builds Job, not in the pod:
+//
+//	INTAKE_TENFOLD_STARTUP_FAILURE=1 go test -p=1 -count=1 -tags=intake_harness -run '^TestIntakeTenfoldStartupFailureKeepsScrubbedLogs$' -timeout 100m -v ./internal/intake/harness
+//
+// RUN holds each failed child's tenfold/stack-logs.tar.gz, evidence and failing verdict under
+// tenfold-startup-failure/{early-nats,later-dispatch}. Raw stack directories stay in child scratch.
+func TestIntakeTenfoldStartupFailureKeepsScrubbedLogs(t *testing.T) {
+	if os.Getenv(tenfoldStartupFailureChild) != "" {
+		t.Fatal("a startup-failure child must not start another test binary")
+	}
+	if os.Getenv(tenfoldStartupFailureOptIn) != "1" {
+		t.Skip("set INTAKE_TENFOLD_STARTUP_FAILURE=1 in an external_test builds Job")
+	}
+	run := os.Getenv("RUN")
+	if run == "" {
+		t.Fatal("set RUN to the startup-failure regression's evidence directory")
+	}
+	run, err := filepath.Abs(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"early-nats", "later-dispatch"} {
+		t.Run(phase, func(t *testing.T) {
+			out := filepath.Join(run, "tenfold-startup-failure", phase)
+			if err := os.MkdirAll(out, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// The exact test selector is safe even without TestMain: this helper starts no copy.
+			cmd := exec.Command(os.Args[0], "-test.run=^TestIntakeTenfoldStartupFailureLogChild$", "-test.v", "-test.count=1", "-test.timeout=45m")
+			cmd.Env = append(os.Environ(), tenfoldStartupFailureChild+"="+phase, "RUN="+out)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Fatalf("startup-failure child did not fail with exit 1: %v", err)
+			}
+			text := string(output)
+			failure, failedLog, diagnostic := "NATS exited before readiness:", "nats-0-1.log", "not a valid subject"
+			want := []string{"nats-0-1.log", "nats-1-1.log", "nats-2-1.log"}
+			if phase == "later-dispatch" {
+				failure, failedLog, diagnostic = "dispatch did not reach readiness", "dispatch-1.log", "DISPATCH_CI_LOOPS"
+				want = append(want, "receiver-1.log", "processor-1.log", "dispatch-1.log")
+			}
+			if !strings.Contains(text, failure) || !strings.Contains(text, "--- FAIL: TestIntakeTenfoldStartupFailureLogChild") {
+				t.Fatal("the named child did not fail at the injected startup failure; its output is withheld")
+			}
+			if strings.Contains(text, tenfoldStartupFailureInitialSecret) || strings.Contains(text, tenfoldStartupFailureLaterSecret) ||
+				postgresURL.MatchString(text) || jwtToken.MatchString(text) {
+				t.Fatal("the failed child's output contains an unscrubbed credential; its output is withheld")
+			}
+			var verdict Verdict
+			readJSON(t, filepath.Join(out, "verdict-startup-failure.json"), &verdict)
+			if verdict.Check != "tenfold-startup-failure" || verdict.Pass || len(verdict.Assertions) != 1 ||
+				verdict.Assertions[0].ID != "initialized-before-first-program" || !verdict.Assertions[0].Pass {
+				t.Fatal("the child did not keep its initialized-before-start assertion and a failing verdict")
+			}
+			var evidence struct {
+				Joined   bool              `json:"programs_joined_before_archive"`
+				Scrubbed bool              `json:"scrubbed_all_stack_secrets"`
+				Logs     []tenfoldStackLog `json:"stack_logs"`
+			}
+			readJSON(t, filepath.Join(out, "tenfold", "evidence.json"), &evidence)
+			if !evidence.Joined || !evidence.Scrubbed {
+				t.Fatal("the archive did not follow child joins or retained a stack credential")
+			}
+			archived := tenfoldReadArchive(t, filepath.Join(out, "tenfold", "stack-logs.tar.gz"))
+			if len(archived) != len(want) || len(evidence.Logs) != len(want) {
+				t.Fatalf("the partial stack archived %d logs and recorded %d, want %d", len(archived), len(evidence.Logs), len(want))
+			}
+			for _, name := range want {
+				body := archived[name]
+				if strings.TrimSpace(body) == "" || strings.Contains(body, "[log unavailable]") {
+					t.Fatalf("%s lost the real child's log", name)
+				}
+				if strings.Contains(body, tenfoldStartupFailureInitialSecret) || strings.Contains(body, tenfoldStartupFailureLaterSecret) ||
+					postgresURL.MatchString(body) || jwtToken.MatchString(body) {
+					t.Fatalf("%s retains an unscrubbed credential", name)
+				}
+			}
+			for _, log := range evidence.Logs {
+				if log.Error != "" || log.Cut || log.Bytes <= 0 || log.Archived != len(archived[log.Name]) {
+					t.Fatalf("%s did not record a complete nonempty startup log", log.Name)
+				}
+			}
+			if body := archived[failedLog]; !strings.Contains(body, diagnostic) || !strings.Contains(body, "[credential withheld]") {
+				t.Fatalf("%s lost the startup diagnostic or its scrubbed credential", failedLog)
+			}
+		})
+	}
+}
+
+// TestIntakeTenfoldStartupFailureLogChild runs only in the parent's exactly selected subprocess.
+// Both injected settings make a real child log and exit before Start returns; no fatal is caught.
+func TestIntakeTenfoldStartupFailureLogChild(t *testing.T) {
+	phase := os.Getenv(tenfoldStartupFailureChild)
+	if phase == "" {
+		t.Skip("subprocess of TestIntakeTenfoldStartupFailureKeepsScrubbedLogs")
+	}
+	if phase != "early-nats" && phase != "later-dispatch" {
+		t.Fatal("unknown startup-failure phase")
+	}
+	run := os.Getenv("RUN")
+	if run == "" {
+		t.Fatal("startup-failure child needs RUN")
+	}
+	dir := t.TempDir()
+	evidenceDir := filepath.Join(run, "tenfold")
+	if err := os.MkdirAll(evidenceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	verdict := NewVerdict("tenfold-startup-failure")
+	t.Cleanup(func() { verdict.Write(t, filepath.Join(run, "verdict-startup-failure.json")) })
+	evidence := &tenfoldEvidence{values: map[string]any{}}
+	t.Cleanup(func() { evidence.write(t, filepath.Join(evidenceDir, "evidence.json")) })
+	var stack *Stack
+	t.Cleanup(func() {
+		joined := stack != nil && len(stack.instances) > 0
+		if stack != nil {
+			for _, in := range stack.instances {
+				select {
+				case <-in.done:
+				default:
+					joined = false
+				}
+			}
+		}
+		evidence.set("programs_joined_before_archive", joined)
+		path := filepath.Join(evidenceDir, "stack-logs.tar.gz")
+		logs, err := tenfoldArchiveStackLogs(path, stack)
+		evidence.set("stack_logs", logs)
+		if err != nil {
+			t.Errorf("archive the failed stack's logs: %v", err)
+			return
+		}
+		scrubbed := stack != nil
+		if stack != nil {
+			for _, body := range tenfoldReadArchive(t, path) {
+				for _, secret := range stack.secrets {
+					if secret != "" && strings.Contains(body, secret) {
+						scrubbed = false
+					}
+				}
+			}
+		}
+		evidence.set("scrubbed_all_stack_secrets", scrubbed)
+	})
+	opts := Options{
+		Dir:         dir,
+		Dispatch:    phase == "later-dispatch",
+		DispatchEnv: map[string]string{"DISPATCH_AGENT_TOKEN": tenfoldStartupFailureInitialSecret},
+		onInitialized: func(s *Stack) {
+			stack = s
+			verdict.Assert(t, "initialized-before-first-program", len(s.instances) == 0 &&
+				slices.Contains(s.secrets, tenfoldStartupFailureInitialSecret), map[string]int{"started_programs": len(s.instances)})
+		},
+	}
+	if phase == "early-nats" {
+		// NATS rejects a > wildcard anywhere but the final token, logging the invalid subject.
+		opts.ExtraUsers = map[string]natsgrant.Permissions{
+			"startup-failure": {Publish: []string{tenfoldStartupFailureInitialSecret + ".>.invalid"}},
+		}
+	} else {
+		// Grow the secret list after initialization, then make Dispatch log that later secret
+		// as an invalid setting once NATS, the broker, receiver and processor have started.
+		opts.ConfigureFixtures = func(t testing.TB, _ string) {
+			stack.secrets = append(stack.secrets, tenfoldStartupFailureLaterSecret)
+			stack.dispatchEnv["DISPATCH_CI_LOOPS"] = tenfoldStartupFailureLaterSecret
+		}
+	}
+	stack = Start(t, opts)
+	t.Fatal("the injected startup failure unexpectedly let Start return")
 }
 
 // tenfoldReadArchive is each file of a stack-log archive, by name.

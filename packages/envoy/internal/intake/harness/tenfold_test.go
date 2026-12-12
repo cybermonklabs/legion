@@ -78,8 +78,9 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	verdict.Assert(t, "tenfold-corpus-verified", true, map[string]any{"manifest_sha256": corpus.ManifestSHA256, "corpus_name": corpus.Name,
 		"templates": len(corpus.Templates), "volume_bodies": len(corpus.Volume), "slack_bodies": len(corpus.Slack), "minutes": corpus.Minutes})
 
-	// Registered before Start, so it runs after Start's own cleanup has stopped every program of
-	// the stack, an early end included: the archive then holds each program's whole log.
+	// Registered before Start, so it runs after Start's cleanup has stopped and joined every
+	// started program. onInitialized supplies the partial stack even if Start fails: small logs
+	// survive whole, while large logs keep at most 8 MiB from each end, cut back to whole lines.
 	var stack *Stack
 	t.Cleanup(func() {
 		logs, err := tenfoldArchiveStackLogs(stackLogs, stack)
@@ -88,7 +89,11 @@ func TestIntakeTenfoldNative(t *testing.T) {
 			t.Errorf("archive the stack's logs: %v", err)
 		}
 	})
-	stack = Start(t, Options{Dir: filepath.Join(run, "tenfold-stack"), Dispatch: true})
+	stack = Start(t, Options{
+		Dir:           filepath.Join(run, "tenfold-stack"),
+		Dispatch:      true,
+		onInitialized: func(s *Stack) { stack = s },
+	})
 	stack.RecordBinaries(t, verdict)
 	stopped := stack.AwaitKey(t, bus.WebhookRedeliveryBucket, "stopped")
 	taken := stack.AwaitKey(t, bus.IntakeStateBucket, "handover.taken")
@@ -461,8 +466,9 @@ func tenfoldWriteJSON(t testing.TB, path string, value any) {
 	}
 }
 
-// tenfoldStackLogLimit is the most of one stack log the archive keeps. A longer log keeps its
-// first and last halves of it, so the archive holds both the program's start and its end.
+// tenfoldStackLogLimit caps the source bytes kept from one stack log, before scrubbing and the
+// omission marker. Small logs survive whole; larger logs keep an 8 MiB head and 8 MiB tail,
+// each cut back to whole lines.
 const tenfoldStackLogLimit = 16 << 20
 
 // tenfoldStackLog is one stack log the archive holds: its bytes on disk and those the archive
