@@ -361,17 +361,22 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
 
 /**
  * Holds an engine to one of Go's shared written trees: it writes the live tree as exactly
- * the text Go writes, which reads back as the row's tree read, and a second save of that tree
- * writes the same text.
+ * the text Go writes, which the grammar-aware reader reads as the row's tree, and a second save
+ * writes the same text. A reading build can write stored formulas without creating them on parse.
  */
-function expectWrittenTreeReadsBack(engine: HeadlessProofEditor, row: MathWrittenTree): void {
+function expectWrittenTreeReadsBack(
+  engine: HeadlessProofEditor,
+  row: MathWrittenTree,
+  reader = engine
+): void {
   const { name, tree, written, reads } = row;
   const want = withoutIds(documentFromJSON(engine.schema, reads).toJSON());
   let current = documentFromJSON(engine.schema, tree);
   for (const save of [1, 2]) {
     const actual = engine.serializeMarkdown(current);
     expect([name, save, actual]).toEqual([name, save, written]);
-    current = engine.parseMarkdown(actual);
+    const back = reader.parseMarkdown(actual);
+    current = reader === engine ? back : documentFromJSON(engine.schema, back.toJSON());
     expect([name, save, withoutIds(current.toJSON())]).toEqual([name, save, want]);
   }
 }
@@ -406,10 +411,13 @@ test("a backslash ending the text before a formula is written escaped, as Go wri
 // reference only where the run's punctuation and letter would otherwise lose a mark. A formula
 // anywhere in the document selects that writing, even for marks apart from the formula.
 test("fused delimiter runs write Go's references and keep both marks", async () => {
-  const engine = await creatingEngine();
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
   const rows = mathCanonicalData.fused_delimiter_runs;
   expect(rows?.length ?? 0).toBeGreaterThan(0);
-  for (const row of rows) expectWrittenTreeReadsBack(engine, row);
+  for (const engine of engines) {
+    for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
+  }
 });
 
 // A document with no formula keeps the base writer's bytes for a fused delimiter run: that run
@@ -428,7 +436,9 @@ test("a document with no formula writes a fused delimiter run with the base writ
       },
     ],
   };
-  expect(base.serializeMarkdown(documentFromJSON(base.schema, tree))).toBe("**a.***e*\n");
+  for (const engine of [base, await creatingEngine()]) {
+    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe("**a.***e*\n");
+  }
 });
 
 // Go's shared line-ending rows: no formula crosses a CR, a CR LF or an LF, a balanced `\text{`

@@ -78,6 +78,9 @@ type renderer struct {
 	inlineCodeFence  string
 	inlineCodePadded bool
 	math             bool
+	// holdsFormula selects the attention-boundary repair only for a document holding math,
+	// independently of whether this build creates math (math).
+	holdsFormula bool
 	// labelBrackets is decided when a link opens, over the whole label it opens, and read by every
 	// text node of that label. One node cannot judge it: what pairs with a bracket may sit in a
 	// sibling node of the same link.
@@ -319,7 +322,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, write
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, writes func(holds bool) bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writes(holdsMath(doc))}
+	holds := holdsMath(doc)
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writes(holds), holdsFormula: holds}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

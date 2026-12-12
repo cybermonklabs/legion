@@ -30,6 +30,9 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// mathFlanks references only attention boundaries in a document holding a formula.
+	// Bits 1 and 2 name each text's first and last code point, in nodes' order.
+	mathFlanks []uint8
 }
 
 // setextInline writes a setext heading's inline nodes on a markdown line of their own, each line
@@ -218,6 +221,100 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 		return false
 	}
 	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
+}
+
+// mathAttentionFlanks is the formula-document spelling of attention boundaries. It uses the
+// written marks, as fusesBeforePunctuation does, but propagates a reference through a one-code-point
+// text to the run on its other side. A changed edge can also require a reference outside its mark.
+// Each edge changes at most once; backtracking one boundary per change keeps the walk linear.
+func mathAttentionFlanks(nodes []*Node, escapePipes bool) []uint8 {
+	if len(nodes) < 2 {
+		return nil
+	}
+	attention := false
+	for _, node := range nodes {
+		if HasMark(node, "strong") || HasMark(node, "emphasis") {
+			attention = true
+			break
+		}
+	}
+	if !attention {
+		return nil
+	}
+	marks := make([][]Mark, len(nodes))
+	for index, node := range nodes {
+		if len(node.Marks) > 0 {
+			marks[index] = writtenMarks(node, escapePipes, true)
+		}
+	}
+	var references []uint8
+	for index := 1; index < len(nodes); {
+		before, after := marks[index-1], marks[index]
+		shared := sharedMarks(before, after)
+		before, after = before[shared:], after[shared:]
+		closes := len(before) > 0 && markDelimiter(before[0]) == '*'
+		opens := len(after) > 0 && markDelimiter(after[0]) == '*'
+		target, last := -1, false
+		if closes && opens || closes && len(after) == 0 || opens && len(before) == 0 {
+			var leftRefs, rightRefs uint8
+			if references != nil {
+				leftRefs, rightRefs = references[index-1], references[index]
+			}
+			leftNeutral, leftKnown := mathAttentionEdge(nodes[index-1], before, true, leftRefs)
+			rightNeutral, rightKnown := mathAttentionEdge(nodes[index], after, false, rightRefs)
+			if leftKnown && rightKnown && leftNeutral != rightNeutral {
+				if !leftNeutral && opens {
+					target, last = index-1, true
+				} else if !rightNeutral && closes {
+					target = index
+				}
+			}
+		}
+		if target < 0 || nodes[target].Type != "text" {
+			index++
+			continue
+		}
+		if references == nil {
+			references = make([]uint8, len(nodes))
+		}
+		if last {
+			references[target] |= 2
+		} else {
+			references[target] |= 1
+		}
+		index = max(1, index-1)
+	}
+	return references
+}
+
+// mathAttentionEdge classifies the written edge through a run of asterisks. A different mark
+// supplies its own punctuation; a tilde is unknown because the browser reader lets an asterisk
+// beside it flank both ways. References keep their whole code point when writeInlineText writes them.
+func mathAttentionEdge(node *Node, marks []Mark, last bool, references uint8) (neutral, known bool) {
+	for _, mark := range marks {
+		switch markDelimiter(mark) {
+		case '*':
+			continue
+		case '~':
+			return false, false
+		default:
+			return true, true
+		}
+	}
+	if node.Type == "math_inline" {
+		return true, true
+	}
+	if node.Type != "text" || node.Text == "" {
+		return false, false
+	}
+	char, side := firstRune(node.Text), uint8(1)
+	if last {
+		char, side = lastRune(node.Text), 2
+	}
+	if references&side != 0 || references != 0 && utf8.RuneLen(char) == len(node.Text) {
+		return true, true
+	}
+	return flankingNeutral(char), true
 }
 
 // delimiterRunAfter reports whether the markdown written right after the text nodes[index],
@@ -600,6 +697,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
 				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
+				if first.order == marksAsWritten && context.mathFlanks != nil {
+					flankFirst = flankFirst || context.mathFlanks[index]&1 != 0
+				}
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
@@ -648,6 +748,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text))
+			if spelling.order == marksAsWritten && context.mathFlanks != nil {
+				flankLast = flankLast || context.mathFlanks[index]&2 != 0
+			}
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone

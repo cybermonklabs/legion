@@ -1459,18 +1459,18 @@ func sharedWrittenTrees(rows []mathWrittenTreeRow) []mathWrittenTree {
 	return shared
 }
 
-// requireWrittenTreeReadsBack fails t unless Render writes row's tree as row's text exactly, that
-// text reads back as row's tree read, and the tree read is written as the same text again.
+// requireWrittenTreeReadsBack fails t unless RenderWritingMath writes row's tree as row's text
+// exactly, that text reads back in its writing grammar as row's tree read, and a second save is fixed.
 func requireWrittenTreeReadsBack(t *testing.T, row mathWrittenTreeRow) {
 	t.Helper()
 	current := row.tree
 	for save := 1; save <= 2; save++ {
-		written, err := Render(current)
+		written, math, err := RenderWritingMath(current)
 		if err != nil || written != row.written {
 			t.Errorf("%s: save %d writes %q, %v; want %q", row.name, save, written, err, row.written)
 			return
 		}
-		back, err := ParseRendering(written)
+		back, err := ParseRendered(written, math)
 		if err != nil {
 			t.Errorf("%s: save %d reads %q: %v", row.name, save, written, err)
 			return
@@ -1494,15 +1494,34 @@ func mathTrailingBackslashRows() []mathWrittenTreeRow {
 	return []mathWrittenTreeRow{{name: "text ending in a backslash", tree: tree, written: "a\\\\$y$\n", reads: tree}}
 }
 
-// mathFusedDelimiterRunRows holds adjacent strong and emphasis marks whose delimiters fuse.
-// A letter beside punctuation across that run is written as a decimal reference; two letters or
-// two punctuation characters need no reference.
+// mathFusedDelimiterRunRows holds complete formula documents whose attention boundaries need
+// references, including propagation through a one-code-point text and out through its other mark
+// boundary. Two letters and the browser reader's tilde-adjacent runs keep their ordinary spelling.
 func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
-	text := func(value, mark string) *Node {
-		return &Node{Type: "text", Text: value, Marks: []Mark{{Type: mark}}}
+	mark := func(kind string) Mark {
+		switch kind {
+		case "strong":
+			return Mark{Type: kind, Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+		case "emphasis":
+			return Mark{Type: kind, Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+		default:
+			return Mark{Type: kind}
+		}
 	}
-	formula := func(mark string) *Node {
-		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{{Type: mark}}}
+	text := func(value string, kinds ...string) *Node {
+		node := &Node{Type: "text", Text: value}
+		for _, kind := range kinds {
+			node.Marks = append(node.Marks, mark(kind))
+		}
+		sortMarks(node.Marks)
+		return node
+	}
+	formulaSource := func(source, kind string) *Node {
+		return &Node{Type: "math_inline", Children: mathText(source), Marks: []Mark{mark(kind)}}
+	}
+	formula := func(kind string) *Node { return formulaSource("x", kind) }
+	apart := func(content ...*Node) []*Node {
+		return append([]*Node{{Type: "math_inline", Children: mathText("x")}, text(" and ")}, content...)
 	}
 	var rows []mathWrittenTreeRow
 	for _, row := range []struct {
@@ -1515,20 +1534,48 @@ func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
 		{"emphasized formula then strong text", []*Node{formula("emphasis"), text("e", "strong")}, "*$x$***&#101;**\n"},
 		{"strong text then emphasized formula", []*Node{text("e", "strong"), formula("emphasis")}, "**&#101;***$x$*\n"},
 		{"strong formula then emphasized formula", []*Node{formula("strong"), formula("emphasis")}, "**$x$***$x$*\n"},
+		{"a formula apart from strong text ending in punctuation, emphasized text", apart(text("a.", "strong"), text("e", "emphasis")), "$x$ and **a.***&#101;*\n"},
+		{"a reference propagates left through emphasis", []*Node{text("a", "strong"), text("e", "emphasis"), formula("strong")}, "**&#97;***&#101;***$x$**\n"},
+		{"a reference propagates right through emphasis", []*Node{formula("strong"), text("e", "emphasis"), text("a", "strong")}, "**$x$***&#101;***&#97;**\n"},
+		{"a reference propagates left through strong", []*Node{text("a", "emphasis"), text("e", "strong"), formula("emphasis")}, "*&#97;***&#101;***$x$*\n"},
+		{"a reference propagates right through strong", []*Node{formula("emphasis"), text("e", "strong"), text("a", "emphasis")}, "*$x$***&#101;***&#97;*\n"},
+		{"a reference propagates left through four texts", []*Node{text("a", "strong"), text("e", "emphasis"), text("b", "strong"), text("i", "emphasis"), formula("strong")}, "**&#97;***&#101;***&#98;***&#105;***$x$**\n"},
+		{"a reference propagates right through four texts", []*Node{formula("strong"), text("i", "emphasis"), text("b", "strong"), text("e", "emphasis"), text("a", "strong")}, "**$x$***&#105;***&#98;***&#101;***&#97;**\n"},
+		{"two strong letters before an emphasized formula", []*Node{text("ee", "strong"), formula("emphasis")}, "**e&#101;***$x$*\n"},
+		{"two strong letters after an emphasized formula", []*Node{formula("emphasis"), text("ee", "strong")}, "*$x$***&#101;e**\n"},
+		{"two emphasized letters before a strong formula", []*Node{text("ee", "emphasis"), formula("strong")}, "*e&#101;***$x$**\n"},
+		{"two emphasized letters after a strong formula", []*Node{formula("strong"), text("ee", "emphasis")}, "**$x$***&#101;e*\n"},
+		{"longer text and an unrelated word before a formula", []*Node{text("aa", "strong"), text("e", "emphasis"), formula("strong"), text(" and "), text("word", "strong")}, "**a&#97;***&#101;***$x$** and **word**\n"},
+		{"longer text and an unrelated word after a formula", []*Node{text("word", "strong"), text(" and "), formula("strong"), text("e", "emphasis"), text("aa", "strong")}, "**word** and **$x$***&#101;***&#97;a**\n"},
+		{"an astral letter after a strong formula", []*Node{formula("strong"), text("𠀡", "emphasis")}, "**$x$***&#131105;*\n"},
+		{"an astral letter before a strong formula", []*Node{text("𠀡", "emphasis"), formula("strong")}, "*&#131105;***$x$**\n"},
+		{"an astral letter is not truncated punctuation after a letter", apart(text("a", "strong"), text("𠀡", "emphasis")), "$x$ and **a***𠀡*\n"},
+		{"an astral letter is not truncated punctuation before a letter", apart(text("𠀡", "emphasis"), text("a", "strong")), "$x$ and *𠀡***a**\n"},
+		{"an astral letter is not truncated whitespace before a letter", apart(text("𓀀", "emphasis"), text("a", "strong")), "$x$ and *𓀀***a**\n"},
+		{"an astral letter is not truncated whitespace after a letter", apart(text("a", "strong"), text("𓀀", "emphasis")), "$x$ and **a***𓀀*\n"},
+		{"a tilde before a fused run needs no reference", apart(text("a", "strong"), text("x", "strong", "strike_through"), text("e", "emphasis")), "$x$ and **a~~x~~***e*\n"},
+		{"a tilde after a fused run needs no reference", apart(text("e", "emphasis"), text("x", "strong", "strike_through"), text("a", "strong")), "$x$ and *e***~~x~~a**\n"},
+		{"a reference propagates to the outside following letter", []*Node{formula("strong"), text("e", "emphasis"), text("x")}, "**$x$***&#101;*&#120;\n"},
+		{"a reference propagates to the outside preceding letter", []*Node{text("x"), text("e", "emphasis"), formula("strong")}, "&#120;*&#101;***$x$**\n"},
+		{"only the outside following edge and no unrelated word changes", []*Node{formula("strong"), text("e", "emphasis"), text("xx and "), text("word", "strong")}, "**$x$***&#101;*&#120;x and **word**\n"},
+		{"only the outside preceding edge and no unrelated word changes", []*Node{text("word", "strong"), text(" and xx"), text("e", "emphasis"), formula("strong")}, "**word** and x&#120;*&#101;***$x$**\n"},
 		{
-			"a formula apart from strong text ending in punctuation, emphasized text",
-			[]*Node{
-				{Type: "math_inline", Children: mathText("x")},
-				{Type: "text", Text: " and "},
-				text("a.", "strong"), text("e", "emphasis"),
-			},
-			"$x$ and **a.***&#101;*\n",
+			"formula and raw HTML reference-looking bytes stay literal",
+			[]*Node{formulaSource("&#x78;", "strong"), text("e", "emphasis"), text("x"), {Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<!-- &#x78; -->")}}}},
+			"**$&#x78;$***&#101;*&#120;<!-- &#x78; -->\n",
 		},
 	} {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.content}}}
 		rows = append(rows, mathWrittenTreeRow{name: row.name, tree: tree, written: row.written, reads: tree})
 	}
-	return rows
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
+		{Type: "paragraph", Children: []*Node{text("aa", "strong"), text("e", "emphasis"), text(".", "strong"), text(" and "), text("word", "strong")}},
+	}}
+	return append(rows, mathWrittenTreeRow{
+		name: "a formula in another block selects only the necessary edges", tree: tree, reads: tree,
+		written: "$x$\n\n**a&#97;***&#101;***.** and **word**\n",
+	})
 }
 
 // A text that ends in a backslash right before a formula is written with that backslash escaped,
@@ -1547,10 +1594,16 @@ func TestMathBackslashEndingTheTextBeforeAFormulaIsWrittenEscapedAndReadsBack(t 
 // saves, referencing a letter beside punctuation across the run. The browser editor holds its
 // writer to the same rows, including marks apart from the formula.
 func TestMathFusedDelimiterRunsKeepBothMarksAndReadBack(t *testing.T) {
-	defer CreateStagedForTest()()
-	for _, row := range mathFusedDelimiterRunRows() {
-		t.Run("creating/"+row.name, func(t *testing.T) {
-			requireWrittenTreeReadsBack(t, row)
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathFusedDelimiterRunRows() {
+				t.Run(row.name, func(t *testing.T) {
+					requireWrittenTreeReadsBack(t, row)
+				})
+			}
 		})
 	}
 }
@@ -2340,10 +2393,10 @@ func TestMathIncrementalRenderWritesWhatTheWholeRenderWrites(t *testing.T) {
 			spliceCase(t, "a text dollar beside a formula", holding, map[int]*Node{1: paragraph("Costs $6 here.")}, true)
 			spliceCase(t, "a formula beside a text dollar", holding, map[int]*Node{0: formula}, true)
 			spliceCase(t, "a text dollar where no formula stands", plain, map[int]*Node{1: paragraph("Costs $6 here.")}, true)
-			// On a build that does not create math the first formula, or the end of the last, turns
-			// every block's dollars around.
-			spliceCase(t, "the first formula", plain, map[int]*Node{0: formula}, build.creating)
-			spliceCase(t, "the end of the last formula", holding, map[int]*Node{0: paragraph("Before x after $3.")}, build.creating)
+			// Adding the first formula or removing the last changes the document's attention
+			// spelling gate on both builds, even where its math grammar stays the same.
+			spliceCase(t, "the first formula", plain, map[int]*Node{0: formula}, false)
+			spliceCase(t, "the end of the last formula", holding, map[int]*Node{0: paragraph("Before x after $3.")}, false)
 			markdown, _, layout, err := RenderWithLayout(plain)
 			if err != nil {
 				t.Fatal(err)
@@ -2358,17 +2411,45 @@ func TestMathIncrementalRenderWritesWhatTheWholeRenderWrites(t *testing.T) {
 			if !ok || got != want {
 				t.Fatalf("the incremental render wrote %q (answered %t), want %q", got, ok, want)
 			}
-			// On a build that does not create math, inserting the first block that holds a formula
-			// writes every block in the math grammar, and deleting the last writes every block in
-			// the base grammar again.
+			// A change of the document-level formula fact declines even on a creating build:
+			// unchanged blocks can need a different attention spelling.
 			blockSplice(t, dollars, newBlockChanger(dollars, "inserted", "the first formula block inserted").keep(1).insert(display).done(),
-				build.creating, "Costs \\$5 here.\n\n$$\nx^2\n$$\n\nThird \\$1.\n", true)
+				false, "Costs \\$5 here.\n\n$$\nx^2\n$$\n\nThird \\$1.\n", true)
 			remaining := "Costs $5 here.\n\nThird $1.\n"
 			if build.creating {
 				remaining = "Costs \\$5 here.\n\nThird \\$1.\n"
 			}
 			blockSplice(t, between, newBlockChanger(between, "deleted", "the last formula block deleted").keep(1).remove().done(),
-				build.creating, remaining, build.creating)
+				false, remaining, build.creating)
+		})
+	}
+}
+
+// A formula in another block selects the narrow spelling in a full render, a changed block and
+// every exchange body. A creating build must also decline a splice that inserts or removes the
+// last formula, even though both documents use the math grammar.
+func TestMathAttentionSpellingUsesTheWholeDocumentInLayoutsAndExchanges(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			rows := mathFusedDelimiterRunRows()
+			row := rows[len(rows)-1]
+			requireWrittenTreeReadsBack(t, row)
+			spliceCase(t, "changed attention block beside a formula", row.tree, map[int]*Node{1: row.tree.Children[1]}, true)
+			plain := replaceBlocks(row.tree, map[int]*Node{0: paragraph("plain")})
+			spliceCase(t, "first formula before a kept attention block", plain, map[int]*Node{0: row.tree.Children[0]}, false)
+			spliceCase(t, "last formula before a kept attention block", row.tree, map[int]*Node{0: plain.Children[0]}, false)
+			EnsureBlockIDs(row.tree)
+			exchange, read := roundTripExchange(t, row.name, row.tree)
+			body := strings.SplitN(row.written, "\n\n", 2)[1]
+			if !strings.Contains(exchange, "\n"+body) {
+				t.Errorf("the exchange lacks the whole-document attention spelling %q:\n%s", body, exchange)
+			}
+			if written, err := Render(read.Doc); err != nil || written != row.written {
+				t.Errorf("the exchange reads back to rendering %q, %v; want %q", written, err, row.written)
+			}
 		})
 	}
 }

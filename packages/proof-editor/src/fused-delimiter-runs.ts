@@ -1,9 +1,9 @@
 /**
- * Flanks fused delimiter runs in the writer's tree of a document holding a formula, after math's
- * digit pass, never in the live document. Adjacent attention nodes with the same marker fuse their
+ * Flanks attention runs in the writer's tree of a document holding a formula, after math's digit
+ * pass, never in the live document. Adjacent attention nodes with the same marker fuse their
  * closer and opener into one run. mdast judges those delimiters separately, missing a letter beside
- * punctuation across that run. Reference the letter as Go's numericEntity does, in math's
- * `dispatchNumericReference` node, so both ends are punctuation and both readers keep the marks.
+ * punctuation across that run. References supply punctuation, as Go's numericEntity does, and can
+ * require a reference at the other end of a one-character text or outside its mark too.
  * A tree with no formula keeps the base writer's bytes.
  */
 import type { State } from "mdast-util-to-markdown";
@@ -21,7 +21,23 @@ interface WriteNode {
 
 interface WrittenEdge {
   character: string;
-  text?: { parent: WriteNode; index: number };
+  text?: WriteNode;
+  last?: boolean;
+  referenced?: boolean;
+  boundaries?: Boundary[];
+}
+
+interface WrittenNode {
+  node: WriteNode;
+  marker?: string;
+  first?: WrittenEdge;
+  last?: WrittenEdge;
+}
+
+interface Boundary {
+  inside: WrittenEdge;
+  outside: WrittenEdge;
+  fused: boolean;
 }
 
 function marker(node: WriteNode, state: State): string | undefined {
@@ -38,103 +54,160 @@ function edgeCharacter(value: string, last: boolean): string | undefined {
   return code === undefined ? undefined : String.fromCodePoint(code);
 }
 
-/** The written character beside a fused run, through marks that extend that same run. */
-function writtenEdge(
-  node: WriteNode,
-  runMarker: string,
-  last: boolean,
-  state: State
-): WrittenEdge | undefined {
-  let parent: WriteNode | undefined;
-  let index = 0;
-  while (marker(node, state) === runMarker) {
-    const children = node.children;
-    if (children === undefined) return undefined;
-    index = last ? children.length - 1 : 0;
-    while (children[index]?.type === "text" && children[index].value === "") {
-      index += last ? -1 : 1;
-    }
-    const child = children[index];
-    if (child === undefined) return undefined;
-    parent = node;
-    node = child;
-  }
+/** Literal syntax beside a run; a tilde lets micromark's attention run flank both ways. */
+function literalEdges(node: WriteNode): WrittenNode {
+  let first: string | undefined;
+  let last: string | undefined;
   switch (node.type) {
-    case "text": {
-      const character = edgeCharacter(node.value ?? "", last);
-      return character === undefined
-        ? undefined
-        : {
-            character,
-            text: parent === undefined ? undefined : { parent, index },
-          };
-    }
-    case "html": {
-      const character = edgeCharacter(node.value ?? "", last);
-      return character === undefined ? undefined : { character };
-    }
+    case "text":
+    case "html":
+      first = edgeCharacter(node.value ?? "", false);
+      last = edgeCharacter(node.value ?? "", true);
+      break;
     case "math_inline":
-      return node.value ? { character: "$" } : undefined;
+      if (node.value) first = last = "$";
+      break;
     case "inlineCode":
-      return { character: "`" };
+      first = last = "`";
+      break;
     case "link":
-      return { character: last ? ")" : "[" };
+      first = "[";
+      last = ")";
+      break;
     case "image":
-      return { character: last ? ")" : "!" };
+      first = "!";
+      last = ")";
+      break;
     case "footnoteReference":
-      return { character: last ? "]" : "[" };
-    case "delete":
-      return { character: "~" };
-    case "strong":
-    case "emphasis":
-      return { character: marker(node, state) ?? "*" };
+      first = "[";
+      last = "]";
+      break;
     case "proofMark":
     case "dispatchMark":
-      return { character: last ? ">" : "<" };
+      first = "<";
+      last = ">";
+      break;
     case "dispatchNumericReference":
-      return { character: last ? ";" : "&" };
+      first = "&";
+      last = ";";
+      break;
     case "dispatchMathBrace":
-      return { character: last ? "}" : "\\" };
-    default:
-      return undefined;
+      first = "\\";
+      last = "}";
+      break;
   }
+  const text = node.type === "text" ? node : undefined;
+  const head = first === undefined ? undefined : { character: first, text };
+  // Both ends of one code point share their dependencies and reference verdict.
+  const tail =
+    text !== undefined && node.value?.length === first?.length
+      ? head
+      : last === undefined
+        ? undefined
+        : { character: last, text, last: true };
+  return { node, first: head, last: tail };
 }
 
-/** mdast references edge whitespace, so its written boundary counts as punctuation too. */
-function isLetter(character: string): boolean {
-  const code = character.codePointAt(0) ?? null;
+/** The inner edge of a mark only extends a run written with that same marker. */
+function runEdge(node: WrittenNode | undefined, runMarker: string, last: boolean) {
+  if (node?.marker !== undefined && node.marker !== runMarker) {
+    return { character: node.marker };
+  }
+  return last ? node?.last : node?.first;
+}
+
+/** Match micromark's UTF-16 classification, not a truncated astral code point. */
+function isLetter(edge: WrittenEdge): boolean {
+  if (edge.referenced) return false;
+  const code = edge.character.charCodeAt(0);
   return !(markdownLineEndingOrSpace(code) || unicodeWhitespace(code) || unicodePunctuation(code));
 }
 
-function referenceLetter(edge: WrittenEdge, last: boolean): void {
-  const children = edge.text?.parent.children;
-  if (children === undefined || edge.text === undefined) return;
-  const index = edge.text.index;
-  const text = children[index];
-  const value = text.value ?? "";
-  text.value = last ? value.slice(0, -edge.character.length) : value.slice(edge.character.length);
-  const reference: WriteNode = { type: "dispatchNumericReference", value: edge.character };
-  if (text.value === "") children.splice(index, 1, reference);
-  else children.splice(last ? index + 1 : index, 0, reference);
+/** Split each changed text once, so many references in one parent do not shift its array. */
+function writeReferences(node: WriteNode, references: Map<WriteNode, number>): void {
+  const children = node.children;
+  if (children === undefined) return;
+  let written: WriteNode[] | undefined;
+  for (const [index, child] of children.entries()) {
+    writeReferences(child, references);
+    const ends = references.get(child);
+    if (ends === undefined) {
+      written?.push(child);
+      continue;
+    }
+    written ??= children.slice(0, index);
+    const value = child.value ?? "";
+    const first = ends & 1 ? edgeCharacter(value, false) : undefined;
+    const last = ends & 2 ? edgeCharacter(value, true) : undefined;
+    if (first !== undefined) written.push({ type: "dispatchNumericReference", value: first });
+    child.value = value.slice(first?.length ?? 0, last === undefined ? undefined : -last.length);
+    if (child.value !== "") written.push(child);
+    if (last !== undefined) written.push({ type: "dispatchNumericReference", value: last });
+  }
+  if (written !== undefined) node.children = written;
 }
 
 export function flankFusedRuns(node: WriteNode, state: State): void {
-  const children = node.children;
-  if (children === undefined) return;
-  let previous: WriteNode | undefined;
-  for (const child of children) {
-    flankFusedRuns(child, state);
-    if (child.type === "text" && child.value === "") continue;
-    const runMarker = previous === undefined ? undefined : marker(previous, state);
-    if (previous !== undefined && runMarker !== undefined && marker(child, state) === runMarker) {
-      const left = writtenEdge(previous, runMarker, true, state);
-      const right = writtenEdge(child, runMarker, false, state);
-      if (left !== undefined && right !== undefined) {
-        const leftLetter = isLetter(left.character);
-        const rightLetter = isLetter(right.character);
-        if (leftLetter !== rightLetter) referenceLetter(leftLetter ? left : right, leftLetter);
-      }
-    }
-    previous = child;
+  const pending: Boundary[] = [];
+  function boundary(
+    inside: WrittenEdge | undefined,
+    outside: WrittenEdge | undefined,
+    fused: boolean
+  ) {
+    if (inside === undefined || outside === undefined) return;
+    const pair = { inside, outside, fused };
+    inside.boundaries ??= [];
+    outside.boundaries ??= [];
+    inside.boundaries.push(pair);
+    outside.boundaries.push(pair);
+    pending.push(pair);
   }
+  // Cache each subtree's edges on the way up. Nested marks never cause another descent.
+  function collect(node: WriteNode): WrittenNode {
+    let first: WrittenNode | undefined;
+    let previous: WrittenNode | undefined;
+    for (const child of node.children ?? []) {
+      const current = collect(child);
+      if (child.type === "text" && child.value === "") continue;
+      if (previous !== undefined) {
+        if (previous.marker !== undefined && previous.marker === current.marker) {
+          boundary(previous.last, current.first, true);
+        } else {
+          if (previous.marker !== undefined && child.type === "text") {
+            boundary(previous.last, current.first, false);
+          }
+          if (current.marker !== undefined && previous.node.type === "text") {
+            boundary(current.first, previous.last, false);
+          }
+        }
+      }
+      first ??= current;
+      previous = current;
+    }
+    const runMarker = marker(node, state);
+    return runMarker === undefined
+      ? literalEdges(node)
+      : {
+          node,
+          marker: runMarker,
+          first: runEdge(first, runMarker, false),
+          last: runEdge(previous, runMarker, true),
+        };
+  }
+  collect(node);
+  const references = new Map<WriteNode, number>();
+  for (let index = 0; index < pending.length; index++) {
+    const { inside, outside, fused } = pending[index];
+    const insideLetter = isLetter(inside);
+    const outsideLetter = isLetter(outside);
+    if (insideLetter === outsideLetter || (!fused && insideLetter)) continue;
+    const edge = insideLetter ? inside : outside;
+    if (edge.text === undefined) continue;
+    edge.referenced = true;
+    references.set(edge.text, (references.get(edge.text) ?? 0) | (edge.last ? 2 : 1));
+    // Each text edge becomes a reference at most once. Only its dependent boundaries re-enter
+    // the worklist, at most once per endpoint, including the other end of a one-code-point text.
+    for (const pair of edge.boundaries ?? []) pending.push(pair);
+  }
+  if (references.size > 0) writeReferences(node, references);
 }

@@ -21,6 +21,8 @@ type Layout struct {
 	// math is whether the render wrote the document as one whose read-back reads math
 	// (renderer.math): a build that creates math, or a document holding a formula.
 	math bool
+	// holdsFormula is the document-level attention spelling gate, separate from its grammar.
+	holdsFormula bool
 }
 
 // blockFlags is what a layout records of one top-level block.
@@ -122,6 +124,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
 	l.math = r.math
+	l.holdsFormula = r.holdsFormula
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
 	for index, block := range written.Children {
@@ -339,8 +342,9 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock);
 //   - G9 the new document is written as one whose read-back reads math exactly where l's was
 //     (renderer.math: createsMath, or a kept, changed or inserted block holding a formula,
-//     blockHoldsMath), which every block's escapes read, so each rendered block is written with
-//     it, and a change of it, which rewrites kept blocks too, is a whole render.
+//     blockHoldsMath), and holds a formula exactly where l's did (renderer.holdsFormula).
+//     Every block's escapes and attention spelling read these facts, so a change of either,
+//     which can rewrite kept blocks too, is a whole render.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
@@ -433,22 +437,23 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if !ok {
 		return nil, nil
 	}
-	// Every changed and inserted block is read before any is written: whether the new document is
-	// written in the math grammar (G9), which any of them may decide, is how each of them is
-	// written, and a change of it declines before anything is written.
-	rendered, nextMath, ok := l.renderedBlocks(runs, read)
-	if !ok || nextMath != l.math {
+	// Read every changed and inserted block before writing any: the grammar and the presence
+	// of a formula select every block's spelling, even on a build whose grammar always reads math.
+	rendered, holdsFormula, ok := l.renderedBlocks(runs, read)
+	nextMath := writesMath(holdsFormula)
+	if !ok || nextMath != l.math || holdsFormula != l.holdsFormula {
 		return nil, nil
 	}
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
 	next.math = nextMath
+	next.holdsFormula = holdsFormula
 	s := &splicer{
 		l:        l,
 		markdown: markdown,
 		offsets:  offsets,
 		rendered: rendered,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, math: nextMath},
+		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, math: nextMath, holdsFormula: holdsFormula},
 		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
@@ -545,13 +550,11 @@ type splicedBlock struct {
 }
 
 // renderedBlocks reads through read every changed and inserted block of the document after runs,
-// in order, before Splice writes any, and answers them with the grammar the new document is
-// written in: writesMath over whether any of its blocks holds a formula, a kept block as l flags
-// it and a changed or inserted one as read here, deleted blocks gone (G9). ok false where a block
-// does not read, is no block, does not validate, or is a rule standing first (G3, G8), or holds a
-// footnote definition (G4), so a change that declines writes nothing.
-func (l *Layout) renderedBlocks(runs []BlockRun, read func(index int) (*Node, error)) (blocks []splicedBlock, nextMath, ok bool) {
-	holds := false
+// in order, before Splice writes any, and answers them with whether the new document holds a
+// formula: a kept block as l flags it and a changed or inserted one as read here, deleted blocks
+// gone (G9). ok false where a block does not read, is no block, does not validate, or is a rule
+// standing first (G3, G8), or holds a footnote definition (G4), so a change that declines writes nothing.
+func (l *Layout) renderedBlocks(runs []BlockRun, read func(index int) (*Node, error)) (blocks []splicedBlock, holds, ok bool) {
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -582,7 +585,7 @@ func (l *Layout) renderedBlocks(runs []BlockRun, read func(index int) (*Node, er
 			}
 		}
 	}
-	return blocks, writesMath(holds), true
+	return blocks, holds, true
 }
 
 // splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not

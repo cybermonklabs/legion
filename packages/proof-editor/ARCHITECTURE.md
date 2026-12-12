@@ -13,6 +13,9 @@
 
 - `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
 
+- `src/math.ts` holds the math schemas and Markdown grammar, with creation gated by the manifest.
+  `src/math-dom.ts`, served as `@legion/proof-editor/math`, draws formulas and loads `src/math-katex.ts` and KaTeX on first use.
+
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.

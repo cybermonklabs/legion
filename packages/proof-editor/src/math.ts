@@ -1505,7 +1505,8 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     const escapesDollars = state.unsafe.some(
       (pattern) => pattern.character === "$" && pattern.inConstruct === "phrasing"
     );
-    const math = escapesDollars || holdsWrittenMath(node as MathWriteNode);
+    const holdsFormula = holdsWrittenMath(node as MathWriteNode);
+    const math = escapesDollars || holdsFormula;
     if (math && !escapesDollars) state.unsafe.push({ character: "$", inConstruct: "phrasing" });
     if (math) {
       // Labels are decoded in the tree but references and definitions match as written.
@@ -1576,7 +1577,7 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
       return kept;
     });
     writeDigitsAfterFormulas(node as MathWriteNode);
-    if (holdsWrittenMath(node as MathWriteNode)) flankFusedRuns(node as MathWriteNode, state);
+    if (holdsFormula) flankFusedRuns(node as MathWriteNode, state);
     return root(node, parent, state, info);
   };
 }

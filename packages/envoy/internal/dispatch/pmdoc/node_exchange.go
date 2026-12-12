@@ -176,7 +176,7 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	// (codeBlockLineFeeds).
 	written := charactersWrittenTree(writtenTree(doc, true, true, false), false)
 	header.Math = holdsMath(written)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: writesMath(header.Math), revision: revision}
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), math: writesMath(header.Math), holdsFormula: header.Math, revision: revision}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -204,18 +204,19 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 
 // exchangeWriter is one exchange's rendering: the footnote labels its document defines, which
 // every inline body is written against as the document's rendering writes it, whether that
-// rendering writes math (renderer.math), the caller's revisions, each block's envelope header and
-// body in document order, the longest run of colons opening a line of any body, the level of the
-// deepest block, and the bytes that differ from one block's envelope to another's: each header and
-// body, and the d colons past N that each of a block's three delimiters holds at level d.
+// rendering writes math (renderer.math) and holds a formula (renderer.holdsFormula), the caller's
+// revisions, each block's envelope header and body in document order, the longest run of colons
+// opening a line of any body, the deepest block's level, and the bytes that differ between block
+// envelopes: each header and body, and the d colons past N on each of its three delimiters at level d.
 type exchangeWriter struct {
-	labels   footnoteLabelSet
-	math     bool
-	revision func(blockID string) string
-	blocks   []exchangeBlock
-	longest  int
-	deepest  int
-	size     int
+	labels       footnoteLabelSet
+	math         bool
+	holdsFormula bool
+	revision     func(blockID string) string
+	blocks       []exchangeBlock
+	longest      int
+	deepest      int
+	size         int
 }
 
 type exchangeBlock struct {
@@ -285,7 +286,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// written tree's nodes (RenderExchange), where a line feed in text is a hard break, so
 		// the HTML after it is written so too.
 		paragraph := &Node{Type: "paragraph", Children: block.Children}
-		r := &renderer{footnoteLabels: w.labels, math: w.math, breakLineHTML: htmlOnBreakLines(paragraph, paragraph)}
+		r := &renderer{footnoteLabels: w.labels, math: w.math, holdsFormula: w.holdsFormula, breakLineHTML: htmlOnBreakLines(paragraph, paragraph)}
 		r.block(paragraph, "")
 		if r.err != nil {
 			return "", r.err
