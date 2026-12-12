@@ -17,6 +17,7 @@ import (
 )
 
 func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
+	t.Parallel()
 	t.Run("an earlier hold protects both launches", func(t *testing.T) {
 		r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
 		issue := r.issue(1)

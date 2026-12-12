@@ -108,6 +108,9 @@ func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasu
 
 // The measurement captures the statement the store actually sends, including its parameters.
 func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
+	// Not parallel: the measurement reads shared buffer statistics (EXPLAIN ANALYZE shared blocks),
+	// bt_metap index levels and pg_buffercache page identities; a concurrent test that touches the
+	// same tables would change those readings.
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_pause_measure")
 	trace := &pauseTracer{}

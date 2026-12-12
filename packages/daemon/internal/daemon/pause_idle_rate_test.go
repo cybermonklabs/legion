@@ -35,6 +35,7 @@ func (p *idlePauseReadTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q
 func (*idlePauseReadTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestTheIdlePassReadsThePauseOncePerIssue(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
 	trace := &idlePauseReadTrace{}
 	r.o.storeTracer = trace
