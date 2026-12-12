@@ -1293,9 +1293,11 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend marks work of the entry the run already names: a held phase's retry or
-	// a level-entry resume. The latter uses that entry to fence its start row and queues its
-	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
+	// resend marks work of the entry the run already names, so the claim's given entry does not
+	// decline the task: a held phase's retry, a level-entry resume, and the owed-entry send of a
+	// launch an issue pod refused (queueRefusedStart), whose claim was given that entry. A
+	// level-entry resume uses that entry to fence its start row and queues its delivery at entry
+	// zero. Any other owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the

@@ -335,8 +335,8 @@ func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, se
 // answeringAgent is the registry's entry for target whose project last said it answers, nil when
 // the registry names no session for it (a session id the registry would not hold included), when
 // its project said otherwise, and while the registry's bucket is not open, which the routes
-// answer 503 and this answers as it answers a registry naming no session. A role token that is
-// not a Legion workflow role's never reaches it (mayHandOff). Whether a project answers is
+// answer 503 and this answers as it answers a registry naming no session. A role token that does
+// not have an agent claim token's form never reaches it (mayHandOff). Whether a project answers is
 // legionProjectAnswers' rule, the one the registry's reads answer each entry's answering by.
 //
 // A role token names its project (legionagents.RoleTokenParts), the one every entry a write stores
@@ -443,7 +443,7 @@ func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, s
 }
 
 // roleAnswers is the answering field of GET /v1/roles/<role>'s 404 (listenerwire.RoleRefusal.
-// Answering): whether role is a Legion workflow role's token (legionagents.ValidateRoleToken, as
+// Answering): whether role has an agent claim token's form (legionagents.ValidateRoleToken, as
 // mayHandOff holds a role send's) whose project last said that its daemon answers
 // (legionProjectAnswers), the flag a role send's hand-off reads before anything else
 // (answeringAgent), under the same bound. It is the project's flag, so a role the registry holds
