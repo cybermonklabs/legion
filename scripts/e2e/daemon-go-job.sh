@@ -78,12 +78,13 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   # Bash records $! at launch, before pending traps; it is unset before the launch.
-  if [ "$create_pending" = true ] && [ -n "${!-}" ]; then
+  # The explicit empty default keeps the special PID unambiguous to the syntax reader.
+  if [ "$create_pending" = true ] && [ -n "${!:-}" ]; then
     wait "$!" 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
       job=$(cat "$work/job-name")
     else
-      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
+      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
         jq -r --arg run "$run" --arg domain "$label_domain" '[.items[] | select(.metadata.labels[$domain + "/run"] == $run) | .metadata.name] | if length == 1 then .[0] else empty end') || true
       job=${candidates:-}
     fi
@@ -92,7 +93,7 @@ cleanup() {
     for ((n=1; n<=${#steps[@]}; n++)); do
       gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
-    kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
+    kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
   rm -rf "$work"
   exit "$status"

@@ -1511,6 +1511,10 @@ export interface LegionPaneOptions {
   ) => Response | Promise<Response> | undefined;
   /** Headers applied to every stand-in answer, including defaults; a fixture's own server clock. */
   readonly responseHeaders?: () => Readonly<Record<string, string>>;
+  /** Seconds the stand-in keeps a connection open with nothing sent either way (`Bun.serve`'s
+   *  `idleTimeout`, which is 10 when unset): 0 keeps a request the case holds open for as long as
+   *  it holds it. */
+  readonly standinIdleTimeout?: number;
   /** Runs once the scratch root, `bin` (first on the pane's PATH) and `state` exist, before the
    * profile is written and omp is spawned: what the pane's workspace must hold. */
   readonly prepare?: (paths: {
@@ -1695,86 +1699,85 @@ export async function runLegionPane(
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(
-    cleanup,
-    (url, body) => {
-      const own = options.answer?.(url, body);
-      if (own !== undefined) return own;
-      if (url.pathname === "/anthropic/v1/messages") {
-        const request: Request = { path: url.pathname, body };
-        // The self-check is not a turn: it consumes no scripted reply, and the conversation's
-        // next turn is answered as if it had never happened — which is what the host's snapshot
-        // makes true.
-        if (isSelfCheck(request)) {
-          selfChecks += 1;
-          const verdict = options.selfCheck ?? "PROCEEDING";
-          return new Response(
-            messageStream([{ type: "text", text: verdict }], `btw_${selfChecks}`),
-            {
-              headers: { "content-type": "text/event-stream" },
-            }
-          );
-        }
-        const reply = scripted[answered];
-        answered += 1;
-        if (reply === undefined) {
-          return Response.json(
-            {
-              type: "error",
-              error: { type: "invalid_request_error", message: "no reply scripted" },
-            },
-            { status: 400 }
-          );
-        }
-        const blocks = typeof reply === "function" ? reply(request) : reply;
-        return new Response(messageStream(blocks, `msg_${answered}`), {
+  const answerStandin = (url: URL, body: Record<string, unknown>): Response | Promise<Response> => {
+    const own = options.answer?.(url, body);
+    if (own !== undefined) return own;
+    if (url.pathname === "/anthropic/v1/messages") {
+      const request: Request = { path: url.pathname, body };
+      // The self-check is not a turn: it consumes no scripted reply, and the conversation's
+      // next turn is answered as if it had never happened — which is what the host's snapshot
+      // makes true.
+      if (isSelfCheck(request)) {
+        selfChecks += 1;
+        const verdict = options.selfCheck ?? "PROCEEDING";
+        return new Response(messageStream([{ type: "text", text: verdict }], `btw_${selfChecks}`), {
           headers: { "content-type": "text/event-stream" },
         });
       }
-      if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-      if (url.pathname === "/legion/v1/claims/register") {
-        return Response.json({
-          ...registered,
-          claimToken,
-          tree,
-          issue,
-          role,
-          generation: 1,
-          secret: claimSecret,
-        });
+      const reply = scripted[answered];
+      answered += 1;
+      if (reply === undefined) {
+        return Response.json(
+          {
+            type: "error",
+            error: { type: "invalid_request_error", message: "no reply scripted" },
+          },
+          { status: 400 }
+        );
       }
-      if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
-      if (url.pathname === "/legion/v1/grants") {
-        grants += 1;
-        return Response.json({
-          grantId: `${name}-grant-${grants}`,
-          expiresAt: "2099-01-01T00:00:00Z",
-        });
-      }
-      if (url.pathname.startsWith("/legion/")) {
-        return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
-      }
-      // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
-      // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
-      // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
-      // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
-      // own deliver subject: a registration answered without one leaves the session deaf, which the
-      // plugin refuses rather than accept, and with it every claim the pane makes.
-      if (!url.pathname.startsWith("/v1/")) {
-        return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
-      }
-      const { session_id: named } = body;
-      const sessionID = typeof named === "string" ? named : "";
-      return Response.json({
-        session_id: sessionID,
-        machine_id: `${name}-machine`,
-        dir: workspace,
-        topics: [],
-        ...deliveryFor(url.pathname, body, sessionID),
+      const blocks = typeof reply === "function" ? reply(request) : reply;
+      return new Response(messageStream(blocks, `msg_${answered}`), {
+        headers: { "content-type": "text/event-stream" },
       });
-    },
-    options.responseHeaders ? { responseHeaders: options.responseHeaders } : undefined
-  );
+    }
+    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+    if (url.pathname === "/legion/v1/claims/register") {
+      return Response.json({
+        ...registered,
+        claimToken,
+        tree,
+        issue,
+        role,
+        generation: 1,
+        secret: claimSecret,
+      });
+    }
+    if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
+    if (url.pathname === "/legion/v1/grants") {
+      grants += 1;
+      return Response.json({
+        grantId: `${name}-grant-${grants}`,
+        expiresAt: "2099-01-01T00:00:00Z",
+      });
+    }
+    if (url.pathname.startsWith("/legion/")) {
+      return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+    }
+    // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
+    // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
+    // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
+    // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
+    // own deliver subject: a registration answered without one leaves the session deaf, which the
+    // plugin refuses rather than accept, and with it every claim the pane makes.
+    if (!url.pathname.startsWith("/v1/")) {
+      return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+    }
+    const { session_id: named } = body;
+    const sessionID = typeof named === "string" ? named : "";
+    return Response.json({
+      session_id: sessionID,
+      machine_id: `${name}-machine`,
+      dir: workspace,
+      topics: [],
+      ...deliveryFor(url.pathname, body, sessionID),
+    });
+  };
+  const { requests, base } = serveStandin(cleanup, answerStandin, {
+    ...(options.standinIdleTimeout === undefined
+      ? {}
+      : { idleTimeout: options.standinIdleTimeout }),
+    ...(options.responseHeaders === undefined ? {} : { responseHeaders: options.responseHeaders }),
+  });
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
