@@ -225,6 +225,7 @@ import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -261,43 +262,6 @@ const map = {
   integer: "int64",
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
-
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
-// by the value in Go's spelling (name), set to the value itself.
-function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
-}
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
 // this sentinel is, so both builders below accept it.

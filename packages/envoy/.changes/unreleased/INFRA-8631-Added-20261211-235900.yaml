@@ -2,11 +2,22 @@ kind: Added
 body: |-
   `listenerwire/native`, a package that imports the standard library alone, holds the wire
   contracts of Envoy's native delivery for every service, Dispatch and the daemon: the native
-  subject builders, `ContextID`, the agent-input family's builder and parser with `ReadOrigin`, and
+  subject builders, `ContextID`, the agent-input family's builder and parser with `ReadOrigin`,
   the codecs and keys of presence (`envoy_presence`), session positions (`envoy_session_positions`)
-  and transfer keys (`envoy_transfers`), with the encoded maxima `PresenceMaxBytes`,
+  and transfer keys (`envoy_transfers`), the publication digest over a kinded publication id (a
+  `Nats-Msg-Id` or a stream position), the gap digests and the copy id, the copy header builders
+  with the `Envoy-Session-Contexts` header's builder and parser, the copy header's and the service
+  frame's bounds as functions of the context cap (`CopyHeaderMaxBytes`,
+  `ServiceFrameHeaderMaxBytes`) and the stage budgets (`MailboxMaxMsgSize`, the republish growth,
+  the stored-read page budget), the service-frame builder and decoder, which reads a registration
+  marker's registration record (`MarkerSource`), and the role-receipt answer. A native session id
+  is a NATS KV key token. The encoded maxima `PresenceMaxBytes`,
   `PositionMaxBytes` and `TransferMaxBytes` and the `envoy_presence` sizing formula
-  `PresenceBucketBytes`. `listenerwire` gains `LegionProjectToken` and `ProjectWakeSubject`, which
+  `PresenceBucketBytes` give the provisioning table its inputs. Every decoder refuses a number that
+  is not written as a whole number, `null` where a value is required, and an escaped lone surrogate.
+  The new `presence` package gives the presence write and the daemon's `ReadSession` and `StopIf`,
+  `positions` the legacy and native position writes, and `natsgrant.KVRead` the read set
+  `ReadSession` needs. `listenerwire` gains `LegionProjectToken` and `ProjectWakeSubject`, which
   the daemon's `claim.ProjectToken` now delegates to. `contracts.SubjectProject` answers no project
   for each native family and for a transfer key, and the bus census holds every native family to
   a row.

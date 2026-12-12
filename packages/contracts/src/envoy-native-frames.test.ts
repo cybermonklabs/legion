@@ -11,27 +11,31 @@ import {
 import {
   buildServiceFrame,
   type CatchupGap,
-  COPY_HEADER_MAX_BYTES,
   copyHeaderFits,
+  copyHeaderMaxBytes,
   decodeCatchupGap,
   decodeFrame,
   encodeStoredReadPage,
-  FANOUT_COPY_HEADER_MAX_BYTES,
+  FANOUT_COPY_HEADER_BASE_BYTES,
   type FrameRefusal,
+  fanoutCopyHeaderMaxBytes,
   formatNatsTimeStamp,
   headerBlockBytes,
   JETSTREAM_HEADER_MAX_BYTES,
   mailboxMaxMsgSize,
-  type NativeHeaders,
   PROJECT_KEY_MAX_BYTES,
   parseNatsTimeStamp,
   REPUBLISH_HEADER_GROWTH_BYTES,
   ROLE_COPY_HEADER_MAX_BYTES,
+  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
   republishedFrameMaxBytes,
-  SERVICE_FRAME_HEADER_MAX_BYTES,
+  SESSION_CONTEXTS_HEADER,
+  SESSION_CONTEXTS_MAX_IDS,
+  SESSION_SERVICE_FRAME_HEADER_BASE_BYTES,
   type ServiceFrameInput,
   STORED_READ_PAGE_METADATA_MAX_BYTES,
   type StoredReadPage,
+  serviceFrameHeaderMaxBytes,
   serviceFrameMaxBytes,
   storedReadItemBytes,
   storedReadItemMaxBytes,
@@ -88,20 +92,36 @@ const frames = read<{
     refused?: true;
   })[];
   catchup_gaps: { name: string; gap: string; decoded?: unknown; refused?: true }[];
-  service_frame_header_max_bytes: number;
+  session_service_frame_header_base_bytes: number;
+  role_service_frame_header_max_bytes: number;
+  service_frame_header_bounds: { context_cap: number; service_frame_header_max_bytes: number }[];
 }>("frames.json");
 
 const budgets = read<{
-  copy_header_max_bytes: number;
-  fanout_copy_header_max_bytes: number;
+  fanout_copy_header_base_bytes: number;
   role_copy_header_max_bytes: number;
+  session_contexts_max_ids: number;
+  copy_header_bounds: {
+    context_cap: number;
+    fanout_copy_header_max_bytes: number;
+    copy_header_max_bytes: number;
+    service_frame_header_max_bytes: number;
+  }[];
   republish_header_growth_bytes: number;
-  service_frame_header_max_bytes: number;
+  session_service_frame_header_base_bytes: number;
+  role_service_frame_header_max_bytes: number;
   jetstream_header_max_bytes: number;
   stored_read_page_metadata_max_bytes: number;
-  header_blocks: { name: string; headers: Pair[]; bytes: number; fits: boolean }[];
+  header_blocks: {
+    name: string;
+    context_cap: number;
+    headers: Pair[];
+    bytes: number;
+    fits: boolean;
+  }[];
   stages: {
     source_limit: number;
+    context_cap: number;
     mailbox_max_msg_size: number;
     republished_frame_max_bytes: number;
     service_frame_max_bytes: number;
@@ -163,6 +183,12 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
   };
 }
 
+/** How many context ids a header block's `Envoy-Session-Contexts` names, 0 for none. */
+function contextIdsOf(headers: readonly Pair[]): number {
+  const value = headers.find(([name]) => name === SESSION_CONTEXTS_HEADER)?.[1];
+  return value === undefined ? 0 : value.split(",").length;
+}
+
 function gapDigestOf(name: string): string {
   const vector = frames.decodes.find((candidate) => candidate.name === name);
   const result = decodeFrame(vector?.headers ?? []);
@@ -183,8 +209,8 @@ function base64Bytes(text: string): Uint8Array {
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 const least = {
-  builds: 16,
-  decodes: 68,
+  builds: 18,
+  decodes: 80,
   gap_digests: 5,
   range_digests: 8,
   current_history: 9,
@@ -207,7 +233,10 @@ describe("buildServiceFrame", () => {
       }
       expect(result).toEqual({ ok: true, value: vector.headers ?? [] });
       const headers = vector.headers as Pair[];
-      expect(headerBlockBytes(headers)).toBeLessThanOrEqual(SERVICE_FRAME_HEADER_MAX_BYTES);
+      // A frame keeps the bound of the cap its copy's Envoy-Session-Contexts was written under.
+      expect(headerBlockBytes(headers)).toBeLessThanOrEqual(
+        serviceFrameHeaderMaxBytes(Math.max(contextIdsOf(headers), 1))
+      );
       // The stamp is the read stream's, never the stored copy's.
       expect(headers).toContainEqual(["Envoy-Mailbox-Stream-Id", vector.input.read_stream_id]);
       const decoded = decodeFrame(headers);
@@ -221,13 +250,37 @@ describe("buildServiceFrame", () => {
     });
   }
 
-  test("the largest service frame is exactly the stated bound, under JetStream's header limit", () => {
-    const sizes = frames.builds.flatMap((vector) =>
-      vector.headers === undefined ? [] : [headerBlockBytes(vector.headers)]
+  test("the largest service frames are exactly the stated bounds, under JetStream's header limit", () => {
+    expect(SESSION_SERVICE_FRAME_HEADER_BASE_BYTES).toBe(
+      frames.session_service_frame_header_base_bytes
     );
-    expect(Math.max(...sizes)).toBe(SERVICE_FRAME_HEADER_MAX_BYTES);
-    expect(SERVICE_FRAME_HEADER_MAX_BYTES).toBe(frames.service_frame_header_max_bytes);
-    expect(SERVICE_FRAME_HEADER_MAX_BYTES).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
+    expect(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES).toBe(frames.role_service_frame_header_max_bytes);
+    for (const bound of frames.service_frame_header_bounds) {
+      expect(serviceFrameHeaderMaxBytes(bound.context_cap)).toBe(
+        bound.service_frame_header_max_bytes
+      );
+      expect(bound.service_frame_header_max_bytes).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
+    }
+    const built = frames.builds.flatMap((vector) =>
+      vector.headers === undefined ? [] : [vector.headers]
+    );
+    // The largest frame of a role copy carries no contexts; the largest of a session copy at a cap
+    // of 64 is the base and the contexts line of 64 ids, over the role frame's maximum.
+    const role = built.filter((headers) => contextIdsOf(headers) === 0);
+    expect(Math.max(...role.map(headerBlockBytes))).toBe(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
+    const session = built.filter((headers) => contextIdsOf(headers) === 64);
+    expect(session.length).toBeGreaterThanOrEqual(1);
+    for (const headers of session) {
+      expect(headerBlockBytes(headers)).toBe(serviceFrameHeaderMaxBytes(64));
+      expect(serviceFrameHeaderMaxBytes(64)).toBe(
+        SESSION_SERVICE_FRAME_HEADER_BASE_BYTES +
+          SESSION_CONTEXTS_HEADER.length +
+          2 +
+          (65 * 64 - 1) +
+          2
+      );
+      expect(serviceFrameHeaderMaxBytes(64)).toBeGreaterThan(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
+    }
   });
 });
 
@@ -290,7 +343,7 @@ describe("GapDigest", () => {
   }
 
   for (const vector of frames.current_history) {
-    test(`${vector.name}`, () => {
+    test(vector.name, () => {
       const { covered } = vector;
       const seq = () =>
         currentHistorySeq({
@@ -370,31 +423,55 @@ describe("Nats-Time-Stamp", () => {
 
 describe("the stage budgets", () => {
   test("hold the committed bounds, every header block under JetStream's header limit", () => {
-    expect(COPY_HEADER_MAX_BYTES).toBe(budgets.copy_header_max_bytes);
-    expect(FANOUT_COPY_HEADER_MAX_BYTES).toBe(budgets.fanout_copy_header_max_bytes);
+    expect(FANOUT_COPY_HEADER_BASE_BYTES).toBe(budgets.fanout_copy_header_base_bytes);
     expect(ROLE_COPY_HEADER_MAX_BYTES).toBe(budgets.role_copy_header_max_bytes);
+    expect(SESSION_CONTEXTS_MAX_IDS).toBe(budgets.session_contexts_max_ids);
     expect(REPUBLISH_HEADER_GROWTH_BYTES).toBe(budgets.republish_header_growth_bytes);
-    expect(SERVICE_FRAME_HEADER_MAX_BYTES).toBe(budgets.service_frame_header_max_bytes);
+    expect(SESSION_SERVICE_FRAME_HEADER_BASE_BYTES).toBe(
+      budgets.session_service_frame_header_base_bytes
+    );
+    expect(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES).toBe(budgets.role_service_frame_header_max_bytes);
     expect(JETSTREAM_HEADER_MAX_BYTES).toBe(budgets.jetstream_header_max_bytes);
     expect(STORED_READ_PAGE_METADATA_MAX_BYTES).toBe(budgets.stored_read_page_metadata_max_bytes);
-    expect(COPY_HEADER_MAX_BYTES + REPUBLISH_HEADER_GROWTH_BYTES).toBeLessThanOrEqual(
-      JETSTREAM_HEADER_MAX_BYTES
+    expect(budgets.copy_header_bounds.map((bound) => bound.context_cap)).toContain(
+      SESSION_CONTEXTS_MAX_IDS
     );
-    expect(SERVICE_FRAME_HEADER_MAX_BYTES).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
+    for (const bound of budgets.copy_header_bounds) {
+      expect(fanoutCopyHeaderMaxBytes(bound.context_cap)).toBe(bound.fanout_copy_header_max_bytes);
+      expect(copyHeaderMaxBytes(bound.context_cap)).toBe(bound.copy_header_max_bytes);
+      expect(serviceFrameHeaderMaxBytes(bound.context_cap)).toBe(
+        bound.service_frame_header_max_bytes
+      );
+      expect(
+        copyHeaderMaxBytes(bound.context_cap) + REPUBLISH_HEADER_GROWTH_BYTES
+      ).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
+    }
+    // One id more than the largest cap would carry the republished copy past the limit.
+    expect(() => fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS + 1)).toThrow(RangeError);
+    expect(() => fanoutCopyHeaderMaxBytes(0)).toThrow(RangeError);
+    expect(
+      fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS) + 65 + REPUBLISH_HEADER_GROWTH_BYTES
+    ).toBeGreaterThan(JETSTREAM_HEADER_MAX_BYTES);
   });
 
   for (const block of budgets.header_blocks) {
-    test(`${block.name} ${block.fits ? "fits" : "fails"} the copy header bound`, () => {
+    test(`${block.name} ${block.fits ? "fits" : "fails"} the copy header bound of a context cap of ${block.context_cap}`, () => {
       expect(headerBlockBytes(block.headers)).toBe(block.bytes);
-      expect(copyHeaderFits(block.bytes)).toBe(block.fits);
+      expect(copyHeaderFits(block.bytes, block.context_cap)).toBe(block.fits);
     });
   }
 
   for (const stage of budgets.stages) {
-    test(`a source limit of ${stage.source_limit} bytes gives each stage its committed budget`, () => {
-      expect(mailboxMaxMsgSize(stage.source_limit)).toBe(stage.mailbox_max_msg_size);
-      expect(republishedFrameMaxBytes(stage.source_limit)).toBe(stage.republished_frame_max_bytes);
-      expect(serviceFrameMaxBytes(stage.source_limit)).toBe(stage.service_frame_max_bytes);
+    test(`a source limit of ${stage.source_limit} bytes and a context cap of ${stage.context_cap} give each stage its committed budget`, () => {
+      expect(mailboxMaxMsgSize(stage.source_limit, stage.context_cap)).toBe(
+        stage.mailbox_max_msg_size
+      );
+      expect(republishedFrameMaxBytes(stage.source_limit, stage.context_cap)).toBe(
+        stage.republished_frame_max_bytes
+      );
+      expect(serviceFrameMaxBytes(stage.source_limit, stage.context_cap)).toBe(
+        stage.service_frame_max_bytes
+      );
       expect(storedReadItemMaxBytes(stage.source_limit)).toBe(stage.stored_read_item_max_bytes);
       expect(storedReadPageBudgetBytes(stage.source_limit)).toBe(
         stage.stored_read_page_budget_bytes
@@ -468,15 +545,16 @@ describe("a frame built from a stored copy", () => {
     const vector = frames.builds.find((candidate) =>
       candidate.input.stored.headers.some(([name]) => name === "Envoy-Keep-For")
     );
-    expect(vector).toBeDefined();
-    const headers = (vector?.headers ?? []) as NativeHeaders;
+    if (vector === undefined) throw new Error("no build vector of a copy carrying Envoy-Keep-For");
+    const built = buildServiceFrame(serviceFrameInput(vector));
+    if (!built.ok) throw new Error(`${vector.name} is refused: ${JSON.stringify(built.refusal)}`);
     for (const name of [
       "Nats-TTL",
       "Nats-Msg-Id",
       "Nats-Expected-Last-Subject-Sequence",
       "Envoy-Keep-For",
     ]) {
-      expect(headers.map(([header]) => header)).not.toContain(name);
+      expect(built.value.map(([header]) => header)).not.toContain(name);
     }
   });
 });

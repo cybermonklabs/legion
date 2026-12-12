@@ -40,7 +40,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
-  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, presence, positions and transfer keys), which import the standard library alone.
+  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, presence, positions and transfer keys), which import the standard library alone;
+  `presence` writes and reads presence records, and `positions` writes session positions, on NATS.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.

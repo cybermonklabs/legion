@@ -14,6 +14,9 @@ func wide(n int) string {
 	return strings.Repeat(`"`, n)
 }
 
+// longestSessionID is a session id at SessionIDMaxBytes, whose characters JSON writes as they are.
+var longestSessionID = strings.Repeat("s", native.SessionIDMaxBytes)
+
 // capabilityWord is the i-th capability word of PresenceCapabilityMaxBytes characters.
 func capabilityWord(i int) string {
 	return string(rune('a'+i)) + strings.Repeat("z", native.PresenceCapabilityMaxBytes-1)
@@ -25,7 +28,7 @@ func maximalPresence() native.Presence {
 		capabilities[i] = capabilityWord(i)
 	}
 	return native.Presence{
-		SessionID:        wide(native.SessionIDMaxBytes),
+		SessionID:        longestSessionID,
 		ClientInstanceID: wide(native.PresenceClientInstanceIDMaxBytes),
 		Plugin:           wide(native.PresencePluginMaxBytes),
 		PluginVersion:    wide(native.PresencePluginVersionMaxBytes),
@@ -54,7 +57,7 @@ var longestStreamID = strings.Repeat("s", native.StreamIDMaxBytes)
 
 func maximalPosition() native.NativePosition {
 	ctx := strings.Repeat("f", 64)
-	mailbox, err := native.SessionMailboxSubject(wide(native.SessionIDMaxBytes), ctx)
+	mailbox, err := native.SessionMailboxSubject(longestSessionID, ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -98,7 +101,7 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*native.Presence){
-		"session id":         func(p *native.Presence) { p.SessionID += `"` },
+		"session id":         func(p *native.Presence) { p.SessionID += "s" },
 		"client instance id": func(p *native.Presence) { p.ClientInstanceID += `"` },
 		"dir":                func(p *native.Presence) { p.Dir += `"` },
 		"title":              func(p *native.Presence) { p.Title += `"` },
