@@ -851,9 +851,9 @@ var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the wor
 // make: no launcher of the pod said in its hello that it reads a workspace, and no role's shim in
 // the pod can read it. All roles of a pod run one image, so a shim of the pod that refused the
 // read by its frame (ErrShimCannotReadWorkspace) speaks for every shim of the pod. Where none did
-// (a read through the reviewer, whose shim reads its own clone), the pod has no shim that reads
-// only when no other role's claim records a process in it. Each NoWorkspaceReaderError is this
-// (errors.Is).
+// (a clean answer from a reviewer of an earlier or unrecorded contract, which can still read its
+// retired own clone and so does not count), the pod has no shim that reads only when no other
+// role's claim records a process in it. Each NoWorkspaceReaderError is this (errors.Is).
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
 
 // NoWorkspaceReaderError is ErrNoWorkspaceReader for the pod it is about. Issue is the issue whose
@@ -868,8 +868,9 @@ var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its
 //
 // ShimRefused is whether a role's shim of the pod refused the read by its frame, so that Evidence
 // holds that shim's refusal: the shims of the pod are older than the read. Where it is false, no
-// shim was asked: no role process runs in the pod, or the read went through the reviewer and no
-// other role's process runs in the pod. A start of a role of the issue in that pod then reads the
+// shim refused it: no role process runs in the pod, or the one shim asked was a reviewer's of an
+// earlier or unrecorded contract, whose clean answer does not count, and no other role's process
+// runs in the pod. A start of a role of the issue in that pod then reads the
 // workspace through that role's shim, where that shim knows the read.
 type NoWorkspaceReaderError struct {
 	Issue       string
