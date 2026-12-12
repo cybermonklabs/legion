@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -496,9 +497,22 @@ func scheduleTraces(t *testing.T, root string, chains []chainSchedule) map[strin
 		}
 		t.Chdir(temp)
 		quint := modelreplay.Quint(t)
-		for _, chain := range chains {
+		// DIAGNOSTIC (INFRA-8376, never merged): the chains' Quint runs go side by side, at most two
+		// at once, and their traces are checked in chain order once all have ended.
+		runs := make([][]modelreplay.Trace, len(chains))
+		slots := make(chan struct{}, 2)
+		var running sync.WaitGroup
+		for i, chain := range chains {
 			opts := modelreplay.RunOptions{Main: schedulesMain, Module: driverName(chain.name), Seed: "0x1", Traces: 1, Samples: 1, Steps: len(chain.steps)}
-			got := quint.Run(t, opts)
+			running.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				runs[i] = quint.Run(t, opts)
+			})
+		}
+		running.Wait()
+		for i, chain := range chains {
+			got := runs[i]
 			if len(got) != 1 {
 				t.Fatalf("%s: read %d traces, want 1", chain.name, len(got))
 			}

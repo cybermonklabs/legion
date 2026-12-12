@@ -353,7 +353,11 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if m.FaultsInTLC(s.options.Depth) {
 		st.faultTLC = tlc
 		if tlc == nil { // The faults leg runs no exhaustive stage, so its fault searches have their own.
-			if st.faultTLC, err = s.newSearch(ctx, m.Model, "exhaustive", *d.Exhaustive); err != nil {
+			bounds := *d.Exhaustive
+			if m.FaultsWorkers != "" { // DIAGNOSTIC (INFRA-8376, never merged): the leg's own workers.
+				bounds.Workers = m.FaultsWorkers
+			}
+			if st.faultTLC, err = s.newSearch(ctx, m.Model, "exhaustive", bounds); err != nil {
 				return nil, err
 			}
 		}

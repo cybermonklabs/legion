@@ -144,7 +144,7 @@
               "name": "model",
               "stages": ["typecheck", "test", "simulate", "exhaustive", "go-tests"]
             },
-            { "name": "quint-faults", "stages": ["typecheck"], "faults": true },
+            { "name": "quint-faults", "stages": ["typecheck"], "faults": true, "workers": 4 },
             { "name": "go-faults", "stages": ["go-tests"], "faults": true }
           ]
         },

@@ -4,6 +4,7 @@ package selection
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -27,6 +28,7 @@ func decidedIn(p manifest.Property, leg []string) bool {
 // a faults leg the other legs run none.
 func forLeg(m Model, leg manifest.Leg, depth manifest.Depth) Model {
 	m.FaultsLeg = leg.Faults
+	m.FaultsWorkers = leg.Workers
 	// DIAGNOSTIC (INFRA-8376, never merged): the quint-faults leg keeps the Quint faults (those
 	// naming a stage) and the go-faults leg the Go faults (those naming none).
 	if leg.Faults && (leg.Name == "quint-faults" || leg.Name == "go-faults") {
@@ -61,7 +63,10 @@ type Model struct {
 	Stages []string
 	// FaultsLeg is set on the run of a depth's faults leg (manifest.Leg.Faults). Its properties are
 	// those its planted faults violate, and of their checks it runs only its stages' Go tests.
-	FaultsLeg     bool
+	FaultsLeg bool
+	// FaultsWorkers (DIAGNOSTIC, INFRA-8376, never merged) is the faults leg's TLC workers for its
+	// fault searches (manifest.Leg.Workers), "" for the depth's exhaustive workers.
+	FaultsWorkers json.Number
 	usesPinnedBun bool
 }
 

@@ -169,6 +169,9 @@ type Leg struct {
 	// TLC at the depth's exhaustive bounds with no baseline of its property, which another leg
 	// decides, and each Go fault after its plain Go test, the only check of its stages it runs.
 	Faults bool
+	// Workers (DIAGNOSTIC, INFRA-8376, never merged) is a faults leg's TLC workers for its fault
+	// searches, "" for the depth's exhaustive workers.
+	Workers json.Number
 }
 
 // Leg returns the leg of the depth named name.
@@ -271,7 +274,7 @@ func runnerDepth(o object) Depth {
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
-			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true}
+			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true, Workers: number(l, "workers")}
 		})
 	}
 	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs,

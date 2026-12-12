@@ -70,7 +70,7 @@ func (v validator) legs(m object, facts modelFacts) error {
 		faultsLeg := -1
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)
-			leg, err := v.fields(item, legField, "name stages", "faults")
+			leg, err := v.fields(item, legField, "name stages", "faults workers")
 			if err != nil {
 				return err
 			}
@@ -85,6 +85,11 @@ func (v validator) legs(m object, facts modelFacts) error {
 				// faults' (quint-faults) and the Go faults' (go-faults); selection splits the faults
 				// between them by name (selection.forLeg).
 				faultsLeg = i
+			}
+			// DIAGNOSTIC (INFRA-8376, never merged): a faults leg may name the TLC workers of its
+			// fault searches, in place of the depth's exhaustive workers.
+			if leg.has("workers") && (leg.get("faults") != true || !positive(leg.get("workers"))) {
+				return v.error(legField+".workers", "expected a positive integer on a faults leg")
 			}
 			stages, err := v.array(leg, "stages", legField+".stages")
 			if err != nil {
