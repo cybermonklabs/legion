@@ -309,6 +309,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["editor-quote-line", "#cad5e2", "#45556c"],
   ["editor-quote-ink", "#45556c", "#cad5e2"],
   ["editor-table-head-bg", "#f8fafc", "#1d293d"],
+  ["editor-hr", "color-mix(in srgb, var(--color-white) 86.6667%, var(--color-black))"],
   ["doc-active-mark", "#0084d1", "#00bcff"],
   ["block-meta-ink", "#62748e", "#90a1b9"],
   ["block-badge-ink", "#45556c", "#90a1b9"],
@@ -422,6 +423,11 @@ const RULE_READINGS: readonly (readonly [selector: string, property: string, val
     "var(--color-block-meta-ink)",
   ],
   [".dispatch-doc .milkdown a", "color", "var(--color-prose-link)"],
+  [
+    ":is(.dispatch-doc .milkdown, .dispatch-doc > .dispatch-markdown) hr:not(:where(.not-prose *))",
+    "border-top-color",
+    "var(--color-editor-hr)",
+  ],
   [
     ".dispatch-doc ::highlight(dispatch-search)",
     "background-color",
@@ -1781,7 +1787,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 9, 12, 18]);
+    ).toEqual([25, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1917,7 +1923,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each styles.css colour rule reads its token by selector and property", () => {
-    expect(RULE_READINGS).toHaveLength(45);
+    expect(RULE_READINGS).toHaveLength(46);
     const rules = TOP_LEVEL_BLOCKS.filter(({ prelude }) => !prelude.startsWith("@"));
     const problems: string[] = [];
     for (const [selector, property, value] of RULE_READINGS) {

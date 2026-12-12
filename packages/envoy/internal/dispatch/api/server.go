@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -692,6 +693,9 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// currentTextDisplayForTest lets a test substitute a display reading with an unpairable
+	// block. Normal reads use the display tree and sources stored for the markdown.
+	currentTextDisplayForTest func(string, json.RawMessage, pmdoc.DisplaySources) (json.RawMessage, pmdoc.DisplaySources)
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -770,8 +774,9 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket (GET /ws/doc/{room}) and its follow route (GET /ws/doc/{room}/follow). The live socket
+// takes a bearer as well as a cookie, so it runs under decideBrokerToken; the document websocket
+// and its follow route take a cookie alone and do not. It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1055,9 +1060,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	s.documentViews = newDocumentViewHub(s)
 	s.liveKinds = map[string]liveKind{
-		liveEventsView: {resumes: true, start: s.startEventsView},
-		liveAgentView:  {start: s.startAgentView},
+		liveEventsView:   {resumes: true, start: s.startEventsView},
+		liveAgentView:    {start: s.startAgentView},
+		liveDocumentView: {start: s.startDocumentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
@@ -1134,14 +1141,25 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
+	// The document service admits a socket by its sign-in cookie alone, so its heartbeat re-checks
+	// that cookie and nothing the request carries beside it (signInStillResolves). Both of its
+	// socket routes are mounted here, behind the same layers.
+	mountDocumentSocket := func(path routing.Path, serve http.HandlerFunc) {
+		pattern := path.Pattern()
+		path.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, serve))), s.clock()))
+	}
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
-		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		mountDocumentSocket(documentSocketPath, websocket.ServeHTTP)
+	}
+	if follow, ok := deps.Docs.(interface {
+		ServeFollowHTTP(http.ResponseWriter, *http.Request)
+	}); ok {
+		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
+		// under an access-log route of its own.
+		mountDocumentSocket(documentFollowSocketPath, follow.ServeFollowHTTP)
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s

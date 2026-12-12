@@ -30,6 +30,7 @@ go_library(
         "display_exact.go",
         "display_json.go",
         "display_places.go",
+        "display_sources.go",
         "display_tree_version.go",
         "doc.go",
         "elements.go",
@@ -57,6 +58,7 @@ go_library(
         "node_exchange.go",
         "panic.go",
         "parse.go",
+        "place.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -73,7 +75,9 @@ go_library(
         "render_inline.go",
         "render_list_spacing.go",
         "render_scope.go",
+        "render_sources.go",
         "render_table.go",
+        "render_writer.go",
         "retype.go",
         "run_segments.go",
         "run_spellings.go",
@@ -82,6 +86,8 @@ go_library(
         "settle_derived.go",
         "source_lines.go",
         "splice.go",
+        "stamp_ids.go",
+        "stamp_ids_json.go",
         "table.go",
         "tasks.go",
         "testhooks.go",
@@ -136,6 +142,7 @@ go_test(
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
+        "corpus_sources_test.go",
         "counted_census_test.go",
         "counted_verdict_test.go",
         "counted_work_test.go",
@@ -151,6 +158,7 @@ go_test(
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_sources_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -173,11 +181,13 @@ go_test(
         "frozen_test.go",
         "hard_break_before_html_grid_test.go",
         "hard_break_before_html_test.go",
+        "hard_break_html_sources_test.go",
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "large_document_seed_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
@@ -202,6 +212,7 @@ go_test(
         "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
+        "place_test.go",
         "plain_tree_test.go",
         "pointers_test.go",
         "position_test.go",
@@ -219,6 +230,7 @@ go_test(
         "render_lone_cr_test.go",
         "render_nul_test.go",
         "render_readback_test.go",
+        "render_sources_test.go",
         "render_table_test.go",
         "render_test.go",
         "render_written_test.go",
@@ -228,6 +240,9 @@ go_test(
         "schema_order_test.go",
         "schema_test.go",
         "span_escape_test.go",
+        "stamp_ids_json_test.go",
+        "stamp_ids_test.go",
+        "stamp_marks_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -275,6 +290,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
@@ -372,6 +388,17 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/display.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

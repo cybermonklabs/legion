@@ -1,5 +1,6 @@
-/** @stack real the document editor over `/ws/doc` in its four places, and Define's popover over
- *  the server's definition route and the stand-in model */
+/** @stack real the document editor over `/ws/doc` in two of its four places and the display
+ *  drawing in the other two, and Define's popover over the server's definition route and the
+ *  stand-in model */
 
 import type { ArtifactText } from "@legion/contracts";
 
@@ -21,18 +22,24 @@ import { openMarginThread, referenceSession } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { endSelectionHold, holdSelectionReads, keepDocumentView } from "./unread-caret";
 
-// Define opens on the words selected when its key is pressed, in each place a document is drawn:
-// the live document a reader edits, the Inbox reading pane's document, a closed issue's document,
-// which takes comments by quote, and a past version. The browser moves its selection at once and
-// tells ProseMirror of the move a task later, in a `selectionchange`; a view only read reads it
-// at no key, so a key pressed in that task is the case the controlled rows build: the page's
-// selection on words A, ProseMirror's not, the key, and the selection moved on to words B before
-// ProseMirror reads either. The rows of real gestures press the key straight after the gesture.
+// Define opens on the words selected when its key is pressed, in each place a document is drawn.
+// The live document a reader edits and a closed issue's document, which takes comments by quote,
+// draw the document editor, the closed issue's as a view only read. The Inbox reading pane's
+// document and a past version draw the display drawing (`DocumentView`), which keeps no selection
+// of its own and offers Define on the app's selected-words bar (`SelectedWordsBar`). The browser
+// moves its selection at once and tells ProseMirror of the move a task later, in a
+// `selectionchange`; a view only read reads it at no key, so a key pressed in that task is the
+// case the controlled rows build: the page's selection on words A, ProseMirror's not, the key, and
+// the selection moved on to words B before ProseMirror reads either. The display drawing's Define
+// reads the page's selection at the key, so there the controlled rows hold that selection to
+// words A at the key and move it on to words B in the same task. The rows of real gestures press
+// the key straight after the gesture.
 //
-// Define leaves the words it defined selected. In a view only read, Chromium takes a press inside
-// a selection as a press on the selection: a click clears it to no selection at all, so a
-// Shift-click after it has no anchor, and a drag drags the selected text. The rows after Escape
-// press inside the defined words and hold the gesture to what it does on words not selected.
+// Define leaves the words it defined selected. In a view only read and in the display drawing
+// alike, Chromium takes a press inside a selection as a press on the selection: a click clears it
+// to no selection at all, so a Shift-click after it has no anchor, and a drag drags the selected
+// text. The rows after Escape press inside the defined words and hold the gesture to what it does
+// on words not selected.
 //
 // The controlled rows read ProseMirror's own selection through the view `keepDocumentView` keeps,
 // which the DevTools protocol reaches, so the rows of this file run in Chromium alone; the keys
@@ -71,7 +78,15 @@ const OPENS_WITHIN_MS = 200;
 /** How long a row watches for a popover that must not open. */
 const QUIET_MS = 500;
 
+/** The mark the display drawing's article carries once its last batch has landed
+ *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/DocumentView.tsx). */
+const DOCUMENT_DRAWN = "data-document-drawn";
+
 type Access = "comment" | "edit" | "read";
+
+/** What a place draws the spec with: the document editor, ProseMirror's, or the display drawing
+ *  (`DocumentView`), which keeps no selection of its own and draws no selection bar of its own. */
+type Drawing = "display" | "editor";
 
 /** A key that defines the selected words: what Playwright presses, and the keydown the page gets
  *  for it, as the controlled rows dispatch it. */
@@ -102,10 +117,12 @@ interface Seeded {
   readonly threadId: string;
 }
 
-/** A place a document is drawn in: its access, the key that defines there, and how a row opens
- *  it, which answers its editor once it draws the spec. */
+/** A place a document is drawn in: its access, what draws the spec there, the key that defines
+ *  there, and how a row opens it, which answers what draws the spec once it has drawn it: the
+ *  editor's textbox, or the display drawing's article. */
 interface Place {
   readonly access: Access;
+  readonly drawing: Drawing;
   readonly key: DefineKey;
   readonly name: string;
   open(page: Page, seeded: Seeded): Promise<Locator>;
@@ -113,6 +130,7 @@ interface Place {
 
 const EDITABLE: Place = {
   access: "edit",
+  drawing: "editor",
   key: EDITOR_KEY,
   name: "the editable live spec",
   open: async (page, seeded) => {
@@ -127,30 +145,32 @@ const EDITABLE: Place = {
 const READ_PLACES: readonly Place[] = [
   {
     access: "read",
+    drawing: "display",
     key: D_KEY,
     name: "the Inbox reading pane's document",
     open: async (page, seeded) => {
       await page.goto("/");
       await selectRow(page, replyRowId(seeded.threadId));
-      const editor = inboxPane(page)
-        .locator('[data-inbox-pane-body="document"]')
-        .getByRole("textbox", { name: "Document editor" });
-      await expect(editor).toContainText(FIRST);
-      await expect(editor).toHaveAttribute("contenteditable", "false");
-      // The pane draws the selected thread inside the document's own DOM, below its block
-      // (`anchoredThread` in web/src/features/doc/ProofDocument.tsx), and marks it read once its
-      // newest reply has been on the screen for a second (`useMarkThreadRead`). The answer redraws
-      // the thread without its unread marks, and prosemirror-view's DOM observer answers any change
-      // inside the editor's DOM by reading the page's selection (`DOMObserver.flush`). So the row
-      // waits for the mark before its gestures: a redraw between a gesture and the row's read of
-      // ProseMirror's selection would be a read of the page the row did not make.
-      await expect(editor.locator("[data-inbox-thread-turn]").first()).toBeVisible();
-      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
-      return editor;
+      const body = inboxPane(page).locator('[data-inbox-pane-body="document"]');
+      const drawing = body.getByRole("article", { exact: true, name: "Document" });
+      await expect(drawing).toContainText(FIRST);
+      await expect(drawing).toHaveAttribute(DOCUMENT_DRAWN, "true");
+      await expect(drawing).toHaveAttribute("data-read-only", "true");
+      await expect(body.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+      // The pane draws the selected thread inside the drawn document, below its block (the
+      // thread slot of web/src/features/doc/DocumentView.tsx), and marks it read once its newest
+      // reply has been on the screen for a second (`useMarkThreadRead`). The answer redraws the
+      // thread without its unread marks. So the row waits for the mark before its gestures: a
+      // redraw between a gesture and the row's read of the page's selection would be a change of
+      // the page the row did not make.
+      await expect(drawing.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(drawing.locator("[data-inbox-thread-unread]")).toHaveCount(0);
+      return drawing;
     },
   },
   {
     access: "comment",
+    drawing: "editor",
     key: D_KEY,
     name: "a closed issue's spec",
     open: async (page, seeded) => {
@@ -163,6 +183,7 @@ const READ_PLACES: readonly Place[] = [
   },
   {
     access: "read",
+    drawing: "display",
     key: D_KEY,
     name: "a past version",
     open: async (page, seeded) => {
@@ -173,13 +194,14 @@ const READ_PLACES: readonly Place[] = [
       );
       await page.setViewportSize({ height: 900, width: 1440 });
       await page.goto(`/issues/${seeded.key}/artifacts/spec?v=1`);
-      const editor = page
-        .getByTestId("version-view")
-        .getByRole("textbox", { name: "Document editor" });
-      await expect(editor).toContainText(FIRST);
-      await expect(editor).not.toContainText(LATER);
-      await expect(editor).toHaveAttribute("contenteditable", "false");
-      return editor;
+      const view = page.getByTestId("version-view");
+      const drawing = view.getByRole("article", { exact: true, name: "Document" });
+      await expect(drawing).toContainText(FIRST);
+      await expect(drawing).toHaveAttribute(DOCUMENT_DRAWN, "true");
+      await expect(drawing).not.toContainText(LATER);
+      await expect(drawing).toHaveAttribute("data-read-only", "true");
+      await expect(view.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+      return drawing;
     },
   },
 ];
@@ -338,10 +360,28 @@ function recordPopoverOpening(page: Page): Promise<void> {
 }
 
 /** Selects `words` in `editor` as a drag would and tells the page, the editable editor focused
- *  first, and holds the selection bar to what `place`'s access offers over them. */
+ *  first, and holds the selection bar to what `place`'s access offers over them: the editor's own
+ *  bar beside it, or over the display drawing the app's selected-words bar (`SelectedWordsBar`),
+ *  which names each action it offers in `data-selection-action`. */
 async function expectOffers(page: Page, place: Place, editor: Locator, words: string) {
   if (place.access === "edit") await selectTextIn(page, editor, words);
   else await selectJoinedWords(editor, words);
+  if (place.drawing === "display") {
+    const bar = page.locator("[data-selection-bar]");
+    await expect(bar, `the selection bar over words of ${place.name}`).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          bar
+            .locator("[data-selection-action]")
+            .evaluateAll((actions) =>
+              actions.map((action) => action.getAttribute("data-selection-action"))
+            ),
+        { message: `what the selection bar over words of ${place.name} offers` }
+      )
+      .toEqual([...OFFERS[place.access]]);
+    return;
+  }
   const bar = editor.locator("xpath=..").locator(".dispatch-action-bar");
   await expect(bar, `the selection bar over words of ${place.name}`).toBeVisible();
   await expect(bar.locator("button:not([hidden])")).toHaveText([...OFFERS[place.access]]);
@@ -375,16 +415,18 @@ for (const place of PLACES) {
     await findWordsOnEveryPage(page);
     const editor = await place.open(page, seeded);
     // The editable editor has the focus and a caret of its own away from the words. A view only
-    // read keeps the empty caret it opened with.
+    // read keeps the empty caret it opened with. The display drawing keeps no caret or selection
+    // of its own, so it has no view to keep.
     if (place.access === "edit") await placeCaret(page, "after", "breakwater");
-    await keepDocumentView(page, editor);
+    if (place.drawing === "editor") await keepDocumentView(page, editor);
     await recordPopoverOpening(page);
+    // One read is the case itself: the selection, the key and the move all run in one task.
     const pressed = await editor.evaluate(
-      (root, { after, at, key }) => {
-        const view = window.__unreadCaretView;
+      (root, { after, at, key, readsProseMirror }) => {
+        const view = readsProseMirror ? window.__unreadCaretView : undefined;
         const find = window.__definePressWords;
         const selection = window.getSelection();
-        if (view === undefined || find === undefined || selection === null) {
+        if ((readsProseMirror && view === undefined) || find === undefined || selection === null) {
           throw new Error("the page keeps no view, no word finder or no selection");
         }
         const select = (range: Range) =>
@@ -396,11 +438,23 @@ for (const place of PLACES) {
           );
         const words = find(root, at);
         select(words);
-        const wanted = {
-          from: view.posAtDOM(words.startContainer, words.startOffset),
-          to: view.posAtDOM(words.endContainer, words.endOffset),
-        };
-        const { empty, from, to } = view.state.selection;
+        // The case the row builds, read before the key: in the editor, ProseMirror's own
+        // selection, which has not read the page's move; in the display drawing, which keeps no
+        // selection of its own and whose Define reads the page's at the key (`selectedWordsIn` in
+        // DefinePopover.tsx), the page's selection.
+        const proseMirror =
+          view === undefined
+            ? null
+            : {
+                empty: view.state.selection.empty,
+                from: view.state.selection.from,
+                to: view.state.selection.to,
+                wanted: {
+                  from: view.posAtDOM(words.startContainer, words.startOffset),
+                  to: view.posAtDOM(words.endContainer, words.endOffset),
+                },
+              };
+        const pageWords = selection.toString().replace(/\s+/g, " ").trim();
         const target = document.activeElement ?? document.body;
         const keyAt = performance.now();
         target.dispatchEvent(
@@ -409,21 +463,32 @@ for (const place of PLACES) {
         select(find(root, after));
         return {
           keyAt,
-          proseMirror: { empty, from, to },
+          pageWords,
+          proseMirror,
           target: {
             editable: target instanceof HTMLElement && target.isContentEditable,
             editor: target === root,
             field: target.matches("input, textarea, select"),
           },
-          wanted,
         };
       },
-      { after: WORDS_AFTER_KEY, at: WORDS_AT_KEY, key: place.key.event }
+      {
+        after: WORDS_AFTER_KEY,
+        at: WORDS_AT_KEY,
+        key: place.key.event,
+        readsProseMirror: place.drawing === "editor",
+      }
     );
-    expect(
-      [pressed.proseMirror.from, pressed.proseMirror.to],
-      "ProseMirror's selection at the key is not the words selected"
-    ).not.toEqual([pressed.wanted.from, pressed.wanted.to]);
+    if (pressed.proseMirror === null) {
+      expect(pressed.pageWords, "the page's selection at the key, which Define reads").toBe(
+        WORDS_AT_KEY
+      );
+    } else {
+      expect(
+        [pressed.proseMirror.from, pressed.proseMirror.to],
+        "ProseMirror's selection at the key is not the words selected"
+      ).not.toEqual([pressed.proseMirror.wanted.from, pressed.proseMirror.wanted.to]);
+    }
     if (place.access === "edit") {
       expect(pressed.target, "the key's target").toEqual({
         editable: true,
@@ -431,9 +496,12 @@ for (const place of PLACES) {
         field: false,
       });
     } else {
-      expect(pressed.proseMirror.empty, "ProseMirror's selection is the view's opening caret").toBe(
-        true
-      );
+      if (pressed.proseMirror !== null) {
+        expect(
+          pressed.proseMirror.empty,
+          "ProseMirror's selection is the view's opening caret"
+        ).toBe(true);
+      }
       expect(pressed.target, "the key's target").toEqual({
         editable: false,
         editor: false,
@@ -464,7 +532,8 @@ for (const place of PLACES) {
     await expectDefinedSelection(page, DOUBLE_CLICKED);
 
     // Chromium extends a selection by the keyboard from a caret only in editable text, and from
-    // a range anywhere: in a view only read the arrows extend a double-clicked word.
+    // a range anywhere: in a view only read and in the display drawing the arrows extend a
+    // double-clicked word.
     const arrowed = await wordsBox(editor, ARROWED);
     let arrows = ARROWED.length;
     if (place.access === "edit") {
@@ -689,15 +758,17 @@ for (const place of READ_PLACES) {
 // browser runs input events before such a timer, so a double-click right after the drag can
 // select its word before the timer runs and before ProseMirror reads the move, whose
 // `selectionchange` is a later task: a timer that wrote ProseMirror's selection then would put
-// the dragged words back. Each place has two rows, each on a view of its own opened fresh and
-// pressed at the same points over the same words from the same focus. The row with Define drags
-// over `DRAGGED`, defines those words and closes Define with Escape; the row without Define
-// drags alone. Each then double-clicks `DOUBLE_CLICKED` as its first gesture after, holds the
-// page's selection to that word before the final key, and Define, at that key, to naming it. No
-// click, wait for the selection bar or second try stands between the gestures. The rows read the
-// browser's and ProseMirror's selections after the double-click and after the final key, by plain
-// reads at those points alone: a wrapper round the editor's or the selection's functions slows
-// the page's handling of the gestures, which can hide what the sequence does.
+// the dragged words back. The display drawing keeps no selection of its own to write back, and
+// there the rows hold the same gestures to the same word by the browser's selection. Each place
+// has two rows, each on a view of its own opened fresh and pressed at the same points over the
+// same words from the same focus. The row with Define drags over `DRAGGED`, defines those words
+// and closes Define with Escape; the row without Define drags alone. Each then double-clicks
+// `DOUBLE_CLICKED` as its first gesture after, holds the page's selection to that word before the
+// final key, and Define, at that key, to naming it. No click, wait for the selection bar or second
+// try stands between the gestures. The rows read the browser's selection, and in a view of the
+// editor ProseMirror's, after the double-click and after the final key, by plain reads at those
+// points alone: a wrapper round the editor's or the selection's functions slows the page's
+// handling of the gestures, which can hide what the sequence does.
 
 /** What stands between a row's drag and its double-click: Define and Escape, or nothing. */
 type Trial = "with Define" | "without Define";
@@ -726,6 +797,11 @@ interface Selections {
   readonly proseMirror: Span;
 }
 
+/** What a matched row reads at one point (`readMatchedSelections`): every selection
+ *  `readSelections` reads where the place draws the editor, and the browser's alone in the
+ *  display drawing, which keeps no selection of its own. */
+type MatchedSelections = Pick<Selections, "browser"> | Selections;
+
 /** A matched row's view of its place, opened fresh: the spec's artifact, its stored text before
  *  any gesture, and the points the gestures press at. */
 interface MatchedView {
@@ -735,15 +811,16 @@ interface MatchedView {
   readonly dragged: { readonly end: Point; readonly start: Point };
 }
 
-/** Opens `place` fresh on a seeded issue, keeps its editor's view, and reads the stored text and
- *  both words' points before the first gesture, so both rows press at the same points and no read
- *  stands between the gestures. The double-click's point is measured first and held, once the
- *  dragged words have scrolled into view, to landing in its word and outside the dragged ones. */
+/** Opens `place` fresh on a seeded issue, keeps its editor's view where it draws the editor, and
+ *  reads the stored text and both words' points before the first gesture, so both rows press at
+ *  the same points and no read stands between the gestures. The double-click's point is measured
+ *  first and held, once the dragged words have scrolled into view, to landing in its word and
+ *  outside the dragged ones. */
 async function openMatchedView(page: Page, place: Place): Promise<MatchedView> {
   const seeded = await seed();
   await findWordsOnEveryPage(page);
   const editor = await place.open(page, seeded);
-  await keepDocumentView(page, editor);
+  if (place.drawing === "editor") await keepDocumentView(page, editor);
   const before = await getArtifactText(seeded.artifactId);
   const clicked = await wordsBox(editor, DOUBLE_CLICKED);
   const dragged = await wordsBox(editor, DRAGGED);
@@ -803,6 +880,12 @@ function readSelections(page: Page): Promise<Selections> {
   );
 }
 
+/** Reads a matched row's selections in `place` in one task of the page (`MatchedSelections`). */
+function readMatchedSelections(page: Page, place: Place): Promise<MatchedSelections> {
+  if (place.drawing === "editor") return readSelections(page);
+  return selectedWords(page).then((browser) => ({ browser }));
+}
+
 /** Records `selections` on the row's report, and on one line of the run's log that starts
  *  `MATCHED`, with the counts of the drag's sync where a held-sync row has them, so the run shows
  *  each row's selections beside the other rows'. */
@@ -810,7 +893,7 @@ function recordSelections(
   trial: Trial,
   place: Place,
   point: ReadPoint,
-  selections: Selections,
+  selections: MatchedSelections,
   sync?: DragSyncCounts
 ) {
   const description = JSON.stringify({ place: place.name, point, selections, sync, trial });
@@ -831,12 +914,17 @@ for (const place of READ_PLACES) {
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
     await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
-    const doubleClicked = await readSelections(page);
+    const doubleClicked = await readMatchedSelections(page, place);
     recordSelections("with Define", place, "after the double-click", doubleClicked);
     expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
     await page.keyboard.press(D_KEY.press);
     await expect(popover(page)).toBeVisible();
-    recordSelections("with Define", place, "after the final key", await readSelections(page));
+    recordSelections(
+      "with Define",
+      place,
+      "after the final key",
+      await readMatchedSelections(page, place)
+    );
     await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
     const after = await getArtifactText(opened.artifactId);
     expect({ markdown: after.markdown, version: after.version }).toEqual({
@@ -853,12 +941,17 @@ for (const place of READ_PLACES) {
     const opened = await openMatchedView(page, place);
     await dragOver(page, opened.dragged);
     await page.mouse.dblclick(opened.clicked.x, opened.clicked.y);
-    const doubleClicked = await readSelections(page);
+    const doubleClicked = await readMatchedSelections(page, place);
     recordSelections("without Define", place, "after the double-click", doubleClicked);
     expect(doubleClicked.browser, "the words the double-click selected").toBe(DOUBLE_CLICKED);
     await page.keyboard.press(D_KEY.press);
     await expect(popover(page)).toBeVisible();
-    recordSelections("without Define", place, "after the final key", await readSelections(page));
+    recordSelections(
+      "without Define",
+      place,
+      "after the final key",
+      await readMatchedSelections(page, place)
+    );
     await expect(popover(page)).toHaveAttribute("aria-label", named(DOUBLE_CLICKED));
     const after = await getArtifactText(opened.artifactId);
     expect({ markdown: after.markdown, version: after.version }).toEqual({
@@ -877,7 +970,10 @@ for (const place of READ_PLACES) {
 // the callback runs. What runs then is ProseMirror's own callback, in a task of its own, as the
 // timer runs it. The page's timers and its `selectionchange` are its own again before the final
 // key, and the row holds both selections to the double-clicked word before that key, and Define,
-// at it, to naming that word.
+// at it, to naming that word. The rows run in the places only read that draw the editor: the
+// display drawing has no press of ProseMirror's, no write of a selection of its own and no timer
+// for one, so it has no sync to hold after the double-click, and the matched rows above hold its
+// double-click after a drag.
 
 /** How many zero-delay timers a drag's end asked for while a held-sync row held them, how many of
  *  those `clearTimeout` cancelled, and how many the release ran. */
@@ -992,7 +1088,7 @@ async function endHeldSync(page: Page): Promise<void> {
   if (holding.selection) await endSelectionHold(page);
 }
 
-for (const place of READ_PLACES) {
+for (const place of READ_PLACES.filter((one) => one.drawing === "editor")) {
   for (const trial of ["without Define", "with Define"] as const) {
     // SLOW(>=2s): a seeded issue opened in its place, a drag held until ProseMirror puts off its
     // sync, a double-click and a definition.

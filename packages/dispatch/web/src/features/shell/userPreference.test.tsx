@@ -4,10 +4,13 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { installCountingStorage } from "../../__tests__/counting-storage";
+import { settle } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { type UserPreference, userPreferenceStorageKey, useUserPreference } from "./userPreference";
 
 function PreferenceProbe() {
@@ -69,6 +72,48 @@ test("a user preference stays at its caller default until login, then follows th
     window.localStorage.removeItem(aliceKey);
     window.localStorage.removeItem(bobKey);
     window.localStorage.removeItem(undefinedKey);
+  }
+});
+
+function FreshnessProbe({ events }: { events: boolean }) {
+  useUserPreference(
+    "project.issue-view",
+    (stored) => (stored === "board" ? "board" : "list"),
+    (next) => next,
+    events ? { freshness: EVENT_FRESH } : undefined
+  );
+  return null;
+}
+
+test("a host that keeps identity fresh by events asks who is reading no second time past the app's staleTime", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const mount = (events: boolean) => {
+    const queryClient = appQueryClient();
+    queryClient.setQueryData(
+      ["whoami"],
+      { event_head: "0", kind: "user", login: "alice" },
+      { updatedAt: Date.now() - 31_000 }
+    );
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <FreshnessProbe events={events} />
+      </QueryClientProvider>
+    );
+  };
+  try {
+    const events = mount(true);
+    await act(settle);
+    expect(whoAmI).not.toHaveBeenCalled();
+    events.unmount();
+    const app = mount(false);
+    await waitFor(() => expect(whoAmI).toHaveBeenCalledTimes(1));
+    app.unmount();
+  } finally {
+    whoAmI.mockRestore();
   }
 });
 

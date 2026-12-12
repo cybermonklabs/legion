@@ -586,6 +586,14 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
+// markdownTreeText is what the reads of a document's current text say of markdown_tree and of the
+// two headers that shape it (wantsDisplayTrees, wantsAnchorMarks). A description is no comment, so
+// the sentence is written once.
+const markdownTreeText = "With Dispatch-Trees: 1 the markdown is also given as markdown_tree, the tree it is " +
+	"shown as, each top-level block the server pairs with the live document carrying that block's id; only a " +
+	"reader that also sends Dispatch-Marks: 1 is served on it the marks of the comments, suggestions and anchored " +
+	"asks it may read, each with its mark id over its own words, and a request without that header no anchor mark."
+
 // resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
 // the `…` marks of the line they answer (lineWords).
 const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."

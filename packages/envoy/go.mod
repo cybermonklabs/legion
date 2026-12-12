@@ -197,14 +197,16 @@ require (
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
 //   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+// - Server.OnPeerJoin runs after insertion, on its own goroutine, with a request-derived context
+//   cancelled at disconnect, and may close its own room; OnPeerLeave runs after removal and after
+//   the join hook returns, with the request context. Dispatch counts a room's editors with them.
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 
-// The ygo fork's websocket version holds whatever another module of the root go.work requires (the
-// daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
-// workspace; this line holds it for a build with no workspace: the server image
-// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+// Keep the fork's version equal in packages/daemon/go.mod: Go refuses conflicting replacements.
+// The root go.work holds the websocket version for workspace builds; this replacement also
+// holds it for standalone server builds (docker/Dockerfile and build-envoy-command.sh).
+// .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

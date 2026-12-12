@@ -314,7 +314,7 @@ export function useCardAskHandOn(ask: Ask, drawn: boolean): AskHandOnWrite {
  * It is a context because the card the reader pressed need not be one the Inbox rendered itself.
  * A question written as a decision block is drawn in the reading column by the document page's
  * own components - `ReadingPane` -> `DocumentPane` (which lives in `PaneDocument.tsx`) ->
- * `ProofDocument` -> `AskBlockCard` - which carry no prop of the Inbox's, and threading one
+ * `DocumentView` -> `AskBlockCard` - which carry no prop of the Inbox's, and threading one
  * through them would leave the next host free to omit it exactly as that path did. The card's
  * menu (`ask-body/useAskCardMenu.tsx`) and `AskHandOn` read the writes from here instead, so
  * every card under an Inbox has them and no host can be written without them. The reader's

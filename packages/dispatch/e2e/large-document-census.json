@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-04",
+  "document": {
+    "issue": "ACME-1",
+    "slug": "change-request-draft-md",
+    "version": 3,
+    "topLevelBlocks": 4534,
+    "blocksByType": {
+      "ask": 2,
+      "blockquote": 168,
+      "heading": 176,
+      "paragraph": 3385,
+      "requirement": 803
+    },
+    "bytes": 449326,
+    "elements": 37223
+  },
+  "commands": [
+    "GET /api/v2/projects",
+    "GET /api/v2/issues?project={key}",
+    "GET /api/v2/projects/{key}/artifacts",
+    "GET /api/v2/issues/{key}/artifacts?slug=spec",
+    "GET /api/v1/artifacts/{id}/blocks"
+  ],
+  "limits": {
+    "maxDocumentElements": 65536,
+    "maxDocumentBytes": 1048576
+  },
+  "seed": {
+    "topLevelBlocks": 11535,
+    "blocksByType": {
+      "ask": 5,
+      "blockquote": 427,
+      "heading": 448,
+      "paragraph": 8612,
+      "requirement": 2043
+    },
+    "bytes": 305976,
+    "sha256": "198e4ce513a37c1b699cff0de3153ee8e95baf6d51ec0a63d02bad5ccce595db",
+    "elements": 65185,
+    "elementsWithMarks": 65533
+  }
+}

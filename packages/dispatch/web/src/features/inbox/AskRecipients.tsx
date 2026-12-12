@@ -15,7 +15,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
-import { useIsHuman } from "../../hooks/useIsHuman";
+import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
@@ -81,6 +81,8 @@ export interface AskRecipientsProps {
   claimant: string | null;
   /** Oldest first, as `GET /api/v1/asks/{id}` returns them. */
   followers: readonly AskFollower[];
+  /** The host's freshness for the signed-in identity, else the app's defaults. */
+  freshness?: EventFreshness;
   owner: AskOwner;
   /** Write seam for tests; defaults to the real API. */
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
@@ -250,6 +252,7 @@ export function AskRecipients({
   askId,
   claimant,
   followers,
+  freshness,
   owner,
   removeFollower = removeAskFollower,
   route,
@@ -264,7 +267,7 @@ export function AskRecipients({
   // as the cache holds them and follows neither until it comes near: every ask of the largest
   // issue's Conversation would observe them.
   const subscribed = !useContext(ReferenceReadsHeld);
-  const human = useIsHuman({ subscribed });
+  const human = useIsHuman({ freshness, subscribed });
   const readsSubscribers = subscription !== undefined && human;
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each

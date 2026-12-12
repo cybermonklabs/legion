@@ -55,6 +55,7 @@ import {
   remarkLineBreak,
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
+  syncHeadingIdPlugin,
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
@@ -79,7 +80,6 @@ import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-po
 import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
-  marksPlugins,
   type StoredMark,
   setDefaultMarkdownParser,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -143,6 +143,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
+import { createPlacementReader, type EditorPlacements } from "./editor-placements";
 import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
@@ -156,6 +157,8 @@ import {
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
+import { indexedHeadingIds } from "./heading-ids";
+import { indexedMarkDecorations } from "./indexed-mark-decorations";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -287,9 +290,6 @@ export type {
 } from "./typed-block-commands";
 export { createTypedBlockCommands } from "./typed-block-commands";
 export {
-  type AnchoredBlock,
-  type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -438,8 +438,11 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
    *  editor has no schema for, which the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
-  /** Top offset of each mark's first span relative to the library root. */
-  markOffsets(): Map<string, number>;
+  /** First positions and top offsets of the document's record marks and identified blocks. */
+  readPlacements(): EditorPlacements;
+  /** The same placements measured afresh from the current layout, every block read as a reader
+   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
+  readPlacementsAfresh(): EditorPlacements;
   /** Changes what the reader may do with the document (`access`) post-construction. */
   setAccess(access: ProofEditorAccess): void;
   /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
@@ -790,8 +793,12 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
 );
 
 /** The commonmark preset: every schema, input and paste rule, command, keymap and ProseMirror
- *  plugin of it, and none of its remark plugins. */
-const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+ *  plugin of it, and none of its remark plugins. Its heading-id plugin gives way to
+ *  `indexedHeadingIds` (./heading-ids.ts), which reads only the headings of the blocks an edit
+ *  changed. */
+const commonmarkPreset = commonmark
+  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
+  .map((plugin) => (plugin === syncHeadingIdPlugin ? indexedHeadingIds : plugin));
 
 /** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
  *  (./table-editing.ts). */
@@ -810,6 +817,7 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
+  const placements = createPlacementReader();
   const sharedUndo = opts.undo === "shared";
 
   const builder = Editor.make()
@@ -913,8 +921,7 @@ async function theConstruction(
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
-    // Register unified marks plugin
-    .use(marksPlugins)
+    .use(indexedMarkDecorations)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
     // Firefox puts text typed over a code block's last line before its newline
@@ -938,6 +945,7 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
+    .use(placements.plugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
@@ -1106,15 +1114,11 @@ async function theConstruction(
           .setMeta(DOCUMENT_LOAD_META, true)
       );
     },
-    markOffsets(): Map<string, number> {
-      const offsets = new Map<string, number>();
-      const rootTop = root.getBoundingClientRect().top;
-      for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
-        const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
-      }
-      return offsets;
+    readPlacements(): EditorPlacements {
+      return placements.read(view, root);
+    },
+    readPlacementsAfresh(): EditorPlacements {
+      return createPlacementReader().read(view, root);
     },
     setAccess(access: ProofEditorAccess): void {
       if (view.isDestroyed) return;

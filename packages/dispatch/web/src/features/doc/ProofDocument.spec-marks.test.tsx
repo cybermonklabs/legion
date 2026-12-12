@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
@@ -22,6 +23,7 @@ import type {
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { STALE_BLOCK_TITLE } from "./spec-marks";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -242,6 +244,49 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
   } finally {
     realClock();
     cleanup();
+    reads.restore();
+  }
+});
+
+test("event-fresh decisions reuse an old read, update on invalidation and keep the visit's read baseline", async () => {
+  const reads = stubReads(2, { ...decisions, entries: [] });
+  const queryClient = appQueryClient();
+  queryClient.setQueryData(["decisions", "CORE-1"], decisions, {
+    updatedAt: Date.now() - 31_000,
+  });
+  const { editors, sync, view } = renderProofDocument({
+    document: spec,
+    freshness: EVENT_FRESH,
+    queryClient,
+  });
+  const screen = within(view.container);
+  try {
+    await sync();
+    const line = await screen.findByText("Changed since you last read version 2: Rollout");
+    await waitFor(() =>
+      expect(editors[0]?.blockMarks.at(-1)).toEqual([
+        { blockId: "p-plan", className: staleBlockMark, title: STALE_BLOCK_TITLE },
+        { blockId: "p-rollout", className: changedSinceReadMark },
+      ])
+    );
+    expect(reads.getIssueDecisions).not.toHaveBeenCalled();
+    await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["decisions", "CORE-1"] });
+    });
+    await waitFor(() =>
+      expect(editors[0]?.blockMarks.at(-1)).toEqual([
+        { blockId: "p-rollout", className: changedSinceReadMark },
+      ])
+    );
+    expect(reads.getIssueDecisions).toHaveBeenCalledTimes(1);
+    expect(line).toBeInTheDocument();
+    await waitFor(() =>
+      expect(queryClient.getQueryData<DocumentRead>(["document-read", spec.id])?.version).toBe(4)
+    );
+    expect(editors).toHaveLength(1);
+  } finally {
+    view.unmount();
     reads.restore();
   }
 });

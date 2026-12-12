@@ -14,8 +14,9 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
 import { MarkdownBody } from "./MarkdownBody";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import {
+  drawMermaidDiagrams,
   mermaidDrawsSettled,
   requestMermaidDrawing,
   resetMermaidDiagrams,
@@ -143,6 +144,60 @@ describe("Mermaid diagrams", () => {
       expect(source?.querySelector("pre code")?.textContent).toContain("Alice->>Bob: Hi");
       expect(view.container).toHaveTextContent("Flow:");
     } finally {
+      view.unmount();
+    }
+  });
+
+  test("M1: a source that starts open remembers a reader's close across paints", async () => {
+    const view = render(<div />);
+    const root = view.container.firstElementChild as HTMLElement;
+    const markdown = fence("sequenceDiagram\nAlice->>Bob: Hi");
+    const engine = loadedEngine();
+    const parsed = engine?.parse(markdown);
+    if (engine === undefined || parsed === undefined) throw new Error("the diagram did not parse");
+    const paint = (mermaidSourceOpen: boolean) => {
+      root.replaceChildren(engine.serializer.serializeFragment(parsed.content));
+      return drawMermaidDiagrams(root, parsed, markdown, engine.parse, false, {
+        mermaidSourceOpen,
+      });
+    };
+    const details = () => root.querySelector<HTMLDetailsElement>("details");
+    const cancel = paint(true);
+    try {
+      await waitFor(() => expect(details()?.open).toBe(true));
+      const user = userEvent.setup();
+      await user.click(within(root).getByText("Mermaid source"));
+      expect(details()?.open).toBe(false);
+      paint(true);
+      expect(details()?.open).toBe(false);
+      paint(false);
+      expect(details()?.open).toBe(false);
+    } finally {
+      cancel();
+      view.unmount();
+    }
+  });
+
+  test("M2: added decoration is kept in the disclosure but not sent as source", async () => {
+    const view = render(<div />);
+    const root = view.container.firstElementChild as HTMLElement;
+    const markdown = `${fence("A-->B")}\n${fence("sequenceDiagram\nAlice->>Bob: Full text")}`;
+    const engine = loadedEngine();
+    const parsed = engine?.parse(markdown);
+    if (engine === undefined || parsed === undefined) throw new Error("the diagrams did not parse");
+    root.replaceChildren(engine.serializer.serializeFragment(parsed.content));
+    const insert = document.createElement("span");
+    insert.setAttribute("data-dispatch-decoration", "");
+    insert.textContent = "C";
+    root.querySelector("pre code")?.append(insert);
+    const cancel = drawMermaidDiagrams(root, parsed, markdown, engine.parse, false);
+    try {
+      await waitFor(() => expect(figuresIn(root)).toHaveLength(2));
+      expect(FakeWorker.sent).toEqual(["A-->B", "sequenceDiagram\nAlice->>Bob: Full text"]);
+      expect(root.querySelector("details pre [data-dispatch-decoration]")).toBe(insert);
+      expect(root.querySelector("details pre")).toHaveTextContent("A-->BC");
+    } finally {
+      cancel();
       view.unmount();
     }
   });

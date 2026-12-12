@@ -106,6 +106,9 @@ export interface MarkPlacement {
   top: number;
 }
 
+/** Offsets are local to the live editor's box when one published them. */
+export type PlacementMap = ReadonlyMap<string, MarkPlacement> & { readonly root?: HTMLElement };
+
 /**
  * A comment as a thread renders it. The margin builds threads from read rows (`Comment`) and the
  * Conversation from comment event payloads (`CommentEventPayload`), which omit `mentions` and
@@ -266,8 +269,8 @@ export function threadMarkId(thread: Thread): string | undefined {
 
 function anchorPlacement(
   anchor: Anchor | null,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): MarkPlacement | undefined {
   if (anchor === null) {
     return undefined;
@@ -291,8 +294,8 @@ interface Placed {
 
 function placedRecord(
   record: Ask | ThreadComment,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): Placed {
   return {
     at: record.created_at,
@@ -303,8 +306,8 @@ function placedRecord(
 
 function placedItem(
   item: MarginItem,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
 ): Placed {
   return item.kind === "decision"
     ? { at: item.decision.changed_at, id: item.id, placement: blockPlacements.get(item.blockId) }
@@ -334,8 +337,8 @@ export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
   visibleArtifact: Artifact | undefined,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>,
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap,
   blockFilterId: string | undefined,
   {
     documentShown = false,
@@ -535,9 +538,9 @@ export function useMarginItems(
     ...freshness,
   });
   const specRefKey = visibleArtifact?.ref_key;
-  const decisions = useMemo<DecisionMarginItem[]>(() => {
+  const unsortedDecisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
+    return (decisionsView.data?.entries ?? []).flatMap((decision) => {
       if (decision.replaced || !isDecisionEntry(decision)) return [];
       // The spec nodes this entry shaped, each once: a node of the spec on screen, by its id.
       const nodes = new Map<string, string>();
@@ -560,21 +563,17 @@ export function useMarginItems(
           kind: "decision" as const,
         }));
     });
-    return decisionItems.sort((left, right) =>
-      byPlacementThenNewest(
-        placedItem(left, markPlacements, blockPlacements),
-        placedItem(right, markPlacements, blockPlacements)
-      )
-    );
-  }, [
-    blockFilterId,
-    blockPlacements,
-    decisionsView.data,
-    issue,
-    markPlacements,
-    showsDecisions,
-    specRefKey,
-  ]);
+  }, [blockFilterId, decisionsView.data, issue, showsDecisions, specRefKey]);
+  const decisions = useMemo(
+    () =>
+      [...unsortedDecisions].sort((left, right) =>
+        byPlacementThenNewest(
+          placedItem(left, markPlacements, blockPlacements),
+          placedItem(right, markPlacements, blockPlacements)
+        )
+      ),
+    [blockPlacements, markPlacements, unsortedDecisions]
+  );
   const items = useMemo<MarginItem[]>(() => {
     const commentItems = sortedThreads.map(({ root }) => ({
       comment: root.comment,

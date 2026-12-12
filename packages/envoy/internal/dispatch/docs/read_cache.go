@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 	"unsafe"
+	"weak"
 
+	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,6 +61,45 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 	return stamp, nil
 }
 
+// DocumentStamp is artifactID's DocumentStamp now, read through the service's store: a reader
+// that has rendered the document's text once renders it again only when the stamp, or the room
+// this process holds of the document (ResidentRoomMark), moved since (the live document view's
+// reread).
+func (s *Service) DocumentStamp(ctx context.Context, artifactID string) (DocumentStamp, error) {
+	return s.persistence.DocumentStamp(ctx, artifactID)
+}
+
+// RoomMark names a state of the room this process holds of a document that no DocumentStamp
+// names: the room's rendering state, which a reload of the room replaces, and its commit position
+// (roomRendering.seq), which the room's commit note moves under the document's write lock for each
+// commit, before any read of the state the commit left. Every update the room stores itself is
+// such a commit - a browser's keystroke among them, which the 50 ms linger or a held append keeps
+// from the store a while - and so is another process's update a catch-up applies. So a reader that
+// reads the stamp and the mark before it reads the text, and later finds both as they were, has no
+// newer text to read. A published live write's commit moves the mark too, though its update is
+// durable before the room takes it (publishLiveUpdate), which costs such a reader one read more.
+// The state is held weakly, so a mark keeps no room it names from being collected.
+type RoomMark struct {
+	room weak.Pointer[roomRendering]
+	seq  uint64
+}
+
+// ResidentRoomMark is the RoomMark of the room resident on this process for artifactID, and true;
+// false where no room is resident for it or its rendering state is gone (renderingOf), which
+// leaves nothing to mark. It takes no lock of the document: it loads the commit position the
+// room's commit note stores (roomRendering.mark).
+func (s *Service) ResidentRoomMark(artifactID string) (RoomMark, bool) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomMark{}, false
+	}
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		return RoomMark{}, false
+	}
+	return RoomMark{room: weak.Make(rendering), seq: rendering.mark.Load()}, true
+}
+
 const (
 	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
 	ColdReadBudgetDefault = 256 << 20
@@ -95,16 +136,21 @@ var coldReadTimeout = 60 * time.Second
 // the document holds an ask block so askedText reads the tree under live.View). It is shared too:
 // the attributes are taken off a copy of the path to each block that holds one
 // (withoutAskServerAttributes).
+//
+// withoutSources marks a resident entry built from a splice's rendering, which recorded no
+// sources: it answers every read but one that serves sources (residentRead).
 type documentRead struct {
-	artifactID string
-	stamp      DocumentStamp
-	markdown   string
-	token      string
-	blocks     []model.ArtifactBlock
-	paths      map[string]pmdoc.BlockPath
-	tree       *pmdoc.Node
-	holdsAsk   bool
-	weight     int64
+	artifactID     string
+	stamp          DocumentStamp
+	markdown       string
+	token          string
+	blocks         []model.ArtifactBlock
+	paths          map[string]pmdoc.BlockPath
+	tree           *pmdoc.Node
+	sources        TextSources
+	withoutSources bool
+	holdsAsk       bool
+	weight         int64
 }
 
 // documentReads holds a documentRead for each document a cold read rendered, the most recently
@@ -218,6 +264,14 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
+	weight += int64(cap(read.sources.TopLevel))*int64(unsafe.Sizeof(pmdoc.BlockOffset{})) +
+		int64(cap(read.sources.Anchors))*int64(unsafe.Sizeof(TextAnchorSegment{}))
+	for _, segment := range read.sources.Anchors {
+		weight += int64(len(segment.Mark.Type)) + segment.Mark.Attrs.HeapBytes()
+		if segment.CreatedAt != nil {
+			weight += int64(unsafe.Sizeof("")) + int64(len(*segment.CreatedAt))
+		}
+	}
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
@@ -301,9 +355,17 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 // buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
 // and measures its weight. A refusal leaves the caller to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+	return buildDocumentReadOf(artifactID, stamp, tree, nil)
+}
+
+// buildDocumentReadOf includes the anchor times from the document that supplied tree.
+func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, doc *crdt.Doc) (*documentRead, error) {
+	read, err := assembleDocumentRead(tree, nil, true)
 	if err != nil {
 		return nil, err
+	}
+	if doc != nil {
+		read.sources.takeMarginTimes(doc)
 	}
 	read.artifactID, read.stamp = artifactID, stamp
 	if read.holdsAsk {
@@ -314,16 +376,17 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 }
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
-// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
-// tree; otherwise this renders it. The entry leaves tree nil; cold-cache callers retain tree
-// themselves when holdsAsk is true (buildDocumentRead). A refusal preserves each read's own error
-// from the tree.
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+// the blocks and their tokens. rendered may supply the markdown, offsets and source ranges of
+// that exact tree; otherwise this renders it. Where rendered has no sources, wantSources says
+// whether to render them (assembleRenderedBlocks). The entry leaves tree nil; cold-cache callers
+// retain tree themselves when holdsAsk is true (buildDocumentReadOf). A refusal preserves each
+// read's own error from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering, wantSources bool) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	content, err := assembleRenderedBlocks(tree, rows, rendered)
+	content, err := assembleRenderedBlocks(tree, rows, rendered, wantSources)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +394,8 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths,
+		sources: content.sources, withoutSources: content.withoutSources, holdsAsk: holdsAsk}, nil
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,
@@ -341,6 +405,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 type coldFold struct {
 	read    *documentRead
 	tree    *pmdoc.Node
+	times   anchorTimes
 	treeErr error
 }
 
@@ -355,7 +420,7 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
-func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
+func (s *Service) coldRead(ctx context.Context, artifactID string, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -389,6 +454,9 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 		}
 		fold := result.Val.(coldFold)
+		if times != nil {
+			*times = fold.times
+		}
 		return fold.read, fold.tree, fold.treeErr
 	}
 }
@@ -439,9 +507,9 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentReadOf(artifactID, loaded.Stamp, valid, loaded.Doc)
 	if err != nil {
-		return coldFold{tree: valid.Node()}, err
+		return coldFold{tree: valid.Node(), times: readAnchorTimes(loaded.Doc, valid.Node())}, err
 	}
 	return coldFold{read: read, tree: valid.Node()}, nil
 }

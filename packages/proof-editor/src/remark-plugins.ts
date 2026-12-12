@@ -83,7 +83,8 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
  *   rule is drawn as its literal lines.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
- *   lines, and a typed block kept typed loses its `server` attributes
+ *   lines, and a typed block kept typed loses its `server` attributes unless
+ *   `keepServerAttributes` is set, for Markdown the document service stored
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
  * - `'live'`, the live editor's: the read-only drawing decision, keeping every attribute
  *   (`remarkLiveTypedBlocks`).
@@ -96,6 +97,7 @@ type TypedBlocksPolicy =
   | {
       readonly mode: "readOnly";
       readonly blockSchema?: BlockSchema;
+      readonly keepServerAttributes?: boolean;
       readonly getSchema: () => Schema;
     }
   | {
@@ -229,7 +231,9 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       };
     }
     case "readOnly":
-      return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
+      return remarkReadOnlyDirectives(options.blockSchema, options.getSchema(), {
+        keepServerAttributes: options.keepServerAttributes,
+      });
     case "live":
       return remarkLiveTypedBlocks(options.blockSchema, options.getSchema);
     case "none":

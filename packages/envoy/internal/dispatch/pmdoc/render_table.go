@@ -61,8 +61,10 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 			r.err = fmt.Errorf("%w: table cell requires one paragraph", ErrSchema)
 			return
 		}
+		r.sources.begin(cell.Children[0])
 		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children))
 		r.tableCellInline(written, prefix)
+		r.sources.finish()
 	}
 	r.writeSyntax(" |")
 }
@@ -211,7 +213,7 @@ func (cell TableCodePipe) Error() string {
 	where := fmt.Sprintf("row %d, column %d", cell.Row, cell.Column)
 	if cell.Row == 0 {
 		where += " (the header row)"
-	} else if header, found := headerAbove(&renderer{spanBudget: maxSpanCells}, cell.Table, cell.Row, cell.Column); found {
+	} else if header, found := headerAbove(newRenderer(renderer{spanBudget: maxSpanCells}), cell.Table, cell.Row, cell.Column); found {
 		where += fmt.Sprintf(" (under the header \"%s\")", header)
 	}
 	// The code is quoted as written, so its backslashes are not doubled.

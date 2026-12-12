@@ -22,7 +22,7 @@ import type {
   DecisionMarginItem,
   MarginItemAction,
   MarginOwner,
-  MarkPlacement,
+  PlacementMap,
   Thread,
 } from "./useMarginItems";
 
@@ -61,15 +61,15 @@ interface CommentsTabProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
-  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
+  markPlacements: PlacementMap;
   needsYou: Ask[];
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
   onRetryAnsweredAsk: (() => void) | undefined;
   onRetryComments: () => void;
-  onSelectCard: (id: string, blockID: string | undefined) => void;
+  onSelectCard: (id: string) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
   pendingActionIds: ReadonlySet<string>;

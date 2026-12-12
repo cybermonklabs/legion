@@ -27,7 +27,7 @@ import type {
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { MarkPlacement } from "./useMarginItems";
+import type { PlacementMap } from "./useMarginItems";
 
 export interface DocumentBridge {
   /** The artifact the registered document shows. The link hold compares it with the artifact
@@ -245,7 +245,7 @@ interface MarginContextValue {
    *  makes is given. A newer anchor leaves it behind. */
   anchorRefusal: AnchorRefusal | undefined;
   blockFilterId: string | undefined;
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
   /** Ends the compose `seq` on the document `artifact`, unsaved, if it is still open there: its
    *  mark leaves the document and the editor's promise rejects. */
   cancelCompose(artifact: string, seq: number): void;
@@ -265,7 +265,11 @@ interface MarginContextValue {
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
-  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  markPlacements: PlacementMap;
+  /** Tells each card stack on screen that the registered document read its placements and
+   *  published none, its layout unchanged, so the stacks measure again (`PlacementReports`).
+   *  Changes no state. */
+  placementsRead(): void;
   /** Whether the registered document has reported its layout: it says so by publishing
    *  placements, and the answer resets whenever a document registers or unregisters, or the
    *  registered document withdraws a hidden layout. An empty map is still an answer - a document
@@ -280,10 +284,10 @@ interface MarginContextValue {
   retypeCompose(artifact: string, kind: ComposerKind): string | undefined;
   selectItem(id: string): void;
   selectedItemId: string | undefined;
-  setBlockPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
+  setBlockPlacements(placements: PlacementMap): void;
   setHoveredItemId(id: string | undefined): void;
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
-  setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
+  setMarkPlacements(placements: PlacementMap): void;
   shownCompose: ShownCompose | undefined;
   /** The last compose opening's one focus landing, kept apart from its stored draft. */
   composeFocus: { readonly artifact: string; readonly take: () => boolean } | undefined;
@@ -313,6 +317,7 @@ const MarginContext = createContext<MarginContextValue>({
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
   markPlacements: new Map(),
+  placementsRead: unavailableMargin,
   placementsReported: false,
   registerDocument: unavailableMargin,
   revealCompose: unavailableMargin,
@@ -328,6 +333,9 @@ const MarginContext = createContext<MarginContextValue>({
   withdrawPlacements: unavailableMargin,
 });
 
+// A thread card needs the focus command, not the document's frequently changing placements.
+const FocusMarginBlock = createContext<(blockId: string) => void>(unavailableMargin);
+
 /** Where a composer registers the draft it holds, apart from the margin's own value: the margin's
  *  changes with every hover, selection and placement report, while this never does. Every
  *  `MentionComposer` on the page registers - the conversation tab's and `AgentMessageComposer`'s
@@ -342,11 +350,13 @@ const ComposerRegistry = createContext<(composer: ComposerBridge) => () => void>
 
 /** Where a card stack listens for the editor's placement reports, apart from the margin's own
  *  value: this never changes, so a reader of it draws nothing again on margin state. A stack
- *  places each card where the page draws its block or mark now, against where the stack's region
- *  starts (`useCardStack`), and either can move while every placement stays the same: a region
- *  opens above the stack, or content above the editor moves it down the page. A report that
- *  repeats the placements the margin holds changes none of the margin's state (`samePlacements`),
- *  so only this tells the stacks to measure again. */
+ *  places each card at its reported `top` plus the current top of the box the report was measured
+ *  from, against where the stack's region starts (`useCardStack`), and the region or that box can
+ *  move while every placement stays the same: a region opens above the stack, or content above
+ *  the editor moves it down the page. Such a report changes none of the margin's state - the
+ *  editor publishes nothing for an unchanged layout (`placementsRead`), and a publish that repeats
+ *  the placements the margin holds keeps them (`samePlacements`) - so only this tells the stacks
+ *  to measure again. */
 const PlacementReports = createContext<(listener: () => void) => () => void>(
   // A stack outside a margin - a test's bare list - listens to nobody, and measures again only
   // as its own inputs and its cards' sizes change.
@@ -376,16 +386,11 @@ function giveWay(
   store.discard(refused.mutationKey);
 }
 
-/** The one empty placement map the margin holds, so a withdraw that repeats changes no state. */
-const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
-
-/** Whether `held` and `next` hold the same placements in the same order: the same ids, each at
- *  the same `pos` and `top`. */
-function samePlacements(
-  held: ReadonlyMap<string, MarkPlacement>,
-  next: ReadonlyMap<string, MarkPlacement>
-): boolean {
-  if (held.size !== next.size) return false;
+/** Whether `held` and `next` hold the same placements: measured from the same box (`root`, or
+ *  neither naming one), with the same ids in the same order, each at the same `pos` and `top`. */
+function samePlacements(held: PlacementMap, next: PlacementMap): boolean {
+  if (held === next) return true;
+  if (held.root !== next.root || held.size !== next.size) return false;
   const nextEntries = next.entries();
   for (const [id, { pos, top }] of held) {
     const entry = nextEntries.next();
@@ -401,12 +406,12 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const store = heldSends(queryClient);
   const unsent = unsentDraftsOf(queryClient);
   const [blockFilterId, setBlockFilterId] = useState<string>();
-  const [blockPlacements, setBlockPlacements] = useState(NO_PLACEMENTS);
+  const [blockPlacements, setBlockPlacements] = useState<PlacementMap>(() => new Map());
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
-  const [markPlacements, setMarkPlacements] = useState(NO_PLACEMENTS);
+  const [markPlacements, setMarkPlacements] = useState<PlacementMap>(() => new Map());
   const [placementsReported, setPlacementsReported] = useState(false);
   const [composes, setComposes] = useState<ReadonlyMap<string, DocumentCompose>>(() => new Map());
   const [shownCompose, setShownCompose] = useState<ShownCompose>();
@@ -775,8 +780,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     markItemIds.current = nextMarkItemIds;
   }, []);
   const withdrawPlacements = useCallback(() => {
-    setBlockPlacements(NO_PLACEMENTS);
-    setMarkPlacements(NO_PLACEMENTS);
+    setBlockPlacements(new Map());
+    setMarkPlacements(new Map());
     setPlacementsReported(false);
   }, []);
   // Placements describe the registered document, so each registration - the next document, or
@@ -816,18 +821,21 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       reportListeners.current.delete(listener);
     };
   }, []);
-  // The editor reports after any DOM change that could move a block, so a report can repeat the
-  // placements the margin holds; the held map is kept then, which changes no state. A new map at
-  // each report would draw `ProofDocument`, which reads the margin, again, and with it the
-  // decision cards inside the editor, whose redraw changes the editor's DOM and so makes another
-  // report. The editor publishes block placements last in each report, so the block publish is
-  // the one that has each card stack on screen measure again (`PlacementReports`).
-  const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
+  const placementsRead = useCallback(() => {
+    for (const listener of reportListeners.current) listener();
+  }, []);
+  // The live editor publishes only when its layout changes (`LiveDocumentBody`), and tells the
+  // margin of a read that left it unchanged (`placementsRead`). A publish that still repeats the
+  // placements the margin holds, from any caller, keeps the held map, so it changes none of the
+  // margin's state and draws none of its readers again. The editor publishes block placements
+  // last, so the block publish is the one that has each card stack on screen measure again
+  // (`PlacementReports`), whether or not its placements changed.
+  const publishBlockPlacements = useCallback((placements: PlacementMap) => {
     setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
     for (const listener of reportListeners.current) listener();
   }, []);
-  const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
+  const publishMarkPlacements = useCallback((placements: PlacementMap) => {
     setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
@@ -857,6 +865,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
+      placementsRead,
       placementsReported,
       registerDocument,
       revealCompose,
@@ -889,6 +898,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
+      placementsRead,
       placementsReported,
       publishBlockPlacements,
       publishMarkPlacements,
@@ -906,7 +916,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   return (
     <ComposerRegistry.Provider value={registerComposer}>
       <PlacementReports.Provider value={listenToReports}>
-        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+        <FocusMarginBlock.Provider value={focusBlock}>
+          <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+        </FocusMarginBlock.Provider>
       </PlacementReports.Provider>
     </ComposerRegistry.Provider>
   );
@@ -914,6 +926,10 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
 export function useMargin(): MarginContextValue {
   return useContext(MarginContext);
+}
+
+export function useFocusMarginBlock(): (blockId: string) => void {
+  return useContext(FocusMarginBlock);
 }
 
 /** Takes the composer that holds the draft of a held send, for as long as it is mounted, and

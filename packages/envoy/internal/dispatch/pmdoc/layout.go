@@ -412,7 +412,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+		r:        newRenderer(renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells}),
 		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)

@@ -1341,6 +1341,72 @@ under the checkout, so this path needs no translation and stays as it was. A row
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
 
+## The large-document cost job and its budget
+
+The `large-document-cost` job runs at 13:41 UTC or by dispatch on a branch, outside the full lane.
+Its workflow is `.github/workflows/dispatch-browser-nightly.yaml`.
+It runs one `chromium-large-document-cost` worker in the alone job's image, with one stack,
+the image's Postgres, and no file store or retry.
+A branch dispatch can run without the full lane, so this job builds the binaries, contracts and
+dashboard before it starts Playwright instead of downloading another job's artifacts.
+Its binaries are the binaries job's but natsd, which only a bus run starts
+(`packages/dispatch/e2e/harness-bus.ts`), and `chromium-large-document-cost` is no bus project.
+Its connections step runs `go run` with `CGO_ENABLED=0`, as its builds do, so the store's
+packages are compiled under one set of cache keys.
+It restores no Go cache: in run 47541096589 the restore of go-browser-binaries reported a hit and
+received 433 MB, and the build step after it still printed 110 `go: downloading` lines, so in this
+container job the restore put nothing where Go reads.
+
+The browser step has a 50-minute timeout, and the job has a 63-minute timeout.
+They use [CI run 48206458551, job 147971480311](https://github.com/cybermonklabs/legion/actions/runs/48206458551/job/147971480311) at `eefbc0c8d49952f09c69de94d9b9a4d6a878565f`, with `LARGE_DOCUMENT_RUNS: 5` and `1 passed (41.2m)`.
+The job ran on `ubuntu-24.04` from `2026-12-09T01:41:45Z` to `02:28:07Z`: 2,782 s (46m 22s).
+Its measurement step ran from `01:46:45Z` to `02:28:00Z`: 2,475 s (41m 15s).
+Setup and builds took 300 s before that step, and post steps took 7 s.
+
+The five 2× desktop (`1440x900`) runs took 110.85, 113.78, 117.36, 114.08 and 121.78 s.
+The five 4× phone (`390x844`) runs took 351.75, 369.71, 363.89, 364.47 and 378.83 s.
+Each run includes its floors and whole start-to-edit page, so these times need no separate page allowance.
+The ten start-to-edit pages took:
+
+- At 2×: 3,692.1, 4,568.8, 4,846.6, 4,550.5 and 4,540.2 ms.
+
+- At 4×: 7,826.3, 7,769.2, 7,631.6, 7,410.4 and 7,593.5 ms.
+
+Their sum is 60,429.2 ms = 60.4292 s (60.43 s), including Backspace to restored server text and close.
+The seed took 54.83 s, and post-close indexing took 1.52 s.
+
+The row uses the per-setting maxima, `121.78 + 378.83 = 500.61 s` per pair of runs, plus 70 s for seed and reset/indexing.
+For five census runs, `(70 + 5 × 500.61) × 1.15 = 2,959.0075 s`, rounded up to 2,959,008 ms (2,959.01 s).
+Markdown-file mode adds `fileSeconds` before the 15 per cent margin, allowing 600 s for each run of each setting.
+The step stays above the row's own timeout, so the row, and not the step, stops a slow run.
+The step's 95 s allowance includes seed, database reset, harness boot and teardown.
+`(95 + 5 × 500.61) × 1.15 = 2,987.7575 s` (2,987.76 s), rounded up to 50 minutes (3,000 s).
+For the job, add 363 seconds for setup and builds (the first 290 seconds of the builds log
+plus 73 seconds for contracts and dashboard), 355 seconds for the alone job's maximum image
+pull, and 19 seconds for runner setup and cleanup from the shard census.
+`50 min + 737 s = 3,737 s` rounds up to 63 minutes (3,780 s).
+The limits are `2,959.01 s < 3,000 s < 3,780 s`: row, step, then job.
+
+A timeout bounds a run and bills nothing it does not use.
+The observed CI job took 46m 22s, or 47 billed minutes after rounding up.
+At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)
+of $0.006 per minute and one scheduled run per day, that is `47 × $0.006 = $0.282` per day.
+GitHub charges $0 for standard runners on this public repository.
+Manual checks add one run per dispatch.
+No 45-minute bar holds this job: the developing-ci skill's bar applies to a change's pull request
+and merge group and to a push to the default branch or of a tag, and "a scheduled run is held to
+no bar"; a dispatch is none of those.
+
+This passing run does not prove trace retention on a timed-out run.
+
+## Why the large-document cost job uploads its trace on failure alone
+
+The trace of the row's failed attempt, which the row keeps without its screenshots and DOM
+snapshots (`packages/dispatch/e2e/large-document-cost.e2e.ts#retain-on-first-failure`). It is
+under the checkout, so this path needs no translation. `if: failure()`, as the two-process job's
+upload is: the project sets `retries: 0` (e2e/playwright.config.ts), so a row that fails fails
+this job and this upload runs, and a green run keeps no trace to upload.
+
 ## Multiprocess rows
 
 The browser target runs the [two-builds rows](#two-builds), [dashboard rows](#multiprocess-dashboard) and [sign-in row](#multiprocess-sign-in) in that order.

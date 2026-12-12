@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,208 @@
+@@ -21,83 +21,211 @@
   * any app-shell singleton.
   */
  
@@ -54,6 +54,7 @@
 +  remarkLineBreak,
 +  remarkMarker,
 +  remarkPreserveEmptyLinePlugin,
++  syncHeadingIdPlugin,
 +} from "@milkdown/preset-commonmark";
 +import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
  import { nord } from "@milkdown/theme-nord";
@@ -111,7 +112,6 @@
 -  setDefaultMarkdownParser,
    applyRemoteMarks as applyRemoteMarksMutation,
 -  deleteMark,
-+  marksPlugins,
    type StoredMark,
 -} from "./editor/plugins/marks";
 -
@@ -187,6 +187,7 @@
 +  setActiveHighlights,
 +} from "./editor-highlights";
 +import { menuKeyDown } from "./editor-menu";
++import { createPlacementReader, type EditorPlacements } from "./editor-placements";
 +import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 +import {
 +  type EditorInsertHost,
@@ -200,6 +201,8 @@
 +} from "./file-insertion";
 +import { foldAnchor } from "./fold-anchor";
 +import { hardBreakHandlers } from "./hard-break-before-html";
++import { indexedHeadingIds } from "./heading-ids";
++import { indexedMarkDecorations } from "./indexed-mark-decorations";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
@@ -271,7 +274,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +230,82 @@ export type {
+@@ -105,22 +233,79 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -336,9 +339,6 @@
  } from "./typed-block-commands";
 +export { createTypedBlockCommands } from "./typed-block-commands";
 +export {
-+  type AnchoredBlock,
-+  type AnchoredBlockHost,
-+  AnchoredBlockView,
 +  type AskStateOf,
 +  askBlockEditingPlugin,
 +  editingAskBlockPos,
@@ -389,7 +389,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +354,97 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -472,22 +472,27 @@
 +   *  it, so it throws for content the editor may not create yet; one that takes no edits only
 +   *  shows it. */
    setMarkdown(markdown: string): void;
+-  /** Top offset of each mark's first span relative to the library root. */
+-  markOffsets(): Map<string, number>;
+-  /** Toggle editability (e.g. for a readOnly flag change post-construction). */
+-  setReadOnly(readOnly: boolean): void;
 +  /** Replace the current document with `tree`, a document another reader of the same text has
 +   *  already built - Dispatch's Go reader of a stored text (`pmdoc.ReadForDisplay`) - as JSON,
 +   *  so no parser of this editor's runs. Tolerant of the attributes those readers write, where
 +   *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
 +   *  editor has no schema for, which the host draws in place of the document. */
 +  setDocumentJSON(tree: DocumentJSON): void;
-   /** Top offset of each mark's first span relative to the library root. */
-   markOffsets(): Map<string, number>;
--  /** Toggle editability (e.g. for a readOnly flag change post-construction). */
--  setReadOnly(readOnly: boolean): void;
++  /** First positions and top offsets of the document's record marks and identified blocks. */
++  readPlacements(): EditorPlacements;
++  /** The same placements measured afresh from the current layout, every block read as a reader
++   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
++  readPlacementsAfresh(): EditorPlacements;
 +  /** Changes what the reader may do with the document (`access`) post-construction. */
 +  setAccess(access: ProofEditorAccess): void;
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +450,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +453,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -599,7 +604,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +561,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +564,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -613,7 +618,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +592,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +595,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -630,7 +635,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +606,282 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +609,287 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -823,8 +828,12 @@
 +);
 +
 +/** The commonmark preset: every schema, input and paste rule, command, keymap and ProseMirror
-+ *  plugin of it, and none of its remark plugins. */
-+const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
++ *  plugin of it, and none of its remark plugins. Its heading-id plugin gives way to
++ *  `indexedHeadingIds` (./heading-ids.ts), which reads only the headings of the blocks an edit
++ *  changed. */
++const commonmarkPreset = commonmark
++  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
++  .map((plugin) => (plugin === syncHeadingIdPlugin ? indexedHeadingIds : plugin));
 +
 +/** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
 + *  (./table-editing.ts). */
@@ -843,6 +852,7 @@
    let alive = true;
    const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
 +  const proofMarks = opts.proofMarks ?? true;
++  const placements = createPlacementReader();
 +  const sharedUndo = opts.undo === "shared";
  
    const builder = Editor.make()
@@ -932,7 +942,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +891,116 @@ export async function createProofEditor(
+@@ -304,49 +899,116 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -964,8 +974,9 @@
 +    .use(codeHighlightingPlugin(opts.highlightCode))
 +    .use(scrollerNamesPlugin(opts.scrollerLabels))
      .use(markdownLinkClickPlugin)
-     // Register unified marks plugin
-     .use(marksPlugins)
+-    // Register unified marks plugin
+-    .use(marksPlugins)
++    .use(indexedMarkDecorations)
      // Allow Backspace to delete empty table rows
      .use(tableKeyboardPlugin)
 +    // Firefox puts text typed over a code block's last line before its newline
@@ -989,6 +1000,7 @@
 +    .use(outlinerActionsPlugin(opts.blockSchema))
 +    .use(outlinerControlsPlugin)
      .use(placeholderPlugin)
++    .use(placements.plugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
 +    .use(tableRepairPlugin)
 +    .use(tableMenuPlugin)
@@ -1060,7 +1072,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1008,218 @@ export async function createProofEditor(
+@@ -354,91 +1016,214 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1164,6 +1176,15 @@
 +        assertCreatable(opts.blockSchema, parsed.content);
        const { state } = view;
 -      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
+-    },
+-    markOffsets(): Map<string, number> {
+-      const offsets = new Map<string, number>();
+-      const rootTop = root.getBoundingClientRect().top;
+-      for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
+-        const id = span.dataset.id;
+-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+-      }
+-      return offsets;
 +      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
 +      // (./table-editing.ts).
 +      view.dispatch(
@@ -1188,23 +1209,18 @@
 +          .replaceWith(0, state.doc.content.size, document.content)
 +          .setMeta(DOCUMENT_LOAD_META, true)
 +      );
-     },
-     markOffsets(): Map<string, number> {
-       const offsets = new Map<string, number>();
-       const rootTop = root.getBoundingClientRect().top;
-       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
-         const id = span.dataset.id;
--        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
-+        if (id && !offsets.has(id))
-+          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
-       }
-       return offsets;
-     },
--    setReadOnly,
++    },
++    readPlacements(): EditorPlacements {
++      return placements.read(view, root);
++    },
++    readPlacementsAfresh(): EditorPlacements {
++      return createPlacementReader().read(view, root);
++    },
 +    setAccess(access: ProofEditorAccess): void {
 +      if (view.isDestroyed) return;
 +      applyAccess(access);
-+    },
+     },
+-    setReadOnly,
      applyRemoteMarks(
        metadata: Record<string, StoredMark>,
        options?: { hydrateAnchors?: boolean }
@@ -1322,7 +1338,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1229,147 @@ export async function createProofEditor(
+@@ -448,16 +1233,147 @@ export async function createProofEditor(
        }
        return null;
      },

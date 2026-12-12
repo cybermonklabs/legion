@@ -28,10 +28,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// commentInput is the body of the comments routes: a comment's members (commentFields) and the
+// anchor that places it on a document's text, which resolveAnchor resolves. A quoted comment's
+// body (quotedCommentInput) takes the same members with a versioned anchor in its place.
 type commentInput struct {
-	Body    string             `json:"body"`
-	Anchor  *model.AnchorInput `json:"anchor"`
-	ReplyTo *string            `json:"reply_to"`
+	commentFields
+	Anchor *model.AnchorInput `json:"anchor"`
+}
+
+// commentFields are the members of a comment's body other than its anchor.
+type commentFields struct {
+	Body    string  `json:"body"`
+	ReplyTo *string `json:"reply_to"`
 	// ReplyToBlock is the id of the block the reply answers ("b2"), read from the item the same
 	// request names (namedReplyBlock): a block of comment ReplyTo, checked against that comment
 	// before reply_to climbs to the thread's head, or, with AskID in place of ReplyTo, a part of
@@ -870,15 +878,22 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.writeComment(w, r, owner, input, s.resolveAnchor)
 }
+
+// commentAnchorResolver resolves a comment's anchor in the write's read phase (writeComment), on
+// the document the anchor input names, into the anchor the comment carries, its document's name,
+// and the version its snapshot wrote: resolveAnchor for the comments routes, and a quoted
+// comment's resolver (quotedAnchorResolver).
+type commentAnchorResolver func(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error)
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
 // answers it 201 with the write's advice: the work of POST
-// /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
+// /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor), POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
-// createArtifactCommentV2).
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+// createArtifactCommentV2), and their quoted comments (writeQuotedComment). resolve resolves the
+// anchor input.Anchor names, where it names one.
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, resolve commentAnchorResolver) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -1020,7 +1035,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
 		)
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	anchor, artifactName, snapshot, err := resolve(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

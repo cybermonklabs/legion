@@ -1,9 +1,8 @@
-// The bar over words a reader selected in an ask, a comment or a message: the document
-// editor's own bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`) drawn for the texts
-// outside a document. It offers Quote reply (`q`)
-// wherever the text has a reply box, and Define (`d`) where the text offers it (an ask's words),
-// each with its key beside its name. Mounted once, by the shell: each text records what it does
-// with a selection of its words (`useQuoteTarget`), and the bar asks the one holding the selection.
+// The bar over words selected outside an editor, including in a document drawn without one.
+// It offers Quote reply (`q`) wherever the text has a reply box, and Define (`d`) where the text
+// offers it, each with its key beside its name. Mounted once, by the shell: each text records
+// what it does with a selection of its words (`useQuoteTarget`), and the bar asks the one holding
+// the selection. An editor draws its own bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`).
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -128,8 +127,8 @@ function BarButton({
   );
 }
 
-/** The bar, while the reader has words of an ask, a comment or a message selected. Its name is
- *  not `SelectionBar`, which is the shared bar of marked rows (`components/SelectionBar.tsx`). */
+/** The bar over selected words outside an editor, including a document drawn without one.
+ *  Its name is not `SelectionBar`, the shared bar of marked rows (`components/SelectionBar.tsx`). */
 export function SelectedWordsBar(): ReactNode {
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -209,7 +208,9 @@ export function SelectedWordsBar(): ReactNode {
       // Off screen until placed beside the words, so it is never drawn a frame elsewhere.
       style={touch ? undefined : { left: -9999, top: -9999 }}
     >
-      <BarButton hotkey="q" label="Quote reply" onPress={quoteSelection} touch={touch} />
+      {selection.quote === undefined ? null : (
+        <BarButton hotkey="q" label="Quote reply" onPress={quoteSelection} touch={touch} />
+      )}
       {define === undefined ? null : (
         <BarButton hotkey="d" label="Define" onPress={define} touch={touch} />
       )}

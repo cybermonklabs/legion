@@ -18,6 +18,7 @@ import type {
 
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
+import { countDocumentWork } from "../features/doc/document-counters";
 import type {
   CreateEditor,
   EditorConstruction,
@@ -36,9 +37,6 @@ export interface FakeEditor {
   /** How many times the host asked to comment on the selection. */
   commented: number;
   destroyed: boolean;
-  /** The document the host drew with `setDocumentJSON`: the tree its server read, which the
-   *  fake holds as it came rather than parsing anything. */
-  documentJSON: DocumentJSON | undefined;
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
@@ -117,16 +115,6 @@ function textOf(tree: DocumentJSON): string {
   return (tree.content ?? []).map(textOf).join(tree.type === "doc" ? "\n" : "");
 }
 
-/** The text of every run of `tree` carrying a mark of `type`, in document order: what a mark a
- *  host put into the document it drew reads over. */
-export function markedText(tree: DocumentJSON | undefined, type: string): string[] {
-  if (tree === undefined) return [];
-  if (tree.marks?.some((mark) => mark.type === type) === true && tree.text !== undefined) {
-    return [tree.text];
-  }
-  return (tree.content ?? []).flatMap((child) => markedText(child, type));
-}
-
 export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
@@ -134,7 +122,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   // What the builds `createEditor` starts wait for before they answer, while a test holds them.
   let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
+    countDocumentWork("socket");
     const doc = new Y.Doc();
+    countDocumentWork("ydoc");
     if (seed.text !== undefined) {
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText(seed.text)]);
@@ -172,7 +162,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       blockMarks: [],
       commented: 0,
       destroyed: false,
-      documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
       focuses: [],
@@ -226,8 +215,11 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         );
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
-      markOffsets() {
-        return new Map<string, number>();
+      readPlacements() {
+        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
+      },
+      readPlacementsAfresh() {
+        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
       },
       removeMark() {},
       remarkMark() {
@@ -246,7 +238,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setActiveMarks() {},
       setDocumentJSON(tree: DocumentJSON) {
-        editor.documentJSON = tree;
         root.textContent = textOf(tree);
       },
       setMarkdown(markdown: string) {
@@ -313,7 +304,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock,
       undefined,
       options.requirementSlots
     );
@@ -327,6 +317,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };
+    countDocumentWork("editor");
     options.onConstructed?.(construction);
     if (held !== undefined) await held;
     return handle;

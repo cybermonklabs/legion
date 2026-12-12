@@ -44,7 +44,8 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 		{"ask blocks", askBlocks()},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			read, held := heldByDocumentRead(t, shape.markdown)
+			state := newProofHistory(t, 1).write(shape.markdown)
+			read, held := heldByDocumentRead(t, state)
 			ratio := float64(read.weight) / float64(held)
 			t.Logf("weight %d B, heap held %d B (weight %.2fx the heap)", read.weight, held, ratio)
 			if ratio < minWeightToHeap || ratio > maxWeightToHeap {
@@ -52,6 +53,27 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 			}
 		})
 	}
+	t.Run("anchor segments and margin times", func(t *testing.T) {
+		state, _ := markedReadState(t, 512)
+		read, held := heldByDocumentRead(t, state)
+		if got := len(read.sources.Anchors); got != 512 {
+			t.Fatalf("measured read holds %d anchor segments, want 512 with margin creation times", got)
+		}
+		for _, anchor := range read.sources.Anchors {
+			if anchor.CreatedAt == nil {
+				t.Fatalf("measured read holds no creation time for anchor %q", anchor.Mark.Attrs.ID().Value())
+			}
+		}
+		withoutAnchors := *read
+		withoutAnchors.sources.Anchors = nil
+		if delta := read.weight - withoutAnchors.measure(); delta < 512*int64(len(sourceCreatedAt)) {
+			t.Errorf("anchor segments add %d B to the weight, less than their creation times alone", delta)
+		}
+		ratio := float64(read.weight) / float64(held)
+		if ratio < minWeightToHeap || ratio > maxWeightToHeap {
+			t.Errorf("weight %d B is %.2fx the %d B the read with anchor segments holds, want %.2fx to %.2fx", read.weight, ratio, held, minWeightToHeap, maxWeightToHeap)
+		}
+	})
 }
 
 // heldByDocumentRead builds markdown's read and returns it with the heap it holds after
@@ -60,9 +82,8 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 // the difference. The discarded first build keeps one-time setup out of the count. Each reading
 // follows two collections, since a sync.Pool's contents survive the first. The least of three
 // builds is taken, since what anything else allocates meanwhile only adds to a reading.
-func heldByDocumentRead(t *testing.T, markdown string) (*documentRead, int64) {
+func heldByDocumentRead(t *testing.T, state []byte) (*documentRead, int64) {
 	t.Helper()
-	state := newProofHistory(t, 1).write(markdown)
 	buildTestDocumentRead(t, state)
 	var read *documentRead
 	held := int64(math.MaxInt64)

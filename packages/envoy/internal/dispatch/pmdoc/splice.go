@@ -404,7 +404,7 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		if pos < start || pos > end {
 			return true
 		}
-		if isTextblock(node.Type) && start+1 <= pos && pos <= end-1 {
+		if IsTextblock(node.Type) && start+1 <= pos && pos <= end-1 {
 			location := nodeLocation{path: append([]int(nil), path...), pos: start, end: end}
 			inline = &location
 		}
@@ -482,7 +482,7 @@ func selectRange(doc *Node, r Range) (spliceSelection, error) {
 	var textblocks []nodeLocation
 	var inline *nodeLocation
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
-		if !isTextblock(node.Type) || r.From >= end-1 || r.To <= pos+1 {
+		if !IsTextblock(node.Type) || r.From >= end-1 || r.To <= pos+1 {
 			return true
 		}
 		location := nodeLocation{path: append([]int(nil), path...), pos: pos, end: end}
@@ -614,7 +614,8 @@ type nodeLocation struct {
 	end  int
 }
 
-func isTextblock(nodeType string) bool {
+// IsTextblock reports whether nodeType contains inline text, including code.
+func IsTextblock(nodeType string) bool {
 	switch nodeType {
 	case "paragraph", "heading", "code_block":
 		return true

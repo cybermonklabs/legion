@@ -47,7 +47,7 @@ test.beforeEach(async () => {
 /** A context signed in as `login` whose every request, the document socket's included, goes to
  *  `process`. The pin is set before the sign-in, so the sign-in is that process's too. Viewport
  *  and device are the project's (Desktop Chrome, 1280 px wide), as doc.e2e.ts's cursor test runs
- *  in: below a 1280 px editor the document has no awareness (ProofDocument.tsx). */
+ *  in: below a 1280 px editor the document has no awareness (LiveDocumentBody.tsx). */
 async function pinnedUser(
   browser: Browser,
   login: string,

@@ -1,15 +1,15 @@
-import { type ReactNode, useMemo } from "react";
+import type { MutationKey } from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { useCardStack } from "./card-stack";
+import { type ReportedPlacement, reportedPlacement, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
   type MarginOwner,
-  type MarkPlacement,
+  type PlacementMap,
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
@@ -25,12 +25,12 @@ interface ThreadListProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
-  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
+  markPlacements: PlacementMap;
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
-  onSelect(id: string, blockID: string | undefined): void;
+  onSelect(id: string): void;
   onToggle(key: string): void;
   onToggleResolved(): void;
   pendingActionIds: ReadonlySet<string>;
@@ -52,40 +52,24 @@ function isAnchoredThread(thread: Thread): boolean {
 
 function placementFor(
   thread: Thread,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
-): MarkPlacement | undefined {
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
+): ReportedPlacement | undefined {
   if (thread.anchor === null) {
     return undefined;
   }
   if (thread.anchor.orphaned) {
     return typeof thread.anchor.block_id === "string"
-      ? blockPlacements.get(thread.anchor.block_id)
+      ? reportedPlacement(blockPlacements, thread.anchor.block_id)
       : undefined;
   }
-  return markPlacements.get(thread.anchor.mark_id);
-}
-
-/** A thread's mark, or its block for one whose mark is gone, or null where it has none or it is
- *  not drawn. Its card is placed by that element, or, where folds hide it, by the element's
- *  outermost ancestor-or-self that a fold hides (`foldAnchor`, in `useCardStack`), so that no box
- *  read lays out what a fold hides. */
-function anchorElementFor(thread: Thread): HTMLElement | null {
-  if (thread.anchor === null) {
-    return null;
-  }
-  if (thread.anchor.orphaned) {
-    return typeof thread.anchor.block_id === "string"
-      ? document.querySelector<HTMLElement>(
-          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
-        )
-      : null;
-  }
-  return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
+  return reportedPlacement(markPlacements, thread.anchor.mark_id);
 }
 
 /** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
+
+const replyKeys = new WeakMap<Thread, MutationKey>();
 
 export function ThreadList({
   actionFailure,
@@ -128,41 +112,57 @@ export function ThreadList({
     [threads]
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
-  // has not been measured yet stacks below the card before it.
+  // gone, as the editor reports it: the fold's place for one whose mark or block a fold hides
+  // (`readPlacements`). One whose placement has not been measured yet stacks below the card
+  // before it.
   const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
-  const { cardRef, height, region, topOf } = useCardStack(
-    anchored,
-    threadKey,
-    placementOf,
-    anchorElementFor
+  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, placementOf);
+  // Placement can change which item a handler should act on, not what a card draws.
+  // Keep the card's callbacks stable while dispatching to the list's committed handlers.
+  const actions = useRef({ onAction, onEdit, onRetryAction, onSelect, onToggle });
+  useLayoutEffect(() => {
+    actions.current = { onAction, onEdit, onRetryAction, onSelect, onToggle };
+  }, [onAction, onEdit, onRetryAction, onSelect, onToggle]);
+  const cardActions = useMemo(
+    () => ({
+      onAction: (...args: Parameters<ThreadListProps["onAction"]>) =>
+        actions.current.onAction(...args),
+      onEdit: (...args: Parameters<SaveCommentEdit>) => actions.current.onEdit(...args),
+      onRetryAction: () => actions.current.onRetryAction(),
+      onSelect: (...args: Parameters<ThreadListProps["onSelect"]>) =>
+        actions.current.onSelect(...args),
+      onToggle: (key: string) => actions.current.onToggle(key),
+    }),
+    []
   );
 
-  const card = (thread: Thread, composerClassName?: string) => (
-    <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
-      artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
-      expanded={expandedThreadKey === thread.key}
-      editingCommentId={editingCommentId}
-      savingCommentEditId={savingCommentEditId}
-      onEditingChange={onEditingChange}
-      hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
-      isClosed={isClosed}
-      key={thread.key}
-      onAction={onAction}
-      onEdit={onEdit}
-      onRetryAction={onRetryAction}
-      onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
-      onToggle={() => onToggle(thread.key)}
-      owner={owner}
-      selected={selectedItemId === thread.key}
-      pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(thread.key)}
-      thread={thread}
-      viewerLogin={viewerLogin}
-    />
-  );
+  const card = (thread: Thread) => {
+    let replyMutationKey = replyKeys.get(thread);
+    if (replyMutationKey === undefined) {
+      replyMutationKey = marginReplySendKey(thread.key);
+      replyKeys.set(thread, replyMutationKey);
+    }
+    return (
+      <ThreadCard
+        {...cardActions}
+        actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
+        artifactSlug={artifactSlug}
+        expanded={expandedThreadKey === thread.key}
+        editingCommentId={editingCommentId}
+        savingCommentEditId={savingCommentEditId}
+        onEditingChange={onEditingChange}
+        hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
+        isClosed={isClosed}
+        key={thread.key}
+        owner={owner}
+        selected={selectedItemId === thread.key}
+        pendingAction={pendingActionIds.has(thread.key)}
+        replyMutationKey={replyMutationKey}
+        thread={thread}
+        viewerLogin={viewerLogin}
+      />
+    );
+  };
 
   return (
     <div className="space-y-3">

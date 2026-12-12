@@ -10,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -151,6 +152,8 @@ export interface AskBodyProps {
   /** `block`: the body sits inside its decision block, which draws the question and the kind
    *  (`AskCardProps.frame`). */
   frame: AskFrame;
+  /** The host's freshness for identity reads, else the app's defaults. */
+  freshness?: EventFreshness;
   /** The caller's thread read mark, placed on an answered record when its answer is the newest
    *  write the caller shows (`AskCompletionCard`). */
   markRecord?: DwellRef;
@@ -256,6 +259,7 @@ export function AskBody({
   documentLink,
   form,
   frame,
+  freshness,
   kindWords,
   markRecord,
   marks,
@@ -405,7 +409,7 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const viewer = useQuery({ ...whoAmIQuery(), ...freshness }).data?.login;
   // The root while the body draws an ask to answer: the element the card's actions are kept by
   // (`registerAskCard`), inside the card around it where one stands, which its keys act in.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -891,6 +895,7 @@ export function AskBody({
         control={(name) => (
           <AskAsker
             ask={displayedAsk}
+            freshness={freshness}
             label={name}
             onOpenChange={setAskerOpen}
             open={askerOpen}

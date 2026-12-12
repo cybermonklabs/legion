@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -13,7 +14,11 @@ import type {
   IssueDecisions,
 } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
-import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
+import {
+  type DocumentToolbar,
+  ProofDocument,
+  type ProofDocumentProps,
+} from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
@@ -172,6 +177,17 @@ interface ProbedMargin {
   cancelCompose(artifact: string, seq: number): void;
 }
 
+type HostOptions = Pick<
+  ProofDocumentProps,
+  "freshness" | "hostedBlockId" | "onBlockLanded" | "onEditorConstructed" | "onEditorHandle"
+>;
+type RenderOptions = HostOptions & {
+  highlightTerm?: string;
+  isClosed?: boolean;
+  showDiff?: boolean;
+  version?: number;
+};
+
 /** The page `renderProofDocument` drew, as a suite drives it: the fake runtime it runs on, the
  *  margin, the toolbar the document reports upward, and the render. Written out, since the type
  *  the returned object infers names `@testing-library/dom`, which this package does not depend
@@ -180,12 +196,7 @@ interface ProbedMargin {
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
   /** Draws the document again, with `next` in place of the props it was drawn with. */
-  rerender(next: {
-    highlightTerm?: string;
-    isClosed?: boolean;
-    showDiff?: boolean;
-    version?: number;
-  }): void;
+  rerender(next: RenderOptions): void;
   /** Syncs the server's document into the page's connection, once the lazy transport has
    *  resolved and opened it. */
   sync(): Promise<void>;
@@ -196,29 +207,32 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
 }
 
 export function renderProofDocument({
+  beside,
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
   highlightTerm,
   isClosed = false,
   onAskAnswered,
-  onUnavailable,
+  onCommit,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
   showDiff = false,
-  surface,
   version,
-}: {
+  ...hostOptions
+}: HostOptions & {
+  /** What the page draws inside the margin's provider beside the document, as a page draws the
+   *  margin's regions. */
+  beside?: ReactNode;
   document?: Artifact;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
-  onUnavailable?(reason: string): void;
+  onCommit?(): void;
   /** The document's owner: the issue CORE-1 unless given, or a project for a project document. */
   owner?: MarginOwner;
   queryClient?: QueryClient;
   showDiff?: boolean;
-  surface?: "page" | "pane";
   version?: number;
 } = {}): RenderedProofDocument {
   const margin: { current: ProbedMargin | undefined } = { current: undefined };
@@ -233,36 +247,45 @@ export function renderProofDocument({
     margin.current = useMargin();
     return null;
   };
-  const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
-  ) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>
-            <CurrentRoute />
-            <MarginProbe />
-            <ProofDocument
-              artifact={document}
-              highlight={undefined}
-              highlightTerm={next.highlightTerm ?? highlightTerm}
-              isClosed={next.isClosed ?? isClosed}
-              onAskAnswered={onAskAnswered}
-              onToolbarChange={onToolbarChange}
-              onUnavailable={onUnavailable}
-              owner={owner}
-              onVersionChange={onVersionChange}
-              showDiff={next.showDiff ?? showDiff}
-              surface={surface}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={next.version ?? version}
-            />
-            <RefPreviewHost />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  let shownVersion = version;
+  const renderDocument = (next: RenderOptions = {}) => {
+    const content: ReactNode = (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <MarginProvider>
+              <CurrentRoute />
+              <MarginProbe />
+              <ProofDocument
+                {...hostOptions}
+                {...next}
+                artifact={document}
+                highlight={undefined}
+                highlightTerm={next.highlightTerm ?? highlightTerm}
+                isClosed={next.isClosed ?? isClosed}
+                onAskAnswered={onAskAnswered}
+                onToolbarChange={onToolbarChange}
+                owner={owner}
+                onVersionChange={onVersionChange}
+                showDiff={next.showDiff ?? showDiff}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+                version={shownVersion}
+              />
+              <RefPreviewHost />
+              {beside}
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return onCommit === undefined ? (
+      content
+    ) : (
+      <Profiler id="document-page" onRender={onCommit}>
+        {content}
+      </Profiler>
+    );
+  };
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",
     document.id,
@@ -279,17 +302,14 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
-    rerender(next: {
-      highlightTerm?: string;
-      isClosed?: boolean;
-      showDiff?: boolean;
-      version?: number;
-    }) {
+    rerender(next: RenderOptions) {
+      if ("version" in next) shownVersion = next.version;
       view.rerender(renderDocument(next));
     },
     // The server's sync can only follow the connection, which exists once the lazy transport
     // has resolved.
     async sync() {
+      if (shownVersion !== undefined) return;
       await waitFor(() => expect(fake.connections).toHaveLength(1));
       await act(async () => {
         fake.sync();

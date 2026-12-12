@@ -189,6 +189,42 @@ export function renderTypedBlock(
   ];
 }
 
+/** The words a host draws instead of the schema's type and attribute tokens. */
+export interface TypedBlockNames {
+  readonly attribute: (name: string) => string;
+  readonly type: (name: string) => string;
+}
+
+/**
+ * Writes `names`' words over the header `renderTypedBlock` drew in `block`, the root element of a
+ * drawn typed block of the type `typeName`: the eyebrow (`data-proof-block-name`) reads
+ * `names.type(typeName)`, and each `<dt>` label reads `names.attribute` of the attribute its
+ * value, the `<dd>` after it, carries in `data-proof-block-attribute`. Only the text of those
+ * labels changes: every `data-` name, the block's id, its values, links and content hole stay as
+ * drawn, and so does each attribute the schema's `toDOM` stamps on the root.
+ *
+ * It reads only the block's own header, the root's direct `data-proof-block-summary` child, and
+ * so names nothing of a typed block inside the content: a drawing of many blocks gets one call
+ * for each typed block in it, with that block's own type. A root with no such header is left as
+ * drawn, as an `ask` is, whose card is not this drawing.
+ *
+ * The call comes once per drawn block, while the drawing is still off the page. A node view names
+ * the DOM it has just made: ProseMirror reads a change of a mounted header's text as an edit and
+ * redraws the block from its state (`SlottedBlockView`). A read-only drawing names each typed
+ * block of a fragment it has drawn before the fragment reaches the page, so a reader is never
+ * shown the schema's tokens first.
+ */
+export function nameTypedBlock(block: Element, typeName: string, names: TypedBlockNames): void {
+  const header = block.querySelector(":scope > [data-proof-block-summary]");
+  if (header === null) return;
+  const eyebrow = header.querySelector("[data-proof-block-name]");
+  if (eyebrow !== null) eyebrow.textContent = names.type(typeName);
+  for (const label of header.querySelectorAll("dt")) {
+    const attribute = label.nextElementSibling?.getAttribute("data-proof-block-attribute");
+    if (attribute != null) label.textContent = names.attribute(attribute);
+  }
+}
+
 /** What an `ask` node says about itself, read once per render from its attributes and content. */
 export interface AskBlockFacts {
   readonly answerText: string;

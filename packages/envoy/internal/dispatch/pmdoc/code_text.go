@@ -16,14 +16,14 @@ import (
 // container's there. It drops it too where it is the document's last, with no line feed, holding
 // nothing past the fence's indentation (fenceEndsEmptyAttr), which is no line of the code, and
 // drops one line either way: a quote takes that line in place of the code's last.
-func fencedCodeText(code *ast.FencedCodeBlock, source []byte) []*Node {
-	return fencedCodeTextPieces(code, source, nil)
+func fencedCodeText(code *ast.FencedCodeBlock, source []byte, text *displayTextRecorder) []*Node {
+	return fencedCodeTextPieces(code, source, text, nil)
 }
 
 // fencedCodeTextPieces is fencedCodeText, and where pieces is not nil, it sets *pieces to the
 // pieces of that text it copies from source (sourcePiece), reusing its array: its lines' pieces
 // (segmentsTextPieces), cut to its text, which is the first part of theirs.
-func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]sourcePiece) []*Node {
+func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, text *displayTextRecorder, pieces *[]sourcePiece) []*Node {
 	value := strings.TrimSuffix(segmentsTextPieces(code.Lines(), source, pieces), "\n")
 	_, closed := code.Attribute(fenceClosedAttr)
 	_, endsEmpty := code.Attribute(fenceEndsEmptyAttr)
@@ -36,6 +36,7 @@ func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]so
 	if value == "" {
 		return nil
 	}
+	text.segments(code.Lines(), source, value, 0, false)
 	return []*Node{{Type: "text", Text: value}}
 }
 
@@ -130,14 +131,14 @@ func enclosingFlow(node ast.Node) ast.Node {
 // one from indented code (onexitcodeindented). Its trailing blank lines are the blank lines it
 // keeps (codeColumns), so two trailing lines of four columns read `code\n`, and so does a document
 // ending `    code\n    \n    ` with no line feed after its last line.
-func codeBlockText(lines *gmtext.Segments, source []byte) []*Node {
-	return codeBlockTextPieces(lines, source, nil)
+func codeBlockText(lines *gmtext.Segments, source []byte, text *displayTextRecorder) []*Node {
+	return codeBlockTextPieces(lines, source, text, nil)
 }
 
 // codeBlockTextPieces is codeBlockText, and where pieces is not nil, it sets *pieces to the pieces
 // of that text it copies from source (sourcePiece), reusing its array: its lines' pieces
 // (segmentsTextPieces), cut to its text, which is the first part of theirs.
-func codeBlockTextPieces(lines *gmtext.Segments, source []byte, pieces *[]sourcePiece) []*Node {
+func codeBlockTextPieces(lines *gmtext.Segments, source []byte, text *displayTextRecorder, pieces *[]sourcePiece) []*Node {
 	value := segmentsTextPieces(lines, source, pieces)
 	if lines.Len() > 0 {
 		last := lines.At(lines.Len() - 1)
@@ -152,5 +153,6 @@ func codeBlockTextPieces(lines *gmtext.Segments, source []byte, pieces *[]source
 	if value == "" {
 		return nil
 	}
+	text.segments(lines, source, value, 0, false)
 	return []*Node{{Type: "text", Text: value}}
 }

@@ -1,0 +1,2184 @@
+{
+  "a": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "first bird",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "second bird",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:02Z",
+                    "id": "mark-2",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " watch "
+            },
+            {
+              "type": "text",
+              "text": "inserted words",
+              "marks": [
+                {
+                  "type": "proofSuggestion",
+                  "attrs": {
+                    "by": "user:alice",
+                    "content": "inserted words",
+                    "createdAt": "2026-01-01T00:00:03Z",
+                    "id": "mark-3",
+                    "kind": "insert",
+                    "status": "pending"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "ask here",
+              "marks": [
+                {
+                  "type": "dispatchAsk",
+                  "attrs": {
+                    "by": "user:alice",
+                    "id": "mark-4"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 65,
+        "references": {
+          "comments": 3,
+          "asks": 1
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-3",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "b": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A red knot meets a "
+            },
+            {
+              "type": "text",
+              "text": "red knot",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 28,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "c": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "First table"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "block-2"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Bird"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Place"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "red knot"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "sandbar"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "blockId": "block-3"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Second table"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "block-4"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Bird"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Place"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "red knot",
+                          "marks": [
+                            {
+                              "type": "proofComment",
+                              "attrs": {
+                                "by": "user:alice",
+                                "createdAt": "2026-01-01T00:00:01Z",
+                                "id": "mark-1",
+                                "resolved": false
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "sandbar"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "heading",
+        "from": 0,
+        "to": 13,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "table",
+        "from": 15,
+        "to": 68,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        },
+        "table": {
+          "rows": [
+            {
+              "id": "block-5",
+              "index": 0,
+              "cells": [
+                {
+                  "id": "block-6",
+                  "row": 0,
+                  "column": 0,
+                  "header": "Bird",
+                  "text": "Bird"
+                },
+                {
+                  "id": "block-7",
+                  "row": 0,
+                  "column": 1,
+                  "header": "Place",
+                  "text": "Place"
+                }
+              ]
+            },
+            {
+              "id": "block-8",
+              "index": 1,
+              "cells": [
+                {
+                  "id": "block-9",
+                  "row": 1,
+                  "column": 0,
+                  "header": "Bird",
+                  "text": "red knot"
+                },
+                {
+                  "id": "block-10",
+                  "row": 1,
+                  "column": 1,
+                  "header": "Place",
+                  "text": "sandbar"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "block-3",
+        "type": "heading",
+        "from": 70,
+        "to": 84,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-4",
+        "type": "table",
+        "from": 86,
+        "to": 139,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        },
+        "table": {
+          "rows": [
+            {
+              "id": "block-11",
+              "index": 0,
+              "cells": [
+                {
+                  "id": "block-12",
+                  "row": 0,
+                  "column": 0,
+                  "header": "Bird",
+                  "text": "Bird"
+                },
+                {
+                  "id": "block-13",
+                  "row": 0,
+                  "column": 1,
+                  "header": "Place",
+                  "text": "Place"
+                }
+              ]
+            },
+            {
+              "id": "block-14",
+              "index": 1,
+              "cells": [
+                {
+                  "id": "block-15",
+                  "row": 1,
+                  "column": 0,
+                  "header": "Bird",
+                  "text": "red knot"
+                },
+                {
+                  "id": "block-16",
+                  "row": 1,
+                  "column": 1,
+                  "header": "Place",
+                  "text": "sandbar"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-17",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-17",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "table",
+              "id": "block-4",
+              "index": 3
+            },
+            {
+              "type": "table_row",
+              "id": "block-14",
+              "index": 1
+            },
+            {
+              "type": "table_cell",
+              "id": "block-15",
+              "index": 0
+            },
+            {
+              "type": "paragraph",
+              "id": "block-17",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "d": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "An item "
+                    },
+                    {
+                      "type": "text",
+                      "text": "in the list",
+                      "marks": [
+                        {
+                          "type": "proofComment",
+                          "attrs": {
+                            "by": "user:alice",
+                            "createdAt": "2026-01-01T00:00:01Z",
+                            "id": "mark-1",
+                            "resolved": false
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Another item"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "block-2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The words "
+                },
+                {
+                  "type": "text",
+                  "text": "in a quote",
+                  "marks": [
+                    {
+                      "type": "proofComment",
+                      "attrs": {
+                        "by": "user:alice",
+                        "createdAt": "2026-01-01T00:00:02Z",
+                        "id": "mark-2",
+                        "resolved": false
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "bullet_list",
+        "from": 0,
+        "to": 36,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-3",
+        "type": "paragraph",
+        "from": 2,
+        "to": 21,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-4",
+        "type": "paragraph",
+        "from": 24,
+        "to": 36,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "blockquote",
+        "from": 38,
+        "to": 60,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-5",
+        "type": "paragraph",
+        "from": 40,
+        "to": 60,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-3",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-3",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "bullet_list",
+              "id": "block-1",
+              "index": 0
+            },
+            {
+              "type": "list_item",
+              "id": "block-6",
+              "index": 0
+            },
+            {
+              "type": "paragraph",
+              "id": "block-3",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-5",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-5",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "blockquote",
+              "id": "block-2",
+              "index": 1
+            },
+            {
+              "type": "paragraph",
+              "id": "block-5",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "e": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "a1",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which release?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Ship: Start the rollout"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Hold: Wait for review"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "A list item"
+                    }
+                  ]
+                },
+                {
+                  "type": "ask",
+                  "attrs": {
+                    "blockId": "a2",
+                    "multiple": false,
+                    "urgency": "med"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which release?"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "bullet_list",
+                      "content": [
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "Ship: Start the rollout"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "list_item",
+                          "attrs": {
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "Hold: Wait for review"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "a1",
+        "type": "ask",
+        "from": 0,
+        "to": 112,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "paragraph",
+        "from": 43,
+        "to": 57,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-3",
+        "type": "bullet_list",
+        "from": 59,
+        "to": 108,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-4",
+        "type": "paragraph",
+        "from": 61,
+        "to": 84,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-5",
+        "type": "paragraph",
+        "from": 87,
+        "to": 108,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-1",
+        "type": "bullet_list",
+        "from": 114,
+        "to": 251,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-6",
+        "type": "paragraph",
+        "from": 116,
+        "to": 127,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "a2",
+        "type": "ask",
+        "from": 131,
+        "to": 251,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-7",
+        "type": "paragraph",
+        "from": 176,
+        "to": 190,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-8",
+        "type": "bullet_list",
+        "from": 194,
+        "to": 245,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-9",
+        "type": "paragraph",
+        "from": 196,
+        "to": 219,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-10",
+        "type": "paragraph",
+        "from": 224,
+        "to": 245,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": []
+  },
+  "f": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " the unreadable ask."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": ":::ask{#a1 urgency=\"med\" multiple=\"false\"}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which release?",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:03Z",
+                    "id": "mark-3",
+                    "resolved": false
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Ship: Start the rollout"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Hold: Wait for review"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Hidden heading"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": ":::"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-2"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:02Z",
+                    "id": "mark-2",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " the unreadable ask."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 26,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      },
+      {
+        "id": "a1",
+        "type": "ask",
+        "from": 28,
+        "to": 159,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-3",
+        "type": "paragraph",
+        "from": 71,
+        "to": 85,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-4",
+        "type": "bullet_list",
+        "from": 87,
+        "to": 136,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-5",
+        "type": "paragraph",
+        "from": 89,
+        "to": 112,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-6",
+        "type": "paragraph",
+        "from": 115,
+        "to": 136,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-7",
+        "type": "heading",
+        "from": 138,
+        "to": 155,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "paragraph",
+        "from": 161,
+        "to": 186,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-2",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-2",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-2",
+              "index": 2
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-3",
+        "mark_id": "mark-3",
+        "block_path": {
+          "id": "block-3",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "ask",
+              "id": "a1",
+              "index": 1
+            },
+            {
+              "type": "paragraph",
+              "id": "block-3",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "g": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Resolve this",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "keep that",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:02Z",
+                    "id": "mark-2",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and accept current."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 44,
+        "references": {
+          "comments": 3,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-3",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "h": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "frontmatter",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "---\ntitle: Shore\n---"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-2"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "مرحبا 🐦 spotted "
+            },
+            {
+              "type": "text",
+              "text": "near the shore",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "frontmatter",
+        "from": 0,
+        "to": 20,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "paragraph",
+        "from": 22,
+        "to": 61,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-2",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-2",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-2",
+              "index": 1
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "i": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Read "
+            },
+            {
+              "type": "text",
+              "text": "the ",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "dispatch://CORE-1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "design",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "dispatch://CORE-1"
+                  }
+                },
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " notes",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "dispatch://CORE-1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " before Monday."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 57,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "j": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Bring "
+            },
+            {
+              "type": "text",
+              "text": "salt",
+              "marks": [
+                {
+                  "type": "proofSuggestion",
+                  "attrs": {
+                    "by": "user:alice",
+                    "content": "pepper",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "kind": "replace",
+                    "status": "pending"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to the "
+            },
+            {
+              "type": "text",
+              "text": "shared",
+              "marks": [
+                {
+                  "type": "proofSuggestion",
+                  "attrs": {
+                    "by": "user:alice",
+                    "content": "first choice",
+                    "createdAt": "2026-01-01T00:00:02Z",
+                    "id": "mark-2",
+                    "kind": "replace",
+                    "status": "pending"
+                  }
+                },
+                {
+                  "type": "proofSuggestion",
+                  "attrs": {
+                    "by": "user:alice",
+                    "content": "second choice",
+                    "createdAt": "2026-01-01T00:00:03Z",
+                    "id": "mark-3",
+                    "kind": "replace",
+                    "status": "pending"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " table."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 31,
+        "references": {
+          "comments": 3,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-3",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "k": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "block-1"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Tracked as CO"
+            },
+            {
+              "type": "text",
+              "text": "RE",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:alice",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "resolved": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-1 since Monday."
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 0,
+        "to": 31,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "l": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "blockId": "c1",
+            "kind": "note",
+            "title": ""
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Keep these words and "
+                },
+                {
+                  "type": "text",
+                  "text": "review this phrase",
+                  "marks": [
+                    {
+                      "type": "proofComment",
+                      "attrs": {
+                        "by": "user:alice",
+                        "createdAt": "2026-01-01T00:00:01Z",
+                        "id": "mark-2",
+                        "resolved": false
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "c1",
+        "type": "callout",
+        "from": 0,
+        "to": 81,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 37,
+        "to": 77,
+        "references": {
+          "comments": 2,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "callout",
+              "id": "c1",
+              "index": 0
+            },
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      },
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-2",
+        "block_path": {
+          "id": "block-1",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "callout",
+              "id": "c1",
+              "index": 0
+            },
+            {
+              "type": "paragraph",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "m": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "code_block",
+          "attrs": {
+            "blockId": "block-1",
+            "language": "mermaid"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A--\u003e"
+            },
+            {
+              "type": "text",
+              "text": "B",
+              "marks": [
+                {
+                  "type": "proofSuggestion",
+                  "attrs": {
+                    "by": "user:alice",
+                    "content": "C",
+                    "createdAt": "2026-01-01T00:00:01Z",
+                    "id": "mark-1",
+                    "kind": "replace",
+                    "status": "pending"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "block-1",
+        "type": "code_block",
+        "from": 0,
+        "to": 20,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-1",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-1",
+          "type": "code_block",
+          "path": [
+            {
+              "type": "code_block",
+              "id": "block-1",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "n": {
+    "markdown_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "a1",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which release?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Ship: "
+                        },
+                        {
+                          "type": "text",
+                          "text": "Start the rollout",
+                          "marks": [
+                            {
+                              "type": "proofComment",
+                              "attrs": {
+                                "by": "user:alice",
+                                "createdAt": "2026-01-01T00:00:01Z",
+                                "id": "mark-1",
+                                "resolved": false
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Hold: Wait for review"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "blocks": [
+      {
+        "id": "a1",
+        "type": "ask",
+        "from": 0,
+        "to": 112,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-1",
+        "type": "paragraph",
+        "from": 43,
+        "to": 57,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-2",
+        "type": "bullet_list",
+        "from": 59,
+        "to": 108,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-3",
+        "type": "paragraph",
+        "from": 61,
+        "to": 84,
+        "references": {
+          "comments": 1,
+          "asks": 0
+        }
+      },
+      {
+        "id": "block-4",
+        "type": "paragraph",
+        "from": 87,
+        "to": 108,
+        "references": {
+          "comments": 0,
+          "asks": 0
+        }
+      }
+    ],
+    "anchors": [
+      {
+        "block_id": "block-3",
+        "mark_id": "mark-1",
+        "block_path": {
+          "id": "block-3",
+          "type": "paragraph",
+          "path": [
+            {
+              "type": "ask",
+              "id": "a1",
+              "index": 0
+            },
+            {
+              "type": "bullet_list",
+              "id": "block-2",
+              "index": 1
+            },
+            {
+              "type": "list_item",
+              "id": "block-5",
+              "index": 0
+            },
+            {
+              "type": "paragraph",
+              "id": "block-3",
+              "index": 0
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

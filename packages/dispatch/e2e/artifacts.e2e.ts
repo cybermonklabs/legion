@@ -640,25 +640,25 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(firstVersion).toHaveCount(0);
   await expect(loading).toHaveCount(0);
 
-  // The plan's Markdown, version 2: a document version's JSON, drawn read-only with its words,
+  // The plan's Markdown, version 2: a document version's JSON, drawn with its words and no editor,
   // the last paragraph of the corpus file.
   const markdown = await openPlanVersion(page, jsonIssue.key, jsonPlan, 2);
   expect(markdown.headers()["content-disposition"]).toBeUndefined();
   const secondVersion = page.getByRole("region", { name: "Document version 2" });
-  const secondEditor = secondVersion.getByRole("textbox", { name: "Document editor" });
+  const secondDocument = secondVersion.getByRole("article", { name: "Document" });
   await expect(secondVersion).toContainText("Second paragraph.");
-  await expect(secondEditor).toHaveAttribute("contenteditable", "false");
+  await expect(secondDocument).toHaveAttribute("data-document-drawn", "true");
+  await expect(secondVersion.getByRole("textbox")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("markdown-version.png") });
 
-  // The version recorded as "": a document version's JSON, which is text, drawn as a mounted
-  // read-only editor that holds nothing. The editor is read, not the error's absence alone.
+  // The version recorded as "": a document version's JSON, which is text, drawn as a document that
+  // holds nothing. The drawn document is read, not the error's absence alone.
   const empty = await openPlanVersion(page, hashless.key, hashlessPlan, 2);
   expect(empty.headers()["content-type"]).toContain("application/json");
   expect(empty.headers()["content-disposition"]).toBeUndefined();
   expect(await empty.json()).toMatchObject({ markdown: "" });
-  await expect(secondEditor).toBeVisible();
-  await expect(secondEditor).toHaveAttribute("contenteditable", "false");
-  await expect(secondEditor).toHaveText("");
+  await expect(secondDocument).toHaveAttribute("data-document-drawn", "true");
+  await expect(secondDocument).toHaveText("");
   await expect(unavailable).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("empty-markdown-version.png") });
 

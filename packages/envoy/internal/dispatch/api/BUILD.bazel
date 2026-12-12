@@ -146,6 +146,7 @@ go_library(
         "line_feeds.go",
         "list_answers.go",
         "live_agent.go",
+        "live_document.go",
         "live_events.go",
         "live_frames.go",
         "live_socket.go",
@@ -192,6 +193,7 @@ go_library(
         "projects.go",
         "put_unchanged_v2.go",
         "question_map_etag.go",
+        "quoted_comments.go",
         "read_classes.go",
         "reader_words.go",
         "reasoning_routes.go",
@@ -265,6 +267,9 @@ go_library(
         "route_api_v1_artifacts_{id}_versions_{number}+get.go",
         "route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
         "route_api_v1_artifacts_{id}_~test_ask-attributes+get.go",
+        "route_api_v1_artifacts_{id}_~test_document-notices+delete.go",
+        "route_api_v1_artifacts_{id}_~test_document-notices+get.go",
+        "route_api_v1_artifacts_{id}_~test_document-notices+put.go",
         "route_api_v1_artifacts_{id}_~test_emptied-task+post.go",
         "route_api_v1_artifacts_{id}_~test_hold-persistence+post.go",
         "route_api_v1_artifacts_{id}_~test_live-write-pauses_{point}+delete.go",
@@ -502,6 +507,7 @@ go_library(
         "route_api_v2_artifacts_{id}_edits+post.go",
         "route_api_v2_artifacts_{id}_events+get.go",
         "route_api_v2_artifacts_{id}_plan-reviews+post.go",
+        "route_api_v2_artifacts_{id}_quoted-comments+post.go",
         "route_api_v2_artifacts_{id}_rebuilds+post.go",
         "route_api_v2_artifacts_{id}_references+get.go",
         "route_api_v2_artifacts_{id}_reviews+get.go",
@@ -576,6 +582,7 @@ go_library(
         "route_api_v2_issues_{key}_messages+get.go",
         "route_api_v2_issues_{key}_messages+post.go",
         "route_api_v2_issues_{key}_plans_{id}+put.go",
+        "route_api_v2_issues_{key}_quoted-comments+post.go",
         "route_api_v2_issues_{key}_references+get.go",
         "route_api_v2_issues_{key}_results+post.go",
         "route_api_v2_issues_{key}_results_dry-run+post.go",
@@ -728,6 +735,7 @@ go_library(
         "test_hooks_fanout.go",
         "test_model.go",
         "text_rewrites.go",
+        "text_sources.go",
         "text_trees.go",
         "thread_followers.go",
         "thread_logins.go",
@@ -1088,6 +1096,10 @@ go_test(
         "correction_events_other_posts_test.go",
         "coverage_test.go",
         "credential_requests_test.go",
+        "current_text_ids_test.go",
+        "current_text_marks_test.go",
+        "current_text_sources_test.go",
+        "current_text_tree_schema_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
         "decision_block_checks_test.go",
@@ -1320,6 +1332,7 @@ go_test(
         "listener_unauthorized_test.go",
         "live_agent_replay_test.go",
         "live_agent_test.go",
+        "live_document_test.go",
         "live_events_horizon_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
@@ -1485,6 +1498,11 @@ go_test(
         "quiet_wait_no_deadline_test.go",
         "quiet_wait_test.go",
         "quote_spans_not_counted_test.go",
+        "quoted_comment_controls_test.go",
+        "quoted_comment_fixture_test.go",
+        "quoted_comment_live_test.go",
+        "quoted_comment_places_test.go",
+        "quoted_comment_versions_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
         "rank_test.go",
@@ -1583,6 +1601,7 @@ go_test(
         "retire_prevention_race_test.go",
         "retire_race_test.go",
         "retire_threads_test.go",
+        "retire_v2_comments_asks_test.go",
         "retire_walkers_test.go",
         "review_order_guard_test.go",
         "review_write_guard_test.go",
@@ -1792,8 +1811,10 @@ go_test(
         "v2_status_option_false_test.go",
         "v2_step_experiment_test.go",
         "v2_upload_precondition_test.go",
+        "version_source_writers_test.go",
         "visual_shot_reads_test.go",
         "waits_test.go",
+        "web_text_read_fixture_test.go",
         "who_waits_test.go",
         "whoami_origins_test.go",
         "whole_text_row_rollout_test.go",
@@ -1846,6 +1867,7 @@ go_test(
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
+        "//packages/dispatch:web/src/features/doc/__fixtures__/text-reads.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
@@ -1861,6 +1883,8 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        # current_text_tree_schema_test.go reads ../pmdoc/testdata/display.json.
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/display.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep

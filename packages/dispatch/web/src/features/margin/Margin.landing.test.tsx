@@ -552,8 +552,10 @@ function RecordingDocument({
       })
     );
     report.current = () => {
-      setMarkPlacements(new Map([["m-1", { pos: 1, top: 900 }]]));
-      setBlockPlacements(new Map([["block-1", { pos: 1, top: 900 }]]));
+      // The editor's box, which the editor's report is measured from (`PlacementMap.root`).
+      const root = document.createElement("div");
+      setMarkPlacements(Object.assign(new Map([["m-1", { pos: 1, top: 900 }]]), { root }));
+      setBlockPlacements(Object.assign(new Map([["block-1", { pos: 1, top: 900 }]]), { root }));
     };
     return () => registerDocument(undefined);
   }, [asked, registerDocument, report, setBlockPlacements, setMarkPlacements]);

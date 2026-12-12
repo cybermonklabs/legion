@@ -28,6 +28,7 @@ import type {
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -85,6 +86,8 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  /** The host's freshness for the reader's identity, else the app's defaults. */
+  freshness?: EventFreshness;
   getAskThread: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
@@ -265,6 +268,7 @@ function answerSubject(askId: string): string {
 
 export function useAskAnswerForm({
   ask,
+  freshness,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -283,6 +287,7 @@ export function useAskAnswerForm({
   // cache holds it, without following the read.
   const viewer = useQuery({
     ...whoAmIQuery(),
+    ...freshness,
     subscribed: !useContext(ReferenceReadsHeld),
   }).data?.login;
   const [questionChoice, setQuestionChoice] = useState(false);

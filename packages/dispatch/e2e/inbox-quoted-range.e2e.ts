@@ -1,6 +1,5 @@
-/** @stack real the pane draws each document from its live room with the comment's mark lit in it,
- *  and the anchor the server orphans when another session deletes the quoted words is what the pane
- *  falls back to */
+/** @stack real the pane draws the server's comment marks, and falls back to the quote when the
+ *  server orphans its anchor after another session deletes those words */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import {
   createArtifactComment,
@@ -183,7 +182,7 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const specMarked = pane.locator(`[data-id="${specMark}"]`);
     await expect(specMarked).toHaveText(SPEC_QUOTE);
-    await expect(specMarked.locator(".dispatch-mark-active")).toHaveCount(1);
+    await expect(specMarked).toHaveClass(/\bdispatch-mark-active\b/);
     await expect.poll(() => markInPaneBox(page, specMark)).toMatchObject({ inside: true });
     await expect(specAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(specAnchored, specBlock)).toBe(true);
@@ -200,8 +199,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const documentMarked = pane.locator(`[data-id="${documentMark}"]`);
     await expect(documentMarked).toHaveText(DOCUMENT_QUOTE);
-    await expect(documentMarked.locator(".dispatch-mark-active")).toHaveCount(1);
-    await expect(pane.locator(`[data-id="${specMark}"] .dispatch-mark-active`)).toHaveCount(0);
+    await expect(documentMarked).toHaveClass(/\bdispatch-mark-active\b/);
+    await expect(pane.locator(`[data-id="${specMark}"].dispatch-mark-active`)).toHaveCount(0);
     await expect.poll(() => markInPaneBox(page, documentMark)).toMatchObject({ inside: true });
     await expect(documentAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(documentAnchored, documentBlock)).toBe(true);
@@ -216,7 +215,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
       "Text changed. The selected range no longer exists in this document."
     );
     await expect(fallback.getByText("The last one before the lease ends.")).toBeVisible();
-    // Longer than the pane waits for the selection to stand still before it reads a document.
+    // Time for a read the third selection would make: the pane reads a document as soon as its
+    // row is selected, and an orphaned thread opens no document, so none should come.
     await page.waitForTimeout(600);
     // One read for each selected row whose thread opens in its document, and nothing else.
     expect([...reads].sort()).toEqual([document.artifact.id, issue.primary_artifact_id].sort());

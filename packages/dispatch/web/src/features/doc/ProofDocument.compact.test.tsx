@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -11,6 +11,7 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
+import { createFrameSizeSource, FrameSizeContext } from "../issue-page/page-frame";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -153,6 +154,70 @@ for (const { awareness, fontPx, layout, widthPx } of [
         view.unmount();
       }
     } finally {
+      getArtifactText.mockRestore();
+      restore();
+    }
+  });
+}
+
+for (const { compact, frameWidth, rem, windowWidth } of [
+  { compact: true, frameWidth: 1279, rem: 16, windowWidth: 1440 },
+  { compact: false, frameWidth: 1280, rem: 16, windowWidth: 390 },
+  { compact: true, frameWidth: 1440, rem: 20, windowWidth: 1800 },
+  { compact: false, frameWidth: 1100, rem: 12, windowWidth: 390 },
+]) {
+  test(`ProofDocument reads a ${frameWidth}px frame at ${rem}px rem at sync, not its ${windowWidth}px window`, async () => {
+    const restore = stubReader(windowWidth, rem);
+    const runtime = fakeDocumentRuntime();
+    const queryClient = createQueryClient();
+    const frame = createFrameSizeSource({ width: compact ? 2000 : 300, rem });
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "sha256:empty-spec",
+      version: null,
+      unsettled: true,
+    });
+    const page = () => (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={runtime.runtime}>
+            <FrameSizeContext.Provider value={frame}>
+              <MarginProvider>
+                <ProofDocument
+                  artifact={artifact}
+                  highlight={undefined}
+                  isClosed={false}
+                  onVersionChange={() => {}}
+                  owner={{ key: "CORE-1", kind: "issue" }}
+                  showDiff={false}
+                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                />
+              </MarginProvider>
+            </FrameSizeContext.Provider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(page());
+    try {
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      // No render follows this measurement; construction must read the source at sync.
+      frame.update({ width: frameWidth, rem });
+      await act(async () => runtime.sync());
+      await waitFor(() => expect(runtime.editors).toHaveLength(1));
+      const connection = runtime.connections[0];
+      const editor = runtime.editors[0];
+      expect(editor?.options.awareness).toBe(compact ? null : connection?.awareness);
+      frame.update({ width: compact ? 2000 : 300, rem });
+      view.rerender(page());
+      expect(runtime.connections).toHaveLength(1);
+      expect(runtime.connections[0]).toBe(connection);
+      expect(runtime.editors).toHaveLength(1);
+      expect(runtime.editors[0]).toBe(editor);
+      expect(connection?.destroyed).toBe(false);
+      expect(editor?.destroyed).toBe(false);
+    } finally {
+      view.unmount();
       getArtifactText.mockRestore();
       restore();
     }

@@ -49,9 +49,9 @@ export interface ReferencePickerCaret {
 }
 
 export interface EditorReferencePicker {
-  /** Called whenever what stands before the caret changes, and with `undefined` whenever there
-   *  is nothing to pick for: no focus, a selection that is not a caret, or a caret in code,
-   *  where a trigger character is code the author typed. */
+  /** Whether the text opens the host's list. A closed list needs no layout read. */
+  needsPosition(text: string): boolean;
+  /** Called with the position of the open list's caret, or `undefined` when it closes. */
   onCaret(caret: ReferencePickerCaret | undefined): void;
   /** Offered every key the document takes, which is every key the reader types in it. A key the
    *  host's picker took - a move through its rows, a pick, a dismissal - reaches the document no
@@ -173,9 +173,12 @@ function sameCaret(
   );
 }
 
-function readCaret(view: EditorView): ReferencePickerCaret | undefined {
+function readCaret(
+  view: EditorView,
+  picker: EditorReferencePicker
+): ReferencePickerCaret | undefined {
   const caret = caretText(view.state);
-  if (caret === undefined) return undefined;
+  if (caret === undefined || !picker.needsPosition(caret.text)) return undefined;
   const { bottom, left, top } = view.coordsAtPos(view.state.selection.head);
   return { bottom, left, text: caret.text, top };
 }
@@ -209,7 +212,7 @@ export const referencePickerPlugin = $prose(
             const state = pickerKey.getState(updated.state);
             const picker = state?.picker ?? null;
             const focused = state?.focused === true;
-            const caret = picker === null || !focused ? undefined : readCaret(updated);
+            const caret = picker === null || !focused ? undefined : readCaret(updated, picker);
             // A picker just set is told where the caret is even when it has not moved: it has
             // been told nothing yet.
             if (picker === told && sameCaret(caret, reported)) return;

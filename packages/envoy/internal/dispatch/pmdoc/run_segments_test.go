@@ -13,7 +13,7 @@ const noOneSpelling = "p &#126;\\\\&#97;*&#126;* a*a*~*~*~\n"
 // inline nodes, that reads back under the most of them does: its first writing and each spelling
 // inlineWithEscapes writes a run in, each written whole, finalResorts' only where final says so.
 func deepestWholeSpelling(nodes []*Node, final bool) int {
-	r := &renderer{}
+	r := newRenderer(renderer{})
 	context := inlineContext{startsLine: true}
 	fused := r.writeInlineRun(nodes, "", context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(0))

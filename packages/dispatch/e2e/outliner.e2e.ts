@@ -717,3 +717,60 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   await expect(item).toBeVisible();
   await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
 });
+
+// SLOW(>=2s): Writes a comment through the margin, then folds and unfolds the section above its block.
+test("in a document shorter than the editor's minimum height, a fold above a commented block moves its card with it", async ({
+  page,
+}) => {
+  const { editor, issue } = await openOutliner(
+    page,
+    "## Folded\n\nHidden one\n\nHidden two\n\n## Next\n\nVisible target words\n",
+    "Visible target words"
+  );
+  // The fold changes neither the room's document nor the size of an editor root held at its
+  // minimum height (`.dispatch-doc .milkdown .editor`, 24rem), so nothing but the fold itself can
+  // have the margin read its places again.
+  await expect(editor).toContainClass("editor");
+  const minimum = await page.evaluate(
+    () => 24 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+  );
+  await selectEditorText(page, "target words");
+  await barAction(page, "Comment");
+  const form = page.getByRole("form", { name: "Comment composer" });
+  await form.getByLabel("Comment").fill("A note below a fold.");
+  await form.getByRole("button", { exact: true, name: "Send" }).click();
+  let commentId: string | undefined;
+  await expect
+    .poll(async () => {
+      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
+        (candidate) => candidate.body === "A note below a fold."
+      )?.id;
+      return commentId;
+    })
+    .toBeTruthy();
+  const card = marginCard(page, commentId ?? "");
+  const target = editor.locator("p", { hasText: "Visible target words" });
+  const hidden = editor.locator("p", { hasText: "Hidden two" });
+  const folded = editor.locator("h2", { hasText: "Folded" });
+  const top = async (locator: Locator) =>
+    (await settledValue("box", () => locator.boundingBox()))?.y ?? Number.NaN;
+  const editorHeight = async () =>
+    (await settledValue("editor box", () => editor.boundingBox()))?.height ?? Number.NaN;
+  await expect(card).toBeVisible();
+  const openTarget = await top(target);
+  const openCard = await top(card);
+  expect(Math.abs(openCard - openTarget)).toBeLessThan(8);
+  expect(await editorHeight()).toBeCloseTo(minimum, 0);
+
+  await (await blockControl(page, folded, "Fold block")).click();
+  await expect(hidden).not.toBeVisible();
+  expect(await editorHeight()).toBeCloseTo(minimum, 0);
+  // The block moves up by the folded paragraphs, and its card follows it.
+  const foldedTarget = await top(target);
+  expect(foldedTarget).toBeLessThan(openTarget - 8);
+  await expect.poll(async () => Math.abs((await top(card)) - foldedTarget) < 8).toBe(true);
+
+  await (await blockControl(page, folded, "Unfold block")).click();
+  await expect(hidden).toBeVisible();
+  await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
+});

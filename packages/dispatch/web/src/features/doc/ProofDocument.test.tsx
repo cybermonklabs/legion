@@ -1,11 +1,14 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { installCssHighlights } from "../../__tests__/css-highlights";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -16,14 +19,25 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  ArtifactVersionText,
+  IssueDetails,
+  IssueReferenceSummary,
+  Version,
+} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
-import { marginComposeSendKey } from "../margin/margin-context";
+import { reportedPlacement, useCardStack } from "../margin/card-stack";
+import { marginComposeSendKey, useMargin } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { artifactTextQuery, EVENT_FRESH } from "../refs/reference-target";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
+import { readDocumentCounts } from "./document-counters";
+import { liveTextQueryOptions } from "./document-queries";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -249,6 +263,64 @@ test("ProofDocument focuses a block named by the document hash after the editor 
   }
 });
 
+test("host callbacks and freshness can change during a build without replacing its editor or unsent edits", async () => {
+  const originalUrl = window.location.href;
+  window.history.replaceState(null, "", "/");
+  const fake = fakeDocumentRuntime();
+  const releaseBuild = fake.holdBuilds();
+  const callbacks: string[] = [];
+  let handle: EditorHandle | undefined;
+  let landed: { handle: EditorHandle; blockId: string } | undefined;
+  const { rerender, sync, view } = renderProofDocument({
+    fake,
+    onEditorConstructed: () => callbacks.push("constructed"),
+    onEditorHandle: () => callbacks.push("old handle"),
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    expect(callbacks).toEqual(["constructed"]);
+    const connection = fake.connections[0];
+    if (connection === undefined) throw new Error("connection missing");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("Unsent changes")]);
+    connection.doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+    rerender({
+      freshness: EVENT_FRESH,
+      onBlockLanded: (editor, blockId) => {
+        landed = { handle: editor, blockId };
+      },
+      onEditorConstructed: () => callbacks.push("rebuilt"),
+      onEditorHandle: (editor) => {
+        handle = editor;
+        callbacks.push(editor === undefined ? "torn down" : "ready");
+      },
+    });
+    await act(async () => {
+      releaseBuild();
+      await settle();
+    });
+    await waitFor(() => expect(callbacks).toEqual(["constructed", "ready"]));
+    act(() => {
+      window.history.replaceState(null, "", "#b-block-1");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    if (handle === undefined) throw new Error("the rebuilt document handed over no editor");
+    expect(landed).toEqual({ handle, blockId: "block-1" });
+    expect(fake.editors[0]?.focusedBlocks).toContain("block-1");
+    expect(fake.connections).toEqual([connection]);
+    expect(fake.editors).toHaveLength(1);
+    expect(fake.editors[0]?.destroyed).toBe(false);
+    expect(connection.destroyed).toBe(false);
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toContain("Unsent changes");
+  } finally {
+    releaseBuild();
+    view.unmount();
+    window.history.replaceState(null, "", originalUrl);
+  }
+  expect(callbacks).toEqual(["constructed", "ready", "torn down"]);
+});
+
 test("ProofDocument copies a block link whose fragment names the block as encodeBlockId writes it", async () => {
   const originalClipboard = navigator.clipboard;
   const copied: string[] = [];
@@ -371,24 +443,7 @@ test("a read of the document asked before a version is named does not take the v
 });
 
 test("ProofDocument highlights a routed search term again after route and document changes", async () => {
-  class TestHighlight {
-    readonly ranges: Range[];
-
-    constructor(...ranges: Range[]) {
-      this.ranges = ranges;
-    }
-  }
-  const styleApi = window as unknown as {
-    CSS?: { highlights?: Map<string, TestHighlight> };
-    Highlight?: typeof TestHighlight;
-  };
-  const originalCss = Object.getOwnPropertyDescriptor(styleApi, "CSS");
-  const originalHighlight = Object.getOwnPropertyDescriptor(styleApi, "Highlight");
-  const highlights = new Map<string, TestHighlight>();
-  Object.defineProperties(styleApi, {
-    CSS: { configurable: true, value: { highlights } },
-    Highlight: { configurable: true, value: TestHighlight },
-  });
+  const { highlights, restore } = installCssHighlights();
   const { connections, editors, margin, rerender, sync, view } = renderProofDocument({
     fake: fakeDocumentRuntime({ text: "The astrolabe reads altitude." }),
     highlightTerm: "astrolabe",
@@ -432,16 +487,7 @@ test("ProofDocument highlights a routed search term again after route and docume
     });
   } finally {
     view.unmount();
-    if (originalHighlight === undefined) {
-      delete styleApi.Highlight;
-    } else {
-      Object.defineProperty(styleApi, "Highlight", originalHighlight);
-    }
-    if (originalCss === undefined) {
-      delete styleApi.CSS;
-    } else {
-      Object.defineProperty(styleApi, "CSS", originalCss);
-    }
+    restore();
   }
 });
 
@@ -682,7 +728,7 @@ test("ProofDocument keeps the live editor mounted while a version is shown and d
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Version one",
@@ -732,7 +778,7 @@ test("ProofDocument compares a selected version with the current settled text wh
     version: 2,
     unsettled: false,
   });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Use SQLite",
@@ -741,10 +787,9 @@ test("ProofDocument compares a selected version with the current settled text wh
     summary: null,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+  const { view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {
-    await sync();
     await waitFor(() => {
       const diff = within(view.container).getByTestId("change-view");
       expect(diff.querySelector("del")?.textContent).toBe("SQLite");
@@ -796,7 +841,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     ).toBeInTheDocument();
     expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
     expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
-    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1, { marks: true });
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();
@@ -806,7 +851,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
 test("ProofDocument shows the current document when Version changes back to Current", async () => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Historical document",
@@ -824,6 +869,120 @@ test("ProofDocument shows the current document when Version changes back to Curr
     await waitFor(() =>
       expect(within(view.container).getByRole("article")).toHaveTextContent("The live document")
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["T3: a page opened at a past version opens one connection only on turning to Current", false],
+  ["T4: turning back to a past version keeps that body, connection and editor", true],
+] as const)("%s", async (_name, turnBack) => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const loadTransport = spyOn(fake.runtime, "loadTransport");
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1, "marks"], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "Past text",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const { rerender, sync, toolbar, view } = renderProofDocument({ fake, queryClient, version: 1 });
+  try {
+    expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+    expect(view.container.querySelector("[data-live-document]")).toBeNull();
+    expect(toolbar.current).toBeDefined();
+    expect(toolbar.current?.connection).toBeUndefined();
+    expect(loadTransport).not.toHaveBeenCalled();
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+
+    rerender({ version: undefined });
+    await sync();
+    act(() => fake.status("connected"));
+    const editor = await within(view.container).findByRole("textbox", { name: "Document editor" });
+    const body = view.container.querySelector("[data-live-document]");
+    expect(body).toContainElement(editor);
+    expect(body).not.toHaveAttribute("hidden");
+    await waitFor(() => expect(toolbar.current?.connection).toBe("connected"));
+    expect(readDocumentCounts()).toEqual({ sockets: 1, ydocs: 1, editors: 1 });
+
+    if (turnBack) {
+      rerender({ version: 1 });
+      expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+      expect(view.container.querySelector("[data-live-document]")).toBe(body);
+      expect(body).toHaveAttribute("hidden");
+      expect(body).toContainElement(editor);
+      expect(toolbar.current?.connection).toBe("connected");
+      expect(readDocumentCounts()).toEqual({ sockets: 1, ydocs: 1, editors: 1 });
+    }
+  } finally {
+    view.unmount();
+    loadTransport.mockRestore();
+  }
+});
+
+// A past version draws its threads' anchor marks, so the page reads it with them:
+// `Dispatch-Marks: 1` beside the `Dispatch-Trees: 1` every request carries. The live text the
+// page reads beside it draws no thread, and neither does a reference's preview of the document -
+// of a version it pins, under a key of its own, or of the live text, which is the page's own read
+// (`artifactTextQuery`): each is read with the tree and no marks, as before the header.
+test("a past version is read with its anchor marks, and the live text and a reference's preview without them", async () => {
+  // The live text's read goes to Dispatch here, so its headers are seen.
+  spyOn(api, "getArtifactText").mockRestore();
+  const reads: { marks: string | null; path: string; trees: string | null }[] = [];
+  const read = (request: Request) => {
+    reads.push({
+      marks: request.headers.get("Dispatch-Marks"),
+      path: new URL(request.url).pathname,
+      trees: request.headers.get("Dispatch-Trees"),
+    });
+  };
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/text", ({ request }) => {
+      read(request);
+      return Response.json({
+        markdown: "The live document",
+        token: "sha256:spec-text",
+        unsettled: false,
+        version: 2,
+      } satisfies ArtifactText);
+    }),
+    http.get("/api/v1/artifacts/:id/versions/:number", ({ request }) => {
+      read(request);
+      return Response.json({
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-09T00:00:00Z",
+        markdown: "Past text",
+        named: false,
+        number: 1,
+        summary: null,
+      } satisfies ArtifactVersionText);
+    })
+  );
+  const queryClient = createQueryClient();
+  const { view } = renderProofDocument({ queryClient, version: 1 });
+  try {
+    expect(await within(view.container).findByText("Past text")).toBeInTheDocument();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(artifactTextQuery(artifact.id, undefined).queryKey).toEqual(
+      liveTextQueryOptions(artifact.id).queryKey
+    );
+    await queryClient.fetchQuery(artifactTextQuery(artifact.id, undefined));
+    await queryClient.fetchQuery(artifactTextQuery(artifact.id, 1));
+
+    const text = "/api/v1/artifacts/artifact-1/text";
+    const version = "/api/v1/artifacts/artifact-1/versions/1";
+    expect(reads).toHaveLength(3);
+    expect(reads).toEqual(
+      expect.arrayContaining([
+        { marks: "1", path: version, trees: "1" },
+        { marks: null, path: text, trees: "1" },
+        { marks: null, path: version, trees: "1" },
+      ])
+    );
+    expect(reads.at(-1)).toEqual({ marks: null, path: version, trees: "1" });
   } finally {
     view.unmount();
   }
@@ -949,13 +1108,14 @@ test("ProofDocument links to the current version when a historic version is unav
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("version not found")
   );
-  const { view } = renderProofDocument({ version: 9 });
+  const { connections, view } = renderProofDocument({ version: 9 });
 
   try {
     await within(view.container).findByText("No version 9 of spec.md.");
     expect(
       within(view.container).getByRole("link", { name: "View current version" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec");
+    expect(connections).toHaveLength(0);
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();
@@ -1307,37 +1467,17 @@ test("the marks projection reaches the editor on sync and on every change", asyn
 });
 
 test("mark placements are published to the margin after document changes", async () => {
-  const schema = new Schema({
-    marks: {
-      dispatchAsk: { attrs: { by: {}, id: {} } },
-      proofComment: { attrs: { by: {}, id: {} } },
-    },
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "inline*", group: "block" },
-      text: { group: "inline" },
-    },
-  });
-  const comment = schema.marks.proofComment.create({ by: "alice", id: "c-1" });
-  const ask = schema.marks.dispatchAsk.create({ by: "bob", id: "a-1" });
-  const initialDocument = schema.node("doc", undefined, [
-    schema.node("paragraph", undefined, [schema.text("The "), schema.text("quick", [comment])]),
-  ]);
-  const changedDocument = schema.node("doc", undefined, [
-    schema.node("paragraph", undefined, [schema.text("The "), schema.text("quick", [ask])]),
-  ]);
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  let editorState: { doc: ProseMirrorNode } | undefined;
+  let markPlacements = new Map([["c-1", { pos: 5, top: 40 }]]);
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    editorState = handle.view.state as unknown as { doc: ProseMirrorNode };
-    editorState.doc = initialDocument;
-    handle.markOffsets = () =>
-      new Map([
-        ["c-1", 40],
-        ["a-1", 72],
-      ]);
+    handle.readPlacements = () => ({
+      blocks: new Map(),
+      marks: Object.assign(new Map(markPlacements), { root }),
+      layout: {},
+      readEveryBlock: true,
+    });
     return handle;
   };
   const { connections, editors, margin, sync, view } = renderProofDocument({ fake });
@@ -1349,10 +1489,7 @@ test("mark placements are published to the margin after document changes", async
       expect(margin.current?.markPlacements.get("c-1")).toEqual({ pos: 5, top: 40 })
     );
 
-    if (editorState === undefined) {
-      throw new Error("The editor state was not captured.");
-    }
-    editorState.doc = changedDocument;
+    markPlacements = new Map([["a-1", { pos: 5, top: 72 }]]);
     act(() => connections[0]?.doc.getXmlFragment("prosemirror").delete(0, 1));
     await waitFor(() => {
       expect(margin.current?.markPlacements.get("c-1")).toBeUndefined();
@@ -1362,6 +1499,283 @@ test("mark placements are published to the margin after document changes", async
     view.unmount();
   }
 });
+
+test.each(["pending", "placement"] as const)(
+  "plain edits do not commit React for unchanged %s presentation",
+  async (source) => {
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    const layout = {};
+    let presses = 0;
+    let reads = 0;
+    let commits = 0;
+    const createEditor = fake.runtime.createEditor;
+    fake.runtime.createEditor = async (root, options) => {
+      const handle = await createEditor(root, options);
+      const blocks = Object.assign(
+        new Map(Array.from({ length: 10_000 }, (_, i) => [`b${i}`, { pos: i * 6, top: i * 20 }])),
+        { root }
+      );
+      handle.readPlacements = () => {
+        reads++;
+        return {
+          blocks,
+          layout,
+          marks: Object.assign(new Map([["comment", { pos: 40 + presses, top: 120 }]]), { root }),
+          readEveryBlock: false,
+        };
+      };
+      return handle;
+    };
+    const { connections, margin, pending, status, sync, toolbar, view } = renderProofDocument({
+      fake,
+      onCommit: () => commits++,
+    });
+    try {
+      await sync();
+      act(() => status("connected"));
+      await waitFor(() => {
+        expect(toolbar.current?.connection).toBe("connected");
+        expect(margin.current?.markPlacements.get("comment")?.top).toBe(120);
+      });
+      await act(frameAndTasks);
+      const initialReads = reads;
+      const initialCommits = commits;
+      const paragraph = connections[0]?.doc.getXmlFragment("prosemirror").get(0);
+      const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+      if (!(text instanceof Y.XmlText)) throw new Error("missing fake editor's text");
+      for (let n = 0; n < 20; n++) {
+        await act(async () => {
+          presses++;
+          if (source === "pending") {
+            pending({ count: presses, readOnly: false, rebuiltAt: undefined, stored: true });
+          } else {
+            text.insert(text.length, "x");
+          }
+          await frameAndTasks();
+        });
+      }
+      if (source === "placement") {
+        expect(text.toString()).toBe(`The live document${"x".repeat(20)}`);
+        expect(reads - initialReads).toBe(20);
+      }
+      expect(commits - initialCommits).toBeLessThanOrEqual(1);
+      if (source === "pending") {
+        act(() => status("offline"));
+        await waitFor(() => expect(toolbar.current?.pending?.count).toBe(20));
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+/** One card, stacked against the mark the live editor reports, as each region of the margin
+ *  stacks its cards (`useCardStack`). */
+function MarkCard({ id }: { id: string }) {
+  const { markPlacements } = useMargin();
+  const { cardRef, region, topOf } = useCardStack(
+    [id],
+    (key) => key,
+    (key) => reportedPlacement(markPlacements, key)
+  );
+  return (
+    <section aria-label="Cards" ref={region}>
+      <div ref={cardRef(id)} style={{ top: `${topOf(id)}px` }}>
+        <article aria-label="Card">A card</article>
+      </div>
+    </section>
+  );
+}
+
+// A read whose layout is unchanged publishes nothing and has the margin's stacks place their
+// cards again (`placementsRead`): the editor's box, which each placement is measured from, can
+// move while every placement stays the same, and the card follows that box.
+test("a read with an unchanged layout moves a card after its editor's box moves", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const layout = {};
+  // The editor's box, which the mark's reported top, 120, is measured from, and the top of the
+  // card's region, 100.
+  let editorTop = 380;
+  const box = (top: number) =>
+    ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
+  let editor: HTMLElement | undefined;
+  const createEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    const dom = handle.view.dom;
+    editor = dom;
+    dom.getBoundingClientRect = () => box(editorTop);
+    handle.readPlacements = () => ({
+      blocks: Object.assign(new Map(), { root: dom }),
+      layout,
+      marks: Object.assign(new Map([["comment", { pos: 5, top: 120 }]]), { root: dom }),
+      readEveryBlock: false,
+    });
+    return handle;
+  };
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
+  });
+  const sizes = installResizeObserver();
+  const { margin, status, sync, view } = renderProofDocument({
+    beside: <MarkCard id="comment" />,
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
+    await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
+    const published = margin.current?.markPlacements;
+    if (editor === undefined) throw new Error("the document built no editor");
+    // Content above the editor moves its box down the page. The editor's next read, at a resize
+    // of its root, finds its layout as it was.
+    editorTop = 440;
+    sizes.resize(editor);
+    await act(frameAndTasks);
+    expect(card?.style.top).toBe(`${440 + 120 - 100}px`);
+    expect(margin.current?.markPlacements).toBe(published);
+  } finally {
+    view.unmount();
+    sizes.restore();
+    rect.mockRestore();
+  }
+});
+
+// A fold, which is the reader's own, and a picture that finishes loading move the blocks below
+// them with no edit, and where the document is shorter than the editor's minimum height with no
+// resize of its root either. The read after each finds a new layout, and the card follows it.
+test.each([
+  [
+    "a fold hides a block in the editor",
+    (block: HTMLElement, _picture: HTMLElement) => block.setAttribute(OUTLINE_HIDDEN_ATTR, ""),
+  ],
+  [
+    "a picture in the editor loads",
+    (_block: HTMLElement, picture: HTMLElement) => picture.dispatchEvent(new Event("load")),
+  ],
+] as const)(
+  "a card moves to the read after %s, with no resize and no edit",
+  async (_name, trigger) => {
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    let layout = {};
+    let markTop = 120;
+    // The editor's box, 380, which the mark's reported top is measured from, and the top of the
+    // card's region, 100, as in the row above.
+    const box = (top: number) =>
+      ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
+    const block = document.createElement("p");
+    const picture = block.appendChild(document.createElement("img"));
+    let editor: HTMLElement | undefined;
+    const createEditor = fake.runtime.createEditor;
+    fake.runtime.createEditor = async (root, options) => {
+      const handle = await createEditor(root, options);
+      const dom = handle.view.dom;
+      editor = dom;
+      dom.append(block);
+      dom.getBoundingClientRect = () => box(380);
+      handle.readPlacements = () => ({
+        blocks: Object.assign(new Map(), { root: dom }),
+        layout,
+        marks: Object.assign(new Map([["comment", { pos: 5, top: markTop }]]), { root: dom }),
+        readEveryBlock: false,
+      });
+      return handle;
+    };
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ): DOMRect {
+      return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
+    });
+    const sizes = installResizeObserver();
+    const { status, sync, view } = renderProofDocument({
+      beside: <MarkCard id="comment" />,
+      fake,
+    });
+    try {
+      await sync();
+      act(() => status("connected"));
+      const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
+      await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
+      await act(frameAndTasks);
+      expect(editor?.contains(picture)).toBe(true);
+      // The next read finds the mark 60 px lower, in a layout of its own.
+      layout = {};
+      markTop = 180;
+      await act(async () => {
+        trigger(block, picture);
+        await frameAndTasks();
+      });
+      expect(card?.style.top).toBe(`${380 + 180 - 100}px`);
+    } finally {
+      view.unmount();
+      sizes.restore();
+      rect.mockRestore();
+    }
+  }
+);
+
+test.each(["block offsets", "ordered blocks", "read watermark", "version list"] as const)(
+  "another version does not commit React for unchanged %s presentation",
+  async (source) => {
+    const queryClient = createQueryClient();
+    const readKey = ["document-read", artifact.id];
+    const blockKey = ["artifact", artifact.id, "blocks"];
+    const artifactKey = ["artifact", artifact.id];
+    const blocks = Array.from({ length: 10_000 }, (_, i) => ({
+      from: i * 6,
+      id: `b${i}`,
+      references: { asks: 0, comments: i === 0 ? 1 : 0 },
+      to: i * 6 + 5,
+      type: "paragraph",
+    }));
+    queryClient.setQueryData(readKey, {
+      artifact_id: artifact.id,
+      read_at: null,
+      version: source === "ordered blocks" ? 1 : null,
+    });
+    queryClient.setQueryData(["references", "to", "dispatch://CORE-1/spec", "part_of"], {
+      edges: [],
+    });
+    queryClient.setQueryData(blockKey, blocks);
+    queryClient.setQueryData(artifactKey, artifact);
+    let commits = 0;
+    const { editors, sync, view } = renderProofDocument({
+      queryClient,
+      onCommit: () => commits++,
+    });
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      await act(frameAndTasks);
+      const initialCommits = commits;
+      for (let i = 1; i <= 20; i++) {
+        await act(async () => {
+          if (source === "version list") {
+            queryClient.setQueryData(artifactKey, { ...artifact, name: `spec-${i}.md` });
+          } else if (source !== "read watermark") {
+            queryClient.setQueryData(
+              blockKey,
+              blocks.map((block) => ({ ...block, from: block.from + i, to: block.to + i }))
+            );
+          } else {
+            queryClient.setQueryData(readKey, {
+              artifact_id: artifact.id,
+              read_at: "2026-09-09T00:00:00Z",
+              version: i,
+            });
+          }
+          await frameAndTasks();
+        });
+      }
+      expect(commits - initialCommits).toBeLessThanOrEqual(1);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 /** Presses Control+Alt+M on `target` through the application's registry, as `KeymapProvider`'s
  *  window listener does, and answers whether a binding claimed it. */
@@ -1419,45 +1833,7 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
   expect(appKeymap.describe().some((entry) => entry.id === "comment-on-selection")).toBe(false);
 });
 
-// ---------------------------------------------------------------------------------------------
-// `surface="pane"`: the same live document drawn in a reading column beside a list (the Inbox's).
-// It takes no edits, publishes no presence, and claims none of the page-level singletons.
-// ---------------------------------------------------------------------------------------------
-
-const openDecision: Ask = {
-  anchor: null,
-  answer: null,
-  author: { id: "01a086ad", kind: "session", origin: { session_title: "Architect for CORE-1" } },
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
-  block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
-  block_id: "ship_it",
-  created_at: "2026-09-09T00:00:00Z",
-  edited_at: null,
-  id: "ask-1",
-  issue_key: "CORE-1",
-  kind: "question",
-  multiple: false,
-  opened_event_id: 1,
-  options: [{ label: "Ship" }, { label: "Hold" }],
-  question: "Should we ship?",
-  state: "open",
-  urgency: "high",
-};
-
-test("a pane's editor is read-only and publishes no presence, where the page's takes edits and does", async () => {
-  const pane = renderProofDocument({ surface: "pane" });
-  try {
-    await pane.sync();
-    await waitFor(() => expect(pane.editors).toHaveLength(1));
-    expect(pane.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
-    expect(pane.editors[0]?.access).toBe("read");
-  } finally {
-    pane.view.unmount();
-  }
-
+test("the page's editor takes edits and publishes presence", async () => {
   const page = renderProofDocument();
   try {
     await page.sync();
@@ -1472,99 +1848,10 @@ test("a pane's editor is read-only and publishes no presence, where the page's t
   }
 });
 
-test("a read-only admission and a close each leave a pane read-only", async () => {
-  const { admit, editors, rerender, sync, view } = renderProofDocument({ surface: "pane" });
+test("the page writes a dispatch-search highlight for a routed term", async () => {
+  const { highlights, restore } = installCssHighlights();
 
   try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    act(() => admit(false));
-    expect(editors[0]?.access).toBe("read");
-    act(() => rerender({ isClosed: true }));
-    expect(editors[0]?.access).toBe("read");
-    act(() => rerender({ isClosed: false }));
-    expect(editors[0]?.access).toBe("read");
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a pane registers no document with the margin, reports no toolbar and shows no Open-decisions navigator", async () => {
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
-    { ...openDecision, last_reply: null },
-  ]);
-  const paneClient = createQueryClient();
-  paneClient.setQueryData(["asks", "CORE-1"], [openDecision]);
-  const pane = renderProofDocument({ queryClient: paneClient, surface: "pane" });
-  try {
-    await pane.sync();
-    await waitFor(() => expect(pane.editors).toHaveLength(1));
-    expect(pane.margin.current?.documentBridge).toBeUndefined();
-    expect(pane.toolbarChanges).toEqual([]);
-    expect(
-      within(pane.view.container).queryByRole("navigation", { name: "Open decisions" })
-    ).not.toBeInTheDocument();
-  } finally {
-    pane.view.unmount();
-  }
-  // Not even the unmount's "there is no toolbar now", which would clear a host's own controls.
-  expect(pane.toolbarChanges).toEqual([]);
-
-  // The same document on its own page claims all three.
-  const pageClient = createQueryClient();
-  pageClient.setQueryData(["asks", "CORE-1"], [openDecision]);
-  const page = renderProofDocument({ queryClient: pageClient });
-  try {
-    await page.sync();
-    await waitFor(() => expect(page.margin.current?.documentBridge).toBeDefined());
-    expect(page.toolbar.current).not.toBeUndefined();
-    expect(
-      await within(page.view.container).findByRole("navigation", { name: "Open decisions" })
-    ).toBeDefined();
-  } finally {
-    page.view.unmount();
-    listIssueAsks.mockRestore();
-  }
-});
-
-test("a pane writes no dispatch-search highlight, where the page writes one for the same term", async () => {
-  class TestHighlight {
-    readonly ranges: Range[];
-
-    constructor(...ranges: Range[]) {
-      this.ranges = ranges;
-    }
-  }
-  const styleApi = window as unknown as {
-    CSS?: { highlights?: Map<string, TestHighlight> };
-    Highlight?: typeof TestHighlight;
-  };
-  const originalCss = Object.getOwnPropertyDescriptor(styleApi, "CSS");
-  const originalHighlight = Object.getOwnPropertyDescriptor(styleApi, "Highlight");
-  const highlights = new Map<string, TestHighlight>();
-  Object.defineProperties(styleApi, {
-    CSS: { configurable: true, value: { highlights } },
-    Highlight: { configurable: true, value: TestHighlight },
-  });
-
-  try {
-    const pane = renderProofDocument({
-      fake: fakeDocumentRuntime({ text: "The astrolabe reads altitude." }),
-      highlightTerm: "astrolabe",
-      surface: "pane",
-    });
-    try {
-      await pane.sync();
-      await waitFor(() => expect(pane.editors).toHaveLength(1));
-      // Each of the three ways a page writes the registry: the bind, a routed term, a document
-      // change.
-      pane.rerender({ highlightTerm: "altitude" });
-      act(() => pane.connections[0]?.doc.getXmlFragment("prosemirror").delete(0, 1));
-      expect(highlights.has("dispatch-search")).toBe(false);
-    } finally {
-      pane.view.unmount();
-    }
-
     const page = renderProofDocument({
       fake: fakeDocumentRuntime({ text: "The astrolabe reads altitude." }),
       highlightTerm: "astrolabe",
@@ -1578,28 +1865,7 @@ test("a pane writes no dispatch-search highlight, where the page writes one for 
       page.view.unmount();
     }
   } finally {
-    if (originalHighlight === undefined) {
-      delete styleApi.Highlight;
-    } else {
-      Object.defineProperty(styleApi, "Highlight", originalHighlight);
-    }
-    if (originalCss === undefined) {
-      delete styleApi.CSS;
-    } else {
-      Object.defineProperty(styleApi, "CSS", originalCss);
-    }
-  }
-});
-
-test("a pane pushes no document keymap scope and registers no binding of its own", async () => {
-  const { editors, sync, view } = renderProofDocument({ surface: "pane" });
-
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    expect(appKeymap.describe().some((entry) => entry.id === "comment-on-selection")).toBe(false);
-  } finally {
-    view.unmount();
+    restore();
   }
 });
 

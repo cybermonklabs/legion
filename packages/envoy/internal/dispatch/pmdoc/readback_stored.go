@@ -157,7 +157,7 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 			rest.Children = append(rest.Children, block)
 			continue
 		}
-		if !isTextblock(block.Type) {
+		if !IsTextblock(block.Type) {
 			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable)
 			if err != nil || blocking != "" {
 				return nil, nil, blocking, err
@@ -189,7 +189,7 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 // blocking is as setAside's.
 func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
 	cell := node.Type == "table_header" || node.Type == "table_cell"
-	if isTextblock(node.Type) || cell {
+	if IsTextblock(node.Type) || cell {
 		refusal, err := refusedAlone(node)
 		if err != nil || refusal == nil {
 			return node, nil, "", err

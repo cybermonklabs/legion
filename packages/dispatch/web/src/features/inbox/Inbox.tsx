@@ -2492,9 +2492,8 @@ function InboxBody({
     target?.focus({ preventScroll: true });
   });
   /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
-   *  whole column. The column of a question written as a decision block draws the whole live
-   *  document, and `ProofDocument` hosts an answerable card for every open block of it
-   *  (`ProofDocument.tsx`), so the first `[data-ask-option]` under the column is the first open
+   *  whole column. The pane draws the whole document, and `DocumentView` hosts an answerable card
+   *  for every open block of it, so the first `[data-ask-option]` is the first open
    *  block's, which is another question than the one the reader selected. Null where the
    *  selected row has no card drawn for it: an approval, whose column is the document's
    *  version and whose answer is the head's own Approve, a document whose block has not
@@ -2629,7 +2628,9 @@ function InboxBody({
       quoteReplyKey(
         "Quote selected words in a reply",
         quoteSelection,
-        () => askCardActions(cardHand())?.hasSelection() !== true && quotableSelection() !== null
+        () =>
+          askCardActions(cardHand())?.hasSelection() !== true &&
+          quotableSelection()?.quote !== undefined
       ),
       defineSelectionKey(
         () =>

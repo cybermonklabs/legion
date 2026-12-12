@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -17,13 +17,12 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { useCardStack } from "./card-stack";
-import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
+import { reportedPlacement, useCardStack } from "./card-stack";
+import type { DecisionMarginItem, PlacementMap } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
@@ -61,7 +60,7 @@ function MarginDecisionText({
  *  as its plain words (`useDecisionHeadingWords`); with no page to link to it is drawn by the
  *  renderer, as the passage is. Both are the record of the document the decision is written
  *  in, which its Keep and Change write against (`DecisionMarginItem.documentId`). */
-export function DecisionCard({
+export const DecisionCard = memo(function DecisionCard({
   hovered = false,
   isClosed,
   issueKey,
@@ -169,19 +168,10 @@ export function DecisionCard({
       )}
     </article>
   );
-}
+});
 
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
-
-/** A decision's block, or null where it is not drawn. Its card is placed by that block, or,
- *  where folds hide it, by the block's outermost ancestor-or-self that a fold hides (`foldAnchor`,
- *  in `useCardStack`), so that no box read lays out what a fold hides. */
-function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
-  );
-}
 
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
@@ -205,25 +195,27 @@ export function DecisionList({
   onSelect,
   selectedItemId,
 }: {
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementMap;
   decisions: readonly DecisionMarginItem[];
   hoveredItemId: string | undefined;
   isClosed: boolean;
   issueKey: string;
-  onSelect(id: string, blockId: string): void;
+  onSelect(id: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block a fold hides wants its
-  // fold's place, and one whose block has no placement yet stacks below the card before it.
-  const placementOf = (item: DecisionMarginItem) => blockPlacements.get(item.blockId);
-  const { cardRef, height, region, topOf } = useCardStack(
-    decisions,
-    decisionKey,
-    placementOf,
-    decisionElementFor
-  );
+  // A card wants its block's height in the document, as the editor reports it: the fold's place
+  // for one whose block a fold hides (`readPlacements`). One whose block has no placement yet
+  // stacks below the card before it.
+  const placementOf = (item: DecisionMarginItem) =>
+    reportedPlacement(blockPlacements, item.blockId);
+  const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, placementOf);
+  const select = useRef(onSelect);
+  useLayoutEffect(() => {
+    select.current = onSelect;
+  }, [onSelect]);
+  const selectCard = useCallback((id: string) => select.current(id), []);
   if (decisions.length === 0) {
     return null;
   }
@@ -246,7 +238,7 @@ export function DecisionList({
               isClosed={isClosed}
               issueKey={issueKey}
               item={item}
-              onSelect={(id) => onSelect(id, item.blockId)}
+              onSelect={selectCard}
               selected={selectedItemId === item.id}
               statementExcerpt={statementExcerpt}
             />

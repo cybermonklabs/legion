@@ -22,7 +22,11 @@ import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import {
+  artifactQueryOptions,
+  liveTextQueryOptions,
+  ownerAsksQueryOptions,
+} from "../doc/document-queries";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -41,12 +45,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -128,8 +127,8 @@ function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   );
 }
 
-/** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
- *  into the editor after the headless engine warms, and `changeMarksAgainst` marks nothing for
+/** Whether the version `DocumentView` drew in `content` carries blocks marked as changed. The
+ *  marks are drawn after the headless engine warms, and `changeMarksAgainst` marks nothing for
  *  an engine that never warmed or refused the baseline, so "Next change" is offered for what is
  *  drawn rather than for a baseline that merely loaded. The column keeps one watch on the frame
  *  it draws into: another question replaces the blocks under it, which is a change like any
@@ -143,8 +142,8 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
     }
     const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
     read();
-    // A decoration lands either as a class on a block already drawn or with the blocks the
-    // editor draws when it mounts, so both are watched.
+    // A decoration lands either as a class on a block already drawn or with a batch of
+    // `DocumentView`'s sliced paint, so both are watched.
     const watching = new MutationObserver(read);
     watching.observe(drawn, {
       attributeFilter: ["class"],
@@ -233,7 +232,6 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
  * - is held as one that mounted first is.
  */
 function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
   const hold = useCallback(
     (box: HTMLDivElement | null) => {
       const drawn = box?.firstElementChild;
@@ -300,23 +298,23 @@ function ApprovalBody({
   /** This column's hold while the request opens, and the one thing that decides its write. The
    *  write is a placement for an opened item, so it is the reader's to end like every other:
    *  the request's own question is drawn from the first frame, and the column stands there
-   *  while the document settles and its artifact and version are read, which is long enough
+   *  while the artifact and version are read, which is long enough
    *  for a reader to scroll in. No `drawing()` is ever called on it, so neither of its clocks
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
   // A phone's reading view has a strip of one line and puts the head's controls under More, so
   // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifactQuery = useQuery(artifactQueryOptions(artifactId));
   // The version the request is marked against: the document's last approval by any person, read
-  // under the document page's own version key, as today's card reads it (`EarlierApproval`).
+  // without anchor marks under the compare's version key, as today's card reads it
+  // (`EarlierApproval`).
   const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
+    enabled: approvedVersion !== undefined,
     queryFn: () => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
@@ -343,18 +341,19 @@ function ApprovalBody({
   // A document the column cannot read, and a request on a document that holds no version to
   // show, both fall back to the card.
   const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
-  // The version the column draws, read under the key `VersionView` reads it by: both readers
-  // share the one cache entry, so naming it here costs the page no second request, and the
-  // answer tells the column when the text it shows has landed.
+  // The version the column draws, read as `VersionView` reads it, with its anchor marks and under
+  // its key: both readers share the one cache entry, so naming it here costs the page no second
+  // request, and the answer tells the column when the text it shows has landed. The baseline above
+  // draws no thread, so it is read without marks, under the key it shares with `EarlierApproval`.
   const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
+    enabled: latestVersion !== undefined,
     queryFn: () => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return api.getArtifactVersion(artifactId, latestVersion, { marks: true });
     },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
+    queryKey: ["artifact", artifactId, "version", latestVersion, "marks"],
   });
   // The server's read of the ask each block of the version shows, read as the document page reads
   // it (`ProofDocument`'s `servedAsk`), under its keys: the asks of the document's owner, and then
@@ -368,7 +367,6 @@ function ApprovalBody({
   // ask block of that version.
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
-    settled &&
     artifact !== undefined &&
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
@@ -390,7 +388,6 @@ function ApprovalBody({
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -475,7 +472,6 @@ function ApprovalBody({
      *  them: the view draws its own line while that read is out, and holding the skeleton for it
      *  instead would tie the pane to the read's retries, which hung this pane's own unit rows. */
     const opening =
-      !settled ||
       artifact === undefined ||
       user === undefined ||
       latestVersion === undefined ||
@@ -516,7 +512,6 @@ function ApprovalBody({
                 definePlace={documentPlace(artifact)}
                 highlight={undefined}
                 issueKey={artifact.issue_key}
-                keyScope="inbox"
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }
@@ -554,9 +549,7 @@ function ApprovalBody({
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
+/** A decision's document, scrolled to the heading with a bar down to the decision block. */
 function DecisionBody({
   artifactId,
   ask,

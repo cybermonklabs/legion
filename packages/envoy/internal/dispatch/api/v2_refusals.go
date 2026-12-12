@@ -101,6 +101,8 @@ var (
 	targetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	quoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
 	anchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.AnchorDocumentMissing, Code: apicode.NotFound}
+	retiredDocumentWriteRefusal  = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
+	retiredDecisionsRefusal      = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
 	editLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 
@@ -137,6 +139,35 @@ func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // on a document: 409 TARGET_AMBIGUOUS with the places the quote matched (writeAmbiguousTarget).
 func anchorRefusalAnswers() []routeAnswer {
 	return []routeAnswer{{Status: http.StatusConflict, Body: ambiguousTargetError{}}}
+}
+
+// The refusals of a quoted comment's anchor where its version or its place does not hold
+// (quotedAnchorError): a quote the current text holds at no place the anchor names, or at more
+// than one, and a stored version that does not hold it where the anchor says. Its version that
+// the document does not have is versionMissingRefusal, as on the version routes.
+var (
+	quotePlaceMissingRefusal   = apicode.Refusal{Condition: apicode.QuotePlaceMissing, Code: apicode.QuotePlaceNotFound}
+	quotePlaceNotUniqueRefusal = apicode.Refusal{Condition: apicode.QuotePlaceNotUnique, Code: apicode.QuotePlaceAmbiguous}
+	versionLacksQuoteRefusal   = apicode.Refusal{Condition: apicode.VersionLacksQuote, Code: apicode.QuoteNotInVersion}
+)
+
+// quotedCommentRefusals are the refusals of a quoted comment's write (writeQuotedComment), after
+// more, the route's own: those of the comment writeComment writes - its body and its members, a
+// reply member it does not take, its mentions, the document the anchor names, a delivery route
+// that moved under it, marks past the document's size bound, a retired document that takes no new
+// text, and what the document service answers (documentRefusals) - and those of its versioned
+// anchor: one malformed, its version missing, and its version or its place not holding the quote.
+// It answers no refusal of a reply, since it takes none, and none of the comments routes' anchor
+// (anchorRefusals), whose quote it does not resolve.
+func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentRefusals(append([]apicode.Refusal{
+		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
+		anchorInvalidRefusal, artifactNotDocumentRefusal, mentionInvalidRefusal, documentPastSizeBoundRefusal,
+		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
+		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
+		versionMissingRefusal, quotePlaceMissingRefusal, quotePlaceNotUniqueRefusal, versionLacksQuoteRefusal,
+		retiredDocumentWriteRefusal,
+	}, more...)...)
 }
 
 // uploadPreconditionRefusalAnswers are the refusal bodies richer than {code, error} of an upload:

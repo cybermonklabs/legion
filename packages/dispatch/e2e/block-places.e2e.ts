@@ -1,12 +1,12 @@
 /** @stack real two readers share one document's live room: one edits while the other's page
  *  reports where each block and mark of it stands to its margin, and each row reads that report */
 // Where the blocks and marks of a document stand, as a reader's page reports them to its margin
-// on each change, here another reader's. The page reads every block's place only where a change
-// could have moved one, and keeps the places it read otherwise (`web/src/features/doc/
-// block-places.ts`). Each row opens the 1804-block document of `selection-in-view-cost.e2e.ts`
-// (`big-document.ts`) in two readers' pages, and the page under test reports each placement to an
-// init script through `window.__dispatchPlacementReport`, which a page without one never builds a
-// report for.
+// on each change, here another reader's. The editor measures only the top-level blocks a change
+// touched and shifts the places below them, and measures every block only where it cannot follow
+// the change (`createPlacementReader` in `packages/proof-editor/src/editor-placements.ts`). Each
+// row opens the 1804-block document of `selection-in-view-cost.e2e.ts` (`big-document.ts`) in two
+// readers' pages, and the page under test reports each placement to an init script through
+// `window.__dispatchPlacementReport`, which a page without one never builds a report for.
 //
 // - `placement cost <mode>`, for a caret at the end of the first paragraph and for Mod+A: the
 //   other reader types 20 characters at the end of the document, waiting for each change's
@@ -18,13 +18,12 @@
 // - `placements equal a full read`: with a comment, a suggestion and an ask anchored below the
 //   edit, the other reader types a character, then text that wraps its paragraph onto more
 //   lines, then a new block above the marks. The init script reads every block and mark afresh
-//   inside each report, in the page and the layout the report was read in (`fullRead`, which is
-//   `blockOffsets` and the editor's `markOffsets`, with no place kept), and each report must
-//   equal it: every block and mark id in order, each with its position and top. After each
-//   change the margin's last report must equal a full read made then, and hold the change: the
-//   character moves each mark by one position, and the wrapped text and the new block move each
-//   mark down. The character's report must have kept the places, and each of the other two must
-//   have read every block.
+//   inside each report, in the page and the layout the report was read in (`fullRead`, the
+//   editor's `readPlacementsAfresh`, with no place kept), and each report must equal it: every
+//   block and mark id in order, each with its position and top. After each change the margin's
+//   last report must equal a full read made then, and hold the change: the character moves each
+//   mark by one position, and the wrapped text and the new block move each mark down. The first
+//   report of each change that moves the marks must not have read every block.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -33,7 +32,7 @@
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
 //     e2e/block-places.e2e.ts
 import { writeFile } from "node:fs/promises";
-import type { PlacementReport } from "../web/src/features/doc/block-places";
+import type { PlacementReport } from "../web/src/features/doc/LiveDocumentBody";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, expectMark, openSpec, placeCaret } from "./editor";
@@ -284,8 +283,8 @@ for (const mode of ["caret", "select-all"] as const) {
         await expect
           .poll(() => page.evaluate(() => (window as unknown as CostWindow).placementCosts.length))
           .toBeGreaterThan(from);
-        // A report the character asked for waits for the next frame's layout, or, where none is
-        // reported, for the task after it (`block-places.ts`), so by then it has run.
+        // A report the character asked for is read in the next animation frame
+        // (`LiveDocumentBody`), so by then it has run.
         await frameAndTask(page);
         const { profile } = await cdp.send("Profiler.stop");
         const reports = await page.evaluate(
@@ -408,7 +407,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         ids.every((id) => (report.marks[id]?.top ?? 0) > typed.marks[id].top);
       const last = await freshReport(page, "the report of the wrapped paragraph", moved);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.readBlocks, "the wrapped paragraph's report read every block").toBe(true);
+      expect(first?.readBlocks, "the wrapped paragraph's report read every block").toBe(false);
       return last;
     });
 
@@ -433,7 +432,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         "the inserted block's id"
       ).toHaveLength(1);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.readBlocks, "the inserted block's report read every block").toBe(true);
+      expect(first?.readBlocks, "the inserted block's report read every block").toBe(false);
     });
 
     const checked = await checkedReports(page);

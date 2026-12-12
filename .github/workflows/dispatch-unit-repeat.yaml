@@ -48,9 +48,9 @@ name: Dispatch unit suite repeated
 # preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
 # runs that command when the change needs a run before the merge. Main's ruleset does not require
 # this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's two
-# jobs, since both of its crons start every job. And a dispatch of that file to prove this job
-# would start the eight-runner full browser lane beside it.
+# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on its jobs:
+# both crons start the full-lane and re-record jobs, and one starts the cost job too. A dispatch
+# of that file to prove this job would start the eight-runner full browser lane beside it.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #
 # Why 20 reruns a web or harness leg and three legs a lane. Under one seed every rerun repeats one

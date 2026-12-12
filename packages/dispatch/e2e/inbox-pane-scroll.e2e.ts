@@ -1,7 +1,6 @@
-/** @stack real every row draws the document in its live room; another session's edit, a reply and
- *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
- *  the reads it holds; an approval row reads the version the server names latest against the
- *  approval it is marked against */
+/** @stack real another session's edit, a reply and an event committed elsewhere must reach the
+ *  pane; a resumed socket's gap refreshes the text reads; an approval compares the latest stored
+ *  version with the last approved one */
 import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";
@@ -193,12 +192,20 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       // The thread is drawn under its block only now, after the reader moved the column. The
       // card it draws there is text above the reader, which moves what stands under them; what
       // this row decides is that the pane wrote the column nothing, which the thread's own
-      // first unread message says by standing nowhere near the top of the column. A thread
-      // that opened at it, as it did before this change, would have put it exactly there.
+      // first unread message says by standing away from the top of the column. A thread that
+      // opened at it, as it did before this change, would have put it exactly there: at 0 px,
+      // since the opening places it at the column's start (`placeInView`, block `start`).
+      // Where it stands instead is the height of what the thread draws above it, and nothing
+      // wrote the column across the release (its `scrollTop` unchanged, no scroll event): the
+      // editor's pane drew the thread inside its `.milkdown` DOM, whose `p` rule
+      // (`packages/proof-editor/src/lib.css:612-615`) set the height and margin of each
+      // message's header, which left the first unread message 44.5 px down; `DocumentView`
+      // draws the thread with its own styles, which leaves it 19.6 px down. So the bound is the
+      // 8 px the opening's own rows allow (the fall-back's below), not either measure.
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
       const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
+      expect(Math.abs(opened)).toBeGreaterThan(8);
       standing = (await restingColumn(page)).block;
       expect(standing).not.toBeNull();
     }
@@ -270,12 +277,18 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     // the position survives this drive.
     await text.refuse();
     const beforeFailing = events();
+    const refusal = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/artifacts/${seed.artifactId}/text` &&
+        response.status() === 409
+    );
     await editArtifact(
       seed.artifactId,
       { ops: [{ after: "end", markdown: `${FAILING_NOTE}\n`, op: "insert" }], summary: "A note" },
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
+    expect(new URL((await refusal).url()).search).toBe("?blocks=true");
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(0);
     if (run === "thread") {
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
@@ -392,7 +405,8 @@ test("a question far down its document opens with its section at the top of the 
       QUESTION
     );
 
-    // The editor draws its blocks after the socket syncs, so the placement is polled for.
+    // The document's diagram draws after its text and moves the section, so the placement is
+    // polled for.
     await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
     expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
     // The section stands far down the document, so a column that was never written fails this.

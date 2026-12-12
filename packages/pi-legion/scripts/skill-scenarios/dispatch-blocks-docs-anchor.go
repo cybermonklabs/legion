@@ -1,8 +1,8 @@
 // This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the docs
 // package beside either form of the docs glue. SkillScenariosAnchor follows MarkQuote on a fork
-// of the held tree, without the database, room, margin record or anchor-text growth check;
-// SkillScenariosBlockPath is BlockPath's step over a tree it holds, without readDocument's read
-// of the room or the store.
+// of the held tree, without the database, room, margin record or anchor-text growth check, and
+// writes the mark through the anchor glue's form (skillScenariosMarkQuote); SkillScenariosBlockPath
+// is BlockPath's step over a tree it holds, without readDocument's read of the room or the store.
 package docs
 
 import (
@@ -29,7 +29,7 @@ func SkillScenariosAnchor(live *pmdoc.Node, mark MarkSpec, quote string, occurre
 		return Anchored{}, err
 	}
 	fork.Transact(func(txn *crdt.Transaction) {
-		_, err = markQuoteInTxn(txn, fragment, live, quote, occurrence, nil, mark)
+		err = skillScenariosMarkQuote(txn, fragment, live, quote, occurrence, mark)
 	})
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })

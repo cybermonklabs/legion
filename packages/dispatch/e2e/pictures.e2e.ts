@@ -299,10 +299,10 @@ test("a picture written into a spec draws in the editor and in a past version, w
     const versionView = page.getByTestId("version-view");
     await expectDrawn(versionView.getByRole("img", { name: "shot.png" }), src);
     await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), src);
-    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-      "contenteditable",
-      "false"
-    );
+    const body = versionView.getByRole("article", { name: "Document" });
+    await expect(body).toHaveAttribute("data-document-drawn", "true");
+    await expect(body).toHaveAttribute("data-read-only", "true");
+    await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
