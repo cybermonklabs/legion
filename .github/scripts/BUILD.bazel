@@ -23,15 +23,17 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
-    "ci_router_outputs.py",
+    "workflow_conditions.py",
+    "workflow_expressions.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
     "//bazel:cache-fill.sh",
-    "//bazel:bazel-select.sh",
     "//bazel:bazel_patterns.py",
+    "//:.github/ci/configurations.json",
+    "//:.github/ci/pull-request-held-back.json",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
@@ -249,8 +251,10 @@ harness_test(
 )
 
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the build workflow.
+# image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
+# file of that row's Dockerfile directory (.github/docker for the browser image,
+# .github/pgvector-textsearch for the pgvector-textsearch image) and
+# .github/workflows/ci-image-build.yaml, the build workflow.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -266,7 +270,8 @@ harness_test(
     ],
 )
 
-# Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
+# Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
+# both Dockerfile directories and the build workflow.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -601,9 +606,19 @@ harness_test(
     ],
 )
 
-# Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
-# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
-# evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
+# Job test: declared stable proofs and generic unit aggregates over fixture plans and native reports.
+harness_test(
+    name = "ci_unit_results_test",
+    src = "ci-unit-results.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
+# Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -613,7 +628,12 @@ harness_test(
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
+        "ci_unit_results.py",
+        "//:.github/ci/configurations.json",
+        "//:.github/ci/pull-request-held-back.json",
+        "//bazel:bazel_patterns.py",
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
@@ -656,21 +676,6 @@ harness_test(
     ],
 )
 
-# Job test: the large pull request's label and its approval-time ci-ok (a stand-in gh).
-harness_test(
-    name = "large_pr_lanes_test",
-    src = "large-pr-lanes.test.sh",
-    data = [
-        "gh-read.sh",
-        "large-pr-lanes.sh",
-        "test-lib.sh",
-        "testdata/gh-read/api-404.stderr",
-        "testdata/gh-read/label-post.stderr",
-        "testdata/gh-read/label-delete.stderr",
-        "//:.github/workflows/large-pr-label.yaml",
-        "//:.github/workflows/large-pr-lanes.yaml",
-    ],
-)
 
 # Job test: the pull request payload both pr-title checks read (a stand-in gh), and
 # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
@@ -928,7 +933,8 @@ harness_test(
 
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
-# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+# captured answers under testdata/dispatch-worker-image.
+# The script sources gh-read.sh and includes workflow-run-pages.jq.
 harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
@@ -936,6 +942,7 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-401.stderr",
         "testdata/gh-read/api-403.stderr",
         "testdata/gh-read/api-404.stderr",
@@ -1001,7 +1008,8 @@ harness_test(
 )
 
 # Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, using a stand-in gh on PATH.
+# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+# PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1069,34 +1077,23 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
-# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
-# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
-# worker-image's report and image-target steps and dispatch-browser's reference rows) and ci.yaml's
-# own jobs, over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
-# ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
-# every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
-# cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
-# The interpolation case also reads bazel-test's real Go-event step environment.
+# Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
+# and the step gates and fail-open sub-jobs of the called workflows it reads.
 harness_test(
-    name = "ci_router_outputs_test",
-    timeout = "long",
-    src = "ci-router-outputs.test.sh",
+    name = "workflow_expressions_test",
+    src = "workflow-expressions.test.sh",
     data = [
-        "ci-ok.jq",
-        "ci-ok.sh",
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci_ok_classes.py",
-        "ci_router_outputs.py",
-        "ci_router_outputs_test_lib.py",
-        "gh-read.sh",
-        "lane-verdicts.py",
-        "runner-shutdown.sh",
-        "test-lib.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/ci-job-daemon-go.yaml",
+        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci-job-text-checks.yaml",
+        "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions/bazel-test:all_files",
-        "//:github_workflows",
-        "//bazel:bazel-select.sh",
     ],
 )
 
@@ -1131,8 +1128,10 @@ harness_test(
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
+# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
+# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
@@ -1278,7 +1277,8 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
         "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
@@ -1324,6 +1324,7 @@ exports_files(
         "release-build-legion.sh",
         "release-push.sh",
         "repo-paths.sh",
+        "require-go-test-pass.sh",
         "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",

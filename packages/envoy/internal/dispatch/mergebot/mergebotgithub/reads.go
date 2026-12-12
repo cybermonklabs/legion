@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -58,7 +59,7 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 		return jobs, err
 	}
 	for i, job := range jobs {
-		if job.Conclusion == nil || *job.Conclusion != "cancelled" {
+		if job.Conclusion == nil || cievidence.Conclusion(*job.Conclusion).Class() != cievidence.ClassCancelled {
 			continue
 		}
 		var messages []string
@@ -140,10 +141,12 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
 // This reader does not supply the producer step. CI may have none, and missing
-// files leave causes unknown. Only success, neutral and skipped count as passed:
-// they carry no failed work to explain. Other conclusions, including missing or
-// unrecognized values, retain an unexplained entry. Only ci-ok's failure
-// conclusion is aggregation, since it runs no configuration groups of its own.
+// files leave causes unknown. Each conclusion is read by its class in the one table of
+// conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
+// neutral and skipped) counts as passed: they carry no failed work to explain. Other
+// conclusions, including missing or unrecognized values, retain an unexplained entry.
+// ci-ok's fail is aggregation only where it ran to a failure (ranToAFailure), since it runs
+// no configuration groups of its own.
 //
 // A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
 // not other work in the job. It explains the job only when explains says the job
@@ -169,14 +172,17 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	cancelled := 0
 	for _, job := range jobs {
 		if job.Conclusion != nil {
-			switch *job.Conclusion {
-			case "success", "neutral", "skipped":
+			switch cievidence.Conclusion(*job.Conclusion).Class() {
+			case cievidence.ClassPass, cievidence.ClassNoResult:
 				continue
-			case "cancelled":
+			case cievidence.ClassCancelled:
 				cancelled++
 				continue
-			case "failure":
-				if job.Name == mergebot.CIOKCheck && (!r.staging || !failedInSetup(job)) {
+			case cievidence.ClassFail:
+				// Staging keeps setup-only failures and non-failure fail-class
+				// conclusions as their own evidence, not aggregate failures.
+				if job.Name == mergebot.CIOKCheck && ranToAFailure(job) &&
+					(!r.staging || (failedExactly(job.Conclusion) && !failedInSetup(job))) {
 					continue
 				}
 			}
@@ -187,7 +193,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if len(failed) == 0 {
 		failures.Jobs = make([]mergebot.FailedJob, 0, cancelled)
 		for _, job := range jobs {
-			if job.Conclusion != nil && *job.Conclusion == "cancelled" {
+			if job.Conclusion != nil && cievidence.Conclusion(*job.Conclusion).Class() == cievidence.ClassCancelled {
 				failures.Jobs = append(failures.Jobs, mergebot.FailedJob{CheckRunID: job.CheckRunID, Name: job.Name})
 			}
 		}
@@ -221,7 +227,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 }
 
 func failedInSetup(job delivery.FetchedJob) bool {
-	if job.Status != "completed" || job.Conclusion == nil || *job.Conclusion != "failure" {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
 	}
 	failed := false
@@ -229,10 +235,10 @@ func failedInSetup(job delivery.FetchedJob) bool {
 		if step.Status != "completed" || step.Conclusion == nil {
 			return false
 		}
-		switch *step.Conclusion {
-		case "success", "neutral", "skipped":
-		case "failure":
-			if !mergebot.StagingSetupStep(step.Name) {
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+		case cievidence.ClassFail:
+			if !failedExactly(step.Conclusion) || !mergebot.StagingSetupStep(step.Name) {
 				return false
 			}
 			failed = true
@@ -243,12 +249,14 @@ func failedInSetup(job delivery.FetchedJob) bool {
 	return failed
 }
 
-// explains is whether job's failed-target file explains its failure: GitHub completed the job with
-// the conclusion failure, every step it lists completed, none was cancelled or timed out, and
-// exactly one failed, the step that runs the job's configuration groups. A job GitHub lists no
-// step of, or a step with no conclusion, is not explained.
+// explains is whether job's failed-target file explains its failure: GitHub completed the job
+// with the conclusion failure, every step it lists completed, none was cancelled or left
+// unfinished, and exactly one failed, the step that runs the job's configuration groups, with
+// the conclusion failure. A job GitHub lists no step of, or a step with no conclusion, is not
+// explained, and neither is one whose own conclusion or a failed step's is another of the fail
+// class (failedExactly).
 func explains(job delivery.FetchedJob) bool {
-	if job.Status != "completed" || job.Conclusion == nil || *job.Conclusion != "failure" || len(job.Steps) == 0 {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
 	}
 	groupsFailed := false
@@ -256,17 +264,50 @@ func explains(job delivery.FetchedJob) bool {
 		if step.Status != "completed" || step.Conclusion == nil {
 			return false
 		}
-		switch *step.Conclusion {
-		case "cancelled", "timed_out":
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
 			return false
-		case "failure":
-			if step.Name != mergebot.FailedTargetsStep || groupsFailed {
+		case cievidence.ClassFail:
+			if step.Name != mergebot.FailedTargetsStep || groupsFailed || !failedExactly(step.Conclusion) {
 				return false
 			}
 			groupsFailed = true
 		}
 	}
 	return groupsFailed
+}
+
+// failedExactly is whether GitHub gave the conclusion failure, the one word of the fail class
+// that a failed-target file can explain. A conclusion of the fail class that is not failure, one
+// GitHub does not document or a timed_out step among them, is ambiguous evidence of what failed:
+// a timed-out groups step can leave a partial file. Such a job stays unexplained, so its cause
+// stays unknown.
+func failedExactly(conclusion *string) bool {
+	return conclusion != nil && cievidence.Conclusion(*conclusion) == cievidence.ConclusionFailure
+}
+
+// ranToAFailure is whether GitHub completed job and lists its steps, each completed with a
+// conclusion that is neither cancelled nor unfinished, and one or more of them failed: the job
+// ran its work and that work failed, as ci-ok's check of every job fails when another job did.
+// A job that never ran its steps (action_required, startup_failure and stale list none) or was
+// stopped inside one did not.
+func ranToAFailure(job delivery.FetchedJob) bool {
+	if job.Status != "completed" || len(job.Steps) == 0 {
+		return false
+	}
+	failed := false
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return false
+		}
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
+			return false
+		case cievidence.ClassFail:
+			failed = true
+		}
+	}
+	return failed
 }
 
 // Changes is the change of pull request number of repo at head: each file GitHub lists for it

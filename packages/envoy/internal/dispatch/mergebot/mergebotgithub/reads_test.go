@@ -92,6 +92,13 @@ var failedRuns = map[int64][]fixtureJob{
 		{7201, "successful", "success", nil, false}, {7202, "neutral", "neutral", nil, false}, {7203, "skipped", "skipped", nil, false},
 		{7204, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false}},
 	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, mergebot.CIOKCheck, "action_required", nil, false}},
+	// Runs 50 and 51 each hold a job whose groups failed and that uploaded its file, beside the
+	// explained job 7001: run 50's job concluded a word GitHub does not document, and run 51's
+	// groups step timed out. Neither file may explain its job.
+	50: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7202, "go (leg 2)", "future_unknown_result", groupsFailed, true}},
+	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
+		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
+		ran("Upload the failed targets", "success")}, true}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of

@@ -55,7 +55,6 @@ func TestReadinessApprovalSource(t *testing.T) {
 		// the earlier head, and the approval check passed there, but no check ran at Head.
 		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
 			p.Approvals, p.ApprovalCheck = reviewed(older), passed(older, 7)
-			p.FirstApproved, p.ApprovalReads = older, []Approval{{Reviewer: "alice", Commit: older, At: reviewedAt}}
 		}, noRun},
 	} {
 		t.Run(row.name, func(t *testing.T) {

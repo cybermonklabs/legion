@@ -22,9 +22,9 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// Credential isolation and redaction in claude-backend-tmux.sh, using the script's own functions
-// under its shell settings and lib/rig.sh. The proof-human and GitHub clients record how they
-// were called without reaching an outside service.
+// Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
+// own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
+// outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
@@ -100,6 +100,7 @@ function tool(name: string): string {
 const dir = temporaryDirectory("claude-backend-choices-test");
 // Separate PATH directories keep the driver's proof-human client apart from its services.
 const hostBin = join(dir, "host");
+const dockerBin = join(dir, "docker-bin");
 const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
@@ -121,12 +122,17 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
+  standIn(
+    join(dockerBin, "docker"),
+    `printf '%s\\n' "$*" >>"$RECORDS/docker"
+case $1 in port) printf '127.0.0.1:15432\\n' ;; esac`
+  );
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
   // agent-secrets records its arguments, one a line, puts a placeholder in the variable its first
@@ -279,6 +285,39 @@ start_kept() { given_path "$@"; }
 start_daemon
 start_listener
 start_dispatch`;
+
+host.describe("the rig's PostgreSQL image", () => {
+  test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
+    const digest = "sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215";
+    const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
+    const start = fn("start_postgres");
+    const oldStart = start.replace(digest, oldDigest);
+    expect(oldStart).not.toBe(start);
+    const launch = (definition: string) =>
+      run(
+        `${definition}
+pg_container=postgres-test
+printf 'fixture-secret' >"$work/postgres-password"
+start_postgres`,
+        [dockerBin, hostBin]
+      );
+    const control = launch(oldStart);
+    expect(control.code).toBe(0);
+    expect(records(control, "docker")[0]).toContain(oldDigest);
+    expect(records(control, "docker")[0]).not.toContain(digest);
+
+    const actual = launch(start);
+    expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
+    expect(actual.code).toBe(0);
+    expect(records(actual, "docker")[0]).toContain(digest);
+    expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
+    const envFile = join(actual.run, "work", "postgres.env");
+    expect(readFileSync(envFile, "utf8")).toContain(
+      `${["POSTGRES_PASSWORD", "fixture-secret"].join("=")}\n`
+    );
+    expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  });
+});
 
 host.describe("a Legion role's own environment (drop_role_environment)", () => {
   // A role's own variables, as a Legion issue pod hands them to every process it starts: its Oh My

@@ -76,23 +76,14 @@ type DeliveryRank struct {
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
 // reviewer approves the same commit again, making that a new input to the evaluator.
 // Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
-// means this approval stands at Head or carries through clean base merges, and every required
-// conflict resolution has an independent read. Unread and Reason distinguish missing evidence
-// from a settled refusal. Basis and Since are unused.
+// means this approval stands at Head, or carries to Head because every commit since it merges the
+// base, a merge that resolved a conflict included (carry). Unread and Reason distinguish missing
+// evidence from a settled refusal. Basis and Since are unused.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
 	At               time.Time
 	Proof            Readiness `json:"-"`
-}
-
-// conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
-// It has more than two parents, or its clean re-merge conflicts or writes another tree.
-// Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them,
-// "" where GitHub links that actor to no account, which refuses an approval rather than leaving
-// readiness unread; approvalRefusal compares them through normalizedLogin.
-type conflictMerge struct {
-	Commit, Author, Committer string
 }
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
@@ -102,17 +93,12 @@ type StackPlace struct {
 }
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
-// FactsHead the head its recorded facts were read at. FirstApproved is the pull request's first
-// approved commit, preserved independently of its latest opinions. ApprovalReads holds
-// the historical writer approvals that still record independent reads, including reviews made
-// stale by later commits. Nil means that history was not read. Those reads do not establish
-// readiness: an approval in Approvals must stand at Head or carry through clean base merges.
-// Approvals, FirstApproved and ApprovalReads are the approval evidence of a repository in review
-// mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest run of the configured
-// approval check by the trusted App at Head, the head row's head, as the loader's last read there
-// found it. It is nil where that read found none, and also where the check is unread (Unread holds
-// UnreadApprovalCheck) and in review mode, where the loader reads none. Each mode reads only its
-// own evidence.
+// FactsHead the head its recorded facts were read at. Approvals are the approval evidence of a
+// repository in review mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest
+// run of the configured approval check by the trusted App at Head, the head row's head, as the
+// loader's last read there found it. It is nil where that read found none, and also where the
+// check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
+// none. Each mode reads only its own evidence.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
@@ -143,8 +129,6 @@ type PullRequest struct {
 	Draft, Queued                     bool
 	QueueHead                         string
 	Approvals                         []Approval
-	FirstApproved                     string
-	ApprovalReads                     []Approval
 	ApprovalCheck                     *ApprovalCheckRun
 	FailedChecks                      []string
 	PassedChecks                      []string
@@ -163,10 +147,11 @@ type PullRequest struct {
 // review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
 // an approval of an earlier head that Head carries; in check mode "approval check <name> passed
 // at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a settled
-// refusal: a conflict with the base; in review mode a resolution with no independent read when
-// no approval makes the pull request ready; in check mode no run of the approval check by its
-// App at the head, or one still running or concluded otherwise than success; or a required check
-// that failed, still runs or has no run at the head. Basis is for ready only. Since is when a
+// refusal: a conflict with the base; in review mode an approval of an earlier head whose base
+// branch's head is not known when no approval makes the pull request ready; in check mode no run
+// of the approval check by its App at the head, or one still running or concluded otherwise than
+// success; or a required check that failed, still runs or has no run at the head. Basis is for
+// ready only. Since is when a
 // pull request ready on its approval became ready: in review mode the time of the earliest
 // standing approval whose proof makes it ready, in check mode the time the approval check's run
 // completed; zero on the queued basis or where no such time is recorded.

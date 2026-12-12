@@ -26,7 +26,7 @@ type DecisionCard struct {
 // its parser makes, whatever else in the body the server's parse refuses: a body refused for a link
 // reference definition, an HTML comment, an unknown directive, a malformed table or a deep nesting
 // draws its card in full - header, urgency pill and both option rows - and nobody can answer it
-// where it stands (INFRA-1201). The parse answers its refusal and throws that tree away; this reads
+// where it stands. The parse answers its refusal and throws that tree away; this reads
 // the same tree and keeps what it says, so the rule over a refused body reads what the reader
 // reads (itemblocks.Check).
 //
@@ -49,9 +49,15 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	return card, card.Position > 0
 }
 
+// findDecisionCard reads markdown as the document's parse first reads it: each U+0000 as U+FFFD
+// and each lone carriage return as a line feed (loneCRsAsLineFeeds), which ends a line there as
+// the browser's parser does. It makes no second reading with the lone carriage returns as text, as
+// that parse does where the line-feed reading refuses a body (parseMarkdown): the browser draws
+// its card from the reading that ends a line at each of them, whatever the server refuses.
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
 	source := []byte(nulAsReplacement(markdown))
+	loneCRsAsLineFeeds(source)
 	if card := cardInSource(source); card.Position > 0 {
 		return card, nil
 	}
@@ -167,12 +173,12 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 // directive-container.js): a run of three or more colons, a name, an optional label (`[…]`,
 // factory-label.js), optional attributes (`{…}`, factory-attributes.js, which a container reads
 // on one line alone), and then spaces or tabs to the line's end. This parser reads the run, the
-// name and attributes ending the line (ParseTypedDirectiveOpen), so the line is written back
-// with its own colon run, its type name and the attributes it carried - or `{}` where it carried none,
-// and where this parser's narrower attribute grammar refuses the ones it carried, since the
-// refusal reads the opener and never what it carries. The line keeps the indentation and the
-// quote and list item markers it was written inside, which both parsers read off a line before
-// they read what it opens, so the block opens where the reader opens it.
+// name and attributes, then spaces or tabs to the line's end (ParseTypedDirectiveOpen), so the
+// line is written back with its own colon run, its type name and the attributes it carried - or
+// `{}` where it carried none, and where this parser's narrower attribute grammar refuses the ones
+// it carried, since the refusal reads the opener and never what it carries. The line keeps the
+// indentation and the quote and list item markers it was written inside, which both parsers read
+// off a line before they read what it opens, so the block opens where the reader opens it.
 func askOpener(line []byte) ([]byte, bool) {
 	// A carriage return ending the line is the line's ending to the reader and a character of
 	// the line to goldmark, so the opener is read, and written back, without it.

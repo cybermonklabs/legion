@@ -344,6 +344,7 @@ func (rp *Replay) Run() (*Result, error) {
 		}
 		if !r.Mapped {
 			res.Skipped++
+			res.Missing = append(res.Missing, fmt.Sprintf("run tree: run %d head %s", r.ID, r.HeadSHA))
 			continue
 		}
 		runs = append(runs, r)

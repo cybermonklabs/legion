@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -74,10 +75,16 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		sort.Strings(parsed.IDs)
 		return parsed, true, nil
 	case "none":
-		if input.Reason == nil || strings.TrimSpace(*input.Reason) == "" {
+		// The reason is markdown every reader of the issue is shown as the tree the server reads it
+		// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+		reason := ""
+		if input.Reason != nil {
+			reason = strings.TrimSpace(pmdoc.LineFeeds(*input.Reason))
+		}
+		if reason == "" {
 			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
-		parsed.Reason = strings.TrimSpace(*input.Reason)
+		parsed.Reason = reason
 		return parsed, true, nil
 	}
 	return nil, true, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
@@ -242,19 +249,19 @@ const issueComponentsMembersByOwner = `, comp_members as (
 		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
 	)`
 
-// issueComponentsTermsResolved are issueComponentsTermsOn read from issue_resolved rather than
-// climbed, for the resolved listing texts once the fill of issue_resolved is done (listingResolved):
+// issueComponentsTermsResolved are issueComponentsTermsOn read from the statement's listed_resolved
+// (issueResolvedTerms) rather than climbed, once the fill of issue_resolved is done (listingResolved):
 // comp_owner takes each subject's owner, the nearest issue of its own project on its chain with
 // an issue_components row, from the subject's stored row (component_owner), which the walk's rule
 // wrote (migration 20261205103100), and the owner's mode and reason from that issue_components row
 // by the owner's key, as the walk's comp_owner reads them; the members follow as the byte-order
 // form reads them (issueComponentsMembersByOwner). A subject with no owner has no row, as the walk
-// answers none for it.
+// answers none for it. The general resolved listing and indexed pages use these terms; the
+// complete indexed listing defines its own comp_owner in priorityPageAllQuery.
 const issueComponentsTermsResolved = `comp_owner as (
 		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from issue_resolved r
+		from listed_resolved r
 		join issue_components ic on ic.issue_key = r.component_owner
-		where r.issue_key in (select key from subjects)
 	)` + issueComponentsMembersByOwner
 
 // issueComponentsMemberArrays split the members `m` of an owner, joined to the project's component

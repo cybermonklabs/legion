@@ -50,7 +50,7 @@ func eligibleDepartureRun(runs []GroupRun, event RemovalEvent) GroupRun {
 	var chosen GroupRun
 	found := false
 	for _, run := range runs {
-		if !run.Completed || !failedConclusion(run.Conclusion) || run.CompletedAt.IsZero() || run.CompletedAt.After(event.At) {
+		if !run.Completed || !FailedConclusion(run.Conclusion) || run.CompletedAt.IsZero() || run.CompletedAt.After(event.At) {
 			continue
 		}
 		if found && (run.ID != chosen.ID || max(1, run.Attempt) != max(1, chosen.Attempt)) {
