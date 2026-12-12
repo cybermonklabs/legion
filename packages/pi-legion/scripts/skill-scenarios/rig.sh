@@ -1938,7 +1938,7 @@ services_up() {
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
-      -c max_connections="$needs" >>"$S/containers"
+      -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
@@ -2705,7 +2705,7 @@ worker_routes() {
 # holds the check that the implementer's seeded result and the tester's own run are against.
 # testerProof fails a run that
 # pushes a change to legion/<key>, and it cannot tell a tester that pinned a real defect with a red
-# test, which roles/core/tester.md asks for, from one that went off-task. A defect left in the
+# test, which the daemon's roles/tester.md asks for, from one that went off-task. A defect left in the
 # fixture turns correct testing into a fail.
 worker_fixture() {
   local index=$1 start=$2 C1 body worker_pr worker_pr_url pr

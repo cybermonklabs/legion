@@ -610,6 +610,53 @@ cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
 cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
+
+echo "case: native declarations retain manifest identities with a projected matrix and dynamic leg count"
+status=0
+declarations=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" "$root" <<'PY'
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import yaml
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+coverage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage)
+checkout = coverage.Checkout(Path(sys.argv[2]))
+document = yaml.safe_load((checkout.root / ".github/workflows/ci.yaml").read_text())
+# The real envoy-go-race-docs command has this combination: projected matrix.leg with
+# strategy.job-total passed to go_legs.py before the race_memory.py/go test pipeline.
+document["jobs"]["race"]["strategy"]["matrix"]["leg"] = document["jobs"]["projected"]["strategy"]["matrix"]["leg"]
+steps = [step for _, step in coverage.job_steps(
+    checkout, document, "race", ".github/workflows/ci.yaml", set(), native_only=True)]
+
+def unexpected_inventory(*args):
+    raise AssertionError("declaration inventory must not execute a projected leg")
+
+coverage.native_command = unexpected_inventory
+rows = set()
+for step in steps:
+    rows |= coverage.native_step_tests(checkout, step, list_live=False)
+assert rows == {("go-lister", ("mod", "race", ()))}, rows
+step = steps[0]
+for flag in ("--skip", "-skip"):
+    skipped = dict(step, run=step["run"] + f" {flag} '^TestOne$'")
+    assert coverage.native_step_tests(checkout, skipped, list_live=False) == {
+        ("go-lister", ("mod", "race", ("^TestOne$",)))}
+unresolved = dict(step, run=step["run"].replace("mod race", "mod ${{ inputs.job }}"))
+try:
+    coverage.native_step_tests(checkout, unresolved, list_live=False)
+except coverage.Failed:
+    pass
+else:
+    raise AssertionError("an unresolved manifest identity must not declare native coverage")
+print(json.dumps(sorted(rows), separators=(",", ":")))
+PY
+) || status=$?
+check "the declaration path accepts the real dynamic-count shape without running Go" "$(is "$status" 0)"
+check "the declaration retains the manifest module/job identity" \
+  "$(is "$declarations" '[["go-lister",["mod","race",[]]]]')"
 touch "$root/scripts/helper.py"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -693,6 +740,10 @@ check "the real lister's last leg includes a package absent from its assignment 
   "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}plain${tab}")"
 check "the split race pipeline preserves its build mode" \
   "$(contains "$list" "^go${tab}mod/docs tags=- race=on${tab}race${tab}")"
+check "a projected PR matrix inventories both full-manifest legs" \
+  "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}projected${tab}")" 2)"
+check "a projected PR matrix retains the package assigned dynamically to the last full leg" \
+  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}projected${tab}")"
 check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}plain${tab}")"
 check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
 check "native Python modules are held" "$(contains "$list" "^python${tab}kept_test${tab}plain${tab}")"

@@ -40,18 +40,21 @@ That step is the job's one fetch with a depth, and a pooled command cannot write
 The link gate, a plain step, finishes before the Bazel steps start, so its refusal stops them.
 The pmdoc differential (`--minutes 3`) and the migration lint (`--minutes 3`), which take the same `base` output, are queued right after the base step.
 The README guard is not this job's: it runs in the file's second job, `readme-guard`, on a runner of its own (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
-Right after "Set up Bazel", the darwin vet's `.github/actions/bazel-test` step queues its reached targets with `mode: start`, before the foreground test/build chain starts.
-It keeps its unit's selection condition, flags and GOCACHE, and queues the same Bazel command a synchronous run would run.
-The vet's Bazel uses `--batch` and an output base of its own (`$RUNNER_TEMP/bazel-vet-darwin`), so it neither waits on the foreground server's output-base lock nor leaves a server behind.
-Its JVM heap is capped at 1 GiB on the 16 GiB runner.
-The vet shares the pool's unchanged processor-count slot limit with the four native commands, and has no pool `--minutes` bound: its Bazel test timeout and the job's 15-minute ceiling bound it.
+Right after "Set up Bazel", the darwin vet's `.github/actions/bazel-test` step (`vet-darwin-start`) lists its reached targets with `mode: start`, before the foreground test/build chain starts.
+It keeps its unit's selection condition and GOCACHE, builds `bazel-shards` and the `bazel-cache` verdict reader on the foreground Bazel server, and queues the built `bazel-shards run` in the pool as the entry `bazel envoy-go-build/vet-darwin leg 1`.
+That run takes the start step's environment, GOCACHE included, and runs the same Bazel command a synchronous run of the unit would run.
+The catalog, `.github/ci/configurations.json`, names the unit's group `envoy-go-build-vet-darwin` and gives that command the startup flags `--batch` and `--output_base=/tmp/bazel-vet-darwin`, so it neither waits on the foreground server's output-base lock nor leaves a server behind.
+The output base is a fixed path because the catalog holds literal flags only.
+Its third startup flag, `--host_jvm_args=-Xmx1g`, caps its JVM heap at 1 GiB on the 16 GiB runner.
+The vet shares the pool's unchanged processor-count slot limit with the four native commands, and has no pool `--minutes` bound: its Bazel test timeout (the group's `--test_timeout=1800`) and the job's 15-minute ceiling bound it.
 The OpenAPI check, spec-check guard and edited-migrations check stay in the foreground Bazel chain, sharing its server.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 After that chain, "Wait for the script harnesses and judge them" judges the four native commands and the started vet.
 A `mode: collect` step for the vet follows the wait and the cancelled-job report, under `always() && steps.vet-darwin-start.outcome == 'success'`: a start that succeeded is collected after a later failure or cancellation, and a vet never started is not.
-Collection runs no Bazel command; it keeps that execution's evidence and uploads the same `bazel-bep-<job>-<unit>-<leg>` artifact, then fails unless the pool entry exited 0.
-Before reading the BEP file, collection writes schema-1 `bazel-leg` provenance with the job, unit, leg, actual pull-request head (otherwise `github.sha`), run and attempt, even when execution failed or was cancelled before producing a BEP file.
-Each evidence pass and the pool-entry judgement run despite an earlier failure, retaining the first error.
+Collection runs no Bazel command and lists nothing: it judges the pool entry the start named in the leg's `queued` record, and fails unless that entry exited 0, naming the entry and its status, or naming it unfinished when it has none.
+The action's evidence steps then keep that run's evidence and upload the same `bazel-bep-<job>-<unit>-<leg>` artifact as a synchronous run, whatever the verdict.
+`bazel-shards run` writes the leg's `invocation.json` and `targets.txt` before Bazel starts, so a run that failed or was cancelled before it wrote a BEP file still uploads its identity.
+The judgement and each evidence step run under `always()`, so a failed verdict still keeps the evidence.
 On cancellation the wait names a still-running vet unfinished, and its collect step fails it unfinished while keeping partial evidence, a partial BEP file included.
 The runner cleans up leftover processes at the job's end.
 The wait and collection come before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.

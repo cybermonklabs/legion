@@ -34,13 +34,14 @@ YAML
   cat > "$root/bazel/units.json" <<JSON
 $units_json
 JSON
-  cat > "$root/bazel/bazel-select.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${1:-}" = units ] || { echo "stub bazel-select: unexpected $*" >&2; exit 2; }
-cat "$(dirname "${BASH_SOURCE[0]}")/units.json"
-SH
-  chmod +x "$root/bazel/bazel-select.sh"
+  cat > "$root/bazel/bazel_patterns.py" <<'PY'
+import json
+from pathlib import Path
+import sys
+if sys.argv[1:] != ["inventory"]:
+    raise SystemExit("unexpected catalog inventory arguments")
+print((Path(__file__).parent / "units.json").read_text())
+PY
 
   cat > "$root/stub-bazel" <<'SH'
 #!/usr/bin/env bash
