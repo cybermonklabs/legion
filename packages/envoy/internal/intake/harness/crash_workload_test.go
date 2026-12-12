@@ -214,6 +214,18 @@ func crashBuildMultiEnvelopeCommentBody(t testing.TB, stack *Stack, owner, repoN
 	return out, topics
 }
 
+// crashStampedID stands in for the event and trace ids the processor stamps on each publication,
+// which the mappers take from their caller, so Validate judges the fields the mappers fill.
+const crashStampedID = "crash-expected"
+
+// crashFirstValidity is Validate's answer for the first of items, for a failure message.
+func crashFirstValidity(items []contracts.Envelope) error {
+	if len(items) == 0 {
+		return errors.New("no envelope")
+	}
+	return items[0].Validate()
+}
+
 func crashBuildSingleEnvelopeIssuesBody(t testing.TB, stack *Stack, owner, repoName string, issueNumber int, marker string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(stack.module, "scripts/fixtures/github/recorded/issues-opened.json"))
@@ -347,6 +359,8 @@ func (l *crashLedger) recordGitHub(t testing.TB, deliveryID, event string, body 
 				Event:    event,
 				Delivery: deliveryID,
 				Body:     payload,
+				EventID:  crashStampedID,
+				TraceID:  crashStampedID,
 			}, "@legion")
 			for _, item := range items {
 				if item.Validate() == nil {
@@ -397,7 +411,7 @@ func (l *crashLedger) recordSlack(t testing.TB, body []byte, sentAt time.Time, s
 		kind, _ := payload["type"].(string)
 		eventID, _ = payload["event_id"].(string)
 		if kind == "event_callback" && eventID != "" {
-			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload})
+			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: crashStampedID, TraceID: crashStampedID})
 			for _, item := range items {
 				if item.Validate() == nil {
 					expectedEnvs = append(expectedEnvs, crashEnvelopeKey{Topic: item.Topic, DedupeKey: item.DedupeKey})
@@ -623,9 +637,9 @@ func crashEnsureResendSet(
 		if err := json.Unmarshal(body, &payload); err != nil {
 			t.Fatal(err)
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "issues", Delivery: id, Body: payload}, "@legion")
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "issues", Delivery: id, Body: payload, EventID: crashStampedID, TraceID: crashStampedID}, "@legion")
 		if len(items) != 1 || items[0].Validate() != nil {
-			t.Fatalf("resend GitHub issues body mapped to %d envelopes", len(items))
+			t.Fatalf("resend GitHub issues body mapped to %d envelopes (validity of the first: %v)", len(items), crashFirstValidity(items))
 		}
 		sentAt := time.Now().UTC()
 		status := stack.SendGitHub(t, id, "issues", body)
@@ -651,9 +665,9 @@ func crashEnsureResendSet(
 		if err := json.Unmarshal(body, &payload); err != nil {
 			t.Fatal(err)
 		}
-		items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload})
+		items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: crashStampedID, TraceID: crashStampedID})
 		if len(items) != 1 || items[0].Validate() != nil {
-			t.Fatalf("resend Slack event_callback body mapped to %d envelopes", len(items))
+			t.Fatalf("resend Slack event_callback body mapped to %d envelopes (validity of the first: %v)", len(items), crashFirstValidity(items))
 		}
 		sentAt := time.Now().UTC()
 		status := stack.SendSlack(t, body)
