@@ -71,7 +71,6 @@ test:ci --test_env=LEGION_TEST_UV
 test:ci --test_env=LEGION_TEST_PG_DSN
 test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL
-test:ci --test_env=LEGION_TEST_NATS_URL
 test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
 # bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
 # connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
