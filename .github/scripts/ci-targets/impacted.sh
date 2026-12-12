@@ -2,10 +2,10 @@
 # impacted: the Bazel targets a change impacts, by bazel-diff between the change's base and HEAD.
 # The `targets` job of .github/workflows/ci.yaml runs it on the pull_request and group routes
 # (.github/scripts/ci-route.sh), with the base .github/scripts/edited-migrations-base.sh printed,
-# and .github/scripts/ci-targets/select.py reads what it writes.
+# and .github/scripts/ci-targets/targets.py reads what it writes.
 #
-# It is the invocation the configured planner made (tools/bazelci/cmd/bazel-shards/git.go,
-# impactedTargets), moved here whole: both commits are hashed in this run, the base in a worktree
+# It is the invocation the configured planner made before the Bazel graph chose CI's work, moved
+# here whole: both commits are hashed in this run, the base in a worktree
 # of its own under the scratch directory, so the checkout is never replaced; no hash file of
 # another run takes part. The head's hashes are a partial graph rebuilt where go.mod, go.sum or
 # go.work.sum changed, as there. The base's worktree and its Bazel output base are removed at the
@@ -13,7 +13,7 @@
 #
 # Where the two commits cannot be compared, the base holding no MODULE.bazel or the two naming
 # different Bazel versions in .bazelversion, bazel-diff's hashes of one would not be the other's,
-# so it writes the one pattern //... and select.py selects every test, as the planner did.
+# so it writes the one pattern //... and targets.py selects every test, as the planner did.
 #
 # Usage: impacted.sh <base sha> <out file>   (run from the repository's root, HEAD checked out)
 # BAZEL names the Bazel command (default: the bazel on PATH); BAZEL_DIFF the bazel-diff command

@@ -2,13 +2,13 @@
 # ci-route: the one validator of a run of .github/workflows/ci.yaml. The first step of its
 # `targets` job runs it, before any other work. It reads the event, the ref, the actor who started
 # the run and the dispatch's inputs; it prints the run's route and refuses the runs no route
-# admits. It decides nothing any other job reads: every job's `if:` in ci.yaml reads the same event
-# fields directly, and every work job needs `targets`, so a refusal here, which fails the step and
+# admits. It decides nothing any other job reads: every job of ci.yaml reads the same event fields
+# directly in its `if:`, and every work job needs `targets`, so a refusal here, which fails the step and
 # with it `targets`, starts no work job whatever those conditions say. ci-route.test.sh holds the
 # two in agreement: one case per route and per refusal, each run through this script and through
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
-# The routes, and what `targets` selects on each (.github/scripts/ci-targets/select.py):
+# The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow. Every job starts.
 #   group         a merge_group event, or a workflow_dispatch of a refs/heads/force-march/ ref that

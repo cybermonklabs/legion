@@ -1476,7 +1476,7 @@ formal-models job makes on its daily schedule for each model a program check nam
 ([the CI results pair](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input)),
 fuzzes for 1,800 seconds. That job restores the Go fuzz corpus at both depths and saves it only at
 deep depth on main. Nothing prunes older corpora:
-[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts
+[the fuzz corpus family](ci-caches.md#the-fuzz-corpus-family) says how GitHub evicts
 them.
 
 ## The pr-title job: what it checks, and why it posts nothing

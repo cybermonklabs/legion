@@ -31,7 +31,7 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -667,7 +667,7 @@ echo "case: rule 10 — a built row whose image was built by another build workf
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
 # Dockerfile untouched is a change the published image does not carry. The
-# `.github/workflows/ci.yaml#browser-image` caller runs the whole native job without a
+# `.github/workflows/image-publish.yaml#browser-image` caller runs the whole native job without a
 # reached-target gate, but a build that read only the Dockerfile's hash would find it unchanged
 # and push nothing.
 root=$(fixture built-label-workflow-moved)
@@ -920,7 +920,7 @@ root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
-check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
+check "and says what copies it" "$(contains "$out" "image-publish.yaml's ci-images job copies a row")"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
@@ -1294,13 +1294,12 @@ set -e
 check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
 
-# The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
-# repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job
-# fetches is a row of .github/ci-images.yaml"), so a tree-mode case here would run that same
-# check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
-# ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
-# "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs
+# The package mode alone. The Bazel test //.github/scripts:check_ci_images_tree runs
+# `check-ci-images.sh tree` over this repository on every change, so a tree-mode case here would
+# run that same check a second time in the same CI run. The package mode runs in a CI run too:
+# the Bazel test //.github/scripts:check_ci_images_package runs `check-ci-images.sh package`
+# wherever a change reaches its data, and there it reads ghcr.io itself.
+# This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
 # (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
 # every run of this suite, which reaches no registry.

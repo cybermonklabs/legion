@@ -435,15 +435,15 @@ the token make it. Plain gh, as release_publish runs no script but release-push.
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
 and the job goes on.
 
-## Why release_publish dispatches the two-build job at the tag it pushed
+## Why release_publish dispatches the release comparison at the tag it pushed
 
 The deployment repository moves Dispatch from the release its server runs to the next one only
 on a proof that the two builds serve one database and one message bus side by side: a ci.yaml run
-at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
-previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
-one of its targets from the group's change, and it pairs the change with the newest release at
+at the new release's commit whose two-build tests passed with the earlier release as their
+previous build. The merge group's run seldom is that proof: those tests run only when Bazel reached
+one of them from the group's change, and they pair the change with the newest release at
 the group's base, which can be older than the release before
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone has the
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-release-comparison has the
 counts). So once the release is published, the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
