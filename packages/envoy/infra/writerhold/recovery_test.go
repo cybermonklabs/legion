@@ -37,7 +37,8 @@ import (
 const testRecoveryID = "storage-quorum-20261208T004612Z"
 
 // recoveryNATS is the hub client URL the rows pass with the hold's flags. The recovery mode dials
-// none, and the rig's operator refuses every connect.
+// none, and the rig's operator refuses every connect until the test lets it reach the hub
+// (reachHub).
 const recoveryNATS = "nats://hub.recovery.invalid:4222"
 
 // recoveryPods are the pods of the rig's hub, in order: the chart's render declares them.
@@ -214,8 +215,9 @@ func (h *recoveryHub) callsOf(kinds ...string) []string {
 // recoveryRig is the recovery mode's surrounding: the broker's real hold routes on a test Postgres
 // (holdrecordtest), with the row bootstrapped released, the serving broker's cluster at the
 // checked digest, and the hub held in memory (recoveryHub), which a run of `envoy-infra hold`
-// reaches through the rig's Deps. Its operator connects to no server and dials no probe, so a row
-// passes only where the mode needs neither, and its waits return at once.
+// reaches through the rig's Deps. Its operator dials no probe, and connects to no server until the
+// test lets it reach the hub (reachHub), so a row passes only where the mode needs neither, and
+// its waits return at once.
 type recoveryRig struct {
 	t       *testing.T
 	records *holdrecord.Client
@@ -224,6 +226,9 @@ type recoveryRig struct {
 	d       Deps
 	// authUser is the auth service's user in the render, as /connz?auth=1 shows its connection's.
 	authUser string
+	// hubURL is the client URL of the server standing in for the hub the operator reaches
+	// (reachHub), "" while it reaches none.
+	hubURL string
 }
 
 func newRecoveryRig(t *testing.T) *recoveryRig {
@@ -238,18 +243,22 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 	require.NoError(t, err, "the chart's render")
 	require.Equal(t, recoveryPods, render.Servers)
 	hub := &recoveryHub{kube: kube, pods: map[string]*recoveryPod{}}
+	var r *recoveryRig
 	op := &Operator{
 		Hub:  Hub{Host: hub, HTTP: &http.Client{Transport: hub}},
 		URLs: []string{recoveryNATS},
 		Connect: func(context.Context) (*nats.Conn, error) {
-			return nil, errors.New("the recovery mode connects to no server")
+			if r.hubURL == "" {
+				return nil, errors.New("the recovery mode connects to no server")
+			}
+			return nats.Connect(r.hubURL)
 		},
 		ProbeToken:   func() (string, error) { return "", errors.New("the recovery mode dials no probe") },
 		Wait:         func(context.Context, time.Duration) error { return nil },
 		RestartLimit: 30 * time.Second,
 	}
 	brokers := twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest})
-	r := &recoveryRig{t: t, records: records, hub: hub, op: op, authUser: render.AuthUser}
+	r = &recoveryRig{t: t, records: records, hub: hub, op: op, authUser: render.AuthUser}
 	r.d = Deps{
 		Records:       func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return broker.Client(t), nil },
 		Operator:      func(context.Context, HubFlags) (*Operator, error) { return op, nil },
@@ -258,14 +267,24 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 	return r
 }
 
-// set gives the hub's pods, in recoveryPods' order.
+// set gives the hub's pods, in recoveryPods' order, and leaves the operator reaching no server
+// until the test lets it reach the hub (reachHub).
 func (r *recoveryRig) set(pods ...*recoveryPod) {
+	r.hubURL = ""
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
 	r.hub.pods = map[string]*recoveryPod{}
 	for i, p := range pods {
 		r.hub.pods[recoveryPods[i]] = p
 	}
+}
+
+// reachHub stands an empty JetStream server in for the hub, which the operator's connection
+// reaches from then until the next set: a release or an abort of a held row removes the barrier
+// key on the hub (removeBarriers), while the recovery mode's own set dials no server.
+func (r *recoveryRig) reachHub() {
+	r.t.Helper()
+	_, r.hubURL = testnats.Start(r.t)
 }
 
 // authConn is the auth service's own connection, as /connz?auth=1 lists it: its user, its
@@ -301,14 +320,14 @@ func ledStreams(leader string) map[string]string {
 }
 
 // run runs `envoy-infra hold <args>` with the common flags, set's hub and serving broker flags and
-// abort's --nats, and returns its exit code and output.
+// abort's and release's --nats, and returns its exit code and output.
 func (r *recoveryRig) run(args ...string) (int, string, string) {
 	r.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
 	switch args[0] {
 	case actionSet:
 		full = append(append(full, "--probe-token-file", "/dev/null", "--nats", recoveryNATS), brokerArgs(selected(brokerClusterA, oldBroker))...)
-	case actionAbort:
+	case actionAbort, actionRelease:
 		full = append(full, "--nats", recoveryNATS)
 	}
 	var stdout, stderr bytes.Buffer
@@ -804,6 +823,7 @@ func TestRecoveryModesJournalTakesTheStoreRecoveryCommands(t *testing.T) {
 	_, err := r.records.Admit(ctx, quorum, holdrecord.Request{Command: "store new-epoch"}, nil)
 	require.NoError(t, err, "store new-epoch after the mode's set")
 	require.NoError(t, r.records.AppendDone(ctx, quorum, "store new-epoch", map[string]string{"stream_id": "new"}))
+	r.reachHub()
 	code, _, stderr = r.run(actionRelease, "--hold", quorum, "--reason", "quorum recovered")
 	require.Zero(t, code, "release after the new epoch: %s", stderr)
 	require.Equal(t, []string{"hold set intent", "hold set done", "store new-epoch intent", "store new-epoch done", "hold release intent", "hold release done"},
@@ -827,6 +847,7 @@ func TestRecoveryModesJournalTakesTheStoreRecoveryCommands(t *testing.T) {
 	recovered := r.journal(store)
 	require.True(t, recovered.Complete, "one done complete-run restore completes the record")
 	require.Len(t, recovered.Ops, 4, "hold set and one complete-run restore, each intent and done")
+	r.reachHub()
 	code, _, stderr = r.run(actionRelease, "--hold", store, "--reason", "the store is restored")
 	require.Zero(t, code, "release after the complete-run restore: %s", stderr)
 	require.Equal(t, []string{"hold set intent", "hold set done", "store restore intent", "store restore done", "hold release intent", "hold release done"},
@@ -837,6 +858,7 @@ func TestRecoveryModesJournalTakesTheStoreRecoveryCommands(t *testing.T) {
 	code, _, stderr = r.recoveryMode()
 	require.Equal(t, 1, code, "the mode with another client connected: %s", stderr)
 	stopped := r.row().HoldID
+	r.reachHub()
 	code, _, stderr = r.run(actionAbort, "--hold", stopped, "--reason", "end the hold the mode could not set")
 	require.Zero(t, code, "abort after set's stop: %s", stderr)
 	require.Equal(t, []string{"hold set intent", "hold set stop", "hold abort intent", "hold abort done"}, journalEntries(r.journal(stopped)))
