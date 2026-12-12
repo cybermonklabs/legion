@@ -659,7 +659,9 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{child})
 			inTx(t, pool, func(tx pgx.Tx) {
-				read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+				read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+					return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+				})
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
@@ -793,7 +795,9 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
 		inTx(t, pool, func(tx pgx.Tx) {
-			read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+			})
 			if err != nil {
 				t.Fatalf("read what is blocked %s: %v", when, err)
 			}

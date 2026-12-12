@@ -103,3 +103,5 @@ get "/api/v1/issues/ACME-1/comments?artifact=$DOC" > changes.json
 Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.
 Where a row of the item table needs a case the seed does not hold (an approval by another person, a request on a plan), `waiting-items.test.ts` changes one member of a captured body.
 Rows V1 and V2 give node states in the shape of dispatch://INFRA-1253's tree read (a node's `id`, `block_id` and `state`), which no server of this `main` answers.
+The approval fixtures predate `carries_version`: `waiting-items.test.ts` adapts artifact approvals and each ask's copied approval to the current read shape with `carries_version: null`, because those approvals are not carries.
+The captured JSON stays unchanged.
