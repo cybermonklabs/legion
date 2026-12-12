@@ -140,7 +140,6 @@ func (t *typedTx) admit(s Statement) error {
 		return s.err
 	case s.fact && !factCounted(t.raw):
 		return errFactLockClass
-	case t.readOnly && s.kind == KindWrite:
 		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
 	default:
 		return nil
