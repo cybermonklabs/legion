@@ -52,3 +52,17 @@ const (
 )
 
 var servingSides = []ServingSide{ServingListener, ServingRoleService}
+
+// RoleServicePrefix is the role service's subject family, and RoleSessionVerb a verb of a session
+// context's request there, envoy.roles.v1.<verb>.session.<sid>.<ctx> (RoleSessionSubject), and
+// roleSessionVerbs every verb. Generated from ROLE_SERVICE_PREFIX and ROLE_SESSION_VERBS.
+const RoleServicePrefix = "envoy.roles.v1."
+
+type RoleSessionVerb string
+
+const (
+	RoleSessionVerbReceipt RoleSessionVerb = "receipt"
+	RoleSessionVerbRead    RoleSessionVerb = "read"
+)
+
+var roleSessionVerbs = []RoleSessionVerb{RoleSessionVerbReceipt, RoleSessionVerbRead}

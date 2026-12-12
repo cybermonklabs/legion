@@ -73,12 +73,9 @@ type NativeSession struct {
 	ClientInstanceID string
 }
 
-// The subject families a native session's grant reaches beyond catch-up: the positions stream's
-// direct get, and the role service's requests.
-const (
-	nativeDirectGet   = "$JS.API.DIRECT.GET.KV_" + native.PositionsBucket + "."
-	nativeRoleService = "envoy.roles.v1."
-)
+// nativeDirectGet is the positions stream's direct get, which a native session's grant reaches
+// for its own position keys.
+const nativeDirectGet = "$JS.API.DIRECT.GET.KV_" + native.PositionsBucket + "."
 
 // nativeServices are the store account's service exports a native session reaches beyond
 // catch-up: the positions and presence buckets' key subjects, the positions stream's direct get
@@ -88,12 +85,12 @@ func nativeServices() []string {
 		"$KV." + native.PositionsBucket + ".>",
 		"$KV." + native.PresenceBucket + ".>",
 		nativeDirectGet + ">",
-		nativeRoleService + ">",
+		native.RoleServicePrefix + ">",
 	}
 }
 
-// grant is what n's user may publish and subscribe to beyond catch-up, each key subject from the
-// key builders of listenerwire/native.
+// grant is what n's user may publish and subscribe to beyond catch-up, each subject from the
+// builders of listenerwire/native.
 func (n NativeSession) grant(t testing.TB) (publish, subscribe []string) {
 	t.Helper()
 	presence, err := native.PresenceKeySubject(n.SessionID, n.ClientInstanceID)
@@ -106,9 +103,14 @@ func (n NativeSession) grant(t testing.TB) (publish, subscribe []string) {
 		if err != nil {
 			t.Fatalf("a catch-up cluster's native session: %v", err)
 		}
-		publish = append(publish, position, nativeDirectGet+position,
-			nativeRoleService+"receipt.session."+n.SessionID+"."+ctx,
-			nativeRoleService+"read.session."+n.SessionID+"."+ctx)
+		publish = append(publish, position, nativeDirectGet+position)
+		for _, verb := range []native.RoleSessionVerb{native.RoleSessionVerbReceipt, native.RoleSessionVerbRead} {
+			subject, err := native.RoleSessionSubject(verb, n.SessionID, ctx)
+			if err != nil {
+				t.Fatalf("a catch-up cluster's native session: %v", err)
+			}
+			publish = append(publish, subject)
+		}
 	}
 	return publish, []string{contracts.AgentStreamControlSubject(n.SessionID)}
 }

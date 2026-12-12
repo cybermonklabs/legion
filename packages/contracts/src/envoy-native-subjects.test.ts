@@ -32,6 +32,7 @@ import {
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
+import { roleSessionSubject } from "./envoy-native-roles";
 import { agentSubject, NO_PROJECT } from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 
@@ -84,6 +85,7 @@ const builders: Record<string, (args: Args) => string> = {
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
+  roleSessionSubject: (a) => roleSessionSubject(text(a, 0), text(a, 1), text(a, 2)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),

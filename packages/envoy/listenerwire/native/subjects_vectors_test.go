@@ -109,6 +109,15 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		}
 		return twoTexts(func(sid, ctx string) (string, error) { return native.SessionServiceSubject(verb, sid, ctx) })(args[1:])
 	},
+	"roleSessionSubject": func(args []any) (string, error) {
+		verb, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return twoTexts(func(sid, ctx string) (string, error) {
+			return native.RoleSessionSubject(native.RoleSessionVerb(verb), sid, ctx)
+		})(args[1:])
+	},
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err

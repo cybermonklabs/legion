@@ -3,7 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { CATCHUP_LIMITS } from "./envoy-catchup";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
-import { isEnvoySessionId, roleMailboxSubject } from "./envoy-native-subjects";
+import { isEnvoySessionId, roleMailboxSubject, underSessionContext } from "./envoy-native-subjects";
 import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-text";
 
 /**
@@ -67,6 +67,24 @@ export type RoleHolderState = (typeof ROLE_HOLDER_STATES)[number];
 /** The side that serves a role. */
 export const ROLE_SERVING_SIDES = ["listener", "role_service"] as const;
 export type RoleServingSide = (typeof ROLE_SERVING_SIDES)[number];
+
+/** The role service's subject family, and the verbs of a session context's request there,
+ *  `envoy.roles.v1.<verb>.session.<sid>.<ctx>`: a role receipt, and a lease read, whose subject
+ *  `envoy.roles.v1.read.<kind>.<caller>` has the kind `session` and the caller `<sid>.<ctx>`. */
+export const ROLE_SERVICE_PREFIX = "envoy.roles.v1.";
+export const ROLE_SESSION_VERBS = ["receipt", "read"] as const;
+export type RoleSessionVerb = (typeof ROLE_SESSION_VERBS)[number];
+
+/** A session context's request of `verb` to the role service,
+ *  `envoy.roles.v1.<verb>.session.<sid>.<ctx>`. It refuses a verb outside ROLE_SESSION_VERBS, and a
+ *  session id or context id that every context subject's builder refuses (`underSessionContext`).
+ *  The Go twin is `native.RoleSessionSubject`. */
+export function roleSessionSubject(verb: string, sid: string, ctx: string): string {
+  if (!(ROLE_SESSION_VERBS as readonly string[]).includes(verb)) {
+    throw new Error(`envoy native: ${JSON.stringify(verb)} is not a verb of a session's role request`);
+  }
+  return underSessionContext(`${ROLE_SERVICE_PREFIX}${verb}.session.`, sid, ctx);
+}
 
 /** Why a refusal receipt's message was refused, in a dead letter's bounds: `reason`, one lowercase
  *  word of at most CATCHUP_LIMITS.reason_bytes, and `detail`, when there is more to say, text of
