@@ -8,6 +8,7 @@ go_test(
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",
     ],
+    args = ["-test.v"],  # keep
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -16,6 +17,14 @@ go_test(
         # image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
+    deadline = 300,  # keep
+    env_inherit = [
+        "ENVOY_SMOKE_IMAGE",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],  # keep
+    # Every test file of the package is //go:build smoke, so the target is the smoke build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "smoke",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

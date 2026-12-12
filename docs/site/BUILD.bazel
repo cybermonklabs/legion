@@ -72,6 +72,11 @@ step_test(
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],
+    deadline = 3600,
+    env_inherit = [
+        "DATABASE_URL",
+        "HOME",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",

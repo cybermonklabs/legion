@@ -62,6 +62,7 @@ go_test(
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/daemon/internal/textcheck/claimwalk",
@@ -97,6 +98,7 @@ go_test_part(
         "//tools:go.mod",
         "//tools:go.sum",
     ],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -124,6 +126,7 @@ go_test_part(
         "//tools:go.mod",
         "//tools:go.sum",
     ],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -142,4 +145,5 @@ go_test_part(
         anchored(_REPOSITORY_WALK),
     ],
     data = ["//:tree"],
+    deadline = 900,
 )

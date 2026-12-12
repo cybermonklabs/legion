@@ -26,6 +26,7 @@ go_test(
         # Playwright reports (testdata/playwright, testdata/playwright-projects).
         "//tools:bazelci_testdata",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":bazel-cache_lib"],
     deps = [
         "//tools/bazelci/bep",

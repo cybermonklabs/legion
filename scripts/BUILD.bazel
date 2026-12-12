@@ -22,6 +22,11 @@ harness_test(
         "//packages/daemon/internal/api:all_files",
         "//scripts/e2e/lib:all_files",
     ],
+    deadline = 900,
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",

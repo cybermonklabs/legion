@@ -37,7 +37,12 @@ go_test(
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":capabilities"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/bootprobe",

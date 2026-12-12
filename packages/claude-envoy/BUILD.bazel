@@ -66,6 +66,7 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     data = _PACKAGE,
+    env_inherit = ["LEGION_TEST_CODEX"],
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the typecheck (`bun run typecheck`:
@@ -75,6 +76,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    env_inherit = ["LEGION_TEST_CODEX"],
 )
 
 # Jobs claude-envoy (unit claude-envoy/claude-envoy) and tooling-checks (unit
@@ -86,6 +88,7 @@ bun_script_test(
     name = "verify_build",
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
+    env_inherit = ["LEGION_TEST_CODEX"],
     script = "verify-build",
 )
 
@@ -106,6 +109,7 @@ bun_test(
     before = _BUILT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
+    env_inherit = ["LEGION_TEST_CODEX"],
     store_in_copy = True,
     tags = [
         "no-sandbox",
@@ -147,6 +151,7 @@ bun_script_test(
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
+    env_inherit = ["LEGION_TEST_CODEX"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
@@ -154,7 +159,7 @@ bun_script_test(
 # bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
 # caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
 # runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
+# runs (LEGION_ENVOY_STACK_BIN, which the target inherits from the run) and builds neither.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
@@ -162,10 +167,12 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall",
     tags = [
         "no-sandbox",

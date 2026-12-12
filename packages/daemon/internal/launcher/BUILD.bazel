@@ -133,13 +133,18 @@ go_test(
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":launcher"],
     # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
     # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
     # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
     # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
     # runs without, it is writable).
-    env_inherit = ["HOME"],  # keep
+    env_inherit = [
+        "HOME",
+        "LEGION_KEPT_PROPERTY_RUNS",
+    ],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -201,5 +206,12 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
+    ],
+    deadline = 900,
+    # Given here, env_inherit replaces launcher_test's, so it names launcher_test's HOME again.
+    env_inherit = [
+        "HOME",
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
     ],
 )

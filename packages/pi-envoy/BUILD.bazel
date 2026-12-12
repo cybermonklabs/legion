@@ -86,7 +86,7 @@ bun_script_test(
 # //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
 # smoke below, start the natsd and listener the job links before Bazel runs
-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
+# (LEGION_ENVOY_STACK_BIN, which each target inherits from the run) and build neither.
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
@@ -109,10 +109,12 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -129,10 +131,12 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -158,7 +162,13 @@ bun_script_test(
         "//packages/claude-envoy:channel_server",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     directory = "",
+    env_inherit = [
+        "LEGION_E2E_DISPATCH_STACK",
+        "LEGION_E2E_ENVOY_STACK",
+        "LEGION_ENVOY_STACK_BIN",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",

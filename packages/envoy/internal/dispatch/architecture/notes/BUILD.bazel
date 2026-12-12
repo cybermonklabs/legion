@@ -24,6 +24,7 @@ go_test(
         "readset_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 600,  # keep
     embed = [":notes"],
     tags = ["x86_64"],
     deps = [

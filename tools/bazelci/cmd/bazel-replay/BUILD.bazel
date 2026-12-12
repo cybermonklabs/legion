@@ -19,6 +19,7 @@ go_test(
         # and query (testdata/bazel).
         "//tools:bazelci_testdata",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":bazel-replay_lib"],
     deps = [
         "//tools/bazelci/execlog",

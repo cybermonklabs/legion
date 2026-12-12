@@ -15,7 +15,12 @@ go_library(
 go_test(
     name = "pods_test",
     srcs = ["idle_decline_test.go"],
+    deadline = 900,  # keep
     embed = [":pods"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

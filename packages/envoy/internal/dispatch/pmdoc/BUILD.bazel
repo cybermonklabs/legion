@@ -307,6 +307,7 @@ go_test_part(
         "--check",
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    deadline = 600,
     # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
     # does not take x86_64. The rest are pmdoc_test's.
     tags = [
@@ -326,6 +327,7 @@ go_test_part(
         "-test.run",
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
+    deadline = 600,
     gc_goopts = ["-l"],
     # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
     # does not take x86_64. The rest are pmdoc_test's.

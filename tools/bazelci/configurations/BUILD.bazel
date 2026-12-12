@@ -11,6 +11,7 @@ go_test(
         "//:.github/ci/configurations.json",  # keep
         "//:github_workflows",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":configurations"],
 )
 

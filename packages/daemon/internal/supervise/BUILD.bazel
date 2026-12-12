@@ -228,7 +228,12 @@ go_test(
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":supervise"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -268,6 +273,7 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    deadline = 900,
     # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
     tags = [
         "no-sandbox",

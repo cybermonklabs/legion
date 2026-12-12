@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "core",
@@ -61,7 +61,9 @@ go_test(
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":core"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -93,5 +95,19 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The tests of core_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "core_natslive_test",
+    of = "core_test",
+    deadline = 1500,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

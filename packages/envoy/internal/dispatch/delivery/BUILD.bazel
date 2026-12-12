@@ -242,7 +242,9 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":delivery"],
+    race = "on",  # keep
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
@@ -306,6 +308,7 @@ go_test_part(
         "-test.run",
         "^TestXidWindow",
     ],
+    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused. These

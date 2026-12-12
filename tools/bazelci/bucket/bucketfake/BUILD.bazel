@@ -14,5 +14,6 @@ go_library(
 go_test(
     name = "bucketfake_test",
     srcs = ["bucketfake_test.go"],
+    deadline = 900,  # keep
     deps = [":bucketfake"],
 )

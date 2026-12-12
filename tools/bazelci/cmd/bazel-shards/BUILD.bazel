@@ -6,6 +6,7 @@ go_test(
         "plan_test.go",
         "run_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":bazel-shards_lib"],
     deps = ["//tools/bazelci/configurations"],
 )

@@ -23,6 +23,11 @@ go_test(
         "testwait_test.go",
         "until_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":testwait"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
 )

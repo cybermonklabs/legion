@@ -10,6 +10,7 @@ go_test(
         # to the title the sweep reads.
         "//:.github/workflows/cache-upload.yaml",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":bazel-sweep_lib"],
     deps = ["//tools/bazelci/github"],
 )

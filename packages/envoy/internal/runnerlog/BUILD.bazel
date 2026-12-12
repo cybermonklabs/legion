@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "runnerlog_test",
     srcs = ["runnerlog_test.go"],
+    deadline = 600,  # keep
     embed = [":runnerlog"],
     tags = ["x86_64"],
 )

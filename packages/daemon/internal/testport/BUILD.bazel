@@ -10,7 +10,12 @@ go_library(
 go_test(
     name = "testport_test",
     srcs = ["testport_test.go"],
+    deadline = 900,  # keep
     embed = [":testport"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = select({
         "@rules_go//go/platform:aix": [

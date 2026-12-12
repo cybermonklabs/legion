@@ -373,7 +373,12 @@ go_test(
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":api"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
@@ -449,6 +454,7 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    deadline = 60,
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # none of api_test's tags, and a pass of it may be reused.
     tags = ["x86_64"],
@@ -466,6 +472,7 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
+    deadline = 900,
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

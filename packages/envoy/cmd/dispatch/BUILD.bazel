@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
@@ -384,6 +384,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -507,6 +508,34 @@ go_test(
     ],
 )
 
+# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive:
+# no other test runs beside its memory measurements.
+# keep
+go_tagged_test(
+    name = "dispatch_memory_test",
+    of = "dispatch_test",
+    deadline = 3600,
+    tag = "memory",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of dispatch_test's //go:build multiprocess files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "dispatch_multiprocess_test",
+    of = "dispatch_test",
+    deadline = 1200,
+    tag = "multiprocess",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # keep
 go_test_part(
     name = "dispatch_alone_test",
@@ -516,6 +545,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -606,6 +636,7 @@ harness_test(
         ":dispatch",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
+    deadline = 600,
     tags = ["x86_64"],
 )
 

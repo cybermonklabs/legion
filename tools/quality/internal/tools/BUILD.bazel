@@ -58,6 +58,7 @@ go_test(
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":tools"],
     # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
     # Docker on GitHub Actions.

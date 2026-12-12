@@ -119,7 +119,12 @@ go_test(
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":config"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/capabilities",

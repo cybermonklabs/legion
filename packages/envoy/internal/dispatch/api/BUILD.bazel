@@ -1864,6 +1864,7 @@ go_test(
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
+    deadline = 4200,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -1873,6 +1874,7 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -2041,6 +2043,8 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    deadline = 4200,
+    race = "on",
 )
 
 # keep
@@ -2051,6 +2055,8 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    deadline = 4200,
+    race = "on",
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
@@ -2065,6 +2071,7 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    deadline = 900,
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2077,6 +2084,7 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "exclusive",
@@ -2087,10 +2095,10 @@ go_test_part(
 
 # The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
 # target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
-# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
-# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
-# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
-# over --test_env, so the target names the variable, never the URL.
+# DatabaseURLFromEnv), which it inherits from the run beside the service's
+# DISPATCH_TEST_DATABASE_URL: the URL is the run's, since the run starts that server. Where it is
+# unset, as in a run of this target that names only DISPATCH_TEST_DATABASE_URL, that one is the
+# server. A target's env wins over --test_env, so the target names the variable, never the URL.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2104,7 +2112,9 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    env_inherit = ["DISPATCH_PG_STAT_DATABASE_URL"],
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
@@ -2131,6 +2141,7 @@ go_test_part(
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],
+    deadline = 480,
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -2147,6 +2158,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    deadline = 2400,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -2202,6 +2214,7 @@ go_test_part(
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
+    deadline = 900,
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the

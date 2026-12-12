@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
@@ -463,7 +463,9 @@ go_test(
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":listener_lib"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -548,6 +550,33 @@ go_test(
     ],
 )
 
+# The tests of listener_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "listener_natslive_test",
+    of = "listener_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of listener_test's //go:build serverchange files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "listener_serverchange_test",
+    of = "listener_test",
+    deadline = 900,
+    tag = "serverchange",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The race legs' first group of the package's tests (test_groups.bzl); listener_test runs the rest.
 # keep
 go_test_part(
@@ -557,4 +586,6 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    deadline = 1800,
+    race = "on",
 )

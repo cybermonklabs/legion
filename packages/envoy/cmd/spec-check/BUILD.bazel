@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":spec-check_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -191,5 +192,6 @@ harness_test(
         "//:github_workflows",
         "//scripts:tree",
     ],
+    deadline = 600,
     tags = ["x86_64"],
 )

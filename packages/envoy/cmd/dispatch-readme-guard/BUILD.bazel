@@ -19,6 +19,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:README.md",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":dispatch-readme-guard_lib"],
     # Its Git tests read the real checkout through testcheckout, outside the runfiles tree.
     tags = [

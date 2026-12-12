@@ -49,7 +49,12 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":runtime"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

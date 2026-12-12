@@ -145,5 +145,6 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = ["exclusive"],
 )

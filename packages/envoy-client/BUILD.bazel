@@ -110,8 +110,8 @@ bun_script_test(
 # reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
 # and GOPROXY); the Dispatch stack reads the job's Postgres service through
 # DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
-# step passes with --test_env) and builds neither.
+# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which each target
+# inherits from the run) and builds neither.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -132,7 +132,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:nats",
     tags = _STALL_TAGS,
 )
@@ -147,7 +149,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:session",
     tags = _STALL_TAGS,
 )
@@ -162,7 +166,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:ci_results_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -182,7 +188,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:nats_credential_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -208,7 +216,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:ci_report_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -224,7 +234,9 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
     tags = _STALL_TAGS,
 )
@@ -240,7 +252,9 @@ bun_test(
             stack,
             "//:go_work",
         ],
+        deadline = 900,
         env = _STALL_ENV,
+        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
         tags = _STALL_TAGS,
     )

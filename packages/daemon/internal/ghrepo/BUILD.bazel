@@ -16,6 +16,11 @@ go_test(
         "ghrepo_test.go",
         "renames_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":ghrepo"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
 )

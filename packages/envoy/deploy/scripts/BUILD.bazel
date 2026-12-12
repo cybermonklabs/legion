@@ -37,6 +37,7 @@ harness_test(
         "//packages/envoy:.gitignore",
         "//packages/envoy:deploy_compose",
     ],
+    deadline = 900,
     parts = "--groups",
     shard_count = 2,
     tags = [
@@ -56,6 +57,7 @@ harness_test(
         ":files",
         "//packages/envoy:deploy_compose",
     ],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",
