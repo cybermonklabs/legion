@@ -439,37 +439,31 @@ describe("the mark of an agent's requests", () => {
     expect(matches(systemRequest([...leading, ...otherLines].join("\n")))).toBe(false);
   });
 
+  // The prompt directories are generated, so the row rests on no real prompt's wording. The shared
+  // line is only in a role prompt one directory down, and each directory also holds a top-level
+  // file, so a listing that did not recurse still finds prompts and makes the shared line the mark.
   test("a line held only by a role prompt in a subdirectory is skipped", () => {
-    const agents = promptFiles(AGENTS, 2).map((file) => readFileSync(file, "utf8"));
-    const roles = promptFiles(ROLES, 1).map((file) => ({
-      nested: path.relative(ROLES, file).includes("/"),
-      text: readFileSync(file, "utf8"),
-    }));
-    const topLevel = roles.filter((role) => !role.nested).map((role) => role.text);
-    const shared = roles
-      .filter((role) => role.nested)
-      .flatMap((role) => role.text.split("\n").map((line) => line.trim()))
-      .find(
-        (line) =>
-          line !== "" &&
-          !line.startsWith("#") &&
-          !agents.some((text) => text.includes(line)) &&
-          !topLevel.some((text) => text.includes(line))
-      );
-    if (shared === undefined) {
-      throw new Error(
-        "A nested role prompt needs a non-heading line absent from agents and top-level roles"
-      );
-    }
+    const root = path.join(made, `prompt-directories-${randomUUID()}`);
+    const agents = path.join(root, "agents");
+    const roles = path.join(root, "roles");
+    mkdirSync(agents, { recursive: true });
+    mkdirSync(path.join(roles, "core"), { recursive: true });
+    const shared = `a line of a nested role ${randomUUID()}`;
+    writeFileSync(
+      path.join(agents, "other-agent.md"),
+      `---\nname: other-agent\n---\nanother agent's line ${randomUUID()}\n`
+    );
+    writeFileSync(path.join(roles, "top-level.md"), `a top-level role's line ${randomUUID()}\n`);
+    writeFileSync(path.join(roles, "core", "nested.md"), `${shared}\n`);
     const unique = `a line of its own ${randomUUID()}`;
-    const matches = isRequestOf(agentWithBody(shared, unique));
+    const matches = isRequestOf(agentWithBody(shared, unique), { agents, roles });
     expect(matches(systemRequest(unique))).toBe(true);
     expect(matches(systemRequest(shared))).toBe(false);
   });
 
   for (const directory of ["agents", "roles"] as const) {
     for (const contents of ["missing", "holding only a non-Markdown file"] as const) {
-      test(`a ${
+      test(`the ${
         contents === "missing"
           ? `missing ${directory} directory`
           : `${directory} directory ${contents}`
