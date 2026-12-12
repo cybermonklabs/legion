@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/publish"
 )
 
 // The cases of libs-v-restore-move-go on the live rig (session_live_test.go): the real catch-up
@@ -1067,9 +1068,10 @@ func TestLibsVRestoreMoveTheAdmissionProfileIsDecodedAndExposedAsDataAlone(t *te
 // recipient. The context's mailbox holds a copy of no body, as a publisher outside the library can
 // store one, and a valid copy after it: the session dead-letters the empty copy through the real
 // service and shows the host the valid one alone. The session's own send of an envelope with no
-// payload is refused before anything goes out, and the stream holds nothing on its subject.
-// Catches: a session that hands its host a copy of no body as a message, and one that sends an
-// empty message.
+// text to read, a blank payload_summary and no payload, is refused as an envelope that does not
+// validate before anything goes out, and the stream holds nothing on its subject. Catches: a
+// session that hands its host a copy of no body as a message, and one that sends a message with no
+// text.
 func TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -1088,9 +1090,9 @@ func TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost(t *testing.T) {
 	}
 
 	env := liveSendEnvelope(liveSendSubject, "agent", 3)
-	env.Payload = ""
+	env.PayloadSummary, env.Payload = " ", ""
 	_, err := s.Send(testwait.Context(t), liveSendSubject, newSendID(t, s), env)
-	refusedAs(t, err, nativeclient.ReasonEmpty)
+	refusedAs(t, err, publish.ReasonEnvelope)
 	if n := r.sentOn(liveSendSubject); n != 0 {
 		t.Fatalf("the stream holds %d messages on %s after the empty send", n, liveSendSubject)
 	}

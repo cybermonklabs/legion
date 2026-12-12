@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -40,14 +39,14 @@ import (
 // the one charge this attempt took and never a later reservation of the same publication. A send
 // of another source is not counted, and reserves nothing.
 //
-// A send that cannot carry a body goes nowhere: an envelope that does not validate or names
-// another topic, one that carries no payload, and one past the source admission limit are each
-// refused before anything is sent.
-
-// ReasonEmpty is the reason of a send refused before anything was sent because its envelope
-// carries no body, no payload and no payload_ref, which would reach each recipient as an empty
-// message.
-const ReasonEmpty publish.Reason = "empty"
+// A send that cannot reach its recipient as a message goes nowhere: an envelope that does not
+// validate or names another topic is refused (publish.ReasonEnvelope), and a send with no text for
+// its recipient to read is one of them, since the text is the payload where there is one and the
+// payload_summary otherwise, and validation refuses a blank payload_summary; a body past the
+// source admission limit is refused too (publish.ReasonTooLarge); each before anything is sent.
+// An envelope that validates goes whether or not it carries a payload or a payload_ref: a one-line
+// message lives wholly in its payload_summary, and the listener builds every such message with no
+// payload.
 
 // ErrEnding is the error of a Send or a Suspend on a session that is ending.
 var ErrEnding = errors.New("nativeclient: the session is ending")
@@ -112,12 +111,12 @@ func (s *Session) NewPublicationID() (native.PublicationID, error) {
 // send's reservation (Sent), or why nothing was stored: a *publish.Refused or *publish.Outage as
 // package publish names each answer of the stream, a *publish.Refused before anything was sent
 // for an id that is not one NewPublicationID draws (ReasonPublicationID), an envelope that does
-// not validate or names another topic (ReasonEnvelope), one with no body (ReasonEmpty) or a body
-// past the source admission limit (ReasonTooLarge), an *Unavailable or *ReservationRefused for its
-// reservation, and ErrClosed or ErrEnding for a session that sends no more. A failed publish of a
-// counted send still returns its reservation in Sent. ctx bounds the reservation and the publish;
-// the settle runs within the session's life and StoreAnswer, so a caller that stops waiting still
-// settles what it reserved.
+// not validate, a blank payload_summary among its failures, or names another topic
+// (ReasonEnvelope), or a body past the source admission limit (ReasonTooLarge), an *Unavailable or
+// *ReservationRefused for its reservation, and ErrClosed or ErrEnding for a session that sends no
+// more. A failed publish of a counted send still returns its reservation in Sent. ctx bounds the
+// reservation and the publish; the settle runs within the session's life and StoreAnswer, so a
+// caller that stops waiting still settles what it reserved.
 func (s *Session) Send(ctx context.Context, subject string, id native.PublicationID, env listenerwire.Envelope) (Sent, error) {
 	if id.Kind != native.PublicationIDKindMsgID || !randomID(id.Text) {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonPublicationID, Subject: subject,
@@ -126,9 +125,6 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 	body, err := publish.EnvelopeBody(subject, env)
 	if err != nil {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonEnvelope, Subject: subject, Err: err}
-	}
-	if strings.TrimSpace(env.Payload) == "" && strings.TrimSpace(env.PayloadRef) == "" {
-		return Sent{}, &publish.Refused{Reason: ReasonEmpty, Subject: subject, Err: errors.New("the envelope carries no payload and no payload_ref")}
 	}
 	on, err := s.sendLink(ctx)
 	if err != nil {

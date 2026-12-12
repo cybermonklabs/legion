@@ -32,8 +32,10 @@
 // with package publish's answers for each acknowledgement. An agent's send is reserved with the
 // catch-up service's sender budget first and settled by its answer under the reservation's
 // instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
-// budget is, publishes nothing and may go again under the same id after the wait it names, and a
-// send with no body or one past the source admission limit is refused before anything is sent.
+// budget is, publishes nothing and may go again under the same id after the wait it names. An
+// envelope that does not validate, one with a blank payload_summary and so no text to read among
+// them, and a body past the source admission limit are refused before anything is sent; a one-line
+// envelope, whose payload_summary is its whole text and which carries no payload, goes.
 //
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's

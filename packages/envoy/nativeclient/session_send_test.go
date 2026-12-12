@@ -180,13 +180,16 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 	}
 }
 
-// A send that cannot carry a body, or names no id NewPublicationID draws, is refused before
+// A send that cannot carry a message, or names no id NewPublicationID draws, is refused before
 // anything goes out, with no reservation and no store: an id of another kind, case or length, an
-// envelope that does not validate or names another topic, one with no payload and no payload_ref,
-// and a body past the source limit, which is SourceLimit where set and the connection's max
-// payload where not. A send whose body is a payload_ref alone carries one, and goes. Catches: a
-// send that stores an empty message, one that publishes a body the stream refuses as too large,
-// and one that reserves budget for a send it then refuses.
+// envelope that does not validate or names another topic, one with no text to read, a blank
+// payload_summary and no payload, which fails the envelope's validation, and a body past the
+// source limit, which is SourceLimit where set and the connection's max payload where not. A send
+// whose body is a payload_ref alone carries one, and goes; so does a one-line send, whose text is
+// its payload_summary with no payload and no payload_ref, stored as its envelope's JSON. Catches:
+// a send that stores a message with no text, one that refuses a one-line message as empty, one
+// that publishes a body the stream refuses as too large, and one that reserves budget for a send
+// it then refuses.
 func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) { cfg.SourceLimit = 1024 })
@@ -195,8 +198,8 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	invalid.TraceID = ""
 	elsewhere := sendEnvelope("human", 1)
 	elsewhere.Topic = contracts.AgentSubject("INFRA", "s2")
-	empty := sendEnvelope("agent", 1)
-	empty.Payload = "  \n"
+	blank := sendEnvelope("agent", 1)
+	blank.PayloadSummary, blank.Payload = " \n", ""
 	large := sendEnvelope("agent", 1)
 	large.Payload = strings.Repeat("x", 1024)
 	for _, c := range []struct {
@@ -210,7 +213,7 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 		{"a short id", native.MsgIDPublicationID(good.Text[:31]), sendEnvelope("agent", 1), publish.ReasonPublicationID},
 		{"an invalid envelope", good, invalid, publish.ReasonEnvelope},
 		{"another topic", good, elsewhere, publish.ReasonEnvelope},
-		{"no payload", good, empty, nativeclient.ReasonEmpty},
+		{"a blank payload_summary and no payload", good, blank, publish.ReasonEnvelope},
 		{"past the source limit", good, large, publish.ReasonTooLarge},
 	} {
 		_, err := r.s.Send(testwait.Context(t), sendSubject, c.id, c.env)
@@ -235,6 +238,22 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	ref.Payload, ref.PayloadRef = "", "dispatch://INFRA/artifact/text"
 	if _, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, newSendID(t, payloadLimit.s), ref); err != nil {
 		t.Fatalf("a send whose body is a payload_ref: %v", err)
+	}
+	oneLine := sendEnvelope("human", 3)
+	oneLine.Payload = ""
+	if _, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, newSendID(t, payloadLimit.s), oneLine); err != nil {
+		t.Fatalf("a one-line send, its text its payload_summary alone: %v", err)
+	}
+	stores := payloadLimit.stores.all()
+	body, err := publish.EnvelopeBody(sendSubject, oneLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(stores); n != 2 {
+		t.Fatalf("the rig stored %d sends, want the payload_ref send and then the one-line send", n)
+	}
+	if !bytes.Equal(stores[1].body, body) {
+		t.Fatalf("the rig stored the one-line send as %q, want its envelope %q", stores[1].body, body)
 	}
 }
 

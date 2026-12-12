@@ -42,8 +42,11 @@ body: |-
   `nativeclient.Unavailable` that names the reason `sender_rate_limited` and
   the wait, after which the same publication id goes again, returns any other
   refusal as the service answered it, settles the reservation by the publish's
-  answer under the instance the reservation named, and refuses a send with no
-  body or one past the source admission limit before anything is sent.
+  answer under the instance the reservation named, and refuses before anything
+  is sent an envelope that does not validate (reason `envelope`), one with a
+  blank `payload_summary` and so no text to read among them, and a body past
+  the source admission limit (`too_large`). A one-line message, whose
+  `payload_summary` is its whole text and which carries no `payload`, is sent.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library

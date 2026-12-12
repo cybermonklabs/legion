@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -354,11 +355,12 @@ func TestLibsVSendDialAnEmptyBudgetPublishesNothingAndTheSameIDIsReservedAfterTh
 	}
 }
 
-// libs-v-send-dial, sends that cannot carry a body: an envelope with no payload, and one whose body
-// is past the session's SourceLimit, are refused before anything goes out, as is a body past the
+// libs-v-send-dial, sends that cannot carry a message: an envelope with no text to read, a blank
+// payload_summary and no payload, which fails the envelope's validation, and one whose body is
+// past the session's SourceLimit, are refused before anything goes out, as is a body past the
 // server's max payload where SourceLimit is unset; the proxy reads no reservation and no publish
-// of theirs, and the budget holds no record. Catches: a send that stores an empty message, one
-// that leaves the too-large refusal to the stream after reserving budget for it, and one that
+// of theirs, and the budget holds no record. Catches: a send that stores a message with no text,
+// one that leaves the too-large refusal to the stream after reserving budget for it, and one that
 // reads no limit where SourceLimit is unset.
 func TestLibsVSendDialAnEmptyOrOversizedSendIsRefusedBeforeAnyPublish(t *testing.T) {
 	t.Parallel()
@@ -367,9 +369,9 @@ func TestLibsVSendDialAnEmptyOrOversizedSendIsRefusedBeforeAnyPublish(t *testing
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.SourceLimit = 2048 })
 	empty := liveSendEnvelope(liveSendSubject, "agent", 1)
-	empty.Payload = ""
+	empty.PayloadSummary, empty.Payload = " ", ""
 	_, err := s.Send(testwait.Context(t), liveSendSubject, newSendID(t, s), empty)
-	refusedAs(t, err, nativeclient.ReasonEmpty)
+	refusedAs(t, err, publish.ReasonEnvelope)
 	large := liveSendEnvelope(liveSendSubject, "agent", 2)
 	large.Payload = strings.Repeat("x", 2048)
 	_, err = s.Send(testwait.Context(t), liveSendSubject, newSendID(t, s), large)
@@ -390,6 +392,59 @@ func TestLibsVSendDialAnEmptyOrOversizedSendIsRefusedBeforeAnyPublish(t *testing
 	}
 	if b := r.budget(); b.RefilledMicros != 0 {
 		t.Fatalf("the refused sends left a budget record %+v", b)
+	}
+}
+
+// libs-v-send-dial, a one-line send: a one-line message's text is its payload_summary alone, so
+// contracts.MessageEnvelope, which the listener builds every message with, gives its envelope no
+// payload and no payload_ref. The session's Send of that envelope is stored: the stream holds
+// exactly one copy on the subject, under the send's publication id, its body the envelope's JSON.
+// The test plays fan-out and stores that copy in the context's mailbox (liveRig.copyIn), and the
+// host is shown it once, its envelope the one sent, with the payload_summary as its text and no
+// payload. Catches: a send that refuses an envelope with no payload as empty, which turns away
+// every one-line message, and one that changes the summary or adds a payload on the way.
+func TestLibsVSendDialAOneLineSendIsStoredOnceAndShownToTheHostWithItsSummaryAsItsText(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true, sendRate...)
+	r.position()
+	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
+	const text = "the deploy finished"
+	env := contracts.MessageEnvelope(contracts.Message{Text: text}, liveSendSubject, "one-line-dedupe")
+	if env.PayloadSummary != text || env.Payload != "" || env.PayloadRef != "" {
+		t.Fatalf("contracts.MessageEnvelope built %+v, want %q as its payload_summary and no payload or payload_ref", env, text)
+	}
+	id := newSendID(t, s)
+	sent, err := s.Send(testwait.Context(t), liveSendSubject, id, env)
+	if err != nil || sent.Result != publish.ResultStored {
+		t.Fatalf("the one-line send answered %+v, %v, want stored", sent, err)
+	}
+	if n := r.sentOn(liveSendSubject); n != 1 {
+		t.Fatalf("the stream holds %d messages on %s after the one-line send, want 1", n, liveSendSubject)
+	}
+	stream, err := r.operator.Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := stream.GetLastMsgForSubject(testwait.Context(t), liveSendSubject)
+	if err != nil {
+		t.Fatalf("read the send: %v", err)
+	}
+	body, err := publish.EnvelopeBody(liveSendSubject, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Sequence != sent.Sequence || msg.Header.Get(jetstream.MsgIDHeader) != id.Text || !bytes.Equal(msg.Data, body) {
+		t.Fatalf("the stream holds %q at %d under id %q, want the envelope %q at %d under %q", msg.Data, msg.Sequence, msg.Header.Get(jetstream.MsgIDHeader), body, sent.Sequence, id.Text)
+	}
+
+	seq := r.copyIn(r.ctx, publication{n: 1, sender: liveSession, id: id, subject: liveSendSubject, source: "source-stream", sourceSeq: msg.Sequence, body: msg.Data}, "")
+	r.hostShown(0, fmt.Sprintf("copy %d %s", seq, env.EventID))
+	calls := r.host.calls.all()
+	if len(calls) != 1 {
+		t.Fatalf("the host was shown %q, want the one-line send alone", shown(calls))
+	}
+	if got := calls[0].copy.Envelope; got.PayloadSummary != text || got.Payload != "" || got.PayloadRef != "" || !reflect.DeepEqual(got, env) {
+		t.Fatalf("the host was shown the envelope %+v, want the one sent, %+v, with %q as its payload_summary and no payload", got, env, text)
 	}
 }
 
