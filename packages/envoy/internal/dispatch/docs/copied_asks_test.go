@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -437,6 +439,30 @@ func TestTheCopiesOfAnAskAreReadOffTheBlockIndexOrTheLatestVersion(t *testing.T)
 	slices.Sort(want)
 	if !slices.Equal(found, want) {
 		t.Fatalf("copies = %v, want the indexed copy %s and the owed copy %s, not the cut %s or the lagging %s", found, indexed, owed, cut, lagging)
+	}
+}
+
+// A document whose block index lags its latest version is read for the ask's copy, and a read the
+// Markdown engine fails answers the engine's error rather than taking the document to hold no copy,
+// which would leave the copy's settlement owed to nobody.
+func TestTheCopiesOfAnAskAnswerTheEngineErrorOfAnOwedDocument(t *testing.T) {
+	// Not parallel: pmdoc.FailQuestionBlocksForTest changes what every reader of the process reads.
+	service, _ := newTestService(t)
+	ctx := context.Background()
+	const id = "copied"
+	ask := ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask)
+	createIssueDocument(t, service.store, 1, "Owed\n\n"+ask)
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	issue := "DOC-1"
+	t.Cleanup(pmdoc.FailQuestionBlocksForTest(mdengine.ErrCPULimit))
+	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: new(id)}}})
+	if !errors.Is(err, mdengine.ErrCPULimit) || found != nil {
+		t.Fatalf("copiesOf = %v, %v, want no copies and the engine's ErrCPULimit", found, err)
 	}
 }
 

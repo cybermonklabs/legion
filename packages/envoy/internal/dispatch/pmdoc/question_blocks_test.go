@@ -2,10 +2,13 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 // askBlockScannerCase is one row of testdata/ask-block-scanner.json, the corpus of the readers of a
@@ -63,12 +66,27 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 				}
 			}
 			var scanned []string
-			for _, block := range QuestionBlocks(markdown) {
+			blocks, err := QuestionBlocks(markdown)
+			if err != nil {
+				t.Fatalf("QuestionBlocks: %v", err)
+			}
+			for _, block := range blocks {
 				scanned = append(scanned, block.ID)
 			}
 			if !slices.Equal(scanned, test.IDs) {
 				t.Errorf("QuestionBlocks reads the ask blocks %q, want %q (%s)", scanned, test.IDs, test.Why)
 			}
 		})
+	}
+}
+
+// A read of question blocks the Markdown engine fails answers the engine's error and no blocks,
+// never an empty list a caller would take for a text holding no question.
+func TestQuestionBlocksAnswerTheEnginesError(t *testing.T) {
+	// Not parallel: FailQuestionBlocksForTest changes what every reader of the process reads.
+	t.Cleanup(FailQuestionBlocksForTest(mdengine.ErrCPULimit))
+	blocks, err := QuestionBlocks(":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n")
+	if !errors.Is(err, mdengine.ErrCPULimit) || blocks != nil {
+		t.Fatalf("QuestionBlocks = %v, %v, want no blocks and the engine's ErrCPULimit", blocks, err)
 	}
 }

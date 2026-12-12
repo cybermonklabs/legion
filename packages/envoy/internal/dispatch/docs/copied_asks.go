@@ -524,7 +524,11 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		if len(read.unowned) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(pmdoc.QuestionBlocks(*read.markdown), func(block pmdoc.QuestionBlock) bool {
+		blocks, err := pmdoc.QuestionBlocks(*read.markdown)
+		if err != nil {
+			return nil, fmt.Errorf("read the question blocks of document %s for copies of asks: %w", read.id, err)
+		}
+		if slices.ContainsFunc(blocks, func(block pmdoc.QuestionBlock) bool {
 			return slices.Contains(read.unowned, block.ID)
 		}) {
 			copies = append(copies, read.id)

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -33,6 +36,31 @@ func makeLargeSpec(blocks ...string) string {
 	}
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// A version whose question blocks the Markdown engine fails to read answers the engine's error
+// and leaves the cache empty, so no later read takes the version to hold no question; once the
+// engine reads it, its blocks are answered and kept.
+func TestAVersionTheEngineFailsToReadIsNotKept(t *testing.T) {
+	// Not parallel: pmdoc.FailQuestionBlocksForTest changes what every reader of the process reads.
+	cache := NewQuestionBlocksCache()
+	markdown := ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n"
+	restore := pmdoc.FailQuestionBlocksForTest(mdengine.ErrCPULimit)
+	blocks, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
+	restore()
+	if !errors.Is(err, mdengine.ErrCPULimit) || blocks != nil {
+		t.Fatalf("versionBlocks = %v, %v, want no blocks and the engine's ErrCPULimit", blocks, err)
+	}
+	if entries, _ := cache.Stats(); entries != 0 {
+		t.Fatalf("the cache keeps %d entries after a failed read, want none", entries)
+	}
+	blocks, err = cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
+	if err != nil || len(blocks) != 1 || blocks[0].ID != "q1" {
+		t.Fatalf("versionBlocks once the engine reads = %v, %v, want the block q1", blocks, err)
+	}
+	if entries, _ := cache.Stats(); entries != 1 {
+		t.Fatalf("the cache keeps %d entries after a read, want the one version", entries)
+	}
 }
 
 // TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown verifies every rule of the parsed-blocks

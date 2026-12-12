@@ -120,12 +120,16 @@ func (c *QuestionBlocksCache) snapshot(doc string) ([]int32, []int64, map[int32]
 // markdown, the version's (number, stamp) was not among held, and the markdown is parsed and, where
 // keep holds, offered to the cache (keep) - keep is false for a version this transaction wrote and
 // for a document no stored row holds. Where it sent none, held holds that very pair, and its blocks
-// are answered without a parse.
+// are answered without a parse. A parse the Markdown engine fails answers its error and offers the
+// cache nothing, so no later read takes that version to hold no question.
 func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
 	if markdown != nil {
 		c.recordMarkdownRead()
 		c.recordParse()
-		blocks := pmdoc.QuestionBlocks(*markdown)
+		blocks, err := pmdoc.QuestionBlocks(*markdown)
+		if err != nil {
+			return nil, fmt.Errorf("read the question blocks of version %d of document %s: %w", number, doc, err)
+		}
 		if keep {
 			c.keep(doc, number, stamp, blocks)
 		}

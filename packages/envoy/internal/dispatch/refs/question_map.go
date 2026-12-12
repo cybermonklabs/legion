@@ -286,7 +286,11 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	var blocks []pmdoc.QuestionBlock
 	if queued {
 		cache.recordParse()
-		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
+		var err error
+		if blocks, err = pmdoc.QuestionBlocks(markdown); err != nil {
+			return QuestionMapMeta{}, fmt.Errorf("read the question blocks of the queued version of document %s: %w", doc, err)
+		}
+		if len(blocks) == 0 {
 			return QuestionMapMeta{}, nil
 		}
 	}
