@@ -48,7 +48,10 @@ package main
 // message undelivered, and counted in envoy_edge_github_withheld_total under the verdict's reason.
 // A GitHub frame this replica has no fresh repository answer to judge by is answered nak instead,
 // so the relay sends it again after the nak delay and, when its own answer is no fresher, withholds
-// it itself with the gap mark (sessionRelays.edgeWithholds).
+// it itself with the gap mark (sessionRelays.edgeWithholds). A frame that claims to be the relay's
+// notice of a message too large to relay is judged by the message the stream holds, and passed only
+// as a notice the relay builds of it (relaySocket.noticeVerdict); one that cannot be shown so is
+// held, answered nak and never counted.
 //
 // While a socket is open it asks the broker again every relaySocketCheckEvery, on its ping tick,
 // and once at its token's expiry (watch), and closes with the code its client reopens by
@@ -468,6 +471,10 @@ type relaySocket struct {
 	// repository answer since a fresh answer last decided one (withhold, endUnknownNaks), so a run
 	// of them is logged when it starts and when it ends, not at every delivery the relay makes again.
 	unknownNaks atomic.Int64
+	// noticeHolds counts the too-large notices this socket has held, answered nak, since it last
+	// verified one (logNoticeHold, endNoticeHolds), so a run of them is logged when it starts and
+	// when it ends, as unknownNaks' run is.
+	noticeHolds atomic.Int64
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -702,30 +709,33 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	// Whoever published it, a frame reaches the client only for a project of the token the
 	// socket was opened with, which edgeFrameVerdict holds to the broker's live answer.
-	subject := msg.Header.Get(relayHeaderSubject)
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
+	verdict, cause := socket.frameVerdict(subject, msg)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
-		socket.withhold(msg, subject, verdict)
+		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
 	socket.enqueue(sid, msg)
 }
 
 // withhold answers a frame the edge's rule withholds on its receipt subject, and logs it. A frame
-// withheld for want of a fresh repository answer (withheldAnswerUnknown), and any frame that carries
-// a repository gap mark (relayHeaderGap), is answered nak, so the relay that sent it delivers it
-// again after the nak delay, when this replica may have the answer, and re-marks the session's gap
-// itself (onReply); neither is counted, since it is not yet withheld for good, and a done would clear
-// a gap mark on a frame that never reached the client. Every other is answered done, so the relay
-// acknowledges its message undelivered, and counted under reason. A frame no relay sent has a receipt
-// no relay awaits, and that answer reaches nobody. A frame withheld for want of an answer is logged
-// only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
-// rising to 30 s apart, for as long as this replica has no fresh answer.
-func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
+// withheld for want of a fresh repository answer (withheldAnswerUnknown), a too-large notice held
+// because it could not be shown to be the message's (noticeVerdict), and any frame that carries a
+// repository gap mark (bus.RelayHeaderGap) are answered nak, so the relay that sent it delivers it
+// again after the nak delay, when this replica may have the answer or the read, and re-marks the
+// session's gap itself (onReply); none is counted, since it is not yet withheld for good, and a
+// done would acknowledge a message the client never received or clear a gap mark on a frame that
+// never reached it. Every other is answered done, so the relay acknowledges its message
+// undelivered, and counted under reason. A frame no relay sent has a receipt no relay awaits, and
+// that answer reaches nobody. A frame withheld for want of an answer is logged only when it starts
+// a run of them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held:
+// the relay delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be
+// judged.
+func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := relayReplyDone
 	switch {
-	case verdict.action == frameAnswerUnknown, msg.Header.Get(relayHeaderGap) == "true":
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
 		answer = relayReplyNak
 	default:
 		if socket.repositories != nil {
@@ -733,6 +743,8 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		}
 	}
 	switch {
+	case verdict.action == frameHold:
+		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
 	case verdict.action != frameAnswerUnknown:
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))

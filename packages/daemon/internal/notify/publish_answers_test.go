@@ -30,12 +30,13 @@ const capturedAnswersDir = "testdata/publish"
 // so the rules of an answer have one copy, this one.
 const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 
-// The listeners the answers were captured from: every answer of the listener at
-// capturedListener, which confirms a role message before it answers, and the receipt_timeout of
+// The listeners the answers were captured from: the confirming listener at capturedListener;
+// the physical and relay-room size refusals at capturedSizeListener; and the receipt_timeout of
 // the older listener at capturedReceiptListener, which waited for its holder's receipt and which
 // Publish still reads (the 504 with ReasonReceiptTimeout).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedSizeListener    = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
 )
 
@@ -59,12 +60,12 @@ type capturedAnswerRule struct {
 
 // capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
 // answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against an answer a listener wrote, each as the listener at capturedListener writes it
-// (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
-// refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
-// confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
-// and the 504 receipt_timeout of the listener at capturedReceiptListener. A change of the route's
-// answers to this request is a change of this list and of its fixtures.
+// tested against an answer a listener wrote (packages/envoy/cmd/listener: apiauth.go's apiAuth and
+// refuseIdentityToken, starting_gate.go's refuse, body_limit.go's readAPIBody, api.go's
+// publishHandler and writeBusUnavailable, confirmed.go's roleSend, role_holder.go's
+// writeRoleHolderError and writeRoleClaimUnreadable). Each rule pins its answering listener,
+// including the older 504 receipt_timeout. A change of the route's answers to this request is a
+// change of this list and of its fixtures.
 //
 // The list holds no 400-forward-refused, the 400 that roleSend answers to a forward whose holder's
 // agent subject NATS does not accept (bus.ErrInvalidSubject). No session can hold an id whose
@@ -96,8 +97,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
 		status: 403, errorHas: publishDeniedPrefix},
-	"413-forward-too-large": {listener: capturedListener, reading: readMessageRefused,
-		status: 413, errorHas: "max payload"},
+	"413-forward-too-large": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, its headers included, against the server's max payload of"},
+	"413-forward-relay-room": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, which reaches a session in a relay frame of"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,
@@ -319,5 +322,38 @@ func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
 	want := []string{"200-holder.request.json.gz is the request body of no fixture"}
 	if got := capturedUnlistedProblems(dir); !slices.Equal(got, want) {
 		t.Errorf("capturedUnlistedProblems = %q, want %q", got, want)
+	}
+}
+
+// Both size refusals have status 413 and name max_payload, but a physical refusal is not evidence
+// of a forward that fits physically and exceeds only the relay room. Each rule must reject the
+// other listener-written response, with its Content-Length and body kept together.
+func TestTheSizeAnswerFixturesCannotStandInForEachOther(t *testing.T) {
+	t.Parallel()
+	ids := []string{"413-forward-too-large", "413-forward-relay-room"}
+	for i, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _, err := publishfixture.Read(capturedAnswersDir, ids[1-i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.Response = other.Response
+			dir := t.TempDir()
+			if err := publishfixture.Write(dir, fixture, body); err != nil {
+				t.Fatal(err)
+			}
+			want := capturedAnswerRules[id].errorHas
+			problems := capturedFixtureProblems(dir, id)
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, "which does not hold") && strings.Contains(problem, want)
+			}) {
+				t.Errorf("%s accepted %s's size diagnostic: %q", id, other.Answer, problems)
+			}
+		})
 	}
 }

@@ -314,22 +314,22 @@ port_answers() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# listening_holders PORT prints, one per line in order, the pid of every process holding the one
-# socket that listens on 127.0.0.1:PORT, where every service of a rig listens (held-port.py's
-# default host, port_answers' address): its inode from the LISTEN row (state 0A) of /proc/net/tcp
-# whose local address is 127.0.0.1:PORT, and each process of `${proc_root:-/proc}` with a
-# descriptor naming socket:[<inode>] (the host's /proc, unless a test points proc_root at a proc
-# root of its own, scripts/e2e/lib/proc-root.ts). A socket on the same port of another address is
-# none of it: the kernel's bind of port 0 on 127.0.0.1 hands out a port another process already
-# listens on at another loopback address, as a Go test of this box does on a random 127.x.y.z, and
-# a count of every row with that port read two sockets and failed. The table writes an address as
-# the hexadecimal of its 32 bits in the host's byte order: 127.0.0.1 is 0100007F on a little-endian
-# host and 7F000001 on a big-endian one, and the other spelling is 1.0.0.127 there, an address a
-# socket can hold too (IP_FREEBIND), so each call reads the order (od of the bytes 01 00 as one
-# 16-bit word) and takes the one spelling. It fails with 1 when no socket listens on
-# 127.0.0.1:PORT, or more than one does, and with 2, saying why, when /proc/net/tcp cannot be read,
-# so an unread table is never read as a port nothing listens on, when od does not tell the byte
-# order, and when the proc root lists no process at all.
+# listening_holders PORT [HOST] prints, one per line in order, the pid of every process holding the
+# one socket that listens on HOST:PORT. HOST defaults to 127.0.0.1 (held-port.py's default host,
+# port_answers' address) and must be dotted 127.a.b.c with decimal octets in 0..255. It reads the
+# inode from the LISTEN row (state 0A) of /proc/net/tcp whose local address is HOST:PORT, and each
+# process of `${proc_root:-/proc}` with a descriptor naming socket:[<inode>] (the host's /proc,
+# unless a test points proc_root at a proc root of its own, scripts/e2e/lib/proc-root.ts).
+# A socket on the same port of another address is none of it: the kernel's bind of port 0 on
+# 127.0.0.1 hands out a port another process already listens on at another loopback address, as a
+# Go test of this box does on a random 127.x.y.z, and a count of every row with that port read two
+# sockets and failed. The table writes an address as the hexadecimal of its 32 bits in the host's
+# byte order: 127.0.0.1 is 0100007F on a little-endian host and 7F000001 on a big-endian one, and
+# the other spelling is 1.0.0.127 there, an address a socket can hold too (IP_FREEBIND), so each
+# call reads the order (od of the bytes 01 00 as one 16-bit word) and takes the one spelling.
+# It fails with 1 when no socket listens on HOST:PORT, or more than one does, and with 2, saying
+# why, when HOST is invalid, /proc/net/tcp cannot be read (never read as a port nothing listens
+# on), od does not tell the byte order, or the proc root lists no process at all.
 # The shell's glob hands the <pid>/fd entries to find on stdin (-files0-from -), never as its
 # arguments: as arguments, past ARG_MAX (about 80,000 processes), find could not start, and the
 # `|| true` this had turned that E2BIG into no holder at all. An fd directory this user may not read
@@ -337,28 +337,35 @@ port_answers() {
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
   local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
+  local host=${2-127.0.0.1} o1 o2 o3 o4
   local -a holders=() entries=()
+  IFS=. read -r o1 o2 o3 o4 <<<"$host"
+  if [[ ! "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] ||
+    ((10#$o2 > 255 || 10#$o3 > 255 || 10#$o4 > 255)); then
+    echo "listening_holders: '$host' is not a loopback IPv4 address with decimal octets in 0..255" >&2
+    return 2
+  fi
   [ -r /proc/net/tcp ] || {
-    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   order=$(printf '\1\0' | od -An -tx2)
   case "$order" in
-    *0001*) loopback=0100007F ;;
-    *0100*) loopback=7F000001 ;;
+    *0001*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o4))" "$((10#$o3))" "$((10#$o2))" "$((10#$o1))") ;;
+    *0100*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o1))" "$((10#$o2))" "$((10#$o3))" "$((10#$o4))") ;;
     *)
-      echo "listening_holders: od read the bytes 01 00 as '$order', not this host's byte order, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+      echo "listening_holders: od read the bytes 01 00 as '$order', not this host's byte order, so the socket listening on $host:$1 was not looked for" >&2
       return 2
       ;;
   esac
   inodes=$(awk -v address="$loopback:$(printf '%04X' "$1")" \
     '$4 == "0A" && $2 == address { print $10 }' /proc/net/tcp) || {
-    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   case "$inodes" in
     '' | *[!0-9]*)
-      echo "listening_holders: $(wc -w <<<"$inodes") sockets listen on 127.0.0.1:$1, not one" >&2
+      echo "listening_holders: $(wc -w <<<"$inodes") sockets listen on $host:$1, not one" >&2
       return 1
       ;;
   esac

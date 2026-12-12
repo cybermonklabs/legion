@@ -317,7 +317,7 @@ function passedOver(
  *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
  *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
  *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:607-617, the export at :614) and `isolated K=V… --`
+ *  KEEP K=V… --` (envoy-session-delivery.sh:795-805, the export at :802) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
@@ -2144,44 +2144,44 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:141: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/envoy-session-delivery.sh:696: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:894: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
-        why: "prebuilt_input's name=path label (:404) names a build input for diagnostics. Its indirect read (:400) yields the executable path, tree_sha256 hashes that path (:389, :421), and printf -v writes the path and digest to the caller-named variables (:424-425).",
+        why: "prebuilt_input's name=path label (:549) names a build input for diagnostics. Its indirect read (:545) yields the executable path, tree_sha256 hashes that path (:534, :566), and printf -v writes the path and digest to the caller-named variables (:569-570).",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:389: "$1": an array whose words come at run time, from "${!2:-}"',
-          ...[409, 410, 412, 413, 414, 415, 416, 419, 420, 422].map(
+          'scripts/e2e/envoy-session-delivery.sh:534: "$1": an array whose words come at run time, from "${!2:-}"',
+          ...[554, 555, 557, 558, 559, 560, 561, 564, 565, 567].map(
             (line) =>
               "scripts/e2e/envoy-session-delivery.sh:" +
               line +
               ': "$label": an array whose words come at run time, from "$name=$path" "${!2:-}"'
           ),
-          'scripts/e2e/envoy-session-delivery.sh:421: "$path": an array whose words come at run time, from "${!2:-}"',
-          'scripts/e2e/envoy-session-delivery.sh:424: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:425: printf -v "${1}_sha256": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:566: "$path": an array whose words come at run time, from "${!2:-}"',
+          'scripts/e2e/envoy-session-delivery.sh:569: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:570: printf -v "${1}_sha256": a write whose target name this reader cannot read, of a tainted value',
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:534, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
         refused: [
-          "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/envoy-session-delivery.sh:534: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1031, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:614), then execs only the words after it (:616); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1258, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:802), then execs only the words after it (:804); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1035: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:614: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:616: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:1262: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:802: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:804: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
         why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:438.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:1135: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
         ],
@@ -2195,6 +2195,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
           'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+        ],
+      },
+      {
+        why: "fail's jq reason and substitution (:154), and mset's JSON path and value (:356), write diagnostic JSON to manifest.json, not service settings. The reader merges callers by function name across scripts and combines each function's positional arguments, so shared fail diagnostic taint reaches the jq words and both mset operands.",
+        refused: [
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
         ],
       },
       {

@@ -10,7 +10,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so source-scan.test.ts and
 # start-settings.test.ts need the host go and the module proxy, which also keeps the target outside
 # the sandbox. They also read the shell libraries the e2e scripts source from other packages
-# (exec-env.sh, clients.sh).
+# (exec-env.sh, clients.sh, outside-agent-codex-install.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -33,6 +33,7 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+        "//packages/dispatch:reads_scripts_e2e_lib_shell",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",

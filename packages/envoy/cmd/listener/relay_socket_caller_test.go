@@ -223,7 +223,7 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	// frame, so the frame rule passes them and only the receipt check (relayReceiptOf) keeps them
 	// from the client: without it the strays would be withheld by the frame rule whether or not
 	// their receipt named another session, and the control below could not fail.
-	strayHeader := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	strayHeader := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for _, reply := range []string{
 		relayFrameReceipt(other),
 		bus.RelayReplyPrefix + "edge-rows.rows." + session,
@@ -234,7 +234,7 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 		}
 	}
 	own := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Data: []byte(`{"own":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
+		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)
 	}

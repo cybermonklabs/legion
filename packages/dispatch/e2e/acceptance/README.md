@@ -773,11 +773,13 @@ These drivers source none of it:
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`).
+`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
+too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
+shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
-driver.
+`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 

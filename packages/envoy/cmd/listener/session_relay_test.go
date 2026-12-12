@@ -62,12 +62,16 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 }
 
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
-// for the wall clock. Only the test advances the clock.
-func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
+// for the wall clock. Only the test advances the clock. Each of configureRelay changes the relay
+// before it starts, as a row that shortens its nak ladder does (shortenEdgeNakLadder).
+func newRelayRigOnFakeClock(t *testing.T, configureRelay ...func(*sessionRelays)) (*relayRig, *clocktest.Fake) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	rig.relays.setOwned(true)
 	return rig, fake
 }
@@ -250,9 +254,9 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			t.Errorf("decode a frame for %s: %v", sessionID, err)
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
+			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
 		frame.seq = seq
 		if !standIn.silent.Load() && answer != nil {
@@ -555,26 +559,26 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
 	header := frame.msg.Header
-	if got := header.Get(relayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
-		t.Errorf("%s = %q, want the stored subject", relayHeaderSubject, got)
+	if got := header.Get(bus.RelayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
+		t.Errorf("%s = %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
-	if got := header.Get(relayHeaderStreamID); got != rig.streamID(t) {
-		t.Errorf("%s = %q, want the stream's identity %q", relayHeaderStreamID, got, rig.streamID(t))
+	if got := header.Get(bus.RelayHeaderStreamID); got != rig.streamID(t) {
+		t.Errorf("%s = %q, want the stream's identity %q", bus.RelayHeaderStreamID, got, rig.streamID(t))
 	}
-	if got := header.Get(relayHeaderDelivered); got != "1" {
-		t.Errorf("%s = %q, want 1", relayHeaderDelivered, got)
+	if got := header.Get(bus.RelayHeaderDelivered); got != "1" {
+		t.Errorf("%s = %q, want 1", bus.RelayHeaderDelivered, got)
 	}
 	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
 	if err != nil {
 		t.Fatalf("read the stored message at seq %d: %v", seq, err)
 	}
-	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(relayHeaderStoredAt))
-	if err != nil || !strings.HasSuffix(header.Get(relayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
+	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(bus.RelayHeaderStoredAt))
+	if err != nil || !strings.HasSuffix(header.Get(bus.RelayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
 		t.Errorf("%s = %q, want the stream's stored time %s in RFC 3339 with nanoseconds, UTC: %v",
-			relayHeaderStoredAt, header.Get(relayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
+			bus.RelayHeaderStoredAt, header.Get(bus.RelayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
 	}
-	if got := header.Get(relayHeaderGap); got != "" {
-		t.Errorf("%s = %q on a restart that lost nothing", relayHeaderGap, got)
+	if got := header.Get(bus.RelayHeaderGap); got != "" {
+		t.Errorf("%s = %q on a restart that lost nothing", bus.RelayHeaderGap, got)
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
@@ -636,6 +640,82 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 		}
 		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == pending && info.AckFloor.Stream >= floor
 	})
+}
+
+// requireSettledBefore requires the answer to sessionID's frame of seq to have settled its message,
+// read off the consumer once it processed the done of a later frame, the fence at fenceSeq, and then
+// waits for the fence to be acknowledged too (awaitAcked). The caller delivers the fence, so it
+// awaits an acknowledgement until its done, and answers it after seq's frame, on the connection that
+// answered seq's. Answers published in order on one connection reach the relay in that order, on its
+// one reply subscription, whose callback (sessionRelays.onReply) runs one at a time and acknowledges
+// a frame on its done. So once the consumer processed the fence's done it holds at most seq's message
+// for an acknowledgement, which the wait for at most one pending takes; and an answer that settles
+// seq's message is processed first, so while that message awaits an acknowledgement the fence does
+// too, and the wait ends with the ack floor past seq. An answer that settled nothing therefore fails
+// on what the consumer holds, at once, not at the shared give-up.
+func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream < seq {
+		t.Fatalf("the answer to the frame of %d settled nothing: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want everything through %d acknowledged",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+	awaitAcked(t, consumers, sessionID, fenceSeq)
+}
+
+// requireUnsettledBefore requires sessionID's message of seq to await an acknowledgement still, read
+// off the consumer once it processed the done of a later frame, the fence at fenceSeq: the mirror of
+// requireSettledBefore, for a message whose frame the session has answered nothing that settles it.
+// The caller delivers the fence, so it awaits an acknowledgement until its done, and answers it done
+// while seq's frame holds no done or nak, with nothing else of the session awaiting an
+// acknowledgement. So while seq's message awaits one, the consumer holds at most one message for an
+// acknowledgement only once it processed the fence's done, and the wait ends then, with the ack
+// floor short of seq. A relay that acknowledged seq's message itself as it sent seq's frame did so
+// before it sent the fence's, which comes after it in stream order, and on the connection it
+// acknowledges the fence on at its done (sessionRelays.onReply), so the server processed that
+// acknowledgement first: the wait ends with the ack floor at seq or past it, which fails at once,
+// not at the shared give-up.
+func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream >= seq {
+		t.Fatalf("the relay acknowledged the message of %d before the session answered its frame anything that settles it: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want the message of %d still awaiting one",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+}
+
+// requireSettledBeforeFence requires standIn's answer to sessionID's frame of seq, given before the
+// call, to have settled its message, behind a fence of its own (requireSettledBefore): a message
+// stored on the session's agent subject, which every consumer of the session captures
+// (bus.SessionConsumerFilters), whose frame must be standIn's next and which it answers received
+// and done on standIn's connection, so after its answer to seq's frame. standIn answers no frame by
+// itself (a nil answer), so the fence awaits an acknowledgement until this done.
+func (rig *relayRig) requireSettledBeforeFence(t *testing.T, standIn *sessionStandIn, sessionID string, seq uint64) {
+	t.Helper()
+	fence, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, fence)
+	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, relayReplyDone)
+	requireSettledBefore(t, rig.consumers, sessionID, seq, fenceSeq)
 }
 
 // A frame the session holds unwritten (received and progress, no done, as a side question held
@@ -2644,8 +2724,8 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if frame.item.EventID != stored.EventID || frame.seq != seq {
 			t.Fatalf("frame %d carries %d:%s, want the one refused frame %d:%s", i+1, frame.seq, frame.item.EventID, seq, stored.EventID)
 		}
-		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
-			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
+		if got := frame.msg.Header.Get(bus.RelayHeaderDelivered); got != strconv.Itoa(i+1) {
+			t.Fatalf("frame %d carries %s = %q, want %d", i+1, bus.RelayHeaderDelivered, got, i+1)
 		}
 		standIn.reply(frame, relayReplyReceived)
 		standIn.reply(frame, relayReplyNak)

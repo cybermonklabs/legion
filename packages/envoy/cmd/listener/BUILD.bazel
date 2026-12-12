@@ -34,7 +34,9 @@ go_library(
         "recipients.go",
         "relay_socket.go",
         "relay_socket_caller.go",
+        "relay_socket_notice.go",
         "relay_socket_queue.go",
+        "relay_too_large.go",
         "repository_warning_cache.go",
         "request_record.go",
         "role_forward_retry.go",
@@ -174,6 +176,7 @@ go_test(
         "edge_live_test.go",
         "edge_mode_test.go",
         "edge_nats_test.go",
+        "edge_notice_isolation_test.go",
         "edge_proof_retry_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_test.go",
@@ -242,6 +245,7 @@ go_test(
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
         "not_sent_answer_test.go",
+        "notice_window_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
         "other_sender_repeat_test.go",
@@ -276,12 +280,17 @@ go_test(
         "registration_known_record_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
+        "relay_frame_header_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
         "relay_socket_live_test.go",
+        "relay_socket_notice_test.go",
         "relay_socket_reconnect_test.go",
         "relay_socket_test.go",
+        "relay_too_large_fixture_test.go",
+        "relay_too_large_notice_test.go",
+        "relay_too_large_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
         "rename_fanout_test.go",
@@ -399,7 +408,6 @@ go_test(
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
-        "session_relay_passed_test.go",
         "session_relay_reconnect_test.go",
         "session_relay_refusal_states_test.go",
         "session_relay_reply_session_test.go",
@@ -439,6 +447,7 @@ go_test(
         "test_build_test.go",
         "testmain_test.go",
         "thermo_ops_test.go",
+        "too_large_route_test.go",
         "topology_bucket_test.go",
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
@@ -459,6 +468,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
+        "//packages/contracts:fixtures/relay-too-large-notice.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
@@ -509,6 +519,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",

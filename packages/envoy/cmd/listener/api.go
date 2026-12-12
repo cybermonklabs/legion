@@ -931,19 +931,27 @@ const sendSessionReadTimeout = 1 * time.Second
 // connection probe shares this second with the stamp (connectionProbeTimeout).
 const senderStampReadTimeout = 1 * time.Second
 
-// refuseTooLargeToPublish answers an envelope past the server's max payload with 413, naming its
-// size and that bound, with no Retry-After. Both message routes call it after local validation and
-// authorization and before any bus request or sender charge, so such a message costs no bus
-// request and none of its sender's count. The bus client's cached limit only picks the envelopes
-// to confirm (bus.Client.TooLargeToPublish): a 413 needs an answered read of the connection's
-// advertised limit, which ctx, the route's deadline, bounds. A deadline already spent still gets
-// the answer of a free lock, since that read waits up to bus.ConnLockWait however soon ctx ends.
-// A stale cache, or a read that does not answer while a reconnect or a write holds nats.go's lock,
-// gives no 413: the route goes on to its usual answers. The size check before each send (bus
-// checkEnvelopePayload, answered through writeNATSError) still refuses such an envelope, and bytes
-// added later by the sender stamp and a keep's headers.
-func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
-	err := d.client.TooLargeToPublish(ctx, item)
+// refuseTooLargeToPublish answers a message whose publish on its own topic the bus would refuse
+// for its size: its effective physical publish, and on a stored topic its largest relay frame
+// (bus.Client.TooLargeToPublish). It reports whether it answered.
+// The answer is the bus refusal's own (refuseBusUnavailable: 413 naming the size and the
+// bound, no Retry-After, recorded too_large), since NATS takes a message only whole and the same
+// message is refused however often it is sent. The bound is the one every send of the bus client
+// is held to (bus.Client.PayloadLimit): the connection's own max payload, read within
+// bus.ConnLockWait whatever is left of the route's deadline, or the last one that connection
+// reported where the read does not answer; only a client that knows no max payload yet refuses
+// nothing here. The bus refuses such a message at its own publish too, before that reads the
+// route's deadline (bus.Client.checkSend); this check guards what the route does before the
+// publish. Both routes ask it once the request's own fields are checked (after Validate, and on
+// the publish route roleLaneProjectError's 400) and before any bus request and the sender limit's
+// take, so such a message costs no read of a session or of the deployed stream's subjects, no
+// connection probe, no wake report, no role resolution, forward or keep, and nothing of its
+// sender's count: it is the 413 before the 429 a sender at its limit gets and before the 404 an
+// unknown target gets. A message that passes the bound only with what is added after this - the
+// sender stamp, or a role forward's own dedupe key and header - is refused by the bus at that
+// send instead, before it reads the route's deadline (bus.Client.checkSend).
+func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
+	err := d.client.TooLargeToPublish(item)
 	if err == nil {
 		return false
 	}
@@ -1010,22 +1018,15 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 // stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
 // answers is written through record, so this route's one line per request is written with it.
 //
-// Before any of them, a message whose envelope is past the server's max payload is the 413
-// refuseTooLargeToPublish writes, and then a message of an agent session whose count under the
-// operator's sender limit is empty is the 429 refuseSenderRateLimited writes, each with no bus
-// request, wake report or stored message (senderLimit.admit). A counted message costs its sender
-// one where the wake is reported, and the stream's answer to its publish, or to its hand-off's,
-// marks the rest by the rule the topic publish shares (senderCharge.published): a copy the stream
-// stored or may have stored costs one, a copy it already held costs nothing, also after the wake,
-// and a publish that sent nothing costs only the wake, if one was reported.
+// A sender at its limit gets 429 (senderLimit.admit). A counted message costs one where a
+// wake is reported; the publish or hand-off's acknowledgement settles the rest
+// (senderCharge.published). A stored or possibly stored copy costs one, an existing copy nothing,
+// and a publish that sent nothing costs only a wake already reported.
 //
-// Before that count is read, a send under a source one publisher alone writes is refused, with
-// nothing read, reported or stored. Source dispatch is taken only from Dispatch's own verified
-// principal, by the rule a role mark follows (dispatchFieldRefusal), so a listener that names no
-// Dispatch principal takes it from no caller: any other caller's is the 403 naming source. Source
-// github is the 400 naming source from every caller (publisherSourceRefusal). Each is refused once
-// the envelope is built, so this route's line records the refused source, and after the role
-// mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
+// Source and principal refusals precede both size disclosure and the sender count. Source
+// dispatch is taken only from Dispatch's verified principal (dispatchFieldRefusal), and source
+// github is refused from every caller (publisherSourceRefusal). The role-mark and edge-sender
+// checks answer first.
 //
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
@@ -1122,8 +1123,23 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
-			return
+		if item.Role == "" {
+			if refuseTooLargeToPublish(w, d, record, item) {
+				return
+			}
+		} else {
+			// A marked send may be kept or handed off instead of stored for this target. Check
+			// its physical payload now, but leave relay room to the actual session publish.
+			// connected_only cannot take either alternative, so its intended stored header is
+			// known even when the target is stopped.
+			msgID := ""
+			if request.ConnectedOnly {
+				msgID = bus.StoredMsgID(item)
+			}
+			if err := d.client.TooLargeToStore(item, msgID); err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
@@ -1827,17 +1843,16 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// The early size check, the judgement of the topic below, the transport's, the sender
-		// stamp's read and the publish take this deadline from the caller's own context, so this
-		// route too answers a bus it cannot reach rather than spend the caller's attempt; a role
-		// send takes its own. It is armed before the size check, so that check's read of the
-		// connection's limit waits on nats.go's lock until the route's deadline, or until
-		// bus.ConnLockWait after the read starts when that comes later.
+		// The judgement of the topic below, the transport's, the sender stamp's read and the
+		// publish take this deadline from the caller's own context, so this route too answers a
+		// bus it cannot reach rather than spend the caller's attempt; a role send takes its own.
+		// The size check takes none: its read of the connection's limit waits at most
+		// bus.ConnLockWait, whatever is left of this deadline (refuseTooLargeToPublish).
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(w, d, record, item) {
 			return
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads

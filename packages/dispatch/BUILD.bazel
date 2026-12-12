@@ -549,6 +549,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The Codex release and install the Codex leg sources from beside it, which
+# scripts/e2e/envoy-session-delivery.sh sources too and the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib_shell",
+    srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
 # holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
 # scroll site of which the reader's-place check's harness holds to its module

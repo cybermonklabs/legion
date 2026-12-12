@@ -45,7 +45,7 @@ func TestAStandInClosedWhileItAnswersAFrameReportsNothing(t *testing.T) {
 		defer sender.Close()
 		frame := natsgo.NewMsg(bus.DeliverSubject(sessionID))
 		frame.Reply = sender.NewRespInbox()
-		frame.Header.Set(relayHeaderStreamSeq, "1")
+		frame.Header.Set(bus.RelayHeaderStreamSeq, "1")
 		frame.Data = []byte("{}")
 		if err := sender.PublishMsg(frame); err != nil {
 			t.Fatalf("send the stand-in a frame: %v", err)

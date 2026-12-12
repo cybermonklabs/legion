@@ -195,6 +195,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [relay-too-large-sessions.sh](docs/relay-too-large-sessions.md)
+
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
@@ -238,6 +240,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/model-endpoint.sh](docs/lib/model-endpoint.md)
 
 ## [lib/codex-host.sh](docs/lib/codex-host.md)
+
+## [lib/select-sessions.sh](docs/lib/select-sessions.md)
 
 ## [lib/model-gateway-unserved.sh](docs/lib/model-gateway-unserved.md)
 
