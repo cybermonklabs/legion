@@ -905,10 +905,14 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	// The origin is visible to the document's judged-origin predicate for this apply alone.
+	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
+	// applies the update once, and reads the peer's next frame only after the hook returns. The
+	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
+	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
+	// the process.
 	s.pageApplies.Store(info.Origin, struct{}{})
+	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
-	s.pageApplies.Delete(info.Origin)
 	s.storeParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
