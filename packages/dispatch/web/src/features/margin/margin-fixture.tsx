@@ -47,6 +47,7 @@ export const issue: IssueDetails = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
