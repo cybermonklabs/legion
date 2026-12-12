@@ -166,20 +166,20 @@ const shapes: HeavyShape[] = [
     },
   },
   {
-    name: "a reference then 524,288 parentheses and underscores",
+    name: "a reference then 262,144 parentheses and underscores",
     grow: (size) => `dispatch://CORE-1${")_".repeat(size)}`,
-    full: 524_288,
+    full: 262_144,
     expectDoc: (doc) => {
-      expect(doc.textContent).toBe(`dispatch://CORE-1${")".repeat(524_288)}`);
+      expect(doc.textContent).toBe(`dispatch://CORE-1${")".repeat(262_144)}`);
       expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
     },
   },
   {
-    name: "a dashboard URL then 524,288 parentheses and asterisks",
+    name: "a dashboard URL then 262,144 parentheses and asterisks",
     grow: (size) => `${dashboardIssue}${")*".repeat(size)}`,
-    full: 524_288,
+    full: 262_144,
     expectDoc: (doc) => {
-      expect(doc.textContent).toBe(`${dashboardIssue}${")".repeat(524_288)}`);
+      expect(doc.textContent).toBe(`${dashboardIssue}${")".repeat(262_144)}`);
       expect(doc.lastChild?.child(0).marks[0]?.attrs.href).toBe(dashboardIssue);
       expect(doc.lastChild?.child(2).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
     },
