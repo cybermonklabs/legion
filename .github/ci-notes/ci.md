@@ -237,9 +237,8 @@ earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
-actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
-test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests that
+actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
+internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests that
 declare no go_modules tool run on the job's module and build caches; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local and envoy-session-stall, which
