@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -36,5 +37,25 @@ func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	stderr.Reset()
 	if code := run(nil, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage") {
 		t.Errorf("natsfloor with no version = %d, stdout %q, stderr %q; want 2, nothing, a usage line", code, stdout.String(), stderr.String())
+	}
+}
+
+// refusingWriter is a stdout that takes nothing, as a full disk's does.
+type refusingWriter struct{ err error }
+
+func (w refusingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// A caller reads natsfloor's answer and not its exit, so a stdout that does not take the answer
+// makes natsfloor exit 1, not 0, and name the write's error on stderr: an exit of 0 would pass the
+// missing answer off as whole. The control is a run on a stdout that takes it, which exits 0
+// (TestNatsfloorAnswersWithNatsversionsRule).
+func TestNatsfloorExitsOneWhenStdoutDoesNotTakeTheAnswer(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("no space left on device")
+	for _, args := range [][]string{{"2.15.1"}, {"v2.10.22"}, {"-releases"}} {
+		var stderr bytes.Buffer
+		if code := run(args, refusingWriter{refused}, &stderr); code != 1 || !strings.Contains(stderr.String(), refused.Error()) {
+			t.Errorf("natsfloor %s on a stdout that takes nothing = %d, stderr %q; want 1 and a line naming %q", strings.Join(args, " "), code, stderr.String(), refused)
+		}
 	}
 }

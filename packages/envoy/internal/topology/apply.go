@@ -48,7 +48,7 @@ type Refusal struct {
 
 // Error names the store, the field, both values and the reason.
 func (r *Refusal) Error() string {
-	return r.Difference.String() + ": " + r.Reason
+	return r.String() + ": " + r.Reason
 }
 
 // Apply makes, through conn, each stream of stores and, in fixed mode, each declared consumer the
