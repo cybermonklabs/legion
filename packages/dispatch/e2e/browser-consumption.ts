@@ -7,10 +7,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expectTimeout } from "./expect-timeout";
-import { type DispatchProcess, entryChunkIn, responseAttributionHeader } from "./harness-processes";
+import {
+  type DispatchProcess,
+  entryChunkIn,
+  responseAttributionHeader,
+  webDistOf,
+} from "./harness-processes";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import type { Page, Response, TestInfo } from "./test";
-import type { Dist } from "./two-builds-pair";
+import { type Dist, distCommit } from "./two-builds-pair";
 
 const workerInvocation = randomUUID();
 const pages = new WeakMap<Page, string>();
@@ -42,6 +47,27 @@ const environmentNames = [
   "DISPATCH_E2E_WEB_DIST_B",
   "DISPATCH_E2E_RETENTION_BUILD",
 ] as const;
+
+/** The native evidence that binds a side's dist to a build, by the kind of dist the side serves. */
+type SourceBinding =
+  | "native-test-spawn-declared-input-digests"
+  | "native-build-and-test-spawn-and-preserved-build-cache-evidence"
+  | "none";
+
+/** This tree's own `web/dist` (`webDistOf("a")`) is built by the job's dashboard step, outside
+ *  Bazel, and is a declared input of the browser test spawn: Bazel records each of its files'
+ *  digests among that spawn's inputs, and the expected commit is the `GITHUB_SHA` Bazel records in
+ *  the same spawn's environment. A dist with a `COMMIT` beside it (`distCommit`) is a
+ *  `build-dispatch-build.sh` directory, bound through that build's own spawn and receipt, the build
+ *  directory the test spawn names, and the preserved build cache. Any other dist has no binding.
+ *  Neither binding shows which sources were built. */
+function sourceBindingOf(dir: string): SourceBinding {
+  const resolved = resolve(dir);
+  if (resolved === webDistOf("a")) return "native-test-spawn-declared-input-digests";
+  return distCommit(resolved) === undefined
+    ? "none"
+    : "native-build-and-test-spawn-and-preserved-build-cache-evidence";
+}
 
 export interface BrowserBuildSide {
   readonly dist: Dist;
@@ -310,6 +336,12 @@ export async function measureBrowserLoad<T>(
     }
   }
   if (navigated.status === "rejected") problems.push(`navigation: ${String(navigated.reason)}`);
+  let sourceBinding: SourceBinding = "none";
+  try {
+    sourceBinding = sourceBindingOf(side.dist.dir);
+  } catch (error) {
+    problems.push(`artifact: ${String(error)}`);
+  }
   let pageId = pages.get(page);
   if (pageId === undefined) {
     pageId = randomUUID();
@@ -353,7 +385,7 @@ export async function measureBrowserLoad<T>(
       resolved_web_dist: resolve(side.dist.dir),
       index_path: join(resolve(side.dist.dir), "index.html"),
       entry_path: join(resolve(side.dist.dir), side.dist.entry.slice(1)),
-      source_binding: "native-build-and-test-spawn-and-preserved-build-cache-evidence",
+      source_binding: sourceBinding,
     },
     document: documentBody,
     entry: entryBody,

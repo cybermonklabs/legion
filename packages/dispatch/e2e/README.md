@@ -536,7 +536,7 @@ The schema is `dispatch-browser-consumption/v1`:
 | `invocation` | Worker-invocation UUID, PID, working directory, the base directory for envoy-relative inputs, and an allowlisted `environment` object preserving original variable names and values, including `null` for unset values. |
 | `test` | Playwright `id`, `file`, `title_path`, `project`, `retry`, `repeat_each_index`, `worker_index`, `parallel_index` and `output_directory`. |
 | `page` | Browser-page UUID, named `side`, proxy `origin`, and the requested `page_process`, `asset_process` and `api_process`. Actual document and entry answerers are recorded separately below. |
-| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and the requirement to bind source identity through native build/test-spawn and preserved build/cache evidence. |
+| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and `source_binding`, the native evidence that binds that dist to a build (`sourceBindingOf`): `native-test-spawn-declared-input-digests` for this tree's `web/dist`, `native-build-and-test-spawn-and-preserved-build-cache-evidence` for a `build-dispatch-build.sh` directory with a `COMMIT` beside its `web/`, and `none` for any other dist. |
 | `document`, `entry` | Response `url`, `status`, `body_bytes`, raw `sha256`, `component_sha256`, `expected_component_sha256`, receipt-relative `receipt_component_path`, proxy `attribution` (`id`, `origin`, `process`) and the matching `proxy_request`. The document also retains `body_base64` and `named_entry`. These document-only fields are `null` on the entry. |
 | `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
 | `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
@@ -582,7 +582,10 @@ Skipped rows produce no required measurement.
 A downstream proof must require the expected row/side coverage from a freshly executed, passing native test invocation; records from a failed, skipped or cached test result cannot fill that requirement.
 
 These records identify consumed component bytes, not a source commit or equivalence to a fresh build.
-The native consumer must still match the original test-spawn input names/directories to the captured build spawn and its receipt, preserve the existing build/cache source-identity evidence, and check each component hash.
+For a build-directory side, the native consumer must still match the original test-spawn input names/directories to the captured build spawn and its receipt, preserve the existing build/cache source-identity evidence, and check each component hash.
+This tree's `web/dist` has no build spawn: the job's dashboard step builds it before Bazel, and the browser target declares it as input (`e2e_inputs` in `packages/dispatch/BUILD.bazel`).
+For that side, the native consumer compares each component hash with the digest of the same file among that test spawn's declared inputs, and takes the expected commit from the `GITHUB_SHA` Bazel records in the same spawn's environment.
+A side whose binding is `none` fills no required side.
 A role label, `GITHUB_SHA`, a sibling `COMMIT` file or equal hashes alone supplies no such source binding.
 This measurement adds no cache rule, restore change or fresh-compilation requirement.
 

@@ -2668,7 +2668,14 @@ Ordinary current-side servers carry the checkout's actual commit; the migration-
 Each CLI invocation records the self-contained `dispatch.js` bundle it runs: the historical bundle or this checkout's bundle, built once through `packages/envoy-client/scripts/build-dispatch-cli.sh` without installing dependencies.
 These small JSON files go under `TEST_UNDECLARED_OUTPUTS_DIR`, or the existing `EVIDENCE_DIR` / base64-log convention outside Bazel, with test and invocation identities and the original historical build variable and directory.
 A skipped row retains no consumption records.
-The records bind consumed bytes to a process stamp or CLI invocation; the native build spawn and its receipt, paired through that original build-directory input, remain the source-identity link, since matching hashes alone do not prove a commit.
+The records bind consumed bytes to a process stamp or CLI invocation; matching hashes alone do not prove a commit.
+An earlier build's link is its native build spawn and receipt, paired through that original build-directory input.
+This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped` and `build-dispatch-cli.sh`), so that spawn writes a `twobuild-current-build-<uuid>.json` receipt for each built file (`twoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records.
+A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which the binary also carries as its `-X` stamp), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
+It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
+A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` that Bazel records in the same spawn's environment (`env_inherit` of `dispatch_test`).
+A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
+Neither link shows which sources the compiler read.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.

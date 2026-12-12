@@ -386,6 +386,11 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":dispatch_lib"],
+    # The two-build tests' current-build receipts (twobuild_consumption_test.go) record the commit
+    # the checkout stood on when they built envoy-dispatch and dispatch.js. GITHUB_SHA puts the
+    # commit CI checked out into this test spawn's environment, which Bazel's execution log records,
+    # so a reader compares each receipt with it. No test of this target reads it.
+    env_inherit = ["GITHUB_SHA"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

@@ -50,8 +50,15 @@ var twoBuildCLI struct {
 func currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	current := currentTwoBuildExecutable(t)
+	// Every failure inside Do goes to twoBuildCLI.err, never to t: a row that ended inside Do would
+	// leave the Once done with no error and no path for every later row.
 	twoBuildCLI.Do(func() {
-		script := testcheckout.In(t, filepath.Join("..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh"))
+		checkout, err := testcheckout.Find()
+		if err != nil {
+			twoBuildCLI.err = err
+			return
+		}
+		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
 		ctx := testwait.Context(t)
 		// cmdtest owns this binary's directory until TestMain exits, unlike the first row's
 		// TempDir. The bundle is consequently built once and survives all later CLI rows.
@@ -61,12 +68,19 @@ func currentCLI(t *testing.T) cliBuild {
 			return
 		}
 		cmd := exec.CommandContext(ctx, "bash", script, dir)
-		cmd.Dir = testcheckout.Dir(t)
+		cmd.Dir = checkout
 		if output, err := cmd.CombinedOutput(); err != nil {
 			twoBuildCLI.err = fmt.Errorf("bundle the current CLI: %w\n%s", err, output)
 			return
 		}
-		twoBuildCLI.path = filepath.Join(dir, "dispatch.js")
+		path := filepath.Join(dir, "dispatch.js")
+		line, err := writeTwoBuildCurrentBuild("dispatch.js", path, "build-dispatch-cli.sh", checkout, current.input.CheckoutCommit)
+		if err != nil {
+			twoBuildCLI.err = fmt.Errorf("record the current CLI build: %w", err)
+			return
+		}
+		t.Log(line)
+		twoBuildCLI.path = path
 	})
 	if twoBuildCLI.err != nil {
 		t.Fatal(twoBuildCLI.err)
