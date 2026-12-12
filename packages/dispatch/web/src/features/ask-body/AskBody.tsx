@@ -793,14 +793,9 @@ export function AskBody({
 
   // Groups: avatar, asker/session, asked word, then time and rewrite badge. The frame head keeps
   // kind and state; the same byline stands above the question, including in a hosted block.
-  // A live session's name stands on one line in a run of its own, which gives way after a whole
-  // word of its role's words and keeps the issue key its title ends in whole, with its
-  // attribution and state mark beside the cut (`AskAgent`'s `oneLine`): a name wrapped at its
-  // spaces reads as two names. The asker's box is the name's one-line chip, as the turn line's
-  // is (`AskTurnLine.tsx`'s `data-one-line-name`): it holds what it draws on one line and cuts
-  // it with an ellipsis. The fit measures that box at its whole width (`card-line-fit.ts`), so
-  // a cut name changes no choice of lines, and a part that wraps starts at the 28 px text
-  // indent. Its link's touch target takes no room in the row.
+  // A live session keeps its name, attribution and state mark inline, so the first name line
+  // stays beside the avatar. The space before the mark collapses where the line wraps, so a
+  // wrapped mark starts at the 28 px text indent. Its link's touch target takes no room in the row.
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
@@ -827,11 +822,10 @@ export function AskBody({
         >
           {displayedAsk.author.id === "" ? null : (
             <span
-              className="min-h-(--byline-box) min-w-0 max-w-full truncate font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
+              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
               data-ask-asker-name=""
               data-byline-name=""
               data-byline-asker=""
-              data-one-line-name=""
             >
               <AskAgent
                 actor={displayedAsk.author}
@@ -839,7 +833,6 @@ export function AskBody({
                 inline
                 markAfterName
                 marks={marks}
-                oneLine
                 unnamedAs={ASK_CARD_WORDS.unnamed_agent}
               />
             </span>
