@@ -55,10 +55,13 @@ func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir st
 		return "", errors.New("Postgres setup: initdb failed; see postgres-init output")
 	}
 	// The recorded supervisor owns shutdown even if startup fails. TERM exits through its
-	// exit trap, whose failed stop remains a failed supervisor exit.
+	// exit trap, whose failed stop remains a failed supervisor exit. The server preloads
+	// pg_textsearch, which Dispatch's search migration creates and refuses to run without, with its
+	// segment compression off as production's database flag sets it (loadtest/stack.sh does the
+	// same): a server whose image lacks the library fails here, at its start, not in a migration.
 	script := `trap '"$1" -D "$2/data" -m fast -w stop || exit $?' EXIT
 trap 'exit 0' TERM INT
-"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433" -w start || exit
+"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433 -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off" -w start || exit
 : > "$2/ready"
 while :; do sleep 1 & wait $!; done`
 	cmd := command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
