@@ -223,7 +223,7 @@ func TestAReaperPassDeletesAndLogsARowItCannotStop(t *testing.T) {
 	}
 	current := reg.watcher.KV()
 	wrapped := stopRefusingKeyValue{KeyValue: kv, key: refused}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(wrapped, current.WatchHandle(), current.Streams()), interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(wrapped, current), interestCache{reg})
 
 	reapGone(t, reg, InterestSweep{Reaped: 1, Stopped: 1})
 	requireNoInterest(t, kv, refused)
@@ -266,7 +266,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 	}
 	current := reg.watcher.KV()
 	raced := &racingUpdateKeyValue{KeyValue: kv, beforeFirstUpdate: func() { putInterest(t, kv, fresh, reg.now) }}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(raced, current.WatchHandle(), current.Streams()), interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(raced, current), interestCache{reg})
 	reapGone(t, reg, InterestSweep{})
 	if raced.updates != 1 {
 		t.Fatalf("reaper sent %d updates; want the one stop the registration raced", raced.updates)

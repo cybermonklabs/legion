@@ -59,6 +59,8 @@ go_test(
         "identity_registry_test.go",
         "introspect_account_test.go",
         "introspect_forged_test.go",
+        "introspect_session_test.go",
+        "introspect_valid_for_test.go",
         "issuers_test.go",
         "k3_dispatch_states_test.go",
         "launcher_credential_test.go",
@@ -81,6 +83,7 @@ go_test(
         "testmain_test.go",
         "unchanged_developer_box_test.go",
         "unreadable_key_set_test.go",
+        "valid_for_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipher/api:all_files",  # keep
@@ -136,6 +139,7 @@ go_test(
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/rfc8693",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

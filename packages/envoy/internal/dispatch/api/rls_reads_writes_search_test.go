@@ -778,7 +778,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					}
 					slices.Sort(expected)
 					expected = expected[:depth]
-					tx, err := w.served.beginKeywordScan(request, SearchStatementBound)
+					tx, err := w.served.beginSearchRead(request, searchKeywordScan, SearchStatementBound, true)
 					if err != nil {
 						t.Fatalf("begin %s's BM25 candidate read: %v", reader.login, err)
 					}
@@ -970,7 +970,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		bm25Read := func(t *testing.T, login string, arguments []any, countOnly bool) (map[string][]string, int, json.RawMessage) {
 			t.Helper()
 			request := store.WithViewer(ctx, personViewer(t, w.database, login))
-			tx, err := w.served.beginKeywordScan(request, SearchStatementBound)
+			tx, err := w.served.beginSearchRead(request, searchKeywordScan, SearchStatementBound, true)
 			if err != nil {
 				t.Fatalf("begin %s's BM25 read: %v", login, err)
 			}

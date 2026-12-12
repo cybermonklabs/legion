@@ -289,7 +289,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, requests *s
 			t.Fatalf("install %s's typed BM25 body reader: %v", name, err)
 		}
 		setLocalRole(t, tx, role)
-		read, err := readBM25(ctx, tx, *statement.present, SearchStatementBound)
+		read, err := readBM25ForTest(ctx, tx, *statement.present, SearchStatementBound)
 		if err != nil {
 			t.Fatalf("prepare %s's real BM25 candidates under %s/%s: %v", name, role, mode, err)
 		}

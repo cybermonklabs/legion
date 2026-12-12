@@ -19,6 +19,8 @@ declare
     words text := quote_literal(coalesce(p_words, ''));
     must text := quote_literal(coalesce(p_must, ''));
     name_query text := quote_literal(coalesce(p_name_query, ''));
+    score_depth_cap constant integer := 10000;
+    score_depth integer := 0;
     seen text := quote_nullable(p_seen) || '::jsonb';
     issue_project_filter text := 'true';
     artifact_project_filter text := 'true';
@@ -125,6 +127,16 @@ begin
     if p_count_only then
         return 'select s.kind, s.id from public.search_items s where ' || matches || filters || stands || ' limit ' || (p_total_cap + 1)::text;
     end if;
+    -- Decide this as the owner function's caller, not from caller-supplied SQL or a depth input.
+    -- Hidden matches must not decide which source scores a restricted viewer's candidates.
+    -- Narrowed candidates can stand deep in the all-kinds index, so score them from text too.
+    -- Write an integer literal: pg_textsearch 1.5.1 gives its top-k hint only to an int8 Const.
+    if public.dispatch_caller_reads_every_row()
+        and array['issue', 'document', 'comment', 'ask', 'message'] <@ p_kinds
+        and p_until is null and coalesce(p_status, '') = '' and coalesce(p_author, '') = ''
+        and p_since is null then
+        score_depth := score_depth_cap;
+    end if;
     -- The title-list switch counts only visible names, before the depth+1 limit. It keeps main's
     -- unscoped threshold: narrowing by project/status/author/date happens in the actual scans.
     names := format($sql$select n.ctid from public.search_items n
@@ -144,7 +156,7 @@ begin
         kind_literal := quote_literal(item_kind);
         -- item_kind comes only from the fixed array above, never from an input identifier.
         body_index := quote_literal('public.search_items_bm25_' || item_kind);
-        scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.text, s.name, true as body
+        scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body
             from public.search_items s
             where s.kind = %1$s and %2$s%3$s
             order by s.text operator(public.<@>) public.to_bm25query(%4$s, %5$s)
@@ -152,7 +164,7 @@ begin
         if item_kind in ('issue', 'document') then
             named := array_append(named, item_kind);
             name_index := quote_literal('public.search_items_name_bm25_' || item_kind);
-            scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.text, s.name, false
+            scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false
                 from public.search_items s
                 where s.kind = %1$s and %2$s and s.name <> '' and %3$s
                   and to_tsvector('english', s.name) operator(pg_catalog.@@) plainto_tsquery('english', %4$s)%5$s
@@ -170,7 +182,7 @@ begin
     end if;
     if cardinality(named) > 0 then
         -- IS TRUE keeps the kind test from using an index, so the few names are read only by CTID.
-        scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.text, s.name, false
+        scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false
             from public.search_items s
             where s.ctid = any(array(%1$s)) and %2$s
               and (s.kind = any(%3$L::text[])) is true and %4$s and s.name <> ''
@@ -179,15 +191,31 @@ begin
     end if;
     return format($sql$select list, kind, id, written_at
         from (select v.list, c.kind, c.id, c.written_at, v.first, v.second
-            from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
-                public.bm25_text_bm25query_score(any_value(text), public.to_bm25query(%2$s, 'public.search_items_bm25')) as score
-                from (%1$s) found group by kind, id) c
-            cross join lateral (select 'keyword' as list, c.score as first, null::float8 as second where c.body
-                union all select 'title', public.bm25_text_bm25query_score(c.name, public.to_bm25query(%4$s, 'public.search_items_name_bm25')), c.score
+            from (select array_agg(kind) as kinds, array_agg(id) as ids, array_agg(written_at) as written,
+                    array_agg(name) as names, array_agg(body) as bodies, array_agg(item) as items
+                from (select kind, id, any_value(written_at) as written_at, any_value(name) as name,
+                        bool_or(body) as body, any_value(item) as item
+                    from (%1$s) candidates group by kind, id) grouped) found
+            cross join lateral (select array_agg(g.item) as items, array_agg(g.score) as scores
+                from (select top.item, top.score
+                    from (select s.ctid as item, public.bm25_get_current_score() as score
+                        from public.search_items s
+                        order by (s.text || '') operator(public.<@>) public.to_bm25query(%2$s, 'public.search_items_bm25')
+                        limit %5$s) top
+                    where top.item = any(found.items)
+                    limit coalesce(cardinality(found.items), 0)) g) scored
+            cross join lateral unnest(found.kinds, found.ids, found.written, found.names, found.bodies, found.items)
+                as c(kind, id, written_at, name, body, item)
+            cross join lateral (select coalesce(scored.scores[array_position(scored.items, c.item)],
+                    public.bm25_text_bm25query_score((select candidate_text.text from public.search_items candidate_text
+                        where candidate_text.ctid = c.item), public.to_bm25query(%2$s, 'public.search_items_bm25'))) as score
+                offset 0) cs
+            cross join lateral (select 'keyword' as list, cs.score as first, null::float8 as second where c.body
+                union all select 'title', public.bm25_text_bm25query_score(c.name, public.to_bm25query(%4$s, 'public.search_items_name_bm25')), cs.score
                 where c.name <> '' and to_tsvector('english', c.name) operator(pg_catalog.@@) plainto_tsquery('english', %4$s)) v
             union all %3$s) lists
         order by list, first, second, written_at desc, kind, id$sql$,
-        array_to_string(scans, E'\nunion all\n'), words, array_to_string(newest, E'\nunion all\n'), name_query);
+        array_to_string(scans, E'\nunion all\n'), words, array_to_string(newest, E'\nunion all\n'), name_query, score_depth);
 end;
 $function$;
 
