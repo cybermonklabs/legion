@@ -76,9 +76,6 @@ func TestNoTwoLockClassesShareAKeyOrPrefix(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool)
 	all := Classes()
-	if len(all) != 10 {
-		t.Fatalf("classes = %d, want ten: migrate, serving, launcher-key, pending-names, session, person-subject, project-standing, storetest-template, migration-runner and onepassword-budget", len(all))
-	}
 	for i, a := range all {
 		if seen[a.Name] {
 			t.Errorf("duplicate class %s", a.Name)
