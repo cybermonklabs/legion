@@ -155,7 +155,7 @@ func (run *ciBackfillRun) passAt(t *testing.T, at time.Time) ciBackfillPass {
 }
 
 // ciBackfillFields are the fields of the line a pass logs, in the order it logs them.
-var ciBackfillFields = [...]string{"enrolled", "held", "held_back", "asked", "waiting", "deleted"}
+var ciBackfillFields = [...]string{"enrolled", "held", "held_back", "asked", "waiting", "deleted", "mismatches_deleted"}
 
 // wantCIBackfillLine fails the test for each field of want whose count the pass's line does not
 // hold, naming the field.

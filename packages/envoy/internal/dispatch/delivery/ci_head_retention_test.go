@@ -1,8 +1,11 @@
 package delivery
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -84,4 +87,37 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 	wantCIHeadRows(t, ctx, pool, old, ciHeadRows{}, "no read can read the head, and its newest revision is more than 7 days old")
 	wantCIHeadRows(t, ctx, pool, recent, ciRowsOfARevision, "its newest revision is less than 7 days old")
 	wantCIHeadRows(t, ctx, pool, enrolled, ciHeadRows{heads: 1}, "no revision of the head has arrived, so it has none to age by")
+}
+
+// TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass: Two differences of one check at one
+// head are recorded, one last seen 15 days before the backfill's pass and one 13 days before it.
+// The pass deletes the first, which no read has seen for more than CIParityMismatchRetainedFor,
+// keeps the second, and counts the row it deleted on its line.
+func TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead)
+	for _, seen := range []struct {
+		field string
+		age   time.Duration
+	}{{"ci.state", 15 * 24 * time.Hour}, {"ci.case", 13 * 24 * time.Hour}} {
+		row := CIParityRow{IssueKey: "RET-1", CheckBlockID: "c-ci", Head: head, Field: seen.field, CopyValue: "pass", GitHubValue: "fail"}
+		if _, err := RecordCIParity(ctx, pool, []CIParityRow{row}, nil, ciRetentionNow.Add(-seen.age)); err != nil {
+			t.Fatalf("record the difference of %s: %v", seen.field, err)
+		}
+	}
+
+	pass := startCIBackfill(t, pool, ciRetentionNow, &ciHeadAsks{}).passAt(t, ciRetentionNow)
+	wantCIBackfillLine(t, pass, map[string]int{"mismatches_deleted": 1})
+	rows, err := pool.Query(ctx, `select field from ci_parity_mismatches order by field`)
+	if err != nil {
+		t.Fatalf("read the differences: %v", err)
+	}
+	fields, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the differences: %v", err)
+	}
+	if want := []string{"ci.case"}; !slices.Equal(fields, want) {
+		t.Errorf("after the pass ci_parity_mismatches holds the fields %v, want %v: the difference last seen 15 days ago goes and the one last seen 13 days ago stays", fields, want)
+	}
 }
