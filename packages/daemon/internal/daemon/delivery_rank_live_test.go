@@ -34,9 +34,9 @@ import (
 
 type deliveryRankProof struct {
 	liveProof
-	root, broker, legion, baseRoot, baseLegion, baseDispatch string
-	baseStandin, baseContract, seedRepo, seedSHA             string
-	daemonLog, dispatchLog                                   io.Writer
+	root, broker, legion, baseRoot, baseDispatch string
+	base                                         rankDaemonBuild
+	daemonLog, dispatchLog                       io.Writer
 	// builds are the releases before this change and the branch's stamped Dispatch that the
 	// c-no-setting steps and c-scope-expiry run, each built on the first step that needs it
 	// (delivery_rank_fleet_live_test.go).

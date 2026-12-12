@@ -93,12 +93,12 @@ func (p *deliveryRankProof) buildBase() {
 	}
 	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
-	p.baseLegion = filepath.Join(work, "legion")
+	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
+	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.baseStandin, p.seedRepo, p.seedSHA = rankStandinAndSeed(t, p.root, work)
-	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
+	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
+	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
 }
 
@@ -139,7 +139,7 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 // startBase runs the archived pre-reader executable (buildBase) with the same daemon database the
 // new build can open after it stops.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
-	return p.startLegion(r, rankDaemonBuild{legion: p.baseLegion, contract: p.baseContract, standin: p.baseStandin, seedRepo: p.seedRepo, seedSHA: p.seedSHA})
+	return p.startLegion(r, p.base)
 }
 
 // startLegion runs the archived executable of build for r's project, with r's daemon database
@@ -149,7 +149,7 @@ func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) f
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
 
-	// Each base daemon gets its own bare repository with the same fixture seed.
+	// Each archived daemon gets its own bare repository, fetched from its build's fixture seed.
 	gitRoot := filepath.Join(home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -241,9 +241,9 @@ github_apps:
 	p.note("archived %s start serves %s at %s on its own database", build.legion, r.cfg.Project, base)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("archived daemon log:\n%s", logs.String())
+			t.Logf("archived daemon %s log:\n%s", build.legion, logs.String())
 			if out, err := os.ReadFile(standinLog); err == nil {
-				t.Logf("base OMP stand-in stderr:\n%s", out)
+				t.Logf("archived daemon %s OMP stand-in stderr:\n%s", build.legion, out)
 			}
 		}
 	})
