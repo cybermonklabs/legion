@@ -2745,9 +2745,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
   // The head of the pane a row opens, for the row picked: the reading column's, or below its
   // width the reading view's, where the card's own frame head inside the pane holds the item's
-  // controls (`headControls`). The view's More panel, which this also names, is no longer drawn,
-  // so that half finds nothing.
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  // controls (`headControls`).
+  const paneHead = inboxPane(page);
   // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);

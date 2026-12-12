@@ -622,7 +622,11 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await selectRow(page, seed.longId);
     const view = readingView(page);
     const strip = view.locator("[data-inbox-reading-bar]");
-    await expect(strip.locator("[data-inbox-more]"), "the strip draws a More").toHaveCount(0);
+    await expect(strip, "the opened item's strip").toBeVisible();
+    await expect(
+      strip.getByRole("button", { exact: true, name: "More" }),
+      "the strip draws a More"
+    ).toHaveCount(0);
     const last = strip.getByRole("button", { exact: true, name: "Next item" });
     await expect(paneScroller(page)).toBeFocused();
     await page.keyboard.press("Shift+Tab");
@@ -667,12 +671,10 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
 
-    // From the opened item: the same Snooze. The view draws no More now, so the check below that
-    // its panel is shut before the key finds no panel.
+    // From the opened item: the same Snooze.
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-inbox-more-menu]")).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -698,9 +700,11 @@ test("on a phone the search bar's key over an open Snooze list closes the list f
   try {
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip, "the opened item's strip").toBeVisible();
     await expect(
-      readingView(page).locator("[data-inbox-more]"),
-      "the view draws a More"
+      strip.getByRole("button", { exact: true, name: "More" }),
+      "the strip draws a More"
     ).toHaveCount(0);
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
@@ -924,9 +928,11 @@ test("an opened phone Inbox item taller than a short screen makes no unnamed Tab
     await page.setViewportSize(SHORT_PHONE_SCREEN);
     await selectRow(page, seed.shortId);
     const controls = await headControls(page);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip, "the opened item's strip").toBeVisible();
     await expect(
-      readingView(page).locator("[data-inbox-more]"),
-      "the view draws a More"
+      strip.getByRole("button", { exact: true, name: "More" }),
+      "the strip draws a More"
     ).toHaveCount(0);
     await expect(
       paneScroller(page).locator("[data-ask-card-head]").first(),

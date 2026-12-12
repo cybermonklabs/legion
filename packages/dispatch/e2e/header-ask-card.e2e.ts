@@ -2347,9 +2347,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         named
       );
       // Approve and the request for changes stand under the box, in the thread's slot with it,
-      // and nowhere else: not in the pane's head. The check below also names the reading view's
-      // More panel (`[data-inbox-more-menu]`), which the view no longer draws, so that half of
-      // it finds nothing.
+      // and nowhere else: not in the pane's head.
       for (const name of ["Approve", "Request changes"]) {
         const control = card.getByRole("button", { exact: true, name }).first();
         await expect(control, `${named}: ${name} in the card`).toBeVisible();
@@ -2363,10 +2361,8 @@ test("row 12: the card draws the question, its options, the thread and then the 
             .toBeLessThanOrEqual(replyBox.y);
         }
         await expect(
-          page.locator(
-            `:is([data-testid="inbox-pane"] > header, [data-inbox-more-menu]) >> text="${name}"`
-          ),
-          `${named}: ${name} stands in the pane's head or behind More`
+          page.locator(`[data-testid="inbox-pane"] > header >> text="${name}"`),
+          `${named}: ${name} stands in the pane's head`
         ).toHaveCount(0);
       }
     }
@@ -3869,7 +3865,12 @@ test("on a phone the card holds its own actions and the view draws no More @phon
   await expect(actions, "the card's own actions stand in the card").toBeVisible();
   await expect(actions.locator("[data-ask-priority]")).toBeVisible();
   await expect(actions.locator("[data-inbox-snooze]")).toBeVisible();
-  await expect(page.locator("[data-inbox-more]"), "the view draws a More").toHaveCount(0);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  await expect(strip, "the reading view's strip").toBeVisible();
+  await expect(
+    strip.getByRole("button", { exact: true, name: "More" }),
+    "the strip draws a More"
+  ).toHaveCount(0);
   // What that More held is the card's own "⋯", which repeats neither the title nor the
   // controls standing beside it on the head's line.
   await actions.getByRole("button", { name: /^More for / }).click();
@@ -5376,17 +5377,12 @@ const CARD_FIELDS: readonly CardField[] = [
   },
   {
     check: async ({ host, named, page, scope }) => {
-      const more = scope
-        .locator("[data-ask-card-head] button[data-ask-more], button[data-inbox-more]")
-        .first();
+      const more = scope.locator("[data-ask-card-head] button[data-ask-more]").first();
       await soft(more, `${named}: the control`).toBeVisible();
       // The soft read above waited for the control; this says whether that wait held.
       if (!(await more.isVisible())) return;
       await more.click();
-      const menu = page
-        .locator("[data-ask-more-menu], [data-inbox-more-menu]")
-        .filter({ visible: true })
-        .first();
+      const menu = page.locator("[data-ask-more-menu]").filter({ visible: true }).first();
       await soft(menu, `${named}: its menu, opened by its press`).toBeVisible();
       // Open page is the Inbox's: on the issue's own page the card opens no page.
       if (host === "inbox") {
@@ -7323,33 +7319,26 @@ async function expectKindOnce(pane: Locator, named: string): Promise<void> {
 
 /** Reads that the card's own "⋯" in the phone's reading view does not hold what answers the
  *  approval, opened and closed in turn (PreviewSmoke's smoke-inbox-approval-more-menu-390-png,
- *  where Approve and Request changes stand behind "⋯"). The list also names the view's More,
- *  which the view no longer draws: a menu the page does not draw hides nothing, so it is passed
- *  over. */
+ *  where Approve and Request changes stand behind "⋯"). */
 async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
-  for (const [what, control, panel] of [
-    ["the card's ⋯", "[data-ask-more]", "[data-ask-more-menu]"],
-    ["the view's More", "[data-inbox-more]", "[data-inbox-more-menu]"],
-  ] as const) {
-    const opener = page.locator(control).filter({ visible: true }).first();
-    // Which of the two openers the page draws is the width's own answer, drawn with the item.
-    if ((await opener.count()) === 0) continue;
-    await opener.click();
-    const menu = page.locator(panel).first();
-    await expect(menu, `${named}: ${what} opens`).toBeVisible();
-    for (const name of APPROVAL_CONTROLS) {
-      await expect(
-        menu.getByRole("button", { exact: true, name }),
-        `${named}: ${what} holds ${name}`
-      ).toHaveCount(0);
-    }
+  const opener = page.locator("[data-ask-more]").filter({ visible: true }).first();
+  // A page that draws the item with no "⋯" hides nothing behind one.
+  if ((await opener.count()) === 0) return;
+  await opener.click();
+  const menu = page.locator("[data-ask-more-menu]").first();
+  await expect(menu, `${named}: the card's ⋯ opens`).toBeVisible();
+  for (const name of APPROVAL_CONTROLS) {
     await expect(
-      menu.locator("[data-ask-answer]"),
-      `${named}: ${what} holds the note box`
+      menu.getByRole("button", { exact: true, name }),
+      `${named}: the card's ⋯ holds ${name}`
     ).toHaveCount(0);
-    await opener.click();
-    await expect(menu, `${named}: ${what} closes again`).toBeHidden();
   }
+  await expect(
+    menu.locator("[data-ask-answer]"),
+    `${named}: the card's ⋯ holds the note box`
+  ).toHaveCount(0);
+  await opener.click();
+  await expect(menu, `${named}: the card's ⋯ closes again`).toBeHidden();
 }
 
 // Row 18 of Verification v29, "a long approval's answer is in reach from its top": the card that
