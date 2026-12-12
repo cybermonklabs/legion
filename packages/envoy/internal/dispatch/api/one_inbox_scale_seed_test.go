@@ -65,9 +65,8 @@ const (
 	// oneInboxHeavyFactor times it: 2,000 threads.
 	oneInboxMedianHistory = 20
 	oneInboxHeavyFactor   = 100
-	// oneInboxCommentThreadDepth is outbox.maxCommentThreadDepth (outbox/publisher.go), which this
-	// package cannot read: the constant is unexported and nothing exported carries it, so it is
-	// written here once and assertOneInboxCommentThreadDepth holds it to the declaration it copies.
+	// oneInboxCommentThreadDepth is threadreach.MaxDepth (outbox/threadreach/threadreach.go),
+	// written here once and held to the declaration it copies by assertOneInboxCommentThreadDepth.
 	oneInboxCommentThreadDepth = 32
 	// oneInboxReadings is how many readings the baseline takes of each write path: at 200 the 99th
 	// percentile is the 198th reading, an order statistic rather than the slowest sample. A path
@@ -875,12 +874,12 @@ func assertOneInboxCorpus(t *testing.T, database *store.Store, corpus *oneInboxC
 }
 
 // assertOneInboxCommentThreadDepth holds oneInboxCommentThreadDepth to the declaration it copies,
-// read from the outbox's own source: nothing exported carries the value, and a chain seeded to a
-// depth the walk no longer stops at would measure a shape the bound no longer names.
+// read from threadreach's own source: a chain seeded to a depth the walk no longer stops at would
+// measure a shape the bound no longer names.
 func assertOneInboxCommentThreadDepth(t *testing.T) {
 	t.Helper()
 	if depth := meInboxWalkDepth(t); depth != oneInboxCommentThreadDepth {
-		t.Fatalf("outbox.maxCommentThreadDepth is %d and the corpus's chain is %d links long: move oneInboxCommentThreadDepth with it",
+		t.Fatalf("threadreach.MaxDepth is %d and the corpus's chain is %d links long: move oneInboxCommentThreadDepth with it",
 			depth, oneInboxCommentThreadDepth)
 	}
 }

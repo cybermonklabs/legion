@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -30,7 +32,7 @@ const cutWalkLog = "the comment thread walk stopped at its depth bound"
 
 // The depth bound, the delivery walk's limit on a chain of replies that never repeats a row
 // (spec R3), proved on its own: no chain below holds a cycle, so the visited guard never acts.
-// A chain of maxCommentThreadDepth replies is answered whole from either end - the reply under
+// A chain of threadreach.MaxDepth replies is answered whole from either end - the reply under
 // its newest comment reaches the author of every comment up to the root, the reply under its
 // root every author down to the newest - and says it cut nothing. A chain one reply longer is cut
 // at the bound: the walk up from its newest comment stops one comment short of the root, the walk
@@ -45,13 +47,13 @@ func TestTheCommentWalkAnswersAChainAtTheBoundAndCutsOneLonger(t *testing.T) {
 		replies int
 		cut     bool
 	}{
-		{name: "a chain at the bound", replies: maxCommentThreadDepth},
-		{name: "a chain one reply longer", replies: maxCommentThreadDepth + 1, cut: true},
+		{name: "a chain at the bound", replies: threadreach.MaxDepth},
+		{name: "a chain one reply longer", replies: threadreach.MaxDepth + 1, cut: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chain := seedReplyChain(t, database, tc.replies)
 			root, newest := chain[0], chain[len(chain)-1]
-			// The walk takes maxCommentThreadDepth steps from the comment it starts at, so a cut
+			// The walk takes threadreach.MaxDepth steps from the comment it starts at, so a cut
 			// walk reaches every comment of the chain but the one at its far end.
 			upFrom, downTo := 0, len(chain)
 			var wantCut []string
@@ -67,7 +69,7 @@ func TestTheCommentWalkAnswersAChainAtTheBoundAndCutsOneLonger(t *testing.T) {
 			recipients, cut, err := walkCommentThreads(ctx, database.Pool, []string{root.id, newest.id})
 			if err != nil {
 				t.Fatalf("the walk over a chain of %d replies (bound %d) did not answer inside %s: %v",
-					tc.replies, maxCommentThreadDepth, walkDeadline, err)
+					tc.replies, threadreach.MaxDepth, walkDeadline, err)
 			}
 			if got, want := recipients[newest.id], threadMembers(chain[upFrom:]); !reflect.DeepEqual(got, want) {
 				t.Errorf("a reply under the newest of %d replies reaches %v, want %v", tc.replies, got, want)
@@ -76,7 +78,7 @@ func TestTheCommentWalkAnswersAChainAtTheBoundAndCutsOneLonger(t *testing.T) {
 				t.Errorf("a reply under the root of %d replies reaches %v, want %v", tc.replies, got, want)
 			}
 			if !reflect.DeepEqual(cut, wantCut) {
-				t.Errorf("the walk over %d replies (bound %d) says it cut %v, want %v", tc.replies, maxCommentThreadDepth, cut, wantCut)
+				t.Errorf("the walk over %d replies (bound %d) says it cut %v, want %v", tc.replies, threadreach.MaxDepth, cut, wantCut)
 			}
 
 			var logged logtest.Buffer
@@ -95,8 +97,8 @@ func TestTheCommentWalkAnswersAChainAtTheBoundAndCutsOneLonger(t *testing.T) {
 				t.Fatalf("the cut walks logged %d lines, want one for each of the %d cut comments:\n%s", len(lines), len(wantCut), logged.String())
 			}
 			for i, comment := range wantCut {
-				if !strings.Contains(lines[i], "comment="+comment) || !strings.Contains(lines[i], fmt.Sprintf("depth=%d", maxCommentThreadDepth)) {
-					t.Errorf("the cut walk logged %q, want it to name comment %s and depth %d", lines[i], comment, maxCommentThreadDepth)
+				if !strings.Contains(lines[i], "comment="+comment) || !strings.Contains(lines[i], fmt.Sprintf("depth=%d", threadreach.MaxDepth)) {
+					t.Errorf("the cut walk logged %q, want it to name comment %s and depth %d", lines[i], comment, threadreach.MaxDepth)
 				}
 			}
 		})
@@ -110,7 +112,7 @@ func TestTheCommentWalkAnswersAChainAtTheBoundAndCutsOneLonger(t *testing.T) {
 // they visited, and neither says it was cut. That answer alone cannot tell the guard from the
 // bound: a walk without the guard goes round the two comments until the bound stops it, the
 // union of the members drops the repeats, and the row at the bound replies to a row the walk
-// visited, which the cut rule reads as no cut (commentRecipientsQuery). So the same statement runs
+// visited, which the cut rule reads as no cut (threadreach.RecipientsQuery). So the same statement runs
 // again with the bound lifted to the largest depth it binds: only the guard can end that walk, and
 // it answers the same inside the deadline.
 func TestTheCommentWalkEndsACycleOnTheRowsItVisited(t *testing.T) {
@@ -146,19 +148,20 @@ func TestTheCommentWalkEndsACycleOnTheRowsItVisited(t *testing.T) {
 		t.Errorf("the walk over a two-comment cycle says it cut %v, want no cut", cut)
 	}
 
-	rows, err := database.Pool.Query(ctx, commentRecipientsQuery, []string{a, into}, math.MaxInt32)
+	rows, err := database.Pool.Query(ctx, threadreach.RecipientsQuery, []string{a, into}, math.MaxInt32)
 	if err != nil {
 		t.Fatalf("the unbounded walk over a two-comment reply_to cycle did not start: %v", err)
 	}
 	unbounded := map[string][]threadRecipient{}
 	var key string
 	var sessionID *string
-	var fromThread, stopped bool
-	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &fromThread, &stopped}, func() error {
+	var how pgtype.DriverBytes
+	var stopped bool
+	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how, &stopped}, func() error {
 		if stopped {
 			return fmt.Errorf("the unbounded walk says it cut comment %s", key)
 		}
-		unbounded[key] = append(unbounded[key], threadRecipient{sessionID: *sessionID, fromThread: fromThread})
+		unbounded[key] = append(unbounded[key], threadRecipient{sessionID: *sessionID, fromThread: string(how) != threadreach.HowDocument})
 		return nil
 	}); err != nil {
 		t.Fatalf("the walk over a two-comment reply_to cycle with no depth bound did not answer inside %s: %v: only the visited guard ends it", walkDeadline, err)
@@ -168,16 +171,16 @@ func TestTheCommentWalkEndsACycleOnTheRowsItVisited(t *testing.T) {
 	}
 }
 
-// The two limits meeting: a cycle of maxCommentThreadDepth+1 comments, keyed at either end of the
+// The two limits meeting: a cycle of threadreach.MaxDepth+1 comments, keyed at either end of the
 // chain it closes, has the walk up reach its last new row at exactly the bound's depth, still
 // replying to another - the row it set out from, which it has visited. The depth bound stops the
 // walk there, and the cut rule reads that row as no cut, since the row it replies to is one the
-// walk visited (commentRecipientsQuery's cuts): the walk answers every author of the cycle, in the
+// walk visited (threadreach.RecipientsQuery's cuts): the walk answers every author of the cycle, in the
 // order they wrote, says it cut nothing, and loadCommentRecipients logs no line.
 func TestTheCommentWalkEndsACycleAtTheBoundWithoutACut(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	chain := seedReplyChain(t, database, maxCommentThreadDepth)
+	chain := seedReplyChain(t, database, threadreach.MaxDepth)
 	root, newest := chain[0], chain[len(chain)-1]
 	if _, err := database.Pool.Exec(context.Background(), `update comments set reply_to = $1 where id = $2`, newest.id, root.id); err != nil {
 		t.Fatalf("close the reply_to cycle: %v", err)
@@ -194,7 +197,7 @@ func TestTheCommentWalkEndsACycleAtTheBoundWithoutACut(t *testing.T) {
 	}
 	if len(cut) != 0 {
 		t.Errorf("the walk over a cycle of %d comments (bound %d) says it cut %v, want no cut: the row it stopped at replies to one it visited",
-			len(chain), maxCommentThreadDepth, cut)
+			len(chain), threadreach.MaxDepth, cut)
 	}
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
@@ -215,7 +218,7 @@ type chainLink struct {
 // seedReplyChain seeds a root comment on T-1 and replies comments under it, each replying to the
 // one before it and each written by a session of its own, and answers the chain root first. Each
 // comment is written after the one before it, so the chain is in the order the walk ranks a
-// thread's members (commentRecipientsQuery).
+// thread's members (threadreach.RecipientsQuery).
 func seedReplyChain(t *testing.T, database *store.Store, replies int) []chainLink {
 	t.Helper()
 	chain := make([]chainLink, 0, replies+1)

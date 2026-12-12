@@ -261,17 +261,17 @@ func meInboxDeliveredTo(t *testing.T, database *store.Store, kind, id string) []
 	return reached
 }
 
-// meInboxWalkDepth is outbox.maxCommentThreadDepth, the delivery walk's depth bound, read from the
-// declaration itself: the constant is unexported and nothing exported carries it.
+// meInboxWalkDepth is threadreach.MaxDepth, the delivery walk's depth bound, read from the
+// declaration itself.
 func meInboxWalkDepth(t *testing.T) int {
 	t.Helper()
-	source, err := os.ReadFile("../outbox/publisher.go")
+	source, err := os.ReadFile("../outbox/threadreach/threadreach.go")
 	if err != nil {
-		t.Fatalf("read outbox.maxCommentThreadDepth's declaration: %v", err)
+		t.Fatalf("read threadreach.MaxDepth's declaration: %v", err)
 	}
-	declared := regexp.MustCompile(`(?m)^\s*maxCommentThreadDepth\s*=\s*(\d+)\s*$`).FindSubmatch(source)
+	declared := regexp.MustCompile(`(?m)^\s*const MaxDepth\s*=\s*(\d+)\s*$`).FindSubmatch(source)
 	if declared == nil {
-		t.Fatal("outbox/publisher.go declares no maxCommentThreadDepth = <number>")
+		t.Fatal("outbox/threadreach/threadreach.go declares no const MaxDepth = <number>")
 	}
 	depth, _ := strconv.Atoi(string(declared[1]))
 	return depth
@@ -772,7 +772,7 @@ func meInboxSnoozed(t *testing.T) {
 	}
 }
 
-// meInboxWalkUp is the delivery walk's statement (outbox's commentRecipientsQuery) as the pool
+// meInboxWalkUp is the delivery walk's statement (threadreach.RecipientsQuery) as the pool
 // that runs it sees it, and in its one group the body of its walk up: the recursive CTE up, whose
 // rows are the comments the walk visits from each comment it was given, each beside that comment
 // (key).

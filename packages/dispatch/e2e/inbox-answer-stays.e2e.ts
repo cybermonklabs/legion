@@ -317,7 +317,9 @@ test("a reply preserves Answer after the question-changed warning appears @firef
     if (
       holding &&
       route.request().method() === "GET" &&
-      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
+      (url.pathname.startsWith("/api/v1/me/inbox") ||
+        url.pathname.startsWith("/api/v1/asks/open") ||
+        url.pathname.includes(ask.id))
     ) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);
