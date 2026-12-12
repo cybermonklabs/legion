@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -395,7 +396,7 @@ type BlockIndexing struct {
 // document order, each parent before its children, and the first holder of a repeated id is the
 // node; version.Located must be the Mentions of the document's text (NewReader), the one reading
 // of it a version's index takes, so a mention's offset places it in the block holding it however
-// the text wrote the reference. A block whose id is longer than text.MaxBlockIDBytes, which no
+// the text wrote the reference. A block whose id is longer than blockaddr.MaxBlockIDBytes, which no
 // key of the index can hold, is no node: a mention inside it starts at the innermost node holding
 // it, if any, and the plan logs a warning naming the document, the longest such id's length and
 // the bound.
@@ -568,7 +569,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 	nodes, long, longest := uniqueBlocks(blocks)
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
-			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
+			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", blockaddr.MaxBlockIDBytes)
 	}
 	fits, unaddressable := blockFits(refKey, nodes)
 	if unaddressable > 0 {
@@ -2290,7 +2291,7 @@ func indexedBelowSQL(artifact, version string) string {
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by
 // that id: a rendered version can repeat an id (pmdoc/block_ids.go), and document_blocks holds one
 // row per id. It skips an empty id, and one that is not valid UTF-8 or holds a NUL, which a
-// Postgres text[] cannot hold. It skips an id longer than text.MaxBlockIDBytes too, which a
+// Postgres text[] cannot hold. It skips an id longer than blockaddr.MaxBlockIDBytes too, which a
 // B-tree key of the index cannot hold, and reports how many blocks it skipped for that and the
 // longest such id's bytes.
 func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, long, longest int) {
@@ -2300,7 +2301,7 @@ func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, lo
 		if block.ID == "" || !text.Storable(block.ID) {
 			continue
 		}
-		if len(block.ID) > text.MaxBlockIDBytes {
+		if len(block.ID) > blockaddr.MaxBlockIDBytes {
 			long, longest = long+1, max(longest, len(block.ID))
 			continue
 		}

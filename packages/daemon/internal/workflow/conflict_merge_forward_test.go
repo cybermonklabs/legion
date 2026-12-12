@@ -2112,8 +2112,8 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
 			}
 
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
-				To: target, Reason: "the phase's work needs another read before this head can merge"})
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
+				To: target, Reason: "the phase's work needs another read before this head can merge"}))
 			pr = recordedPR(t, pool, "LEGION-208")
 			issue = storedIssue(t, pool, "LEGION-208")
 			if issue.Phase != target {
@@ -2134,8 +2134,8 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	landsMergeForward(t, pool)
-	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
-		To: phase.Retro, Reason: "retro needs to read the merged code"})
+	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
+		To: phase.Retro, Reason: "retro needs to read the merged code"}))
 	pr := recordedPR(t, pool, "LEGION-208")
 	issue := storedIssue(t, pool, "LEGION-208")
 	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardLanded, conflictHead); why == "" {

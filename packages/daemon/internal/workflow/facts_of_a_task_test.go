@@ -94,15 +94,15 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				return completedBy(t, "LEGION-208", claim.RoleImplementer, "implementer-2", "b", "")
 			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a phase worker's move back", at: phase.Reviewing, a: aTesting, b: bReviewing,
-			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
-				return intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the change misses a case",
-					By: agentClaim(t, "LEGION-208", "reviewer-2"), Generation: 1, Task: "b"}
+			fact: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) intake.Fact {
+				return checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the change misses a case",
+					By: agentClaim(t, "LEGION-208", "reviewer-2"), Generation: 1, Task: "b"})
 			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "the owner's move back", at: phase.Testing, a: aTesting, b: bAccepting,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
 				back := rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the evidence does not cover the migration")
 				back.Task = "b"
-				return back
+				return checkedMove(t, pool, back)
 			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "a sign-off", at: phase.Testing, a: aTesting, b: bAccepting,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {

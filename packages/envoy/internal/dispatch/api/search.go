@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -383,7 +384,7 @@ func searchKeywordRank(searchColumn string) string {
 
 // askBlockNodeSQL is the block id of ask k's typed block while that block is a node of the
 // reference graph (a document_blocks row of the document holding it), and null otherwise: an id
-// past text.MaxBlockIDBytes is stored but never a node, and a later edit can remove the block.
+// past blockaddr.MaxBlockIDBytes is stored but never a node, and a later edit can remove the block.
 // searchHref links an ask's block only when this is set, since a reader of the `#b-` link reads
 // the block's node, and links the ask itself (`?ask=`) when it is not. Search's two ask arms -
 // the keyword one above and meaning_ask_candidates - and the related-item check's cross-project
@@ -3558,7 +3559,7 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 		href := documentHref
 		href += "?q=" + url.QueryEscape(query)
 		if matchBlock != nil {
-			href += "#b-" + text.EncodeBlockID(*matchBlock)
+			href += "#b-" + blockaddr.EncodeBlockID(*matchBlock)
 		}
 		return href
 	case "comment":
@@ -3571,7 +3572,7 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 			return issueHref + "/asks/" + id
 		}
 		if blockID != nil {
-			return documentHref + "#b-" + text.EncodeBlockID(*blockID)
+			return documentHref + "#b-" + blockaddr.EncodeBlockID(*blockID)
 		}
 		return documentHref + "?ask=" + url.QueryEscape(id)
 	case "message":

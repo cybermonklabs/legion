@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,7 +58,7 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 		}
 		return listed, false
 	})
-	blockHref := "/issues/" + w.issue + "/spec#b-" + text.EncodeBlockID("kept")
+	blockHref := "/issues/" + w.issue + "/spec#b-" + blockaddr.EncodeBlockID("kept")
 	cut := w.cut(t)
 	thenHit := (searchAnswer{SearchResponse: w.searchNow(t, keywords("astrolabe"))}).hit("ask", kept)
 	if thenHit == nil || thenHit.Href != blockHref {

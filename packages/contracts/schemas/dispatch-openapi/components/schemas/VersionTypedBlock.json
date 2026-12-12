@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "refs": {
+      "items": {
+        "$ref": "#/components/schemas/VersionBlockRef"
+      },
+      "type": "array"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type"
+  ],
+  "type": "object"
+}

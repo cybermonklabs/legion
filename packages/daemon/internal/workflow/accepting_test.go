@@ -214,7 +214,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "planner-backward",
-		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}), testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the planner's move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
 	}
@@ -239,7 +239,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			move := intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Planning, Reason: "replan"}
+			move := checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Planning, Reason: "replan"})
 			if requester == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Planning, "replan")
 			}
@@ -271,7 +271,7 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: from, Generation: 1, Status: "retro", Rank: "U"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-				intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"})
+				checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"}))
 			assertPhase(t, pool, phase.Accepting)
 			var status, written string
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {

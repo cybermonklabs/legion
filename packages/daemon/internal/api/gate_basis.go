@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
-	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -47,10 +46,10 @@ func (req GateRegisterRequest) basisNamed() bool {
 
 // refuseBasisInput refuses a basis the call names malformed, before anything is read: the three
 // fields come together or not at all, the document is a UUID, the version positive, and the reason
-// 1 to reasonRunes characters with no decision block in it. A decision block is read as Dispatch
-// reads one (dispatchbody.Check), since the reason is posted on the root's issue as a message,
-// where nobody can answer one. A reason inside reasonRunes passes Dispatch's bounds on a body's
-// blocks and their length, so the decision block is the one refusal Check can answer for it.
+// 1 to reasonRunes characters with no decision block in it. Dispatch checks the decision block on
+// its body-check route, since the reason is posted on the root's issue as a message, where nobody
+// can answer one. A reason inside reasonRunes passes Dispatch's bounds on a body's blocks and
+// their length, so the decision block is the one refusal the check can answer for it.
 func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req GateRegisterRequest) bool {
 	if !req.basisNamed() {
 		return false
@@ -82,7 +81,11 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 			"the reason is %d characters, and a registration on a basis carries a reason of 1 to %d characters; shorten it", characters, reasonRunes))
 		return true
 	}
-	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
+	over, checked := s.checkPost(w, r, req.Reason, "the reason", "register_gate")
+	if !checked {
+		return true
+	}
+	if over.DecisionBlock() {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
 			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
@@ -485,11 +488,11 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 // order (dispatchblocks.RequirementIDs). A block whose markdown names no id is no block a
 // reference can name, so it is left out.
 func (s *server) requirementsOf(ctx context.Context, document string, version int) ([]string, error) {
-	markdown, err := s.dispatch.DocumentVersion(ctx, document, version)
+	blocks, err := s.dispatch.DocumentBlocks(ctx, document, version)
 	if err != nil {
 		return nil, &readFailure{what: fmt.Sprintf("version %d of %s", version, document), err: err}
 	}
-	return dispatchblocks.RequirementIDs(markdown), nil
+	return dispatchblocks.RequirementIDs(blocks), nil
 }
 
 // viewBasis is the ancestor's primary document a view is read against: its issue, the version read
@@ -535,11 +538,11 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		if !artifact.Document() || artifact.LatestVersion < 1 {
 			continue
 		}
-		markdown, err := s.dispatch.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
+		blocks, err := s.dispatch.DocumentBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
 			return nil, nil, &readFailure{what: fmt.Sprintf("version %d of %s", artifact.LatestVersion, artifact.ID), err: err}
 		}
-		documents = append(documents, viewDocument{artifact: artifact, blocks: dispatchblocks.Read(markdown)})
+		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
 	}
 	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
 		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil

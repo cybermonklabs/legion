@@ -20,7 +20,7 @@ function percentEncoded(byte: number): string {
  * upper-case hex except ASCII letters, digits and `-`, so no character a reference ends at or the
  * grammar trims (`'`, `.`, `!`, `*`, `_`, `~`, `)`), and no `@` a pin (`@v<N>` after the
  * fragment) could be read from, is ever written bare. Readers accept any percent-encoding; every
- * writer writes this one. Go's twin is `text.EncodeBlockID`; both are tested against
+ * writer writes this one. Go's twin is `blockaddr.EncodeBlockID`; both are tested against
  * DISPATCH_BLOCK_ID_ENCODINGS, whose JSON copy is
  * `packages/envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json`. Each code
  * point is encoded on its own: Bun 1.3's `encode` writes a non-ASCII Latin-1 character of a string
@@ -51,7 +51,7 @@ export function encodeBlockId(id: string): string {
  * nothing: a reader of text (the dashboard's composer and links, as the server's `text.Extract`)
  * holds a block id to it. It decides only what the graph keys: such a block is written and read as
  * any other, and a request naming it, which `decodeBlockId` and `parseBlockFragment` read whatever
- * its length, finds no node. Go's twin is `text.MaxBlockIDBytes`.
+ * its length, finds no node. Go's twin is `blockaddr.MaxBlockIDBytes`.
  */
 export const MAX_BLOCK_ID_BYTES = 256;
 

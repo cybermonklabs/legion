@@ -174,7 +174,9 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 	// claim does.
 	seed := func(t *testing.T, place string, held bool) (*harness, liveClaim) {
 		t.Helper()
-		h, handlers, statuses := statusHarness(t)
+		h, handlers, statuses := statusHarness(t, func(opts *Options) {
+			opts.Acceptance = opts.Handlers[1].(AcceptanceJudge)
+		})
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
 		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps, state: record.TaskRunning, place: 1})

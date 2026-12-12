@@ -99,8 +99,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		pool, engine, clock := signedOffIntoMerging(t)
 		outboxRan(t, pool)
 		clock.now = clock.now.Add(time.Second)
-		applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
-			Reason: "the review missed a finding"})
+		applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
+			Reason: "the review missed a finding"}))
 		assertPhase(t, pool, phase.Reviewing)
 		move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertPhase(t, pool, phase.Accepting)
@@ -121,8 +121,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		t.Parallel()
 		pool, engine, _ := signedOffIntoMerging(t)
 		outboxRan(t, pool)
-		applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
-			Reason: "the retro missed a finding"})
+		applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
+			Reason: "the retro missed a finding"}))
 		assertPhase(t, pool, phase.Retro)
 		outboxRan(t, pool)
 		again := retroDone
@@ -173,8 +173,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			t.Run("a new sign-off after a move back out of merging marks the next merger's start", func(t *testing.T) {
 				t.Parallel()
 				pool, engine := firstMerge(t)
-				applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
-					Reason: "the review missed a finding"})
+				applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
+					Reason: "the review missed a finding"}))
 				assertPhase(t, pool, phase.Reviewing)
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				assertPhase(t, pool, phase.Accepting)
@@ -192,8 +192,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			t.Run("the retro's next end after a move back out of merging marks nothing", func(t *testing.T) {
 				t.Parallel()
 				pool, engine := firstMerge(t)
-				applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
-					Reason: "the retro missed a finding"})
+				applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
+					Reason: "the retro missed a finding"}))
 				assertPhase(t, pool, phase.Retro)
 				outboxRan(t, pool)
 				again := retroDone
@@ -466,8 +466,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				}
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
-					Reason: "the review missed a finding"})
+				applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing,
+					Reason: "the review missed a finding"}))
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Reviewing, stepPlace(3))
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
@@ -483,8 +483,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				pool, engine, clock := signedOffLast(t)
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Accepting,
-					Reason: "the owner must accept the revised work"})
+				applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Accepting,
+					Reason: "the owner must accept the revised work"}))
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(3))
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)

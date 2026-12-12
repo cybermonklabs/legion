@@ -1321,8 +1321,8 @@ func TestABackwardMoveOfAClosedIssueIsRefusedWhileItsRetroRuns(t *testing.T) {
 	}
 
 	mark := lastOutboxID(t, r.pool)
-	result := r.apply("move-back", intake.BackwardMove{Issue: "LEGION-209", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a requirement unmet"})
+	result := r.apply("move-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: "LEGION-209", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a requirement unmet"}))
 	if code := refusalCode(result); code != "BACKWARD_REFUSED" {
 		t.Fatalf("the move back of the closed child = %q (%+v), want BACKWARD_REFUSED", code, result.Refusal)
 	}

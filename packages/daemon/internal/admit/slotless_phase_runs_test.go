@@ -167,8 +167,8 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	slotlessRoot(t, pool, sentBack, phase.Accepting, "needs_review", "E")
 
 	by, generation, entry = rootArchitectsRead(t, pool, sentBack)
-	applyFact(t, pool, admission, "sent-back", intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
-		To: phase.Implementing, Reason: "the change needs work the review found", By: by, Generation: generation, Entry: entry})
+	applyFact(t, pool, admission, "sent-back", checkedMove(t, pool, intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
+		To: phase.Implementing, Reason: "the change needs work the review found", By: by, Generation: generation, Entry: entry}))
 
 	if got := issue(t, pool, sentBack); got.Phase != phase.Implementing {
 		t.Fatalf("the issue sent back = %#v, want it implementing", got)
@@ -286,8 +286,8 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	const sentBack = "LEGION-400"
 	slotlessRoot(t, pool, sentBack, phase.Accepting, "needs_review", "B")
 	by, generation, entry := rootArchitectsRead(t, pool, sentBack)
-	applyFact(t, pool, admission, "sent-back-to-review", intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
-		To: phase.Reviewing, Reason: "the review must read the change again", By: by, Generation: generation, Entry: entry})
+	applyFact(t, pool, admission, "sent-back-to-review", checkedMove(t, pool, intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
+		To: phase.Reviewing, Reason: "the review must read the change again", By: by, Generation: generation, Entry: entry}))
 
 	if got := issue(t, pool, sentBack); got.Phase != phase.Reviewing {
 		t.Fatalf("the issue sent back = %#v, want it reviewing", got)

@@ -913,8 +913,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		t.Fatalf("the report in retro = %+v, want it recorded", result)
 	}
 
-	if result := rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
+	if result := rig.fact(checkedMove(t, rig.pool, intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "check c-after has no pass at the head"})); result.Refusal != nil {
 		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
 	}
 	rig.stands(waitRoot, phase.Implementing, "in_progress")

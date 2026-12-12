@@ -196,8 +196,8 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	if reported.Refusal != nil || reported.Defect == nil {
 		t.Fatalf("the report in retro = %+v, want it recorded", reported)
 	}
-	if result := rcApply(t, pool, admission, "rc-return", intake.BackwardMove{Issue: rcRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
+	if result := rcApply(t, pool, admission, "rc-return", checkedMove(t, pool, intake.BackwardMove{Issue: rcRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "check c-after has no pass at the head"})); result.Refusal != nil {
 		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
 	}
 

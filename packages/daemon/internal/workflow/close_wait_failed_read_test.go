@@ -283,8 +283,8 @@ func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotDocument != wantDocument {
-		t.Fatalf("the second failure's document = %q, want the ordinary Unread document %q", gotDocument, wantDocument)
+	if !reflect.DeepEqual(gotDocument, wantDocument) {
+		t.Fatalf("the second failure's document = %+v, want the ordinary Unread document %+v", gotDocument, wantDocument)
 	}
 
 	rig.ranOut(waitRoot, "close_wait_publish")

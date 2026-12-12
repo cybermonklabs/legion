@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 )
 
 func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
@@ -192,7 +194,7 @@ func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 // agree on what a text cites. The table is generated from `DISPATCH_TEXT_REFERENCES` in
 // `@legion/contracts`, which `packages/contracts/src/dispatch-text-references.test.ts` holds this
 // file to; the composer walks the same rows. A row's block reference is written canonically, so
-// its fragment is the parsed block id as EncodeBlockID writes it and the parsed pin. The
+// its fragment is the parsed block id as blockaddr.EncodeBlockID writes it and the parsed pin. The
 // references its `inCode` column names, and no others, are read as written in a code context
 // (inCodeRefs), which is the fact the delivering parties of a comment are dropped by.
 func TestExtractMatchesTheSharedTextTable(t *testing.T) {
@@ -253,9 +255,9 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 }
 
 // blockFragment writes a parsed block reference's fragment canonically: `#b-`, the id as
-// EncodeBlockID writes it, and `@v<N>` for a pinned one.
+// blockaddr.EncodeBlockID writes it, and `@v<N>` for a pinned one.
 func blockFragment(ref Ref) string {
-	fragment := "#b-" + EncodeBlockID(ref.Block)
+	fragment := "#b-" + blockaddr.EncodeBlockID(ref.Block)
 	if ref.Pin != 0 {
 		fragment += "@v" + strconv.Itoa(ref.Pin)
 	}
@@ -318,15 +320,15 @@ func TestEncodeBlockIDMatchesTheSharedTable(t *testing.T) {
 		t.Fatal("the shared block id table is empty")
 	}
 	for _, row := range rows {
-		if got := EncodeBlockID(row.ID); got != row.Encoded {
-			t.Errorf("EncodeBlockID(%q) = %q; want %q", row.ID, got, row.Encoded)
+		if got := blockaddr.EncodeBlockID(row.ID); got != row.Encoded {
+			t.Errorf("blockaddr.EncodeBlockID(%q) = %q; want %q", row.ID, got, row.Encoded)
 		}
 	}
 }
 
 // A block reference is written one way for each kind of document: an issue's primary document as
 // `/spec`, any other document of an issue or a project as `artifact/<slug>` (a project document
-// whose slug is spec too), the id as EncodeBlockID writes it, and a pin after the fragment. A
+// whose slug is spec too), the id as blockaddr.EncodeBlockID writes it, and a pin after the fragment. A
 // document, an issue or an agent conversation's document has no block reference.
 func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 	cases := []struct {
@@ -456,13 +458,13 @@ func TestExtractParsesItemBlockReferences(t *testing.T) {
 	}
 }
 
-// A comment block's id past MaxBlockIDBytes is cited by no text: the `dispatch://` text names
+// A comment block's id past blockaddr.MaxBlockIDBytes is cited by no text: the `dispatch://` text names
 // nothing and the comment's page names the comment. A request (ParseRef) reads the block whatever
 // the length of its id.
 func TestAnItemBlockIDPastTheBoundIsCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	const comment = "11111111-1111-4111-8111-111111111111"
-	long := strings.Repeat("a", MaxBlockIDBytes+1)
+	long := strings.Repeat("a", blockaddr.MaxBlockIDBytes+1)
 	block := Ref{Kind: "block", Item: "comment", IssueKey: "CORE-1", ID: comment, Block: long}
 	reference := "dispatch://CORE-1/comment/" + comment + "#b-" + long
 	page := server + "/issues/CORE-1/comments/" + comment + "#b-" + long
@@ -527,7 +529,7 @@ func TestABlockReferenceIsBoundedByItsWholeTargetID(t *testing.T) {
 	}
 }
 
-// A block id one byte past MaxBlockIDBytes, decoded, is cited by no text: the `dispatch://` text
+// A block id one byte past blockaddr.MaxBlockIDBytes, decoded, is cited by no text: the `dispatch://` text
 // is no reference, and a dashboard page whose fragment names it is its document. A request naming
 // the block (ParseRef) reads it whatever the length of its id, by the reference and by the page,
 // pinned or not; the index keys no such block, so the read finds no node rather than failing. An
@@ -536,7 +538,7 @@ func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	document := Ref{Kind: "artifact", IssueKey: "CORE-1", ID: "spec"}
 	// `é` is two bytes, written %C3%A9: the count is of the decoded id's bytes.
-	atBound := strings.Repeat("é", MaxBlockIDBytes/2)
+	atBound := strings.Repeat("é", blockaddr.MaxBlockIDBytes/2)
 	for _, test := range []struct {
 		name, id string
 		cited    bool
@@ -550,8 +552,8 @@ func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 			block.Kind, block.Block = "block", test.id
 			pinned := block
 			pinned.Pin = 2
-			reference := "dispatch://CORE-1/spec#b-" + EncodeBlockID(test.id)
-			page := server + "/issues/CORE-1/spec#b-" + EncodeBlockID(test.id)
+			reference := "dispatch://CORE-1/spec#b-" + blockaddr.EncodeBlockID(test.id)
+			page := server + "/issues/CORE-1/spec#b-" + blockaddr.EncodeBlockID(test.id)
 			wantReference, wantPage := []Ref{}, []Ref{document}
 			if test.cited {
 				wantReference, wantPage = []Ref{block}, []Ref{block}

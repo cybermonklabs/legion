@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -918,11 +919,11 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 
 // A rendered version can repeat an id, and document_blocks holds one row per id: the first holder
 // is the node. An id Postgres cannot store in a text[] (empty, holding a NUL, or not UTF-8) is
-// no node, nor is one longer than text.MaxBlockIDBytes, which no key of the index can hold; those
+// no node, nor is one longer than blockaddr.MaxBlockIDBytes, which no key of the index can hold; those
 // are counted, with the longest one's bytes. An id at the bound is a node.
 func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	t.Parallel()
-	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)
+	atBound := strings.Repeat("é", blockaddr.MaxBlockIDBytes/2)
 	got, long, longest := uniqueBlocks([]model.ArtifactBlock{
 		{ID: "a", From: 0, To: 10},
 		{ID: "a", From: 20, To: 30},

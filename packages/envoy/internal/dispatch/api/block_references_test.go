@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -792,7 +793,7 @@ func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 	if paragraphID == "" {
 		t.Fatalf("GET /blocks lists no block of text %q", original)
 	}
-	paragraphRef := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(paragraphID)
+	paragraphRef := "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(paragraphID)
 	comment := createReferenceAPIComment(t, handler, issue.Key, "Read "+paragraphRef+" as "+paragraphRef+"@v1.")
 	version := editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "ORIGINALMIDDLETEXT20", "with": "REPLACEDMIDDLETEXT20"}})
 
@@ -1359,7 +1360,7 @@ func TestAPinnedReferenceWhoseTextReturnedIsUnchanged(t *testing.T) {
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Intro paragraph.\n\nP says one thing.\n")
-	paragraphRef := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(blockIDsByText(t, handler, issue.PrimaryArtifactID)["P says one thing."])
+	paragraphRef := "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(blockIDsByText(t, handler, issue.PrimaryArtifactID)["P says one thing."])
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "P says one thing.", "with": "P says another thing."}})
 	back := editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "P says another thing.", "with": "P says one thing."}})
 

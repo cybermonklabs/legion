@@ -544,7 +544,7 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 		armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
 		armBackstop(t, rig.pool, claim.RoleTester, wakeAt.Add(2*time.Hour))
 
-		rig.apply("back", back)
+		rig.apply("back", checkedMove(t, rig.pool, back))
 
 		if got := storedIssue(t, rig.pool, cwParent).Phase; got != phase.AwaitingChildren {
 			t.Fatalf("the parent = %s, want awaiting_children", got)
@@ -560,7 +560,7 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 		armBackstop(t, pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
 
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", back)
+		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", checkedMove(t, pool, back))
 
 		if got := storedIssue(t, pool, cwParent).Phase; got != phase.AwaitingChildren {
 			t.Fatalf("the parent = %s, want awaiting_children", got)

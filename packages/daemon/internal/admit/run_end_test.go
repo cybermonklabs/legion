@@ -417,7 +417,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", checkedFact(t, pool, tc.fact), engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
 				}
 				if tc.leaves != "" {

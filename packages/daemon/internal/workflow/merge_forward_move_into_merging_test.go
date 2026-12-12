@@ -102,8 +102,8 @@ func mergerAskedInMerging(t *testing.T, state supervise.ClaimState) *pgxpool.Poo
 // ask nobody else, so the record keeps the merger's ask.
 func mergerMovesOutOfMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, to phase.Phase) {
 	t.Helper()
-	applyRefusingNothing(t, pool, readsAfter(d), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: to,
-		Reason: "the phase's work needs another read before this head can merge"})
+	applyRefusingNothing(t, pool, readsAfter(d), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: to,
+		Reason: "the phase's work needs another read before this head can merge"}))
 	if got := issuePhase(t, pool); got != to {
 		t.Fatalf("after the merger's move back the issue is in %s, want %s", got, to)
 	}

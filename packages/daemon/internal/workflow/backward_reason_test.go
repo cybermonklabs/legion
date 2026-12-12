@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchbody"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -44,7 +42,7 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: tc.from, Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: "claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the plan names the wrong table"}
+			move := checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the plan names the wrong table"})
 			if role == claim.RoleArchitect {
 				// An architect's move names its owner and the run it read (api's phaseBackward).
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the plan names the wrong table")
@@ -77,32 +75,32 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 	}
 }
 
-// A backward move whose post Dispatch would refuse is refused before anything moves, as an
-// architect's close is (api's closeRoot): refused at the post, the reason would reach no issue and
-// the worker would never learn why. The bound is the post's, the move's sentence under the
-// outbox's marker, so a reason of as many blocks as Dispatch takes on its own is refused for the
-// block the marker adds; an ask block is refused however short the reason is, under a code of
-// its own. Each refusal moves, counts and queues nothing.
+// A backward move whose post Dispatch refused, as the API's check carries the refusal in, is
+// refused before anything moves, as an architect's close is (api's closeRoot): refused at the
+// post, the reason would reach no issue and the worker would never learn why. A bound broken and
+// an ask block are refused under codes of their own, each quoting Dispatch's words. Each refusal
+// moves, counts and queues nothing.
 func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	t.Parallel()
-	const decision = ":::ask{urgency=\"med\"}\nWhich table should the plan name?\n\n- users: the old one\n- accounts: the new one\n:::"
+	const words = "body is 1 blocks over the 100-block limit (101/100)"
 	for _, tc := range []struct {
-		name, reason, code string
-		want               []string
+		name, code string
+		refusal    intake.PostRefusal
+		want       []string
 	}{
-		{"a reason of as many blocks as Dispatch holds a body to",
-			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "BACKWARD_REASON_TOO_LONG",
-			[]string{"the reason makes a message Dispatch refuses", "the move was not applied", "shorter reason"}},
-		{"a reason holding an ask block",
-			"The plan is wrong.\n\n" + decision, "BACKWARD_REASON_DECISION_BLOCK",
-			[]string{"the reason holds an ask block", "the move was not applied"}},
+		{"a post past Dispatch's bounds", "BACKWARD_REASON_TOO_LONG", intake.PostRefusal{Message: words},
+			[]string{"the reason makes a message Dispatch refuses", words, "the move was not applied", "shorter reason"}},
+		{"a post holding an ask block", "BACKWARD_REASON_DECISION_BLOCK", intake.PostRefusal{Message: "body block 2 (ask) holds an ask block", DecisionBlock: true},
+			[]string{"the reason holds an ask block", "body block 2 (ask)", "the move was not applied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			result, err := intake.ApplyFact(context.Background(), pool, "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Implementing, Reason: tc.reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			move := checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Implementing, Reason: "the plan names the wrong table"})
+			move.ReasonRefusal = &tc.refusal
+			result, err := intake.ApplyFact(context.Background(), pool, "api", "backward", move, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || refusalCode(result) != tc.code {
 				t.Fatalf("the move = %+v, %v; want %s", result.Refusal, err, tc.code)
 			}
@@ -119,20 +117,30 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	}
 }
 
-// The reason Dispatch takes on its own may still make a post it refuses, since the move's sentence
-// and the outbox's marker come with it, so the check reads the post and not the reason; a reason
-// one block shorter is taken.
-func TestABackwardReasonIsMeasuredAsItsPost(t *testing.T) {
+// The API checks the post for the phase it read, and the workflow composes the post again under
+// the fact's lock: a move whose checked post is another text - the phase moved between the check
+// and the fact, or no check was made - is refused BACKWARD_STALE_ENTRY and moves, counts and
+// queues nothing.
+func TestABackwardMoveCheckedForAnotherPhaseIsRefused(t *testing.T) {
 	t.Parallel()
-	reason := strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n")
-	if err := dispatchbody.Check(reason); err != nil {
-		t.Fatalf("the reason alone = %v, want Dispatch taking it", err)
-	}
-	if code, _ := backwardReasonRefusal(phase.Testing, phase.Implementing, reason); code != "BACKWARD_REASON_TOO_LONG" {
-		t.Fatalf("the reason's post refuses as %q, want BACKWARD_REASON_TOO_LONG", code)
-	}
-	shorter := strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks-1), "\n\n")
-	if code, why := backwardReasonRefusal(phase.Testing, phase.Implementing, shorter); code != "" {
-		t.Fatalf("a reason one block shorter refuses as %q (%s), want it taken", code, why)
+	for _, tc := range []struct{ name, checked string }{
+		{"checked while the issue stood in reviewing", backwardMoveReason(phase.Reviewing, phase.Implementing, "the plan names the wrong table")},
+		{"never checked", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			move := intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Implementing, Reason: "the plan names the wrong table", CheckedReason: tc.checked}
+			result, err := intake.ApplyFact(context.Background(), pool, "api", "backward", move, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			if err != nil || refusalCode(result) != "BACKWARD_STALE_ENTRY" {
+				t.Fatalf("the move = %+v, %v; want BACKWARD_STALE_ENTRY", result.Refusal, err)
+			}
+			if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != phase.Testing || pass != 0 {
+				t.Fatalf("phase = %q, pass %d; want testing and no pass", got, pass)
+			}
+			assertOutboxKinds(t, pool, []string{})
+		})
 	}
 }

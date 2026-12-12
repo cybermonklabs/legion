@@ -403,6 +403,9 @@ type ClaimActivityStore interface {
 type AcceptanceJudge interface {
 	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
+	// BackwardReasonText is the post a backward move would make for the phase of its task, read
+	// as the workflow reads it, "" for a move the workflow refuses before it reads the reason.
+	BackwardReasonText(ctx context.Context, tx pgx.Tx, fact intake.BackwardMove) (string, error)
 }
 
 type server struct {

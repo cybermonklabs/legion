@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -396,7 +397,7 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 	}
 	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(
 		"dispatch://"+issue.Key+"/spec#b-r1", "dispatch://"+issue.Key+"/spec#b-r2",
-		"dispatch://"+issue.Key+"/spec#b-"+text.EncodeBlockID(paragraphID)), true)).Targets
+		"dispatch://"+issue.Key+"/spec#b-"+blockaddr.EncodeBlockID(paragraphID)), true)).Targets
 	if len(read) != 3 || read[0].TextTree == nil || read[1].TextTree == nil || read[2].TextTree == nil {
 		t.Fatalf("the read answered %#v, want r1, r2 and the paragraph, each with a text_tree", read)
 	}
@@ -1036,7 +1037,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 
 	references := []string{
 		planRef + "#b-t1",
-		planRef + "#b-" + text.EncodeBlockID(paragraphID),
+		planRef + "#b-" + blockaddr.EncodeBlockID(paragraphID),
 		"dispatch://" + issue.Key + "/comment/" + comment.ID + "#b-b2",
 		"dispatch://" + issue.Key + "/message/" + message.ID + "#b-b2",
 		"dispatch://" + issue.Key,
@@ -1153,7 +1154,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		if ids[note] == "" {
 			t.Fatalf("the notes list no block for %q", note)
 		}
-		twenty[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note])
+		twenty[index] = notesRef + "#b-" + blockaddr.EncodeBlockID(ids[note])
 	}
 	// Each set is read once before it is counted, and that read's store of the trees it built
 	// is waited out: the store runs beside the request (displayTreeReader.storeOf) and is no
@@ -1189,7 +1190,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	short := make([]string, len(notes))
 	for index, note := range notes {
-		short[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note][:8])
+		short[index] = notesRef + "#b-" + blockaddr.EncodeBlockID(ids[note][:8])
 	}
 	shortCounts := map[int][]string{2: statementsOf(short[:2]), 20: statementsOf(short)}
 	if len(shortCounts[2]) != len(shortCounts[20]) {

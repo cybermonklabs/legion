@@ -8,8 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -27,18 +30,18 @@ const (
 )
 
 // reparentDispatch is outboxDispatch with each document version's markdown, by document id and
-// version.
+// version, answered as Dispatch's recorded typed blocks of it (dispatchtest.RecordedBlocks).
 type reparentDispatch struct {
 	outboxDispatch
 	versions map[string]string
 }
 
-func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
+func (d *reparentDispatch) DocumentBlocks(_ context.Context, artifactID string, version int) ([]dispatchblocks.Block, error) {
 	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifactID, version)]
 	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifactID)
+		return nil, fmt.Errorf("no version %d of %s", version, artifactID)
 	}
-	return markdown, nil
+	return dispatchtest.RecordedBlocks(markdown)
 }
 
 // The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and

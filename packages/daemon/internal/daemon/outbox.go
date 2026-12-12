@@ -6333,11 +6333,11 @@ func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, 
 		return 0, nil
 	}
 	version := approval.LatestVersion
-	markdown, err := r.dispatch.DocumentVersion(ctx, issue.PrimaryArtifactID, version)
+	blocks, err := r.dispatch.DocumentBlocks(ctx, issue.PrimaryArtifactID, version)
 	if err != nil {
 		return 0, fmt.Errorf("read version %d of %s, the primary document of %s: %w", version, issue.PrimaryArtifactID, parent, err)
 	}
-	if len(dispatchblocks.RequirementIDs(markdown)) == 0 {
+	if len(dispatchblocks.RequirementIDs(blocks)) == 0 {
 		return 0, nil
 	}
 	return version, nil

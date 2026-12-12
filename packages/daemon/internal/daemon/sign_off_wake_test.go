@@ -745,8 +745,8 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 			start := r.pauseStopsTheWaitingMerger(pauses, key, merger)
 			engine := r.engine()
-			applyFact(t, r.pool, "api", "back-"+key, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
-				Reason: "the retro missed a finding"}, engine)
+			applyFact(t, r.pool, "api", "back-"+key, checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
+				Reason: "the retro missed a finding"}), engine)
 			r.wantPhase(key, phase.Retro, "the merger's move back")
 			if tc.enterAgain {
 				applyFact(t, r.pool, "api", "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
@@ -799,8 +799,8 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 					Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done: " + id, Commit: "sha-" + key}, engine)
 				r.wantPhase(key, phase.Merging, "the retro's end "+id)
 			}
-			applyFact(t, r.pool, "api", "back-"+key, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
-				Reason: "the retro missed a finding"}, engine)
+			applyFact(t, r.pool, "api", "back-"+key, checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
+				Reason: "the retro missed a finding"}), engine)
 			r.wantPhase(key, phase.Retro, "the merger's move back")
 			if tc.entryMoves {
 				retroEnds("retro-again-" + key)
