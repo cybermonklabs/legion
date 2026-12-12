@@ -450,10 +450,8 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-// recordGiveUp records in tx, in which given was given up, the stream position of its delivery,
-// and registers the hooks its commit runs: the wake of the outbox lane of the notice that counted
-// it (wakeOnGiveUps), then the line that logs the give-up with JetStream's delivery count
-// (logGiveUp). whole is the error before the record cut it.
+// recordGiveUp registers the commit hooks of a give-up: the outbox wake and the log line.
+// whole is the error before the record cut it.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)

@@ -1880,6 +1880,13 @@ const legionConsumerLag = z.object({
   oldestAgeSeconds: z.number().int().nullable().optional(),
   lastHandledAt: timestamp.nullable().optional(),
   stalled: z.boolean().optional(),
+  coverageGap: z
+    .object({
+      from: z.number().int().nonnegative(),
+      to: z.number().int().nonnegative(),
+      reason: z.enum(["retention", "stream restored"]),
+    })
+    .optional(),
   unavailable: nonEmptyString.optional(),
 });
 

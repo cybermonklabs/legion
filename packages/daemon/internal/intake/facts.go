@@ -3624,9 +3624,8 @@ func LookIDLine(id string) string {
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
 // back when any handler returns an error. An Observed issue fact is settled first, under the lock
 // (settleObserved): the handlers see its view only while the workflow records no such issue. A
-// fact a durable consumer delivered (withStreamPosition) records that consumer's stream position
-// in the same transaction (recordStreamPosition), so a consumer found missing is created at the
-// last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
+// fact a durable consumer delivered (withStreamPosition) clears its open failure in the same
+// transaction (recordStreamPosition). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
 // already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
 // (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
@@ -3714,8 +3713,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
-		// past it either way.
+		// A duplicate clears its open failure in the same transaction as the duplicate decision.
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}

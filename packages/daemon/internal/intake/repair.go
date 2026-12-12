@@ -159,13 +159,11 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		filters = epoch.Filters
 		c.spec.Logger.Warn("intake: lost filters were not recorded; repair uses the new filters", "consumer", epoch.Consumer)
 	}
-	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubjects: filters}}
+	// Stop at a message the new durable can actually receive, not one heard only by the old filters.
+	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubjects: epoch.Filters}}
 	first, err := c.firstStoredAfter(ctx, info, epoch.StartSeq-1)
 	if err != nil {
 		return fmt.Errorf("read the first retained Dispatch event: %w", err)
-	}
-	if first == nil {
-		return errors.New("no retained Dispatch event establishes the end of the lost range")
 	}
 	var end int64
 	if first != nil {
@@ -183,7 +181,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 	}
 	after := epoch.CheckpointDispatchID
 	if end <= after {
-		return nil
+		end = 0
 	}
 	for {
 		page, err := c.spec.ReadDispatchLog(ctx, after, repairPage)
@@ -191,7 +189,10 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 			return err
 		}
 		if len(page) == 0 {
-			return fmt.Errorf("Dispatch log has not reached retained event %d", end)
+			if end != 0 {
+				return fmt.Errorf("Dispatch log has not reached retained event %d", end)
+			}
+			return nil
 		}
 		for _, raw := range page {
 			var event repairEvent
@@ -227,7 +228,10 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 			after = event.ID
 		}
 		if len(page) < repairPage {
-			return fmt.Errorf("Dispatch log has not reached retained event %d", end)
+			if end != 0 {
+				return fmt.Errorf("Dispatch log has not reached retained event %d", end)
+			}
+			return nil
 		}
 	}
 }
@@ -239,7 +243,23 @@ func (c *Consumers) repairDispatchEvent(ctx context.Context, consumer, kind, key
 	position := &streamPosition{project: c.spec.Project, consumer: consumer, origin: record.IntakeOriginRepair, seq: uint64(event.ID), time: event.CreatedAt, openFailure: true}
 	log := func(level slog.Level, text string, attrs ...any) { c.spec.Logger.Log(ctx, level, text, attrs...) }
 	dropped := newDroppedSettlements()
-	for attempt := 1; ; attempt++ {
+	var previous record.IntakeFailure
+	var found bool
+	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		previous, found, err = record.IntakeRepairFailure(ctx, tx, c.spec.Project, consumer, uint64(event.ID), event.CreatedAt)
+		return err
+	}); err != nil {
+		return err
+	}
+	if found && previous.GivenUp() {
+		return nil
+	}
+	attempt := 1
+	if found {
+		attempt = previous.Deliveries + 1
+	}
+	for ; ; attempt++ {
 		decoded, err := storedDispatchFact(c.spec, kind, key, raw)
 		if err == nil && decoded.Fact != nil {
 			work, cancel := context.WithTimeout(ctx, c.spec.HandlerLimit)

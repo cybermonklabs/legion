@@ -1,0 +1,16 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "consumers.*.coverageGap",
+        "consumers.*.coverageGap.from",
+        "consumers.*.coverageGap.reason",
+        "consumers.*.coverageGap.to"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

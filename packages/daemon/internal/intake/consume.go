@@ -295,8 +295,7 @@ func (r *RetryLater) Unwrap() error { return r.Err }
 // daemon whose stream is missing refuses to boot instead of booting with no intake. repos is the
 // set GitHub intake hears and decodes, which SetRepositories replaces under mu; links is the
 // decoder's index of the pull requests the issues link (linkIndex), which LoadLinks, ReplaceLinks
-// and SetLinkHead change under its own lock. pool is the Postgres every fact is applied on and
-// every consumer's position is kept in (consumer_positions).
+// and SetLinkHead change under its own lock. pool is the Postgres every fact and checkpoint uses.
 // progress is, per durable consumer, what JetStream does not keep: when this daemon opened it and
 // when it last handled a message (Lag). js is the JetStream they were opened on, where each read of
 // the stream's info opens a handle of its own (DispatchTarget, createConsumer); stream is the
@@ -705,6 +704,7 @@ type ConsumerLag struct {
 	OldestAge     time.Duration
 	LastHandledAt time.Time
 	Stalled       bool
+	Gap           *record.IntakeGap
 	Unavailable   string
 }
 
@@ -758,8 +758,20 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
 	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
+	ctx = pg.Worker(ctx, pg.ClassFacts)
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
+	err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		gaps, err := record.UnresolvedIntakeGaps(ctx, tx, []string{progress.name})
+		if err == nil && len(gaps) != 0 {
+			lag.Gap = gaps[0].Gap
+		}
+		return err
+	})
+	if err != nil {
+		lag.Unavailable = "read the consumer's coverage gap: " + err.Error()
+		return lag
+	}
 	consumer, err := c.stream.Consumer(ctx, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
@@ -961,7 +973,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, progress *consumerProgr
 					return nil
 				}
 				c.mu.Lock()
-				held := gate.wait != nil || gate.generation != generation
+				held := gate.wait != nil || gate.generation != generation || c.currentConsumer(name) != consumer
 				c.mu.Unlock()
 				if held {
 					remake = true
@@ -1635,7 +1647,7 @@ func DispatchEventID(id int64) string {
 // second reading of one fact, in one of four ways: the listener's mention fan-out, which
 // publishes a review or a comment that mentions the trigger on each of its mention topics beside
 // its own as one fact under one dedupe key (decode.go, factID); a durable consumer created again
-// at the last message it applied, which is delivered that message once more (openConsumer); a
+// at an earlier checkpoint, which delivers an applied message again (openConsumer); a
 // GitHub delivery the listener publishes again, which reaches the stream only where its own
 // duplicate window did not refuse it; and, under a configured rename, the copy published under
 // the repository's other name, which carries the same fact on a subject of its own. A
