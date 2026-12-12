@@ -1706,7 +1706,7 @@ func (r *keptRun) readmitRoot() error {
 // (its nextSlotIndex): the slots a run holds are not a run of indexes from zero once a root in
 // the middle of them has given its own back, and the column is unique.
 func (r *keptRun) takeSlot(key string) error {
-	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		slots, err := r.records.Slots(r.ctx, tx)
 		if err != nil {
 			return err
@@ -1730,7 +1730,7 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
