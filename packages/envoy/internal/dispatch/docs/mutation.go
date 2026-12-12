@@ -1055,8 +1055,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// that the room keeps for the document's life, even where the upload left the anchored text
 		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
 		// with its anchors leaves the anchored text the upload did not touch alone. Both writes below
-		// go through writeJudged: the parse judged target against current, and only ids and marks
-		// change after it.
+		// go through writeJudged.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
@@ -2503,11 +2502,10 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 // the outcome the route answers with, read back where the batch changed the document. tree is the
 // document the batch started from, the one this edit stamped the missing and repeated block ids on
 // (stampAskBlockIDs), and the document returned is the one the route stores. The route writes it
-// judged against tree (pmdoc.UpdateDocument), which carries the ids the stamp gave, for the reason
-// writeJudged gives, and a size an operation sets or changes is refused there as by the
-// operation's own transform. by is who writes the batch (dropperOf): one that is not a person's own
-// may not drop or retype an answered ask's block either, and a person's own records each it drops
-// or retypes as their removal (refuseBatchDroppedAskBlocks).
+// judged against tree (pmdoc.UpdateDocument): tree carries the ids the stamp gave, and each
+// operation's transform already judged what it sets. by is who writes the batch (dropperOf): one
+// that is not a person's own may not drop or retype an answered ask's block either, and a person's
+// own records each it drops or retypes as their removal (refuseBatchDroppedAskBlocks).
 // Changed lists and table cells first take their derived read-back attributes, from the
 // read-backs the batch's checks made of their blocks where they made one (editBatch.backs). The
 // returned rendering supplies both the response's excerpts and the stored text.

@@ -326,7 +326,8 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
-// into.
+// into. Markdown that carries held's ids replaces held whole; markdown written into held without
+// them is a fragment of it (refuseUncreatableFragment). With no held document the two judge alike.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
@@ -339,7 +340,11 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element held holds that this build cannot create, never add one.
-	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
+	refuse := refuseUncreatable
+	if live != held {
+		refuse = refuseUncreatableFragment
+	}
+	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
 	carryBlockIDs(doc, live)
@@ -772,7 +777,7 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatable(nodes, nil); err != nil {
+	if err := refuseUncreatableFragment(nodes, nil); err != nil {
 		return nil, err
 	}
 	return nodes, nil

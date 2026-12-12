@@ -39,17 +39,15 @@ func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name strin
 	}
 }
 
-// repeatSizedTask gives tasks a and b of sizedTasks's live document the sizes first and copied, a
-// nil one giving none, and then b the id a, as a browser's copy of a task leaves it until a
+// repeatSizedTask gives task b of sizedTasks's live document the size copied, and task a the size
+// first where it is not nil, and then b the id a, as a browser's copy of a task leaves it until a
 // settlement stamps it.
-func repeatSizedTask(t *testing.T, service *Service, artifactID string, first, copied any) {
+func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *float64, copied float64) {
 	t.Helper()
 	if first != nil {
-		setLiveAttribute(t, service, artifactID, "a", "size", first)
+		setLiveAttribute(t, service, artifactID, "a", "size", *first)
 	}
-	if copied != nil {
-		setLiveAttribute(t, service, artifactID, "b", "size", copied)
-	}
+	setLiveAttribute(t, service, artifactID, "b", "size", copied)
 	setLiveAttribute(t, service, artifactID, "b", pmdoc.BlockIDAttr, "a")
 	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 1 {
 		t.Fatalf("the live document needs %d block ids repaired, want 1: task b's repeat of a", repairs)
@@ -144,7 +142,7 @@ func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, float64(90), float64(45))
+	repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
 
 	settleCurrentGeneration(t, service, artifactID)
 	if err := service.roomFailure(artifactID); err != nil {
@@ -172,7 +170,7 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, sizedTasks)
-			repeatSizedTask(t, service, artifactID, float64(90), float64(45))
+			repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			edit := func(op model.EditOp) error {
 				t.Helper()
@@ -215,7 +213,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, float64(90), float64(45))
+	repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "rep", By: model.Actor{Kind: "session", ID: "s1"}}, "Notes.", nil); err != nil {
@@ -281,7 +279,7 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsRefused(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, nil, float64(45))
+	repeatSizedTask(t, service, artifactID, nil, 45)
 	current, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
@@ -308,20 +306,17 @@ func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, float64(90), float64(90))
+	repeatSizedTask(t, service, artifactID, new(float64(90)), 90)
 	before, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const opening = `{#a size="90m"}`
-	if strings.Count(before, opening) != 2 {
-		t.Fatalf("the live document's two tasks do not each open %s: %q", opening, before)
+	if strings.Count(before, `{#a size="90m"}`) != 2 {
+		t.Fatalf("the live document's two tasks do not each open {#a size=\"90m\"}: %q", before)
 	}
-	installCounterIDs(t, "minted")
-	if _, err := joinedReplaceText(service, artifactID, before+"\nAn added line.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	upload, uploaded := ownTextUpload("{#a ")
+	if err := upload(t, service, artifactID); err != nil {
 		t.Fatalf("the upload of the plan's own text beside the copy = %v, want it taken", err)
 	}
-	// The first task's paragraph, unchanged, keeps its id, so the copy takes the first id minted.
-	copied := strings.LastIndex(before, opening)
-	waitForDocumentText(t, service, artifactID, before[:copied]+`{#minted-1 size="90m"}`+before[copied+len(opening):]+"\nAn added line.\n")
+	waitForDocumentText(t, service, artifactID, uploaded(before))
 }

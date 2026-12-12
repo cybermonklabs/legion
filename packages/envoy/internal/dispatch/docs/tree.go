@@ -396,11 +396,8 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 // refuses no element and no `minutes` value tree holds. Its caller holds tree to this: each element
 // and `minutes` value in it is one the document the write replaces holds already, or one judged
 // against that document (refuseUncreatable), and since then only block ids and marks changed.
-// Settlement's stamp of the ids a document lacks or repeats holds its tree to it (stampBlockIDs),
-// and so do an upload's two writes (ReplaceText): its parse judged the markdown against the
-// document and then gave a block repeating another's id a fresh one, and its scratch copy marks
-// the open anchors again. Judged against the document as it stands instead, a sized block given a
-// fresh id would read as a block whose size the write sets, and be refused.
+// Judged against the document as it stands instead, a sized block given a fresh id would read as
+// a block whose size the write sets, and be refused.
 func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
 	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
 }

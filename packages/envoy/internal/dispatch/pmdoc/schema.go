@@ -499,26 +499,23 @@ func minutesDigits(value any) string {
 }
 
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
-// the block it stands on, naming the first it refuses in document order, or nil. Each block is
-// paired with the block of held, the document the write starts from, that stands at its place
-// among the blocks of its id and type, counted in document order on both sides (heldMinutes): a
-// block whose id is its own is paired with the block of that id, and the copies of a block a
-// browser's paste leaves under one id until a settlement stamps them are paired in their order. A
-// value the paired block holds already, in either spelling, is kept, any count among them. Where
-// this build cannot create the attribute yet, every other value is refused: one whose paired block
-// holds another count, naming that count, which the write may give again or remove
-// (heldMinutesRefusal), and one whose paired block holds none, or that has no paired block
-// (uncreatableRefusal). So until the raise that creates plan_task's size, no API or markdown write
-// sets or changes one, even in a document that holds sizes, and a write that moves one copy past
-// another is refused where their counts differ. The room takes a browser's Yjs update unchecked,
-// though, so a page of the version-16 build that stored the form sets and changes sizes until it
-// reloads. That build, which reads no size written in the plain form, meets none all the same:
-// every rendering writes a value of an attribute this build cannot create as its count followed by
-// one `m` (encodeTypedAttribute). Where this build creates the attribute, a value set or changed
-// outside 1..contracts.MinutesAttributeMax, one the paired block does not hold, is refused as the
-// parse of a write refuses any other value (parseTypedAttributeValue). held answers nil for a
-// write that starts from nothing, and is called only where nodes hold a value to compare.
-func refuseSetMinutes(nodes []*Node, held func() *Node) error {
+// the block it stands on, naming the first it refuses in document order, or nil. A count the block
+// may keep (heldMinutes), in either spelling, is kept. Where this build cannot create the attribute
+// yet, every other value is refused: one on a block paired with a block of held that holds another
+// count, naming that count, which the write may give again or remove (heldMinutesRefusal), and any
+// other (uncreatableRefusal), whose words name no count and so hold for a fragment's block whose
+// place does not settle which count is its own. So until the raise that creates plan_task's size,
+// no API or markdown write sets or changes one, even in a document that holds sizes. The room
+// takes a browser's Yjs update unchecked, though, so a page of the version-16 build that stored
+// the form sets and changes sizes until it reloads. That build, which reads no size written in the
+// plain form, meets none all the same: every rendering writes a value of an attribute this build
+// cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build creates
+// the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is refused as the
+// parse of a write refuses any other value (parseTypedAttributeValue). whole is whether nodes are
+// the whole document the write stores over held, rather than a fragment it puts into held's
+// document (heldMinutes). held answers nil for a write that starts from nothing, and is called
+// only where nodes hold a value to compare.
+func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
 	for _, root := range nodes {
@@ -542,14 +539,16 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 				}
 				if kept == nil {
 					kept = heldTypedBlocks(held)
-					written = typedBlocksByKey(nodes...)
+					if whole {
+						written = typedBlocksByKey(nodes...)
+					}
 				}
-				before, holds := heldMinutes(kept, written, node, attribute.Name)
+				counts, placed := heldMinutes(kept, written, node, attribute.Name)
 				after, ok := heldMinutesValue(value)
 				switch {
-				case holds && ok && before == after:
-				case !creates && holds:
-					refusal = heldMinutesRefusal(node, attribute.Name, before)
+				case ok && slices.Contains(counts, after):
+				case !creates && placed && len(counts) > 0:
+					refusal = heldMinutesRefusal(node, attribute.Name, counts[0])
 				case !creates:
 					refusal = uncreatableRefusal(element)
 				default:
@@ -568,8 +567,8 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 	return nil
 }
 
-// typedBlockKey is a typed block's id and type: the blocks of one key are counted in document
-// order to pair a write's blocks with the ones the document it starts from holds (heldMinutes).
+// typedBlockKey is a typed block's id and type, under which heldMinutes pairs a write's blocks with
+// the ones the document it starts from holds.
 type typedBlockKey struct{ id, typ string }
 
 // typedBlocksByKey is each typed block of roots that has an id, by its id and type, in document
@@ -597,29 +596,50 @@ func heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
 	return typedBlocksByKey(held())
 }
 
-// heldMinutes is the count the block paired with node holds under its `minutes` attribute name,
-// and whether it holds one. node is the i-th block of its id and type in written, the write's
-// blocks (typedBlocksByKey), and is paired with the i-th such block in kept, the blocks of the
-// document the write starts from (heldTypedBlocks). A node with no id, or with no i-th such block
-// in kept, is paired with none and holds none.
-func heldMinutes(kept, written map[typedBlockKey][]*Node, node *Node, name string) (float64, bool) {
+// heldMinutes is each count node may keep under its `minutes` attribute name, which kept, the
+// blocks of the document the write starts from (heldTypedBlocks), holds, and whether node's place
+// settles which block of kept is its own. A write's block is paired with a block of kept by its id
+// and type. Where written holds the whole document the write stores (typedBlocksByKey), node, the
+// i-th block of its id and type there in document order, is paired with the i-th such block of
+// kept: a block whose id is its own is paired with the block of that id, and the copies a browser's
+// paste leaves under one id until a settlement stamps them are paired in their order. A fragment a
+// write puts into the document (written nil) has no place in that order: its block is paired with
+// the block of its id and type where kept holds one, and where kept holds more its place is not
+// settled, and any count they hold may be kept. A write that puts a fragment into a document
+// writes that document whole after it (Update, UpdateDocument), which pairs by place, so no count
+// a block's place refuses is stored. A node with no id, or with no block to pair with, may keep
+// none.
+func heldMinutes(kept, written map[typedBlockKey][]*Node, node *Node, name string) (counts []float64, placed bool) {
 	id, named := node.Attrs.BlockID.Get()
 	if !named {
-		return 0, false
+		return nil, true
 	}
 	key := typedBlockKey{id: id, typ: node.Type}
-	place := slices.Index(written[key], node)
 	holders := kept[key]
-	if place < 0 || place >= len(holders) {
-		return 0, false
+	place := 0
+	if written != nil {
+		place = slices.Index(written[key], node)
+	} else if len(holders) > 1 {
+		for _, holder := range holders {
+			if count, holds := heldMinutesValue(holder.Attrs.Block[name]); holds {
+				counts = append(counts, count)
+			}
+		}
+		return counts, false
 	}
-	return heldMinutesValue(holders[place].Attrs.Block[name])
+	if place < 0 || place >= len(holders) {
+		return nil, true
+	}
+	if count, holds := heldMinutesValue(holders[place].Attrs.Block[name]); holds {
+		return []float64{count}, true
+	}
+	return nil, true
 }
 
 // heldMinutesRefusal is the refusal of a write that changes count, the `minutes` value attribute
-// name of the block paired with node holds already (heldMinutes), where this build cannot create
-// the attribute yet. It names the block and the count, which the write may give again or remove:
-// an attribute edit gives the count as the number, and markdown in either spelling.
+// name of the block of held paired with node holds already (heldMinutes), where this build cannot
+// create the attribute yet. It names the block and the count, which the write may give again or
+// remove: an attribute edit gives the count as the number, and markdown in either spelling.
 func heldMinutesRefusal(node *Node, name string, count float64) error {
 	digits := strconv.FormatUint(uint64(count), 10)
 	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s (in markdown, %s or %sm), or remove it",

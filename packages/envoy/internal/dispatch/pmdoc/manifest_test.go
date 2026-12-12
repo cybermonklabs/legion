@@ -1420,3 +1420,40 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 		restore()
 	}
 }
+
+// A document that repeats a typed block's id, as a browser's copy of a sized task leaves it until
+// a settlement stamps the copy, pairs a write's blocks with its own as heldMinutes says. A fragment
+// written into it, as an accepted suggestion's text is parsed (ParseFragmentHolding), has no
+// place among the blocks of that id: its block keeps a size either holder holds, in either
+// spelling, and a size neither holds is refused saying this build reads size but cannot write it
+// yet. The whole document written over it pairs its blocks by place: kept in their order, their
+// sizes are taken, and swapped, the first is refused naming the count its own block holds.
+func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T) {
+	t.Parallel()
+	live, err := Parse(":::plan_task{#a size=\"90m\"}\nFirst.\n:::\n\n:::plan_task{#b size=\"45m\"}\nCopy.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.Children[1].Attrs.BlockID = live.Children[0].Attrs.BlockID
+	if repairs := BlockIDRepairCount(live); repairs != 1 {
+		t.Fatalf("the live document needs %d block ids repaired, want 1: the copy's repeat of a", repairs)
+	}
+	task := func(size, text string) string { return ":::plan_task{#a size=\"" + size + "\"}\n" + text + "\n:::\n" }
+	for _, size := range []string{"45m", "45", "90m"} {
+		if _, err := ParseFragmentHolding(task(size, "Copy, edited."), false, NewWriteBudget(), live); err != nil {
+			t.Errorf("a fragment giving the repeated id size=%q = %v, want it kept", size, err)
+		}
+	}
+	uncreatable := "this Dispatch build reads " + Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}.String() + " but cannot write it yet"
+	if _, err := ParseFragmentHolding(task("30m", "Copy, edited."), false, NewWriteBudget(), live); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), uncreatable) {
+		t.Errorf("a fragment giving the repeated id size=\"30m\" = %v, want ErrSchema saying %q", err, uncreatable)
+	}
+
+	if _, err := ParseForWrite(task("90m", "First.")+"\n"+task("45m", "Copy."), live); err != nil {
+		t.Errorf("the whole document keeping both sizes in their order = %v, want it kept", err)
+	}
+	changed := `typed block "a" of type "plan_task" holds attribute "size" as 90, and this Dispatch build cannot change it yet`
+	if _, err := ParseForWrite(task("45m", "First.")+"\n"+task("90m", "Copy."), live); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), changed) {
+		t.Errorf("the whole document swapping the two sizes = %v, want ErrSchema saying %q", err, changed)
+	}
+}

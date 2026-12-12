@@ -60,7 +60,7 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 		return nil, cut, err
 	}
 	doc := d.doc
-	if err := validateTransformed(with, doc); err != nil {
+	if err := validateFragment(with, doc); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {
@@ -359,7 +359,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	if err := out.Validate(); err != nil {
 		return nil, true, err
 	}
-	if err := refuseUncreatable(rows, func() *Node { return doc }); err != nil {
+	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
 		return nil, true, err
 	}
 	return out, true, nil
