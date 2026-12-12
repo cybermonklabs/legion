@@ -181,48 +181,6 @@ func TestAFencedWritersOnlyReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-// A dismissal overtakes #7's approval history, so a refresh reads #7 directly, and an event that
-// reaches #7's row while that read is in flight fences it off, so it writes nothing. #7's approval
-// is a writer's, which no read has left to confirm, but its history is still overtaken, so the
-// fenced read asks for another refresh (MergeWindowRefreshChannel), and that refresh reads the
-// history again. Negative control: a fenced read that asks again only for an unconfirmed approval
-// leaves no notification, and #7's history unread until the next complete pass.
-func TestARefreshFencedOffAnOvertakenHistoryAsksForAnotherRefresh(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("Pass: %v", err)
-	}
-	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","review_id":"5"}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, held := windowHistoryOf(t, r); held {
-		t.Fatal("a dismissal event left #7's history current")
-	}
-	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
-	fake.mu.Lock()
-	fake.pulls, fake.direct[7] = nil, windowTestPull(7, "main")
-	fake.beforeDirect = sync.OnceFunc(func() {
-		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
-			t.Error(err)
-		}
-	})
-	fake.mu.Unlock()
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatalf("Refresh: %v", err)
-	}
-	if _, _, held := windowHistoryOf(t, r); held {
-		t.Fatal("a fenced read wrote #7's history")
-	}
-	nextNotification(t, refresh, "the other refresh a fenced read of #7's overtaken history asks for")
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatalf("Refresh: %v", err)
-	}
-	if first, reads, held := windowHistoryOf(t, r); !held || first != "head-7" || !slices.Equal(reads, []int64{7}) {
-		t.Fatalf("#7's history after the second refresh: held %t, first %q, reads %v; want first head-7 and alice's read 7", held, first, reads)
-	}
-}
-
 // GitHub may spell the repository differently from the configured window repository. The copy
 // uses its lower-cased key in either case, including before this process's first complete pass.
 func TestARefreshReadsTheCIRecordUnderGitHubsSpelling(t *testing.T) {
@@ -486,8 +444,8 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 // there fails the row. That report alone does not show that no wake is owed, since the loop
 // reports a timed wait before it takes a wake already sent (duty.WokenLoop.Waiting). None is:
 // the hub's own was taken, and the boot pass of a row that uses this notifies the channel nowhere:
-// no queued pull request or queue request, no due link read and no review read an event fenced
-// off stands at its start (writePull, headRow, readLinkedHeads, notifyFencedReviewRead). So each
+// no queued pull request or queue request, no due link read and no unconfirmed approval stands at
+// its start (writePull, headRow, readLinkedHeads, notifyFencedReviewRead). So each
 // gap the loop waits after that is one a notification sent after that asks for. It returns the
 // run, the boot pass's ReadAt, and a reader of the repository's ReadAt, false while none is
 // recorded.
@@ -731,11 +689,10 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 // row after the read began, also when that event commits while the mark waits on the row. An
 // event (writeWindowFacts) holds a newer version of #7's row uncommitted on one connection; the
 // mark, on another, takes its statement snapshot and queues behind the event's row lock, a wait
-// read from pg_locks; then the event commits. An unconfirmed approval, or a confirmed approval
-// whose current history the event overtook, asks for exactly one refresh and writes no mark.
-// A confirmed approval whose history the event kept current asks for none: a mark that changes
-// nothing is no reason to read again. Reviews already unread and a pull request with no facts row
-// also ask for none. The unfenced mark of a row older than the read is the second read of
+// read from pg_locks; then the event commits. An unconfirmed approval asks for exactly one refresh
+// and writes no mark. A confirmed approval asks for none: a mark that changes nothing is no
+// reason to read again. Reviews already unread and a pull request with no facts row also ask for
+// none. The unfenced mark of a row older than the read is the second read of
 // TestAFencedNullDirectReadAsksForAnotherRefresh. Negative control: a mark that decides from its
 // statement's snapshot reads #7's version before the event, which its update skips and its fence
 // check still finds older than the read, so the rows expecting one refresh get none.
@@ -744,23 +701,21 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 	confirmed := func(t *testing.T, r *WindowReconcile) {
 		t.Helper()
 		recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main", "draft": "false"})
-		// The writers-only read's approval and its current approval history.
+		// The writers-only read's standing approval.
 		seedWriterApproval(t, t.Context(), r.pool, 7, "alice", "head-7")
 	}
 	for _, row := range []struct {
 		name                    string
 		seed                    func(t *testing.T, r *WindowReconcile)
 		held                    bool // an event holds a newer version of #7's row while the mark runs
-		touch                   bool // the held event overtakes history, as a dismissal does
-		current                 bool // approval history is current before the event
+		touch                   bool // the held event moves updated_at through writeWindowFacts's touch arm
 		wakes                   int
 		factsRow, reviewsUnread bool
 	}{
 		{"an unconfirmed approval", func(t *testing.T, r *WindowReconcile) {
 			recordWindowApproval(t, r, "alice", 7, 7)
-		}, true, true, false, 1, true, false},
-		{"a confirmed approval", confirmed, true, false, true, 0, true, false},
-		{"a confirmed approval whose history the event overtook", confirmed, true, true, true, 1, true, false},
+		}, true, true, 1, true, false},
+		{"a confirmed approval", confirmed, true, false, 0, true, false},
 		{"reviews already unread", func(t *testing.T, r *WindowReconcile) {
 			recordWindowApproval(t, r, "alice", 7, 7)
 			repo, err := settingRepo("acme/widgets")
@@ -770,13 +725,13 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err := r.markReviewsUnread(t.Context(), repo, 7); err != nil {
 				t.Fatal(err)
 			}
-		}, true, true, false, 0, true, true},
+		}, true, true, 0, true, true},
 		{"no facts row", func(t *testing.T, r *WindowReconcile) {
 			recordWindowApproval(t, r, "alice", 7, 7)
 			if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_facts where repo = 'acme/widgets' and number = 7`); err != nil {
 				t.Fatal(err)
 			}
-		}, false, false, false, 0, false, false},
+		}, false, false, 0, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -800,15 +755,6 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 				}
 				return older
 			}
-			historyCurrent := func() bool {
-				t.Helper()
-				var current bool
-				if err := events.QueryRow(t.Context(), `
-					select coalesce(approval_history_at = updated_at, false) from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, 7).Scan(&current); err != nil {
-					t.Fatalf("#7's facts row: %v", err)
-				}
-				return current
-			}
 			refresh := listenConn(t, t.Context(), events, MergeWindowRefreshChannel)
 			backend := windowFirstBackend{table: "pull_request_window_facts", pids: make(chan uint32, 1)}
 			r.pool = storetest.Traced(t, events, backend, nil)
@@ -822,22 +768,18 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 				if !olderThanTheRead() {
 					t.Fatal("setup: #7's row is not older than the read")
 				}
-				if current := historyCurrent(); current != row.current {
-					t.Fatalf("setup: #7's approval history is current %t before the event, want %t", current, row.current)
-				}
 				held, release, committed := make(chan pgx.Tx, 1), make(chan struct{}), make(chan error, 1)
 				releaseEvent := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseEvent)
 				go func() {
 					_, err := writeWindowFacts(t.Context(), events, "acme/widgets", 7, "head-7", row.touch, func(tx pgx.Tx) (bool, error) {
 						if !row.touch {
-							// Stamp after the row lock, as a pull request event or a submitted
-							// review does, keeping a current approval history current.
+							// Stamp after the row lock, as a pull request event or submitted
+							// review does.
 							if _, err := tx.Exec(t.Context(), `
 								with stamp as materialized (select clock_timestamp() as written_at)
 								update pull_request_window_facts f
-								set updated_at = stamp.written_at,
-									approval_history_at = case when f.approval_history_at = f.updated_at then stamp.written_at else f.approval_history_at end
+								set updated_at = stamp.written_at
 								from stamp where f.repo = 'acme/widgets' and f.number = 7`); err != nil {
 								return false, err
 							}
@@ -864,11 +806,6 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			}
 			if row.held && olderThanTheRead() {
 				t.Fatal("setup: the event's version of #7's row is not newer than the read")
-			}
-			if row.held {
-				if current, want := historyCurrent(), row.current && !row.touch; current != want {
-					t.Fatalf("setup: #7's approval history is current %t after the event, want %t", current, want)
-				}
 			}
 			var wakes []string
 			for _, wake := range notificationsBeforeMarker(t, t.Context(), events, refresh, MergeWindowRefreshChannel) {
