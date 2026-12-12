@@ -97,6 +97,15 @@ keys, and on a go-envoy-test entry 427 of the 1,034 packages of the job's closur
 .github/workflows/ci-job-envoy-go-race-docs.yaml) and go-envoy-infra (the build job of
 release-envoy-infra.yaml).
 
+A job restores a family only where its own host go reads one: a run step's go build, run, test or
+vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
+the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and textcheck
+targets do. Bazel compiles a job's own Go tests with its own Go SDK and reads no family. The tests
+of the plugin-pack and envoy-go-checks jobs, which the graph-only CI deleted and whose targets the
+test-x86_64 legs run, read none: daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and
+its host go reads no module; envoy-go-checks' targets hold no go_test, and its harnesses that name
+go put a stand-in go on PATH.
+
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So a family is filled on the architectures its readers run on: go-envoy-race on

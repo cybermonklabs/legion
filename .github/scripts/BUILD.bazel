@@ -629,6 +629,7 @@ harness_test(
     name = "go_build_tags_test",
     src = "go-build-tags.test.sh",
     data = [
+        "go-vet-tool.sh",
         "go_build_tags.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
@@ -1593,7 +1594,8 @@ filegroup(
 # The scripts the envoy-go jobs' steps run and the files they read, which their step targets in
 # //.github/ci/jobs name, the suites and the scripts the browser legs of //packages/dispatch and the
 # docs site's build (//docs/site:build) run, and the scripts the tests of other packages read
-# (go_build_tags.py, which the darwin vets of the Go modules run: their go_vet_darwin targets).
+# (go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run: their
+# go_vet_darwin targets).
 exports_files(
     [
         "check-private-names.sh",
@@ -1609,6 +1611,7 @@ exports_files(
         "fetch-depth-if-shallow.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
+        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_legs.py",
         "pg-connection-ceiling.sh",

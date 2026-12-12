@@ -20,7 +20,7 @@ A leg holding no table package reports `database_skips=NONE`, while a failed tes
 Every other Envoy test the workflow's other jobs ran is a Bazel target, which a test leg of ci.yaml
 runs wherever a change reaches it.
 
-The native command's anchored `--skip` leaves the following rows to Bazel targets of their own:
+The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
@@ -32,7 +32,13 @@ The native command's anchored `--skip` leaves the following rows to Bazel target
   ([What the backend count counts](#what-the-backend-count-counts));
 
 - the rows whose bound is on time, which run as targets of their own (each package's
-  `go_test_part` of its alone rows).
+  `go_test_part` of its alone rows);
+
+- the two released-client tests of `cmd/cipherd`.
+  `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs an actual released scalar introspection client against this checkout's broker.
+  `TestThePreviousScalarProducerResponse` runs that client against the same release's own broker and captures its answers.
+  Each skips unless `BROKER_TEST_RELEASED_CLIENT` names a built release, so here each would be a skip the count fails on.
+  No CI job runs them: they run against each release that production serves on a build Job, by the commands of [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh).
 
 ## How the native package assignments are validated
 

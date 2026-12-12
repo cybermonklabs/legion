@@ -26,7 +26,9 @@ from pathlib import Path
 
 import yaml
 
-SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
+# The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
+# check reads.
+SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # The checks main's ruleset requires, by check run name, and the one list every checker reads them
 # from: ci-ok and pr-title, which .github/workflows/ci.yaml posts on every pull request and merge
 # group, and private-names, which .github/workflows/private-names.yaml posts on a pull request's
