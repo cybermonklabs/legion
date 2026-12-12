@@ -573,8 +573,8 @@ go_test_part(
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
-    deadline = 900,
     check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through
