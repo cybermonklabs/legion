@@ -205,7 +205,9 @@ test("the stage captures each followed document's blocks and each followed issue
 });
 
 // Catches an omitted historical kind refusing the issue, losing its other follow reads, or being
-// treated as a document or a file. The same issue's known document must still be followed.
+// treated as a document or a file. The same issue's known document must still be followed. Also
+// catches a read answered from the run's writes dropping Dispatch-As-Of-Absent while the issue it
+// serves still lacks the captured kind and role.
 test("the stage keeps an issue's raw answer and other follow reads when an artifact kind is unknown", async () => {
   const answers = world();
   const issuePath = "/api/v1/issues/DEMO-21";
@@ -266,7 +268,8 @@ test("the stage keeps an issue's raw answer and other follow reads when an artif
   const legacyRead = {
     path: "/api/v1/issues/DEMO-20",
     status: 200,
-    contentType: "application/json",
+    // The fake answers it through Response.json, whose content type Bun writes with its charset.
+    contentType: "application/json;charset=utf-8",
     body: JSON.stringify(answers.get("/api/v1/issues/DEMO-20")),
   };
   expect(bundle.dispatch.find(({ path }) => path === legacyRead.path)).toEqual(legacyRead);
@@ -309,7 +312,7 @@ test("the stage keeps an issue's raw answer and other follow reads when an artif
   const written = await fetch(new URL(`${issuePath}?as_of=${encodeURIComponent(at)}`, server.url));
   expect(written.status).toBe(200);
   expect(written.headers.get(DISPATCH_AS_OF_HEADER)).toBe(at);
-  expect(written.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBeNull();
+  expect(written.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)).toBe(absent);
   expect(await written.json()).toMatchObject({ title: "The run's title" });
 });
 

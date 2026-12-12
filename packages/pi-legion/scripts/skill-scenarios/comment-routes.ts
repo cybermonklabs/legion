@@ -20,6 +20,7 @@ import {
   parserRefused,
   refusal,
   refuseClosed,
+  requireCapturedKind,
 } from "./write-route";
 
 export function postComment(
@@ -100,7 +101,9 @@ export function postMessage(memory: RunMemory, key: string, input: Json): Answer
   return new Answer(201, { ...message, ...memory.advice(key) });
 }
 
-/** Resolves a quote anchor and its refusals before any comment is stored (api/anchors.go). */
+/** Resolves a quote anchor and its refusals before any comment is stored (api/anchors.go).
+ *  Once the artifact is found, an absent captured kind is answered as not captured, a file or an
+ *  image refused 400 NOT_DOCUMENT, before browser marks or the quote are checked. */
 function commentAnchor(
   memory: RunMemory,
   parser: DispatchParser,
@@ -140,6 +143,7 @@ function commentAnchor(
     const held = memory.heldNamed(key, named);
     const artifact = held?.artifact ?? memory.capturedArtifact(named, key)?.artifact;
     if (artifact === undefined) throw refusal(404, "NOT_FOUND", "not found");
+    requireCapturedKind(artifact, key);
     if (artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "anchors require a document artifact");
     if (quote === undefined)

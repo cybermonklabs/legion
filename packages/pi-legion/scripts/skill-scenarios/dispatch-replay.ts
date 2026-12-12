@@ -14,6 +14,7 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
+  parseAsOfAbsent,
 } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
@@ -292,6 +293,53 @@ function servedByTheRun(
   return undefined;
 }
 
+/** A segment of a JSON Pointer that indexes an array (RFC 6901: no leading zero). */
+const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
+
+/** The values `segment`, one unescaped segment of a JSON Pointer, reaches in `value`: the member
+ *  of an object it names, the element of an array its index names, or, for `*`, every element of
+ *  an array, as `Dispatch-As-Of-Absent` reads `*` (DISPATCH_AS_OF_ABSENT_HEADER). */
+function pointed(value: unknown, segment: string): unknown[] {
+  if (Array.isArray(value)) {
+    if (segment === "*") return value;
+    return ARRAY_INDEX.test(segment) && Number(segment) < value.length
+      ? [value[Number(segment)]]
+      : [];
+  }
+  return isJson(value) && Object.hasOwn(value, segment) ? [value[segment]] : [];
+}
+
+/** Whether `value` still lacks the member `segments` name: some parent the segments before the
+ *  last reach exists, and lacks the last as a member of an object or an index of an array. */
+function lacks(value: unknown, segments: readonly string[]): boolean {
+  const [segment, ...rest] = segments;
+  if (segment === undefined) return false;
+  if (rest.length > 0) return pointed(value, segment).some((child) => lacks(child, rest));
+  if (Array.isArray(value)) return ARRAY_INDEX.test(segment) && Number(segment) >= value.length;
+  return isJson(value) && !Object.hasOwn(value, segment);
+}
+
+/** The `Dispatch-As-Of-Absent` value a run's 2xx answer `body` of a route carries, `captured` the
+ *  value the captured answer of that route carried: each of its RFC 6901 pointers (`~1` read as
+ *  `/`, `~0` as `~`) whose member `body` still leaves out (`lacks`). `captured` itself where every
+ *  pointer is kept, the kept ones joined with "," where some are, and undefined where none is or
+ *  `body` holds no JSON, so a member the run's writes now give is no longer named absent. */
+export function stillAbsent(captured: string, body: string | Uint8Array): string | undefined {
+  const value = parsedJson(typeof body === "string" ? body : new TextDecoder().decode(body));
+  if (value === undefined) return undefined;
+  const pointers = parseAsOfAbsent(captured);
+  const kept = pointers.filter((pointer) => {
+    if (!pointer.startsWith("/")) return false;
+    const segments = pointer
+      .slice(1)
+      .split("/")
+      .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+    return lacks(value, segments);
+  });
+  if (kept.length === 0) return undefined;
+  return kept.length === pointers.length ? captured : kept.join(",");
+}
+
 /**
  * The query member of `GET /api/v1/issues/{key}` that asks Dispatch to count none of the issue's
  * backlinks. The dispatch CLI reads every issue with `referenced_by_count=none`
@@ -349,7 +397,10 @@ function uncountedIssue(route: string, body: string | Uint8Array): string {
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
  * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
- * run on by the time the run has taken, as the answered writes' made-up times are. An issue read
+ * run on by the time the run has taken, as the answered writes' made-up times are. A 2xx answer
+ * the run itself gives (`servedByTheRun`) of a route whose captured answer named members absent
+ * (DISPATCH_AS_OF_ABSENT_HEADER) names each of them its body still leaves out (`stillAbsent`), at
+ * the cut as at none, as an answer from the capture names them all. An issue read
  * that names `referenced_by_count`, as each of the dispatch CLI's does, is answered as the
  * Dispatch served at the case's time answers it (`issueReadForm`): where that Dispatch reads the
  * member, as the read without it with a null `referenced_by_count` for `none` and 400
@@ -464,14 +515,20 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           await recordRead(404, false);
           return notCapturedAnswer("dispatch", "for this route");
         }
-        const answeredBody = request.method === "HEAD" ? null : asAsked(served.status, served.body);
+        const servedBody = request.method === "HEAD" ? null : asAsked(served.status, served.body);
         await recordRead(served.status, true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
-        return new Response(answeredBody, {
+        const capturedAbsent = byPath.get(capturedRoute)?.asOfAbsent;
+        const absent =
+          answered && capturedAbsent !== undefined
+            ? stillAbsent(capturedAbsent, servedBody ?? served.body)
+            : undefined;
+        return new Response(servedBody, {
           status: served.status,
           headers: {
             "content-type": served.contentType,
             ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            ...(absent === undefined ? {} : { [DISPATCH_AS_OF_ABSENT_HEADER]: absent }),
           },
         });
       }

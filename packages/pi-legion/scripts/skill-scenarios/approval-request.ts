@@ -13,7 +13,7 @@ import { modelString, rolePlayed } from "./dispatch-model";
 import { approvalDocuments, openApprovalNames, openedApprovalAsk } from "./issue-entries";
 import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
-import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
+import { Answer, actorOf, refusal, refuseClosed, requireCapturedKind } from "./write-route";
 
 /** An approval ask's question as Dispatch words it (docs.ApprovalQuestion): each document it names
  *  with its version, the last two joined with "and", then the request's summary where it gives
@@ -48,10 +48,11 @@ function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
 /** An approval request of document `id`, answered as Dispatch's route answers it (api/reviews.go
  *  requestApproval), its body read first (`jsonBody`) and its refusals in Dispatch's order: a
  *  summary that is blank once trimmed 400 SUMMARY_INPUT; a document no read holds as not
- *  captured (loadArtifact); a file or an image 400 NOT_DOCUMENT; an issue no read holds as not
- *  captured (`known`), since whether it is closed decides the next; a closed issue 409
- *  ISSUE_CLOSED (requireOpenOwner); a plan 409 PLAN_APPROVED_BY_REVIEW; `include_verification`
- *  on a document that is not its issue's spec 409 NOT_SPEC_DOCUMENT (isSpecDocument); a document
+ *  captured (loadArtifact); a captured kind that is absent as not captured; a file or an image
+ *  400 NOT_DOCUMENT; an issue no read holds as not captured (`known`), since whether it is closed
+ *  decides the next; a closed issue 409 ISSUE_CLOSED (requireOpenOwner); a plan 409
+ *  PLAN_APPROVED_BY_REVIEW; `include_verification` on a document that is not its issue's spec 409
+ *  NOT_SPEC_DOCUMENT (isSpecDocument); a document
  *  with no version 409 NO_VERSION (settledVersionNumber); with `include_verification`, an issue
  *  with no Verification document 409 NO_VERIFICATION_DOCUMENT, or one whose Verification
  *  document has no version 409 NO_VERSION (verificationDocumentFor); and, past the answer of a
@@ -71,6 +72,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
       "summary is blank; say what the human is approving, or omit it"
     );
   const doc = memory.knownDocument(id);
+  requireCapturedKind(doc.artifact, doc.issueKey);
   if (doc.artifact.kind !== "doc")
     throw refusal(400, "NOT_DOCUMENT", "only documents can be approved");
   const issue = memory.known(doc.issueKey, "approval request");

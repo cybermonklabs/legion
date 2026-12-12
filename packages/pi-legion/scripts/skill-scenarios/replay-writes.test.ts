@@ -2423,6 +2423,112 @@ const notCaptured = (missing: string) => ({
   code: "REBUILD_NOT_CAPTURED",
 });
 
+/** The capture omits the spec's kind from both listings, even though it holds its text and token. */
+const { kind: _kind, ...unknownKindArtifact } = specArtifact;
+const unknownKindCapture: CapturedRead[] = [
+  capturedAnswer("/api/v1/issues/DEMO-21", {
+    ...capturedIssue(),
+    artifacts: [unknownKindArtifact],
+  }),
+  capturedAnswer(uploadRoute, [unknownKindArtifact]),
+  ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21" && read.path !== uploadRoute),
+];
+
+// Catches: an omitted captured kind treated as a file or an image by doc-edit, producing a
+// NOT_DOCUMENT refusal Dispatch may never have given, or an edit stored despite its unknown kind.
+test("an edit of an artifact whose captured kind is absent is answered as not captured and stores nothing", async () => {
+  const writes = replay(unknownKindCapture, { at });
+  const sent = await send(writes, "POST", specEdits, { ops: [reword], actor });
+  expect([sent.status, sent.body, sent.captured, sent.answered, sent.reason]).toEqual([
+    404,
+    notCaptured("holds the kind of spec.md on DEMO-21"),
+    false,
+    undefined,
+    "the capture holds no kind of spec.md on DEMO-21 at the cut",
+  ]);
+  const none = new URLSearchParams();
+  expect([
+    writes.memory.read("/api/v1/artifacts/art-21", none),
+    writes.memory.read("/api/v1/artifacts/art-21/text", none),
+    writes.memory.read("/api/v1/issues/DEMO-21", none),
+  ]).toEqual([undefined, undefined, undefined]);
+});
+
+// Catches: an upload over an omitted captured kind treated as a conversion, stored without a
+// precondition or refused for its precondition instead of keeping the kind unknown.
+test("an upload over an artifact whose captured kind is absent is answered as not captured and stores nothing", async () => {
+  for (const precondition of [undefined, { document: specToken }]) {
+    const writes = replay(unknownKindCapture, { at });
+    const sent = await send(writes, "POST", uploadRoute, {
+      name: "spec.md",
+      content: "# Spec of DEMO-21\n\nThe only rule.\n",
+      precondition,
+      actor,
+    });
+    expect([sent.status, sent.body, sent.captured, sent.answered, sent.reason]).toEqual([
+      404,
+      notCaptured("holds the kind of spec.md on DEMO-21"),
+      false,
+      undefined,
+      "the capture holds no kind of spec.md on DEMO-21 at the cut",
+    ]);
+    const none = new URLSearchParams();
+    expect([
+      writes.memory.read("/api/v1/artifacts/art-21", none),
+      writes.memory.read("/api/v1/artifacts/art-21/text", none),
+      writes.memory.read("/api/v1/issues/DEMO-21", none),
+    ]).toEqual([undefined, undefined, undefined]);
+  }
+});
+
+// Catches: an omitted captured kind treated as a non-document by request-approval, or an approval
+// ask or document stored when the capture cannot establish that the artifact is a document.
+test("an approval request for an artifact whose captured kind is absent is answered as not captured and stores nothing", async () => {
+  const writes = replay(unknownKindCapture, { at });
+  const sent = await send(writes, "POST", "/api/v1/artifacts/art-21/approval-requests", {
+    summary: "First version.",
+    actor,
+  });
+  expect([sent.status, sent.body, sent.captured, sent.answered, sent.reason]).toEqual([
+    404,
+    notCaptured("holds the kind of spec.md on DEMO-21"),
+    false,
+    undefined,
+    "the capture holds no kind of spec.md on DEMO-21 at the cut",
+  ]);
+  const none = new URLSearchParams();
+  expect([
+    writes.memory.read("/api/v1/artifacts/art-21", none),
+    writes.memory.read("/api/v1/issues/DEMO-21", none),
+  ]).toEqual([undefined, undefined]);
+  expect(writes.memory.asks("DEMO-21")).toEqual([]);
+});
+
+// Catches: an anchor's omitted captured kind treated as a non-document, or a comment stored
+// when the capture cannot establish that its anchor names a document.
+test("a comment anchored to an artifact whose captured kind is absent is answered as not captured and stores nothing", async () => {
+  const writes = replay(unknownKindCapture, { at });
+  const route = "/api/v1/issues/DEMO-21/comments";
+  const sent = await send(writes, "POST", route, {
+    body: "On the rule.",
+    anchor: { artifact: "spec-md", quote: "first rule" },
+    actor,
+  });
+  expect([sent.status, sent.body, sent.captured, sent.answered, sent.reason]).toEqual([
+    404,
+    notCaptured("holds the kind of spec.md on DEMO-21"),
+    false,
+    undefined,
+    "the capture holds no kind of spec.md on DEMO-21 at the cut",
+  ]);
+  const none = new URLSearchParams();
+  expect([
+    writes.memory.read("/api/v1/artifacts/art-21", none),
+    writes.memory.read("/api/v1/issues/DEMO-21", none),
+    writes.memory.read(route, none),
+  ]).toEqual([undefined, undefined, undefined]);
+});
+
 // Catches: a write that names something neither the run nor a captured read holds answered as
 // though it stood: a comment anchored to a document its issue does not hold stored with the
 // reference as its document and block_id null and answered 201, where Dispatch's anchored comment
