@@ -360,7 +360,12 @@ type OwedStart struct {
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
-type OutboxPayload interface{ OutboxKind() OutboxKind }
+//
+//sumtype:decl
+type OutboxPayload interface {
+	OutboxKind() OutboxKind
+	outboxPayload()
+}
 
 // ClaimRelease releases the issue's Dispatch claim; the row's issue column names the issue. The
 // holder and the issue's record are read when the row runs, not when it is queued, so a

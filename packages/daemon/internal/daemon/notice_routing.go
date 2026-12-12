@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -490,4 +491,34 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 // close.
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && !holdsRole(held)
+}
+
+func (r *outbox) validateControllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) (struct{}, outboxkit.Verdict, error) {
+	class, _ := record.ControllerNoticeClass(payload.Kind)
+	if class == record.ClassAlert {
+		return struct{}{}, outboxkit.Verdict{}, nil
+	}
+	if r.notices == nil {
+		return struct{}{}, outboxkit.Verdict{}, errors.New("controller notice executor has no Envoy publisher")
+	}
+	if _, asks := record.ChangesRequest(payload); !asks {
+		return struct{}{}, outboxkit.Verdict{}, nil
+	}
+	read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
+		return r.stillOwed(ctx, tx, row, payload)
+	})
+	args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref, "version", payload.Version}
+	var superseded changesSuperseded
+	switch {
+	case errors.Is(err, errNoticeRowGone):
+		r.log.Info("outbox relayed changes request finished without publishing: its row was deleted under its lease", args...)
+		return struct{}{}, outboxkit.Verdict{Drop: "the row was deleted under its lease"}, nil
+	case errors.As(err, &superseded):
+		r.log.Info("outbox relayed changes request finished without publishing: the person's approval followed it", append(args, "approved", superseded.approved)...)
+		return struct{}{}, outboxkit.Verdict{Drop: "the person's approval followed the request"}, nil
+	case err != nil:
+		return struct{}{}, outboxkit.Verdict{}, fmt.Errorf("read whether the changes request relayed for %s is still the person's word: %w", row.Issue, err)
+	}
+	return struct{}{}, outboxkit.Verdict{}, nil
 }
