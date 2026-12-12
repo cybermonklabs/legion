@@ -18,6 +18,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
+import { blockIdOf } from "./editor/schema/block-ids.js";
 import { countElements, type ElementBudget } from "./element-budget.js";
 import type { EngineReadOptions } from "./engine-read-options.js";
 import { joinSplitReferences } from "./inline-attention.js";
@@ -609,6 +610,7 @@ const SYNTAX_FACTS = [
   "cellDelimiters",
   "contentStarts",
   "quotePrefixes",
+  "valueStarts",
 ] as const;
 
 /** What one read records while it parses. */
@@ -683,6 +685,9 @@ class ReadTrace {
       for (const fact of SYNTAX_FACTS) {
         if (data[fact] !== undefined) facts[fact] = this.#inBytes(data[fact]);
       }
+      // Columns are counts of micromark's codes, not offsets into the source.
+      if (data.contentColumns !== undefined) facts.contentColumns = data.contentColumns;
+      if (data.valueLeads !== undefined) facts.valueLeads = data.valueLeads;
       if (Object.keys(facts).length > 0) syntax.data = facts;
     }
     if (node.children !== undefined) {
@@ -975,12 +980,14 @@ class WriteTrace {
   }
 
   /**
-   * Every block of the document, in document order, with where it stands in `markdown`, which the
-   * writer made of the text its `root` handler wrote: with a final line ending, and each split
-   * surrogate pair's reference joined (`remarkWholeCharacterReferences`), which changes no line.
-   * A block that wrote nothing of its own (an empty first paragraph a list item writes without, an
-   * empty table row) stands empty where its next sibling begins, else where its previous sibling
-   * ends, else where its parent begins.
+   * Every block of the document, in document order, except unidentified blocks inside tables,
+   * with where it stands in `markdown`, which the writer made of the text its `root` handler wrote:
+   * with a final line ending, and each split surrogate pair's reference joined
+   * (`remarkWholeCharacterReferences`), which changes no line. Table padding can make hundreds of
+   * thousands of unidentified cells and paragraphs; no caller needs their spans. An identified
+   * descendant is still listed, even under an unidentified row or cell. A block that wrote nothing
+   * stands empty where its next sibling begins, else where its previous sibling ends, else where
+   * its parent begins.
    */
   blocks(markdown: string): BlockSpan[] {
     const written = this.written;
@@ -1023,7 +1030,7 @@ class WriteTrace {
     });
 
     const out: BlockSpan[] = [];
-    const visit = (node: ProseMirrorNode, path: number[], at: { from: number }): void => {
+    const visit = (node: ProseMirrorNode, path: number[], at: { from: number }, insideTable: boolean): void => {
       const children: { node: ProseMirrorNode; path: number[] }[] = [];
       node.forEach((child, _offset, index) => {
         if (child.isBlock) children.push({ node: child, path: [...path, index] });
@@ -1037,12 +1044,14 @@ class WriteTrace {
           const place = next?.from ?? previous?.to ?? at.from;
           span = { from: place, to: place };
         }
-        out.push({ path: child.path, ...span });
+        if (!insideTable || blockIdOf(child.node) !== null) out.push({ path: child.path, ...span });
         previous = span;
-        if (!child.node.isTextblock) visit(child.node, child.path, span);
+        if (!child.node.isTextblock) {
+          visit(child.node, child.path, span, insideTable || child.node.type.name === "table");
+        }
       });
     };
-    visit(this.doc, [], { from: 0 });
+    visit(this.doc, [], { from: 0 }, false);
     return out;
   }
 }

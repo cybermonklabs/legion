@@ -54,4 +54,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":mdengine"],
+    deps = ["//packages/envoy/internal/cputest"],
 )

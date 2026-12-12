@@ -1,0 +1,51 @@
+{
+  "markdown": "# The design\n\nA paragraph that is no requirement.\n\n:::callout{#note}\nA note that is no requirement.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "The design"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "A paragraph that is no requirement."
+          }
+        ]
+      },
+      {
+        "type": "callout",
+        "attrs": {
+          "blockId": "note",
+          "kind": "note",
+          "title": ""
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A note that is no requirement."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "note",
+      "type": "callout"
+    }
+  ]
+}

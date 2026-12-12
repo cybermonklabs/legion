@@ -273,8 +273,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 	}
 
 	before := lastOutboxID(t, r.pool)
-	result := r.apply("implementer-moves-back", intake.BackwardMove{Issue: "LEGION-209", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a gap in the tests"})
+	result := r.apply("implementer-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: "LEGION-209", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a gap in the tests"}))
 	if refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the implementer's move back while its retro runs beside the merge = %+v, want BACKWARD_REFUSED", result.Refusal)
 	}
@@ -414,8 +414,8 @@ func TestOneRetroForEachRun(t *testing.T) {
 
 	r.at(time.Hour)
 	back := lastOutboxID(t, r.pool)
-	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
-		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+	if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"})); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
 	row, found := runRetroOf(t, r.pool, key, 1)
@@ -607,8 +607,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 
 		r.at(time.Hour)
-		if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
-			Reason: "the merge queue refused the head"}); result.Refusal != nil {
+		if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+			Reason: "the merge queue refused the head"})); result.Refusal != nil {
 			t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 		}
 		issueStandsIn(t, r.pool, key, phase.Implementing)
@@ -725,8 +725,8 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 			tc.seed(t, r)
 			r.runTo(t, tc.key, phase.Merging)
 			r.at(time.Hour)
-			if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: tc.key, Requester: claim.RoleMerger, To: phase.Implementing,
-				Reason: "the merge queue refused the head"}); result.Refusal != nil {
+			if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: tc.key, Requester: claim.RoleMerger, To: phase.Implementing,
+				Reason: "the merge queue refused the head"})); result.Refusal != nil {
 				t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 			}
 			issueStandsIn(t, r.pool, tc.key, phase.Implementing)
@@ -861,8 +861,8 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)
 	r.at(time.Hour)
-	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
-		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+	if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"})); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
@@ -933,8 +933,8 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	}
 
 	r.at(2 * time.Hour)
-	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Reviewing,
-		Reason: "the review must read the head again"}); result.Refusal != nil {
+	if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Reviewing,
+		Reason: "the review must read the head again"})); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, key, phase.Reviewing)
@@ -1112,8 +1112,8 @@ func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 		}},
 		{name: "the merger's return", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
 			r.at(time.Hour)
-			if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
-				Reason: "the merge queue refused the head"}); result.Refusal != nil {
+			if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+				Reason: "the merge queue refused the head"})); result.Refusal != nil {
 				t.Fatalf("the merger's return was refused: %+v", result.Refusal)
 			}
 		}},

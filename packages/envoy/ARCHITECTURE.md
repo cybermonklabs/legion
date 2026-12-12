@@ -70,7 +70,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- `internal/dispatch/text` is a leaf: it imports no other package of the server.
+- `internal/dispatch/text` reads Markdown syntax and references through `internal/dispatch/mdengine`, the editor's engine run in V8.
+  `internal/dispatch/text/plain` is its leaf of byte and UTF-16 cuts, PostgreSQL-storable text and component ids: it imports the standard library alone.
+  The model, the store's GitHub-read record and the architecture-note reader take those rules from `plain`, so the standalone check and connection-sizing commands link no Markdown engine.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
@@ -89,6 +91,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - It imports packages of this module, `internal/bus` and `internal/contracts` among them, but builds apart from it.
 
 - Each Envoy package that `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+  The untagged test binaries link no Markdown engine either.
+  The `natslive` tests of `infra/core` import `internal/dispatch/delivery`, whose `refs` and `specresults` dependencies link `pmdoc`, and also build the real Dispatch server with the host Go toolchain.
+  Those live binaries need the pinned LLVM toolchain and the engine bundle; the Pulumi provider, the `envoy-infra` command and the infrastructure images keep `CGO_ENABLED=0`.
 
 - A NATS subject Envoy sends gets an exported name in its owning package, such as `internal/bus`, `internal/contracts` or `legiontasks`.
   `natsgrant` builds permission sets from those names, and `infra/core` wraps them, so a client and its grant share one spelling.

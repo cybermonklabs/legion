@@ -8,14 +8,14 @@
  *
  * Three things are asserted:
  *
- * 1. What each shape parses to, and what it costs. Every shape, at the longest body a caller may
- *    write, parses in the read-only engine and in the default mode to the text and the nesting
- *    its row names, within `parseCpuBudgetMs` of CPU time, and at a cost that grows no faster
- *    than its growing dimension does: a row reads the shape at its full size and at an eighth of
- *    that dimension, in CPU time rather than wall time (tests/cpu-time.ts). The one shape the
- *    default mode refuses is read the same way and then asked for its refusal. Which dependency
- *    patch holds which shape is in packages/proof-editor/docs/upstream.md, "Editor and parser
- *    patches".
+ * 1. What each shape parses to, and what it costs. Every shape, at its row's size (the body cap,
+ *    or a larger draft or document), parses in the read-only engine and in the default mode to
+ *    the text and the nesting its row names, within `parseCpuBudgetMs` of CPU time, and at a cost
+ *    that grows no faster than its growing dimension does: a row reads the shape at its full
+ *    size and at an eighth of that dimension, in CPU time rather than wall time
+ *    (tests/cpu-time.ts). The one shape the default mode refuses is read the same way and then
+ *    asked for its refusal. Which dependency patch holds which shape is in
+ *    packages/proof-editor/docs/upstream.md, "Editor and parser patches".
  * 2. The nesting bound, at the boundaries the document service draws them at
  *    (`maxNesting`, packages/envoy/internal/dispatch/pmdoc/nesting.go: a quote, a list, a list
  *    item, a typed block and a footnote definition each count one). A list opener opens a list and
@@ -88,8 +88,66 @@ type HeavyShape = CostShape & {
 /** The typed fence's opener, which its closers stop short by, so the body is twice the brackets. */
 const calloutLabel = ":::callout[";
 
-/** The shapes, each at the body cap, as a reader is sent them. */
+/** The address the text package's closing-run rows put before each run (`refs_test.go`). */
+const dashboardIssue = "https://dispatch.example/issues/CORE-1";
+
+const quotedDeclarationLines = Math.floor((1 << 20) / "> <!a\n".length);
+
+/** The GitHub address the web unfurl row puts before its closing run. */
+const githubPull = "https://github.com/owner/repository/pull/3";
+
+/** The width of the padded table: the widest a stored span writes a row (`maxColspan`). */
+const paddedColumns = 1_000;
+
+/** The shapes, at the body cap unless a larger draft or document exercises the cost. */
 const shapes: HeavyShape[] = [
+  {
+    name: "a mebibyte of a_ pairs",
+    grow: (size) => "a_".repeat(size),
+    full: 1 << 19,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(1);
+      expect(doc.textContent).toBe("a_".repeat(1 << 19));
+      expect(doc.firstChild?.firstChild?.marks).toEqual([]);
+    },
+  },
+  {
+    name: "a table of 1,000 columns and 101 padded rows",
+    grow: (size) =>
+      `| ${Array(paddedColumns).fill("x").join(" | ")} |\n` +
+      `| ${Array(paddedColumns).fill("---").join(" | ")} |\n` +
+      `| x ${"|  ".repeat(paddedColumns - 1)}|\n`.repeat(size),
+    full: 101,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(1);
+      expect(doc.firstChild?.childCount).toBe(102);
+      expect(doc.firstChild?.lastChild?.childCount).toBe(paddedColumns);
+      expect(doc.textContent).toBe("x".repeat(paddedColumns + 101));
+    },
+  },
+  {
+    name: "174,762 quoted declaration lines",
+    grow: (size) => `${"> <!a\n".repeat(size)}\nb>`,
+    full: quotedDeclarationLines,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(2);
+      expect(doc.firstChild?.type.name).toBe("blockquote");
+      expect(doc.firstChild?.firstChild?.firstChild?.attrs.value).toBe(
+        "<!a\n".repeat(quotedDeclarationLines).trimEnd()
+      );
+      expect(doc.lastChild?.textContent).toBe("b>");
+    },
+  },
+  {
+    name: "a GitHub link then 65,536 closing parentheses and a letter",
+    grow: (size) => `${githubPull}${")".repeat(size)}x`,
+    full: 65_536,
+    expectDoc: (doc) => {
+      const text = `${githubPull}${")".repeat(65_536)}x`;
+      expect(doc.textContent).toBe(text);
+      expect(doc.firstChild?.firstChild?.marks[0]?.attrs.href).toBe(text);
+    },
+  },
   {
     name: "a plain list of 8,000 items",
     grow: (size) => "- x\n".repeat(size),
@@ -123,6 +181,62 @@ const shapes: HeavyShape[] = [
     full: 15_000,
     expectDoc: (doc) => {
       expect(doc.textContent.length).toBe(30_000);
+    },
+  },
+  {
+    name: "8,000 resource titles with no closing marker",
+    grow: (size) => "[a](x (".repeat(size),
+    full: 8_000,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe("[a](x (".repeat(8_000));
+    },
+  },
+  {
+    name: "8,000 resource titles whose closing marker ends no resource",
+    grow: (size) => `${"[a](x (".repeat(size)} [@Alice](dispatch://agent/x) now.`,
+    full: 8_000,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${"[a](x (".repeat(8_000)} @Alice now.`);
+      expect(doc.lastChild?.lastChild?.marks.map((mark) => mark.type.name)).toEqual([]);
+      expect(doc.lastChild?.child(1).marks[0]?.attrs.href).toBe("dispatch://agent/x");
+    },
+  },
+  {
+    name: "65,536 alternating parentheses and emphasis markers",
+    grow: (size) => ")_".repeat(size),
+    full: 65_536,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(")".repeat(65_536));
+      expect(doc.lastChild?.childCount).toBe(65_536);
+      expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
+    },
+  },
+  {
+    name: "a dashboard URL then 65,536 closing brackets",
+    grow: (size) => `${dashboardIssue}${"]".repeat(size)}`,
+    full: 65_536,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${dashboardIssue}${"]".repeat(65_536)}`);
+      expect(doc.lastChild?.child(0).marks[0]?.attrs.href).toBe(dashboardIssue);
+    },
+  },
+  {
+    name: "a reference then 262,144 parentheses and underscores",
+    grow: (size) => `dispatch://CORE-1${")_".repeat(size)}`,
+    full: 262_144,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`dispatch://CORE-1${")".repeat(262_144)}`);
+      expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
+    },
+  },
+  {
+    name: "a dashboard URL then 262,144 parentheses and asterisks",
+    grow: (size) => `${dashboardIssue}${")*".repeat(size)}`,
+    full: 262_144,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${dashboardIssue}${")".repeat(262_144)}`);
+      expect(doc.lastChild?.child(0).marks[0]?.attrs.href).toBe(dashboardIssue);
+      expect(doc.lastChild?.child(2).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
     },
   },
   {

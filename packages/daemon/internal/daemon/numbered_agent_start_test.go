@@ -344,12 +344,12 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_CURRENT_PHASE: its agent runs no step of the plan", refusal)
 	}
-	if refusal := r.moveBack(intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: numbered,
-		To: phase.Planning, Reason: "the plan missed a case"}); refusal == nil || refusal.Code != "BACKWARD_REFUSED" {
+	if refusal := r.moveBack(checkedMove(t, r.pool, intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: numbered,
+		To: phase.Planning, Reason: "the plan missed a case"})); refusal == nil || refusal.Code != "BACKWARD_REFUSED" {
 		t.Fatalf("implementer-2's move back = %+v, want BACKWARD_REFUSED: only the step's worker's move sends it back", refusal)
 	}
-	if refusal := r.moveBack(intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: own,
-		To: phase.Planning, Reason: "the plan missed a case"}); refusal != nil {
+	if refusal := r.moveBack(checkedMove(t, r.pool, intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: own,
+		To: phase.Planning, Reason: "the plan missed a case"})); refusal != nil {
 		t.Fatalf("the implementer's own move back = %+v, want it taken as the step's worker, not refused as another claim's", refusal)
 	}
 }

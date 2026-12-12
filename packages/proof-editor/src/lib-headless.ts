@@ -20,6 +20,7 @@ import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { registerAssembly } from "./assembly-identity.js";
 import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
@@ -344,8 +345,7 @@ export async function createHeadlessProof(
         // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
-        // A hard break keeps its line ending before inline HTML, and after a backslash is two
-        // spaces and a line ending, as the Go renderer writes it. Whether a line of HTML would
+        // A hard break keeps its line ending before inline HTML. Whether a line of HTML would
         // change its paragraph is read off this engine's own syntax tree, without the typed-block
         // step (./hard-break-before-html.ts).
         ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
@@ -376,6 +376,9 @@ export async function createHeadlessProof(
     return serializer(doc);
   };
 
+  // A browser check reads which assembly the live editor's parse and write belong to
+  // (./assembly-identity.ts).
+  registerAssembly(serializeMarkdown, options);
   return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
 }
 

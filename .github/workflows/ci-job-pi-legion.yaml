@@ -142,6 +142,9 @@ jobs:
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
+      # The open-records cases host-build Dispatch through the shared dispatch-stack helper.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - uses: ./.github/actions/install-llvm
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.

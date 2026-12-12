@@ -609,8 +609,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}); result.Refusal != nil {
 		t.Fatalf("the sign-off of LEGION-208 = %+v, want it taken", result.Refusal)
 	}
-	if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a missing case"}); result.Refusal != nil {
+	if result := apply("move-back", checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a missing case"})); result.Refusal != nil {
 		t.Fatalf("the move back of LEGION-210 = %+v, want it taken", result.Refusal)
 	}
 	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Retro, "LEGION-210": phase.Implementing} {

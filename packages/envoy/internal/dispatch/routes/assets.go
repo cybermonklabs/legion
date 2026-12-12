@@ -55,7 +55,7 @@ type assetCache struct {
 }
 
 // assetCacheKey is the key of one cached object: the keys a request asked the store for, best
-// first, joined by NUL, which no key holds (the static handler asks for none that text.Storable
+// first, joined by NUL, which no key holds (the static handler asks for none that plain.Storable
 // refuses), and the one of them that the store answered.
 type assetCacheKey struct {
 	keys, answered string

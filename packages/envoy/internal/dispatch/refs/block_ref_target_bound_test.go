@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,8 +49,8 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	createReferenceProject(t, tx, "ACME")
 	citer, refKey := createReferenceArtifact(t, tx, "", "ACME", randText(800))
 	blockID := randText(graphstore.MaxAddressBytes - len(refKey) - len("#"))
-	if len(blockID) > text.MaxBlockIDBytes {
-		t.Fatalf("the citing block id is %d bytes, past the block-id bound %d: shorten the ref_key", len(blockID), text.MaxBlockIDBytes)
+	if len(blockID) > blockaddr.MaxBlockIDBytes {
+		t.Fatalf("the citing block id is %d bytes, past the block-id bound %d: shorten the ref_key", len(blockID), blockaddr.MaxBlockIDBytes)
 	}
 	address := refKey + "#" + blockID
 	if len(address) != graphstore.MaxAddressBytes {

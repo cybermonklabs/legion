@@ -187,10 +187,16 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	firstEnd := strings.Index(markdown, ":::\n\n:::plan_task{#b") + len(":::")
 	second := strings.Index(markdown, ":::plan_task{#b")
 	secondEnd := len(markdown) - 1
+	// Each block's content is what Dispatch's parser read between its opening line and its closing
+	// fence: from the line after the opener to the end of the last line before the fence.
+	firstContent, firstContentEnd := strings.Index(markdown, "Do the change."), strings.Index(markdown, "\n:::\n\n:::plan_task{#b")
+	secondContent, secondContentEnd := strings.Index(markdown, "Another task."), len(markdown)-len("\n:::\n")
 	blocks := []map[string]any{
-		{"id": "a", "type": "plan_task", "from": first, "to": firstEnd, "token": "sha256:a", "references": map[string]int{"comments": 0, "asks": 0},
+		{"id": "a", "type": "plan_task", "from": first, "to": firstEnd, "content_from": firstContent, "content_to": firstContentEnd,
+			"token": "sha256:a", "references": map[string]int{"comments": 0, "asks": 0},
 			"attributes": []map[string]string{{"name": "steps", "value": "implementer reviewer", "kind": "string"}}},
-		{"id": "b", "type": "plan_task", "from": second, "to": secondEnd, "token": "sha256:b", "references": map[string]int{"comments": 0, "asks": 0}},
+		{"id": "b", "type": "plan_task", "from": second, "to": secondEnd, "content_from": secondContent, "content_to": secondContentEnd,
+			"token": "sha256:b", "references": map[string]int{"comments": 0, "asks": 0}},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -205,7 +211,12 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 4, "named": false})
 		case "/api/v1/artifacts/plan-1/versions/5?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 5, "blocks": []map[string]any{
-				{"id": "a", "type": "plan_task", "from": first, "to": len(markdown) + 1, "token": "sha256:a"},
+				{"id": "a", "type": "plan_task", "from": first, "to": firstEnd, "content_from": firstContent, "content_to": len(markdown) + 1, "token": "sha256:a"},
+			}})
+		case "/api/v1/artifacts/plan-1/versions/11?blocks=true":
+			// A Dispatch of a build before the content range answers each block's range alone.
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 11, "blocks": []map[string]any{
+				{"id": "a", "type": "plan_task", "from": first, "to": firstEnd, "token": "sha256:a"},
 			}})
 		case "/api/v1/artifacts/plan-1/versions/6?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 7, "blocks": blocks})
@@ -256,6 +267,9 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 5); err == nil || errors.Is(err, ErrNoBlocks) || !strings.Contains(err.Error(), "block a") {
 		t.Fatalf("a block outside its markdown = %v, want an error naming block a", err)
 	}
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 11); !errors.Is(err, ErrNoBlockContent) || !strings.Contains(err.Error(), "block a") {
+		t.Fatalf("a block answered without its content range = %v, want ErrNoBlockContent naming block a, never a cut of its own", err)
+	}
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 6); err == nil || !strings.Contains(err.Error(), "version 7") {
 		t.Fatalf("an answer of version 7 for version 6 = %v, want an error naming both", err)
 	}
@@ -286,6 +300,33 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	}
 }
 
+// A task's text is the markdown between the content range Dispatch answers, whatever its opening
+// line holds: here an opener that spans two lines. The reader before the content range cut the
+// block's first line and its last line itself, and read this task's text as
+// "steps=\"implementer reviewer\"}\nRead the plan.", the opener's second line included.
+func TestPlanDocumentReadsATasksContentPastAnOpenerOfTwoLines(t *testing.T) {
+	const markdown = ":::plan_task{#c\nsteps=\"implementer reviewer\"}\nRead the plan.\n:::\n"
+	content, contentEnd := strings.Index(markdown, "Read the plan."), len(markdown)-len("\n:::\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/artifacts/plan-4/versions/2":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 2, "blocks": []map[string]any{{
+				"id": "c", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "content_from": content, "content_to": contentEnd,
+				"attributes": []map[string]string{{"name": "steps", "value": "implementer reviewer", "kind": "string"}},
+			}}})
+		case "/api/v1/artifacts/plan-4":
+			writeJSON(t, w, map[string]any{"id": "plan-4", "issue_key": "LEGION-12", "slug": "plan-md"})
+		default:
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	document, err := New(server.URL, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-4", 2)
+	if err != nil || len(document.Blocks) != 1 || document.Blocks[0].Text != "Read the plan." {
+		t.Fatalf("plan document = %+v, %v; want task c whose text is \"Read the plan.\"", document, err)
+	}
+}
+
 // Dispatch serves a minutes attribute's value, a plan task's size, as the JSON number of whole
 // minutes it holds, and every other attribute's value as a JSON string. PlanDocument holds the
 // number as its decimal text, as the plan document writes it, beside the string attributes, and
@@ -297,6 +338,7 @@ func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 	block := func(size any) map[string]any {
 		return map[string]any{
 			"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a",
+			"content_from": strings.Index(markdown, "Do the change."), "content_to": len(markdown) - len("\n:::\n"),
 			"references": map[string]int{"comments": 0, "asks": 0},
 			"attributes": []map[string]any{
 				{"name": "steps", "value": "implementer", "kind": "string"},

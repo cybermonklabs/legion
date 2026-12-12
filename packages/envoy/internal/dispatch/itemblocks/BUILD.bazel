@@ -26,6 +26,7 @@ go_test(
         "decision_refusals_test.go",
         "decision_test.go",
         "lone_cr_reader_copy_test.go",
+        "must_test.go",
         "offsets_test.go",
         "split_lone_cr_test.go",
         "split_test.go",

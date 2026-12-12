@@ -61,7 +61,7 @@ func rootsSignOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 func rootsMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, to phase.Phase, reason string) intake.BackwardMove {
 	t.Helper()
 	by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-	return intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: to, Reason: reason, By: by, Generation: generation, Entry: entry}
+	return checkedMove(t, pool, intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: to, Reason: reason, By: by, Generation: generation, Entry: entry})
 }
 
 // otherRoot is the root LEGION-300 of a tree of its own, standing at admitted, generation 1: the

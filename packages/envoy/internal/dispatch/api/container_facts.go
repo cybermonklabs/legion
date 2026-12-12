@@ -19,7 +19,14 @@ type containerFacts struct {
 	markers    []listMarkerFact
 	labels     []footnoteLabelFact
 	containers []containerSpan
+	codeLeads  []codeLeadFact
 }
+
+// codeLeadFact is a line of a code block's code that starts with spaces or tabs: start, where its
+// code starts past the code's own indentation, lead, the columns of spaces and tabs the code
+// starts with as the parser counts them, and rest, how many of those are the virtual spaces left
+// of a tab the indentation took only part of (the code node's valueStarts and valueLeads).
+type codeLeadFact struct{ start, lead, rest int }
 
 // footnoteLabelFact is a footnote definition's label from start, `[^` on, and first where the
 // definition's first child starts, -1 where it holds none.
@@ -46,10 +53,12 @@ type listMarkerFact struct {
 // containerSpan is a block quote, a list, a footnote definition or a container directive the
 // parser read, from from to to, and starts, where each line it goes on to starts its content past
 // its own prefix and every prefix around it, in line order (the node's contentStarts, or its
-// directive's).
+// directive's), with columns, the column the run of spaces and tabs at each start reaches (the
+// node's contentColumns).
 type containerSpan struct {
 	from, to int
 	starts   []int
+	columns  []int
 }
 
 // readContainerFacts reads text's container facts off the parser's syntax tree. An error is the
@@ -91,9 +100,14 @@ func containerFactsOf(tree *pmdoc.SyntaxNode) containerFacts {
 			if node.Type == "footnoteDefinition" && node.Data.Label != nil {
 				facts.labels = append(facts.labels, footnoteLabelFact{start: node.Data.Label.Start, first: firstChild(node)})
 			}
-			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.ContentStarts})
+			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.ContentStarts, columns: node.Data.ContentColumns})
 		case node.Type == "containerDirective" && node.Data.Directive != nil:
-			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.Directive.ContentStarts})
+			facts.containers = append(facts.containers, containerSpan{from: node.From, to: node.To, starts: node.Data.Directive.ContentStarts, columns: node.Data.ContentColumns})
+		case node.Type == "code" && len(node.Data.ValueStarts) == len(node.Data.ValueLeads):
+			for index, start := range node.Data.ValueStarts {
+				lead := node.Data.ValueLeads[index]
+				facts.codeLeads = append(facts.codeLeads, codeLeadFact{start: start, lead: lead.Lead, rest: lead.Rest})
+			}
 		}
 		return true
 	})
@@ -101,6 +115,7 @@ func containerFactsOf(tree *pmdoc.SyntaxNode) containerFacts {
 	slices.SortFunc(facts.markers, func(a, b listMarkerFact) int { return a.start - b.start })
 	slices.SortStableFunc(facts.containers, func(a, b containerSpan) int { return a.from - b.from })
 	slices.SortFunc(facts.labels, func(a, b footnoteLabelFact) int { return a.start - b.start })
+	slices.SortFunc(facts.codeLeads, func(a, b codeLeadFact) int { return a.start - b.start })
 	return facts
 }
 
@@ -114,6 +129,49 @@ func (facts containerFacts) markerAt(offset int) (end int, quoted bool) {
 		return marker.end, false
 	}
 	return -1, false
+}
+
+// runColumns is the column the parser counted at the end of each run of spaces and tabs in text
+// that starts at a content start, keyed by where the run ends: starts and columns (a typed
+// block's own, as columnsOff takes them) and every container's. Each column is the parser's
+// count from the line's start, where a tab reaches its next stop of four, so a reader writes a
+// run as spaces without counting tabs itself. A list of starts whose columns the parser did not
+// record one for one is left out.
+func (facts containerFacts) runColumns(text string, starts, columns []int) map[int]int {
+	reached := map[int]int{}
+	add := func(starts, columns []int) {
+		if len(starts) != len(columns) {
+			return
+		}
+		for index, start := range starts {
+			if start >= 0 && start <= len(text) {
+				reached[runEnd(text, start)] = columns[index]
+			}
+		}
+	}
+	add(starts, columns)
+	for _, container := range facts.containers {
+		add(container.starts, container.columns)
+	}
+	return reached
+}
+
+// writeCodeLead writes the run of spaces and tabs in text from from to end, which reaches the
+// column reached from the column before, and the rest of its line up to lineEnd, where the line's
+// code starts in the run (codeLeadFact), and reports whether it did. The columns up to where the
+// code starts are the code block's indentation and the containers' and are written as spaces;
+// from there the code is written as the parser reads it: the rest of a tab the indentation took
+// only part of as spaces, then the line's bytes as they stand, so a tab of the code stays a tab.
+func (facts containerFacts) writeCodeLead(written *strings.Builder, text string, from, end, reached, before, lineEnd int) bool {
+	index, _ := slices.BinarySearchFunc(facts.codeLeads, from, func(lead codeLeadFact, offset int) int { return lead.start - offset })
+	if index == len(facts.codeLeads) || facts.codeLeads[index].start > end {
+		return false
+	}
+	lead := facts.codeLeads[index]
+	writeSpaces(written, reached-lead.lead-before)
+	writeSpaces(written, lead.rest)
+	written.WriteString(text[lead.start:lineEnd])
+	return true
 }
 
 // factAt is the fact of facts, sorted by start, that starts at offset, and false where none does.

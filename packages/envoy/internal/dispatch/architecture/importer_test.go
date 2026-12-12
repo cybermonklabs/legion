@@ -1054,7 +1054,7 @@ func TestSyncRejectsBinaryFilesOnTheRow(t *testing.T) {
 // still decode to front matter PostgreSQL cannot store. Each decoded string is checked as well, and
 // the problem is named on the row as a binary file's is, not an internal error escaping the
 // projection. An unknown key reaches KnownFields before that check, so recordFailure writes its
-// error through text.StorableReplacement before it reaches last_error or the sync_failed event.
+// error through plain.StorableReplacement before it reaches last_error or the sync_failed event.
 func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

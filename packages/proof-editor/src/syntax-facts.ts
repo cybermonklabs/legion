@@ -119,8 +119,9 @@ export interface DirectiveAttributesFacts extends SpanFacts {
  *  a delimiter of its cells, in order (the row's own place is its line's source range),
  *  `contentStarts` on a `blockquote`, a `list` and a `footnoteDefinition`, where each line the
  *  container goes on to starts its content past the container's own prefix, in line order
- *  (./container-content-starts.ts), and on the `root` `quotePrefixes`, every block quote prefix of
- *  the text in order. */
+ *  (./container-content-starts.ts), `contentColumns` beside them and beside a
+ *  `containerDirective`'s own starts, and on the `root` `quotePrefixes`, every block quote prefix
+ *  of the text in order. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -132,7 +133,22 @@ export interface SyntaxFacts {
   readonly label?: SpanFacts;
   readonly cellDelimiters?: readonly number[];
   readonly contentStarts?: readonly number[];
+  /** The columns the run of spaces and tabs at each content start reaches, in the same order:
+   *  on a directive, beside directive.contentStarts; on another container, beside contentStarts.
+   *  A column counts micromark's codes, including the virtual spaces of a tab, from 0 on its line. */
+  readonly contentColumns?: readonly number[];
   readonly quotePrefixes?: readonly QuotePrefixFacts[];
+  readonly valueStarts?: readonly number[];
+  readonly valueLeads?: readonly ValueLeadFacts[];
+}
+
+/** How a line of a code block's code starts, beside its place in valueStarts: `lead`, the columns
+ *  of spaces and tabs it starts with as the parse counts them, and `rest`, how many of those are
+ *  the virtual spaces left of a tab the code's indentation took only part of, which the code
+ *  holds as spaces. */
+export interface ValueLeadFacts {
+  readonly lead: number;
+  readonly rest: number;
 }
 
 interface FactNode {
@@ -184,8 +200,12 @@ interface FactContext {
  *  number (./container-content-starts.ts). */
 interface ContainerOpener {
   readonly type: string;
-  readonly _directive?: { readonly contentStarts: readonly (number | undefined)[] };
+  readonly _directive?: {
+    readonly contentStarts: readonly (number | undefined)[];
+    readonly contentColumns: readonly (number | undefined)[];
+  };
   readonly _contentStarts?: readonly (number | undefined)[];
+  readonly _contentColumns?: readonly (number | undefined)[];
 }
 
 /** The starts a container's tokenizer recorded, by line, in line order. */
@@ -219,8 +239,13 @@ function recordContainerStarts(
 ): void {
   const node = nearest(context, type);
   if (node === undefined || factsOf(node).contentStarts !== undefined) return;
-  const starts = nearestToken(context, tokenTypes)?._contentStarts;
-  if (starts !== undefined) record(node, { contentStarts: inLineOrder(starts) });
+  const token = nearestToken(context, tokenTypes);
+  if (token?._contentStarts !== undefined) {
+    record(node, {
+      contentStarts: inLineOrder(token._contentStarts),
+      contentColumns: inLineOrder(token._contentColumns ?? []),
+    });
+  }
 }
 
 /** `token`'s place in the parsed text. */
@@ -331,6 +356,34 @@ const exit: Record<string, FactHandler> = {
     if (!closing) record(node, { fenceLines: { opening: fenceLine } });
     else if (opening !== undefined) record(node, { fenceLines: { closing: fenceLine, opening } });
   },
+  // A line of a code block's code, past the code's own indentation. Where it starts with spaces or
+  // tabs, the code block records where (valueStarts) and how (valueLeads), so a reader that writes
+  // the code past fewer columns of indentation writes the same code: the parse keeps the rest of a
+  // tab the indentation took only part of as spaces, and every later tab as a tab. This handler
+  // replaces mdast-util-from-markdown's own one for the token, so it also ends the text node as
+  // that one (onexitdata) does.
+  codeFlowValue(token) {
+    const value = this.sliceSerialize(token);
+    const lead = /^ */.exec(this.sliceSerialize(token, true))?.[0].length ?? 0;
+    if (lead > 0) {
+      const code = nearest(this, "code");
+      const rest = value.length - (token.end.offset - token.start.offset);
+      const starts = factsOf(code).valueStarts as number[] | undefined;
+      const leads = factsOf(code).valueLeads as ValueLeadFacts[] | undefined;
+      if (starts === undefined || leads === undefined) {
+        record(code, { valueLeads: [{ lead, rest }], valueStarts: [token.start.offset] });
+      } else {
+        starts.push(token.start.offset);
+        leads.push({ lead, rest });
+      }
+    }
+    const text = (this.stack as FactNode[]).pop() as FactNode & {
+      value: string;
+      position: { end: FactToken["end"] };
+    };
+    text.value += value;
+    text.position.end = { column: token.end.column, line: token.end.line, offset: token.end.offset };
+  },
   codeTextSequence(token) {
     const held = pending(this);
     if (held.codeSpanOpenerEnd === undefined) {
@@ -377,11 +430,14 @@ const exit: Record<string, FactHandler> = {
     const node = nearest(this, "containerDirective");
     const line = { end: token.end.offset, start: token.start.offset };
     const held = factsOf(node).directive;
+    if (held !== undefined) {
+      record(node, { directive: { ...held, closing: line } });
+      return;
+    }
+    const opener = nearestToken(this, ["directiveContainer"]);
     record(node, {
-      directive:
-        held === undefined
-          ? { contentStarts: contentStartsOf(this), opening: line }
-          : { ...held, closing: line },
+      contentColumns: inLineOrder(opener?._directive?.contentColumns ?? []),
+      directive: { contentStarts: contentStartsOf(this), opening: line },
     });
   },
   // A `|` that delimits a table row's cells, onto the row being built, the header row or a body

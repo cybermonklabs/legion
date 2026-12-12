@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -2207,16 +2207,45 @@ type ArtifactHumanEditedEventPayload struct {
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
-	ID            string                `json:"id"`
-	Type          string                `json:"type"`
-	From          int                   `json:"from"`
-	To            int                   `json:"to"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	// ContentFrom and ContentTo are a typed block's content in the same markdown, as the parser
+	// read it: from the line after its opening line to the end of the last line before its closing
+	// fence's line, or to the block's end where no fence closes it. Only a document version's
+	// typed blocks carry them (docs.VersionBlocks); every other answer leaves both out.
+	ContentFrom   *int                  `json:"content_from,omitempty"`
+	ContentTo     *int                  `json:"content_to,omitempty"`
 	Token         string                `json:"token"`
 	References    BlockReferences       `json:"references"`
 	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
 	Table         *BlockTable           `json:"table,omitempty"`
 	Embedding     string                `json:"embedding,omitempty"`
 	DescendantIDs []string              `json:"-"`
+}
+
+// VersionTypedBlock is one typed block of a version's display tree, in document order. A later
+// typed block repeating an earlier typed block's id is left out, as the block index leaves it.
+// Refs holds each canonical reference of the block's block[] attributes, attributes by name.
+type VersionTypedBlock struct {
+	ID   string            `json:"id"`
+	Type string            `json:"type"`
+	Refs []VersionBlockRef `json:"refs,omitempty"`
+}
+
+// VersionBlockRef is one canonical block reference of a typed block's block[] attribute. Primary
+// names an issue's primary document; Slug names every other document. Block is the decoded block
+// id, and Pin is 0 for an unpinned reference.
+type VersionBlockRef struct {
+	Attribute string `json:"attribute"`
+	Text      string `json:"text"`
+	Issue     string `json:"issue,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Primary   bool   `json:"primary"`
+	Slug      string `json:"slug,omitempty"`
+	Block     string `json:"block"`
+	Pin       int    `json:"pin"`
 }
 
 // TextAsk is one entry of the asks member the text routes answer (GET
@@ -3886,11 +3915,11 @@ type ChangedReference struct {
 // A body of at most that many units rides whole and answers false. A longer one is cut at the
 // last blank line inside the bound, else at the last line break inside it, else at the last
 // character boundary, and answers true; a cut that would leave nothing falls through to the rule
-// after it. The head is text.HeadUnits16's, of whole characters, so a character whose UTF-16 form
+// after it. The head is plain.HeadUnits16's, of whole characters, so a character whose UTF-16 form
 // is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
 // U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	head, cut := plain.HeadUnits16(body, contracts.DispatchEventBodyMax)
 	if !cut {
 		return body, false
 	}

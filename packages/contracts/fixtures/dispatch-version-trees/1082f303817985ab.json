@@ -1,0 +1,117 @@
+{
+  "markdown": "# The design\n\nA paragraph that is no requirement.\n\n:::callout{#note}\nA note that is no requirement.\n:::\n\n:::requirement{#g1}\n**g1.** A requirement.\n:::\n\n:::requirement{#g2}\n**g2.** A requirement.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "The design"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "A paragraph that is no requirement."
+          }
+        ]
+      },
+      {
+        "type": "callout",
+        "attrs": {
+          "blockId": "note",
+          "kind": "note",
+          "title": ""
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A note that is no requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "g1"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "g1.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "g2"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "g2.",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " A requirement."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "note",
+      "type": "callout"
+    },
+    {
+      "id": "g1",
+      "type": "requirement"
+    },
+    {
+      "id": "g2",
+      "type": "requirement"
+    }
+  ]
+}

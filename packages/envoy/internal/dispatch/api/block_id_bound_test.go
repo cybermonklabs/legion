@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,7 +36,7 @@ func boundCallout(id string) string {
 
 // requireStoredWithoutLongIDNode fails unless the document holds long as a block's id, and its
 // block index stands at its latest version with a node for the block of each text in want and
-// none for long or any other id past text.MaxBlockIDBytes.
+// none for long or any other id past blockaddr.MaxBlockIDBytes.
 func requireStoredWithoutLongIDNode(t *testing.T, handler http.Handler, database *store.Store, artifactID, long string, want ...string) {
 	t.Helper()
 	if markdown := documentMarkdown(t, handler, artifactID); !strings.Contains(markdown, "{#"+long+" ") {
@@ -45,8 +46,8 @@ func requireStoredWithoutLongIDNode(t *testing.T, handler http.Handler, database
 	blocks, _ := readIndexedBlocks(t, database, artifactID)
 	nodes := map[string]bool{}
 	for id, block := range blocks {
-		if len(id) > text.MaxBlockIDBytes {
-			t.Fatalf("block %.40q… of %d bytes is a graph node, want none past the bound of %d", id, len(id), text.MaxBlockIDBytes)
+		if len(id) > blockaddr.MaxBlockIDBytes {
+			t.Fatalf("block %.40q… of %d bytes is a graph node, want none past the bound of %d", id, len(id), blockaddr.MaxBlockIDBytes)
 		}
 		nodes[block.Excerpt] = true
 	}
@@ -57,7 +58,7 @@ func requireStoredWithoutLongIDNode(t *testing.T, handler http.Handler, database
 	}
 }
 
-// A write through the API whose markdown names a block id past text.MaxBlockIDBytes - a spec
+// A write through the API whose markdown names a block id past blockaddr.MaxBlockIDBytes - a spec
 // seeded at issue creation, an uploaded version, an inserted block - is written as main writes it:
 // the document stores the id, the block carrying it is no graph node, and its other blocks are.
 // An id at the bound is written, and its block is a node the graph reads.
@@ -117,11 +118,11 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 	t.Run("an id at the bound", func(t *testing.T) {
 		_, handler, _ := browserDocumentService(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Block id at the bound", "Context paragraph.\n")
-		atBound := randomBlockID(t, text.MaxBlockIDBytes)
+		atBound := randomBlockID(t, blockaddr.MaxBlockIDBytes)
 		if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": boundCallout(atBound)}},
 		}, "alice"); edited.Code != http.StatusOK {
-			t.Fatalf("insert a callout under an id of %d bytes: status=%d body=%s", text.MaxBlockIDBytes, edited.Code, edited.Body.String())
+			t.Fatalf("insert a callout under an id of %d bytes: status=%d body=%s", blockaddr.MaxBlockIDBytes, edited.Code, edited.Body.String())
 		}
 		if read := graphRequest(t, handler, url.Values{"to": {"dispatch://" + issue.Key + "/spec#b-" + atBound}}); read.Code != http.StatusOK {
 			t.Fatalf("read the block at the bound: status=%d body=%s, want its node", read.Code, read.Body.String())

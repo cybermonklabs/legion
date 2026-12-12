@@ -1,0 +1,515 @@
+// The counts-only report's closed vocabulary and its stored-text classes: no label carries a
+// word of a text, and each class is counted from either parser's tree.
+//
+//   bun test scripts/engine-parity/closed-vocabulary.test.ts
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { autolinkEnds } from "./autolink-ends.ts";
+import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
+import { createParityEngine, type JSONNode } from "./engine.ts";
+import { htmlAfterBreak } from "./html-after-break.ts";
+import { tagAlone } from "./html-paragraph.ts";
+import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { tableRowLine } from "./table-row-line.ts";
+import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
+
+const root = resolve(import.meta.dir, "../..");
+const parityEngine = await createParityEngine(root, "headless");
+const vocabulary = vocabularyOf(parityEngine.schema);
+
+/** Words of the fixture texts, none of them a name of the editor's schema. */
+const WORDS = ["Zebracornquux", "plinthwobble", "Marmalogic"];
+const TEXT = `${WORDS[0]} met ${WORDS[1]} at ${WORDS[2]}.`;
+
+const paragraph = (...content: JSONNode[]): JSONNode => ({
+  type: "doc",
+  content: [{ type: "paragraph", content }],
+});
+const text = (value: string, ...marks: string[]): JSONNode =>
+  marks.length > 0
+    ? { type: "text", text: value, marks: marks.map((type) => ({ type })) }
+    : { type: "text", text: value };
+
+describe("the closed vocabulary", () => {
+  test("a label built from the schema's names keeps them", () => {
+    expect(closedLabel("node paragraph≠code_block", "c", vocabulary)).toBe(
+      "node paragraph→code_block"
+    );
+    expect(closedLabel("marks -strong+emphasis", "c", vocabulary)).toBe("mark -strong +emphasis");
+    expect(closedLabel("attrs code_block.language", "c", vocabulary)).toBe(
+      "attribute code_block.language"
+    );
+    expect(closedLabel("content of bullet_list +list_item", "c", vocabulary)).toBe(
+      "content of bullet_list +list_item"
+    );
+    expect(closedLabel("value differs: Headings.Start", "c", vocabulary)).toBe(
+      "fact field Headings.Start"
+    );
+    expect(
+      closedLabel("the base refuses (ErrBlockHTML+ErrSchema), the candidate reads", "c", vocabulary)
+    ).toBe("refusal ErrBlockHTML+ErrSchema→none");
+    expect(
+      closedLabel("refusal ErrSchema became *pmdoc.MarkNotAllowedError", "c", vocabulary)
+    ).toBe("refusal ErrSchema→*pmdoc.MarkNotAllowedError");
+    expect(
+      closedLabel("spelling, read-backs equal: escape/literal,+literal", "c", vocabulary)
+    ).toBe("spelling escape/literal,+literal");
+    expect(
+      closedLabel(
+        "writer keeps what the base loses: R3 U+0009, U+00A0, U+3000 or U+FEFF at a mark's edge",
+        "b",
+        vocabulary
+      )
+    ).toBe("rule R3");
+  });
+
+  test("a label any part of which a text could supply is other", () => {
+    for (const word of WORDS) {
+      expect(closedLabel(`node paragraph≠${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`marks +${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`attrs paragraph.${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`attrs ${word}.blockId`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`value differs: Headings.${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`spelling, read-backs equal: ${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`the base refuses (${word}), the candidate reads`, "c", vocabulary)).toBe(
+        OTHER
+      );
+      expect(closedLabel(`a class naming ${word}`, "c", vocabulary)).toBe(OTHER);
+      expect(closedLabel(`rule naming ${word}`, "b", vocabulary)).toBe(OTHER);
+    }
+  });
+
+  test("a refusal is named by its sentinels or its Go type, never its message", () => {
+    const message = `unknown directive ${WORDS[0]}`;
+    expect(closedRefusal({ classes: ["ErrSchema"], types: ["*fmt.wrapError"] })).toBe("ErrSchema");
+    expect(closedRefusal({ types: ["*fmt.wrapError", "*pmdoc.MarkNotAllowedError"] })).toBe(
+      "*pmdoc.MarkNotAllowedError"
+    );
+    expect(closedRefusal({ types: ["*errors.errorString"] })).toBe("*errors.errorString");
+    expect(closedRefusal({ types: [`*${WORDS[1].toLowerCase()}.Thing`] })).toBe("refusal");
+    expect(closedRefusal({ panic: true, classes: ["ErrSchema"] })).toBe("panic");
+    expect(closedRefusal({ classes: [message] })).toBe("refusal");
+  });
+});
+
+describe("the U+0085 boundary class", () => {
+  // x, U+0085, then strong over `!Zed`: U+0085 right outside the strong's opening edge and `!`
+  // right inside it.
+  const marked = paragraph(text("x\u0085"), text("!Zed", "strong"), text(" y"));
+  // The same text where a parser lost the strong.
+  const lost = paragraph(text("x\u0085!Zed y"));
+
+  test("a range with U+0085 outside an edge and punctuation inside it is counted", () => {
+    expect(nelBoundaryRanges(marked)).toEqual([{ mark: "strong", isolation: "isolated" }]);
+    expect(nelBoundaryRanges(lost)).toEqual([]);
+    // A letter inside the edge is no member, nor is U+0085 inside the range.
+    expect(nelBoundaryRanges(paragraph(text("x\u0085"), text("Zed", "strong")))).toEqual([]);
+    expect(nelBoundaryRanges(paragraph(text("x"), text("\u0085!Zed", "emphasis")))).toEqual([]);
+    // The closing edge: punctuation inside, U+0085 right after.
+    expect(
+      nelBoundaryRanges(paragraph(text("x"), text("Zed!", "strike_through"), text("\u0085y")))
+    ).toEqual([{ mark: "strike_through", isolation: "isolated" }]);
+  });
+
+  test("a range another mark's range shares a character with is overlapping", () => {
+    const overlapping = paragraph(
+      text("x\u0085"),
+      text("!", "strong"),
+      text("Ze", "strong", "emphasis"),
+      text("d", "emphasis"),
+      text(" y")
+    );
+    expect(nelBoundaryRanges(overlapping)).toEqual([{ mark: "strong", isolation: "overlapping" }]);
+  });
+});
+
+const hardbreak: JSONNode = { type: "hardbreak" };
+const html = (value: string): JSONNode => ({ type: "html", attrs: { value } });
+// The named row's tree, as goldmark reads its 4-space spelling (the later line's indentation
+// removed) and as the engine reads it (the one column past the third kept): the row is
+// TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph.
+const MARKER_HTML = '<span a="\n- y\n">';
+const MARKER_HTML_KEPT = '<span a="\n - y\n">';
+// The same HTML with no marker on the later line.
+const PLAIN_HTML = '<span a="\ny\n">';
+const PLAIN_HTML_KEPT = '<span a="\n y\n">';
+
+describe("the hard-break HTML class", () => {
+  test("a later line opening with a marker in inline HTML after a hard break is counted", () => {
+    const pmdoc = paragraph(text("x"), hardbreak, html(MARKER_HTML));
+    const engine = paragraph(text("x"), hardbreak, html(MARKER_HTML_KEPT));
+    expect(htmlAfterBreak(pmdoc, engine)).toEqual({
+      pmdoc: true,
+      engine: true,
+      differs: true,
+      indentationAlone: true,
+    });
+    expect(htmlAfterBreak(pmdoc, pmdoc)).toEqual({
+      pmdoc: true,
+      engine: true,
+      differs: false,
+      indentationAlone: false,
+    });
+    // In a setext heading as in a paragraph.
+    const heading = (value: string): JSONNode => ({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 1 }, content: [text("x"), hardbreak, html(value)] },
+      ],
+    });
+    expect(htmlAfterBreak(heading(MARKER_HTML), heading(MARKER_HTML_KEPT))?.differs).toBe(true);
+  });
+
+  test("the same HTML with no marker on the later line is not counted", () => {
+    expect(
+      htmlAfterBreak(
+        paragraph(text("x"), hardbreak, html(PLAIN_HTML)),
+        paragraph(text("x"), hardbreak, html(PLAIN_HTML_KEPT))
+      )
+    ).toBeUndefined();
+  });
+
+  test("the HTML with no hard break before it is not counted", () => {
+    expect(
+      htmlAfterBreak(paragraph(text("x"), html(MARKER_HTML)), paragraph(text("x")))
+    ).toBeUndefined();
+  });
+
+  test("an engine whose marker opened a block reads it differently, not by indentation", () => {
+    const pmdoc = paragraph(text("x"), hardbreak, html(MARKER_HTML));
+    const engine: JSONNode = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [text("x"), hardbreak, text('<span a="')] },
+        { type: "bullet_list", content: [{ type: "list_item", content: [] }] },
+      ],
+    };
+    expect(htmlAfterBreak(pmdoc, engine)).toEqual({
+      pmdoc: true,
+      engine: false,
+      differs: true,
+      indentationAlone: false,
+    });
+  });
+});
+
+/** The two autolink classes of `markdown` as this checkout's engine reads it, so the tests run on
+ *  trees a parser gives from these spellings and not only on trees built by hand. */
+function readAutolinkEnds(markdown: string) {
+  const answer = parityEngine.read(markdown, {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+  });
+  if (!("doc" in answer)) throw new Error("fixture read refused");
+  return autolinkEnds(markdown, answer.doc);
+}
+
+describe("the autolink paragraph-end classes", () => {
+  test("the six recorded trailing-break spellings count in their own class", () => {
+    for (const { md } of URL_END_WRITTEN.slice(0, 6)) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: true, markerLine: false });
+    }
+  });
+
+  test("the quoted autolink and marker line count, not the same link without that line", () => {
+    expect(readAutolinkEnds("> <https://x.y/a>\n>\n")).toEqual({
+      hardBreak: false,
+      markerLine: true,
+    });
+    expect(readAutolinkEnds("> <https://x.y/a>\n")).toEqual({
+      hardBreak: false,
+      markerLine: false,
+    });
+  });
+
+  test("a break inside a paragraph, an escaped backslash and non-paragraphs do not count", () => {
+    for (const md of [
+      "<https://x.y/a>\\\nz\n",
+      "<https://x.y/a>\\\\\n",
+      "[https://x.y/a](https://x.y/a)\\\n",
+      "# <https://x.y/a>\\\n",
+      "```\n<https://x.y/a>\\\n```\n",
+      "`<https://x.y/a>\\`\n",
+      "> <https://x.y/a>\n> z\n>\n",
+    ]) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: false, markerLine: false });
+    }
+  });
+
+  test("the omit-break candidate spellings fall in neither class", () => {
+    for (const { md } of URL_END_CANDIDATES) {
+      expect(readAutolinkEnds(md)).toEqual({ hardBreak: false, markerLine: false });
+    }
+  });
+});
+
+describe("the tag-alone paragraph class", () => {
+  const doc = (...paragraphs: JSONNode[][]): JSONNode => ({
+    type: "doc",
+    content: paragraphs.map((content) => ({ type: "paragraph", content })),
+  });
+  // A replacement of `Body.` by `<br>`: main refuses the paragraph as block HTML, and the engine
+  // stores a paragraph of the one tag.
+  const stored = doc([text("Intro.")], [html("<br>")]);
+
+  test("a paragraph of one inline-HTML tag alone is counted by how each parser reads it", () => {
+    expect(tagAlone(true, undefined, stored)).toBe("refuses");
+    expect(tagAlone(false, stored, stored)).toBe("both");
+    expect(tagAlone(false, doc([text("Intro.")], [text("<br>")]), stored)).toBe("engine");
+    expect(tagAlone(false, stored, doc([text("Intro.")], [text("<br>")]))).toBe("pmdoc");
+  });
+
+  test("a tag with text beside it on its line, or a paragraph of text, is not counted", () => {
+    expect(tagAlone(true, undefined, doc([html("<br>"), text("after")]))).toBeUndefined();
+    expect(tagAlone(false, doc([text("Body.")]), doc([text("Body.")]))).toBeUndefined();
+  });
+});
+
+describe("the table-row line class", () => {
+  const TABLE = "| Key | Value |\n| --- | --- |\n| A10 | old |\n";
+  const table = (...rows: string[][]): JSONNode => ({
+    type: "table",
+    content: rows.map((row) => ({
+      type: "table_row",
+      content: row.map((cell) => ({
+        type: "table_cell",
+        content: [{ type: "paragraph", content: [text(cell)] }],
+      })),
+    })),
+  });
+  // goldmark's tree: the line after the last row is one more body row.
+  const goldmark: JSONNode = {
+    type: "doc",
+    content: [table(["Key", "Value"], ["A10", "old"], ["A11", "new"])],
+  };
+  /** This checkout's engine's tree, so the class is held to what the parser reads. */
+  const engineTree = (markdown: string): JSONNode => {
+    const answer = parityEngine.read(markdown, {
+      softBreaks: "space",
+      rawHtml: "refuse",
+      typedBlocks: "strict",
+      mintIds: false,
+    });
+    if (!("doc" in answer)) throw new Error("fixture read refused");
+    return answer.doc;
+  };
+
+  test("indented code, an ordered item not numbered 1 or an empty item after the last row", () => {
+    for (const line of ["    | A11 | new |", "\t| A11 | new |", "2. A11", "-"]) {
+      const markdown = `${TABLE}${line}\n`;
+      expect(tableRowLine(markdown, goldmark, engineTree(markdown))).toBe("pmdocRow");
+    }
+  });
+
+  test("a plain row, a blank line before the line, an item numbered 1 or fenced code are not counted", () => {
+    for (const markdown of [
+      `${TABLE}| A11 | new |\n`,
+      `${TABLE}\n    | A11 | new |\n`,
+      `${TABLE}1. A11\n`,
+      `\`\`\`\n${TABLE}    | A11 | new |\n\`\`\`\n`,
+    ]) {
+      expect(tableRowLine(markdown, goldmark, engineTree(markdown))).toBeUndefined();
+    }
+  });
+});
+
+describe("a counts-only report", () => {
+  const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "engine-parity-test."));
+  const id = `comment:${WORDS[0]}-0001`;
+  const boundaryID = "comment:boundary-0002";
+  const markerID = "comment:html-0003";
+  const plainID = "comment:html-0004";
+  const breakID = "comment:autolink-0005";
+  const escapedID = "comment:autolink-0006";
+  const quoteID = "comment:quote-0007";
+  const quoteControlID = "comment:quote-0008";
+  const source = "production:comment";
+  const jsonl = (name: string, values: unknown[]) => {
+    const path = join(scratch, name);
+    writeFileSync(path, values.map((value) => `${JSON.stringify(value)}\n`).join(""));
+    return path;
+  };
+  // The second text: pmdoc at both revisions keeps the strong over `!Zed` after U+0085, and the
+  // base's engine loses it.
+  const marked = paragraph(text("x\u0085"), text("!Zed", "strong"), text(" y"));
+  const boundary = { id: boundaryID, source, reads: { parse: { tree: marked } } };
+  // The third and fourth texts: inline HTML after a hard break, with a marker on its later line
+  // and with none, read by pmdoc with the indentation removed and by the base's engine with one
+  // column kept.
+  const htmlRecord = (inputID: string, value: string) => ({
+    id: inputID,
+    source,
+    reads: { parse: { tree: paragraph(text("x"), hardbreak, html(value)) } },
+  });
+  const markerSpelling = 'x\\\n<span a="\n    - y\n">';
+  const plainSpelling = 'x\\\n<span a="\n    y\n">';
+  // The fifth to eighth texts: a hard break written after an autolink at a paragraph's end, the
+  // same tree from an escaped backslash, a quoted autolink followed by a marker-only line, and
+  // the same quote without that line. Both parsers read them alike.
+  const autolinkText: JSONNode = {
+    type: "text",
+    text: "https://x.y/a",
+    marks: [{ type: "link", attrs: { href: "https://x.y/a", title: null } }],
+  };
+  const backslashTree = paragraph(autolinkText, text("\\"));
+  const quoteTree: JSONNode = {
+    type: "doc",
+    content: [{ type: "blockquote", content: [{ type: "paragraph", content: [autolinkText] }] }],
+  };
+  const autolinkRecords = [
+    { id: breakID, source, reads: { parse: { tree: backslashTree } } },
+    { id: escapedID, source, reads: { parse: { tree: backslashTree } } },
+    { id: quoteID, source, reads: { parse: { tree: quoteTree } } },
+    { id: quoteControlID, source, reads: { parse: { tree: quoteTree } } },
+  ];
+  const inputs = jsonl("inputs.jsonl", [
+    { id, source, md: TEXT },
+    { id: boundaryID, source, md: "x\u0085**!Zed** y" },
+    { id: markerID, source, md: markerSpelling },
+    { id: plainID, source, md: plainSpelling },
+    { id: breakID, source, md: "<https://x.y/a>\\\n" },
+    { id: escapedID, source, md: "<https://x.y/a>\\\\\n" },
+    { id: quoteID, source, md: "> <https://x.y/a>\n>\n" },
+    { id: quoteControlID, source, md: "> <https://x.y/a>\n" },
+  ]);
+  const reference = jsonl("base.jsonl", [
+    {
+      id,
+      source,
+      reads: {
+        parse: { tree: paragraph(text(TEXT)) },
+        display_latest: { tree: paragraph(text(TEXT)) },
+        written: { refusal: { classes: ["ErrSchema"], message: `refused ${WORDS[1]}` } },
+        fragment: { refusal: { types: ["*errors.errorString"], message: `no ${WORDS[2]}` } },
+      },
+      facts: {
+        outline: { value: { [WORDS[0]]: 1 } },
+        tasks: { value: { Done: 0, Total: 1 } },
+      },
+    },
+    boundary,
+    htmlRecord(markerID, MARKER_HTML),
+    htmlRecord(plainID, PLAIN_HTML),
+    ...autolinkRecords,
+  ]);
+  const candidate = jsonl("head.jsonl", [
+    {
+      id,
+      source,
+      reads: {
+        parse: { tree: { type: "doc", content: [{ type: WORDS[1], content: [text(TEXT)] }] } },
+        display_latest: {
+          tree: {
+            type: "doc",
+            content: [
+              { type: "paragraph", attrs: { [WORDS[2]]: WORDS[0] }, content: [text(TEXT)] },
+            ],
+          },
+        },
+        written: { tree: paragraph(text(TEXT)) },
+        fragment: { tree: paragraph(text(TEXT)) },
+      },
+      facts: {
+        outline: { value: { [WORDS[0]]: 2 } },
+        tasks: { value: { Done: 1, Total: 1 } },
+      },
+    },
+    boundary,
+    htmlRecord(markerID, MARKER_HTML),
+    htmlRecord(plainID, PLAIN_HTML),
+    ...autolinkRecords,
+  ]);
+  const browser = jsonl("browser.jsonl", [
+    { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
+    { id: boundaryID, source, reads: { parse: { tree: paragraph(text("x\u0085!Zed y")) } } },
+    htmlRecord(markerID, MARKER_HTML_KEPT),
+    htmlRecord(plainID, PLAIN_HTML_KEPT),
+    ...autolinkRecords,
+  ]);
+
+  const run = Bun.spawnSync(
+    [
+      "bun",
+      join(import.meta.dir, "compare.ts"),
+      "--stage",
+      "2",
+      "--root",
+      root,
+      "--inputs",
+      inputs,
+      "--reference",
+      reference,
+      "--candidate",
+      candidate,
+      "--browser",
+      browser,
+      "--counts-only",
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  const output = `${run.stdout.toString()}${run.stderr.toString()}`;
+  const lines = output.split("\n");
+  /** The first row under a section's heading line and its column line. */
+  const rowUnder = (heading: string) => lines[lines.indexOf(heading) + 2];
+  rmSync(scratch, { recursive: true, force: true });
+
+  test("it runs", () => {
+    expect(run.exitCode).toBe(0);
+  });
+
+  test("it prints no word of the texts, no id and no message", () => {
+    for (const word of WORDS) expect(output.toLowerCase()).not.toContain(word.toLowerCase());
+    for (const inputID of [id, boundaryID, markerID, plainID, breakID, quoteID]) {
+      expect(output).not.toContain(inputID);
+    }
+    expect(output).not.toContain("span");
+    expect(output).not.toContain("x.y");
+  });
+
+  test("it labels each difference from the closed vocabulary, else other", () => {
+    expect(output).toContain("production:comment\tread:parse\tc\tother\t1");
+    expect(output).toContain("production:comment\tread:display_latest\tc\tother\t1");
+    expect(output).toContain("production:comment\tread:written\tc\trefusal ErrSchema→none\t1");
+    expect(output).toContain(
+      "production:comment\tread:fragment\tc\trefusal *errors.errorString→none\t1"
+    );
+    expect(output).toContain("production:comment\tfact:outline\tc\tother\t1");
+    expect(output).toContain("production:comment\tfact:tasks\tc\tfact field Done\t1");
+  });
+
+  test("it counts the U+0085 boundary class where only one parser keeps the mark", () => {
+    expect(lines).toContain("production:comment\t1\t1\t0\t0");
+    expect(lines).toContain("production:comment\tstrong\tisolated\t1\t1\t0");
+    expect(lines).toContain("production:comment\temphasis\toverlapping\t0\t0\t0");
+  });
+
+  test("it counts the hard-break HTML text with a marker and not the one without", () => {
+    expect(lines).toContain(
+      "html-after-hard-break-marker-line: inline HTML after a hard break, a later line of its " +
+        "value opening with a list or block marker"
+    );
+    // One text, in both trees, read differently, and by the indentation alone.
+    expect(lines).toContain("production:comment\t1\t0\t0\t1\t1\t1");
+  });
+
+  test("it counts each autolink paragraph end and not its control", () => {
+    // One text each, in both trees: the escaped backslash and the quote with no marker-only line
+    // are not counted.
+    expect(
+      rowUnder(
+        "autolink-hard-break-paragraph-end: a paragraph whose last inline is a hard break " +
+          "written after an autolink"
+      )
+    ).toBe("production:comment\t1\t0\t0\t1");
+    expect(
+      rowUnder(
+        "quote-autolink-marker-line-end: a quote paragraph that ends after an autolink, then a " +
+          "line of the quote marker alone"
+      )
+    ).toBe("production:comment\t1\t0\t0\t1");
+  });
+});

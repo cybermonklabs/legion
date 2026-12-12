@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // KeepNewest is how many of the most recently started builds Prune keeps beside the live ones: a
@@ -359,7 +359,7 @@ func NewStore(pool *store.Pool) *Store {
 // name no build can hold, since every stored path is a text value. Such a key is left out of the
 // statement, and a list of nothing else is answered as missing without asking.
 func (s *Store) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
-	unstorable := func(key string) bool { return !text.Storable(key) }
+	unstorable := func(key string) bool { return !plain.Storable(key) }
 	if slices.ContainsFunc(keys, unstorable) {
 		keys = slices.DeleteFunc(slices.Clone(keys), unstorable)
 	}

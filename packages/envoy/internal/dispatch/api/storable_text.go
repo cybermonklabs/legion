@@ -11,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // PostgreSQL's text and jsonb cannot hold U+0000, nor its text a byte sequence that is not UTF-8,
-// so any statement given caller text holding either fails (text.Storable). The API's input layer
+// so any statement given caller text holding either fails (plain.Storable). The API's input layer
 // refuses such text before anything is written: a JSON body when it is decoded (decodeJSON, and the
 // two readers that read one themselves: an artifact upload's and a credential relay's), a multipart
 // upload's fields, its markdown file and a binary file part's Content-Type, and every path and
@@ -30,7 +30,7 @@ import (
 // unstorableText refuses value when it holds U+0000 or a byte that is not UTF-8, naming field and
 // where the first such character stands, counted from 1 in UTF-16 units as the caps count (len16).
 func unstorableText(field, value string) *apiError {
-	if text.Storable(value) {
+	if plain.Storable(value) {
 		return nil
 	}
 	for at := 0; at < len(value); {
@@ -110,7 +110,7 @@ func unstorableQuery(raw string) *apiError {
 	// A query without a percent escape decodes to the text it is written as, plus spaces for its
 	// plus signs, so when that text is storable every name and value is, and the query is not
 	// parsed here a second time.
-	if strings.IndexByte(raw, '%') < 0 && text.Storable(raw) {
+	if strings.IndexByte(raw, '%') < 0 && plain.Storable(raw) {
 		return nil
 	}
 	query, _ := url.ParseQuery(raw)

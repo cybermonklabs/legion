@@ -3405,11 +3405,13 @@ install and one bundle build. Bazel builds the same bundle in
 `//packages/envoy/internal/dispatch/mdengine:engine_js`, and the Envoy Docker build in its web
 stage.
 
-The envoy-infra module reaches mdengine only through core's natslive tests, which import
-`internal/dispatch/delivery` and host-build `cmd/dispatch` (`dispatch_permissions_live_test.go`).
-So `envoy-infra-go` (that test's host build), `envoy-infra-build` (`go_vet_live`, a host vet of
+The untagged envoy-infra tests take the store's text rules through `internal/dispatch/text/plain`
+and link no engine. Core's `natslive` tests import `delivery`, whose `refs` and `specresults`
+dependencies link `pmdoc`, and host-build `cmd/dispatch` (`dispatch_permissions_live_test.go`).
+So `envoy-infra-go` (the test's host build), `envoy-infra-build` (`go_vet_live`, a host vet of
 the live tags), its `go-envoy-infra` fill and `release-envoy-infra.yaml`'s live-tag vet each run
-the action. The heldport wrapper, the release binaries and the untagged tests do not reach it.
+the action. The heldport wrapper, the provider, the release binaries and the untagged tests
+link no engine and keep their non-cgo builds.
 
 A script or test helper that builds such a command itself calls
 `packages/envoy/scripts/markdown-engine.sh [<tree>]` first: it builds the tree's bundle only where
@@ -3417,6 +3419,15 @@ none is there or an input is newer, so after the action it builds nothing, and i
 whose `go env CGO_ENABLED` is not 1. Rule 20 of `.github/scripts/check-workflow-files.sh`
 (`ci_workflow_rules.py`) refuses a job whose `run:` builds `./cmd/dispatch`, `./cmd/dispatch-seed`,
 `./loadtest` or `legionbench/cmd` with the host go unless the action runs before setup-go.
+
+The docs site's reference-binary and screenshot builds, and pi-legion's open-records tests,
+also build `cmd/dispatch` with the host Go, inside Bazel tests. Their jobs install LLVM before
+Go setup too, so discovery, a helper's build and execution all inherit one C toolchain.
+
+CodeQL is a main-only scan, not a pull-request check. Its Go extractor loads the workspace's
+packages with `go/packages` under the job's cgo environment, so it also prepares LLVM and the
+engine bundle: otherwise v8go's cgo import fails and extraction records package errors instead
+of complete types for the server.
 
 The browser binaries job and its fill do not export the variables; their build lines name them.
 The other binaries there, the session-stall builds of commands other than Dispatch, the release

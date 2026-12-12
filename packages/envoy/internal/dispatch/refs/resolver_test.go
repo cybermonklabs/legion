@@ -347,7 +347,7 @@ func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the comment's block mentions: %v", err)
 	}
-	// A `#b-` fragment names the block id after it (text.EncodeBlockID), so `#b-two` is block
+	// A `#b-` fragment names the block id after it (blockaddr.EncodeBlockID), so `#b-two` is block
 	// two of the document.
 	want := []string{"b1 -> issue:ACME-1", "b2 -> block:ACME-1/notes#two"}
 	if !reflect.DeepEqual(got, want) {

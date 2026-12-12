@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon no longer parses Dispatch Markdown or serializes document trees locally, and its
+  binaries link no Markdown engine. It checks a delayed post with Dispatch's body-check route,
+  reads a version's requirements from `typed_blocks`, reads plan task text from `content_from`
+  and `content_to`, and asks Dispatch's markdown-write route to write close-wait.md. Deploy a
+  Dispatch build with those routes and fields first: until it does, the affected registrations,
+  closes, defect calls, backward moves, plan reads and close-wait publications are refused or
+  retried, and nothing is recorded from a local parse.
+time: 2026-12-12T16:01:00Z
+custom:
+    Issue: pr8766

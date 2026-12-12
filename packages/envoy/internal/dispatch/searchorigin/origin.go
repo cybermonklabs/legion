@@ -6,7 +6,7 @@
 // client are text the caller wrote, which HTTP lets hold bytes that are not UTF-8 (Latin-1's é,
 // 0xE9), and a record's text column refuses such bytes, and U+0000, failing its whole insert. So
 // an Origin keeps each as text a column stores, each run of bytes that are not UTF-8, and each
-// U+0000, replaced by U+FFFD (text.StorableReplacement), cut to the line's bound as the line cuts
+// U+0000, replaced by U+FFFD (plain.StorableReplacement), cut to the line's bound as the line cuts
 // text (accesslog.Clip): at most 256 bytes, and, for text a column already stores, the very cut
 // the line keeps, so the record and the line name one caller and one client.
 //
@@ -21,7 +21,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun):
@@ -109,13 +109,13 @@ func Caller(ctx context.Context) (kind, id string) {
 }
 
 // keep is text a caller wrote as an origin stores it: each run of bytes that are not UTF-8, and
-// each U+0000, which a text column refuses, replaced by U+FFFD (text.StorableReplacement), then
+// each U+0000, which a text column refuses, replaced by U+FFFD (plain.StorableReplacement), then
 // cut to the line's bound as the line cuts it (accesslog.Clip), which drops a rune the cut splits,
 // so it is storable UTF-8 of at most 256 bytes. For text a column already stores it is Clip's cut
 // alone, byte for byte what the line names. accesslog itself keeps such bytes as they came, since
 // its line escapes them when it writes the field.
 func keep(written string) string {
-	return accesslog.Clip(text.StorableReplacement(written))
+	return accesslog.Clip(plain.StorableReplacement(written))
 }
 
 // WithAnswerer is ctx carrying origin, which FromRoute then answers for a search a route serves on

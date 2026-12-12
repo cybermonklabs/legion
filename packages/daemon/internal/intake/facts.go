@@ -2026,9 +2026,22 @@ type BackwardMove struct {
 	// that stands (record.Store.OpenStep), which a worker's turn behind its entry can match. 0 for
 	// the architect's move and for a claim that serves no entry, which nothing of an entry judges.
 	PhaseEntry int64
+	// CheckedReason is the post the API asked Dispatch to check for the task's phase it read
+	// (workflow's BackwardReasonText). ReasonRefusal is Dispatch's refusal of that post, nil where
+	// Dispatch took it. The workflow refuses a move whose post for the phase it reads under the
+	// fact's lock is another text, since that text was never checked.
+	CheckedReason string
+	ReasonRefusal *PostRefusal
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
+
+// PostRefusal is Dispatch's refusal of a post a fact would make: its words, and whether it refuses
+// an ask block rather than a bound.
+type PostRefusal struct {
+	Message       string
+	DecisionBlock bool
+}
 
 // RetryOrEscalateDecision is the architect's response to a held phase.
 type RetryOrEscalateDecision string

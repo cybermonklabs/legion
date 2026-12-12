@@ -60,8 +60,8 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 		t.Helper()
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
 		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
-			To: phase.Planning, Reason: "the plan misses a case"})
+		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
+			To: phase.Planning, Reason: "the plan misses a case"}))
 		withdrawnTo(t, phase.Planning, pool)
 		return pool
 	}

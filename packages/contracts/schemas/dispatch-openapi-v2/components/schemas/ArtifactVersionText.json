@@ -59,6 +59,12 @@
     },
     "token": {
       "type": "string"
+    },
+    "typed_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/VersionTypedBlock"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -902,7 +902,7 @@ func heldParentReaders() []heldParentReader {
 					if requester == claim.RoleArchitect {
 						move.By, move.Generation = by, generation
 					}
-					answers = append(answers, fmt.Sprintf("the %s's to %s: %s", requester, to, h.r.written(t, key, h.r.applying(move))))
+					answers = append(answers, fmt.Sprintf("the %s's to %s: %s", requester, to, h.r.written(t, key, h.r.applying(checkedMove(t, h.r.pool, move)))))
 				}
 			}
 			return answers

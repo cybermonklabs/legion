@@ -522,7 +522,11 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 		(document && fences.Opening.Start != 0) {
 		return whole, nil
 	}
-	content := withoutBlankEnds(columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, containerFactsOf(syntax)))
+	cut, cutOK := columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, block.Data.ContentColumns, containerFactsOf(syntax))
+	if !cutOK {
+		return whole, nil
+	}
+	content := withoutBlankEnds(cut)
 	if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
 		return "***" + content[len("---"):], nil
 	}
@@ -531,16 +535,20 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 
 // columnsOff is the lines of text from from to to, the lines of a typed block between its fences,
 // with columns columns taken off each, as the parser took them: starts is where the parser started
-// each line's content past the block's indentation (the directive's contentStarts), and facts the
-// container markers it read in text. With columns 0 it is the lines. Otherwise each line is
-// written from its start in starts, a line with none from its own start. The indentation before
-// that start is the columns the parser took, but for a tab it took only part of: the columns of
-// that tab it did not take are written as spaces, and so are the spaces and tabs the line's
-// content starts with, as many as the columns they reach. Then, while what follows is a container
-// marker the parser read there (containerFacts.markerAt), the marker is written as it stands and
-// the spaces and tabs after it as spaces, as many as the columns they span; then the rest of the
-// line as it stands. But a run after a list item's marker that reaches the line's end is kept as
-// it stands, and the walk stops there.
+// each line's content past the block's indentation (the directive's contentStarts), startColumns
+// the column the run of spaces and tabs at each of those starts reaches (its contentColumns), and
+// facts the container syntax it read in text. With columns 0 it is the lines. Otherwise each line
+// is written from its start in starts, a line with none from its own start: the run of spaces and
+// tabs there is written as spaces, as many as the columns past columns that it reaches, the rest
+// of a tab the parser took only part of among them. Then, while what follows is a container marker
+// the parser read there (containerFacts.markerAt), the marker is written as it stands and the run
+// after it as spaces, as many as the columns it spans; then the rest of the line as it stands. But
+// a run after a list item's marker that reaches the line's end is kept as it stands, and the walk
+// stops there. Every column is the parser's, recorded at a content start whose run ends where the
+// written run ends (containerFacts.runColumns); ok is false where the parser recorded none for a
+// run written as spaces, and the caller then answers the block uncut. Where a line of a code
+// block's code starts inside such a run, only the columns before the code are written as spaces,
+// and the code as the parser reads it, a tab in it kept (containerFacts.writeCodeLead).
 //
 // The parser measures every tab from the column it stands at, after a list marker and after `>`
 // too. Kept as a tab, a tab past columns would reach another stop once the line starts columns
@@ -550,47 +558,62 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 // reaches the column it reaches in the stored text, less the columns taken off the line's start,
 // so it moves nothing after it. A tab the parser reads as text, in code or after a marker it does
 // not read as one, is kept as it stands.
-func columnsOff(text string, from, to, columns int, starts []int, facts containerFacts) string {
+func columnsOff(text string, from, to, columns int, starts, startColumns []int, facts containerFacts) (string, bool) {
 	if columns == 0 {
-		return text[from:to]
+		return text[from:to], true
 	}
+	reached := facts.runColumns(text, starts, startColumns)
 	var written strings.Builder
 	written.Grow(to - from)
 	for lineStart := from; lineStart < to; {
-		line := text[lineStart:to]
-		if end := strings.IndexByte(line, '\n'); end >= 0 {
-			line = line[:end+1]
+		lineEnd := to
+		if end := strings.IndexByte(text[lineStart:to], '\n'); end >= 0 {
+			lineEnd = lineStart + end + 1
 		}
 		for len(starts) > 0 && starts[0] < lineStart {
 			starts = starts[1:]
 		}
-		at := 0
-		if len(starts) > 0 && starts[0] < lineStart+len(line) {
-			at = starts[0] - lineStart
+		at := lineStart
+		if len(starts) > 0 && starts[0] < lineEnd {
+			at = starts[0]
 		}
-		_, column := blankRun(line[:at], 0, 0)
-		at, reached := blankRun(line, at, column)
-		writeSpaces(&written, reached-columns)
-		column = reached
+		runStart := at
+		at = runEnd(text[:lineEnd], at)
+		column, ok := reached[at]
+		if !ok {
+			return "", false
+		}
+		if facts.writeCodeLead(&written, text, runStart, at, column, columns, lineEnd) {
+			lineStart = lineEnd
+			continue
+		}
+		writeSpaces(&written, column-columns)
 		for {
-			end, quoted := facts.markerAt(lineStart + at)
+			end, quoted := facts.markerAt(at)
 			if end < 0 {
 				break
 			}
-			end -= lineStart
-			written.WriteString(line[at:end])
-			at, column = end, column+end-at
-			runEnd, reached := blankRun(line, at, column)
-			if !quoted && (runEnd == len(line) || line[runEnd] == '\n' || line[runEnd] == '\r') {
+			written.WriteString(text[at:end])
+			next := runEnd(text[:lineEnd], end)
+			if !quoted && (next == lineEnd || text[next] == '\n' || text[next] == '\r') {
+				at = end
 				break
 			}
-			writeSpaces(&written, reached-column)
-			at, column = runEnd, reached
+			nextColumn, ok := reached[next]
+			if !ok {
+				return "", false
+			}
+			if facts.writeCodeLead(&written, text, end, next, nextColumn, column+end-at, lineEnd) {
+				at = lineEnd
+				break
+			}
+			writeSpaces(&written, nextColumn-column-(end-at))
+			at, column = next, nextColumn
 		}
-		written.WriteString(line[at:])
-		lineStart += len(line)
+		written.WriteString(text[at:lineEnd])
+		lineStart = lineEnd
 	}
-	return written.String()
+	return written.String(), true
 }
 
 // writeSpaces writes count spaces, and none when count is below one.
@@ -600,18 +623,12 @@ func writeSpaces(written *strings.Builder, count int) {
 	}
 }
 
-// blankRun is where the run of spaces and tabs in line from at ends, and the column it reaches
-// from column, a space one column and a tab reaching the next multiple of four, as the parser
-// counts a line's columns.
-func blankRun(line string, at, column int) (end, reached int) {
-	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
-		if line[at] == '\t' {
-			column += 4 - column%4
-		} else {
-			column++
-		}
+// runEnd is where the run of spaces and tabs in text from at ends.
+func runEnd(text string, at int) int {
+	for at < len(text) && (text[at] == ' ' || text[at] == '\t') {
+		at++
 	}
-	return at, column
+	return at
 }
 
 // withoutBlankEnds is lines from the first that holds more than whitespace to the line ending

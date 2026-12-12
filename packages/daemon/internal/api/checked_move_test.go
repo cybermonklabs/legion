@@ -1,0 +1,32 @@
+package api
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// checkedMove is move as the route hands the workflow a backward move (checkBackwardReason):
+// carrying the post the move makes for the phase its task stands in as the record holds it now
+// (workflow.Engine.BackwardReasonText), as a post Dispatch took. A move the workflow refuses
+// before it reads the reason carries none. It reads the record alone and calls nothing outside it.
+func checkedMove(t testing.TB, pool store.TxPool, move intake.BackwardMove) intake.BackwardMove {
+	t.Helper()
+	engine := workflow.New(record.NewStore(), workflow.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		text, err := engine.BackwardReasonText(ctx, tx, move)
+		move.CheckedReason = text
+		return err
+	}); err != nil {
+		t.Fatalf("compose the checked post of the move of %s: %v", move.Issue, err)
+	}
+	return move
+}

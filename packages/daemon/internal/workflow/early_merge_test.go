@@ -244,7 +244,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	const reason = "its pull request has merged; a merged change never moves back"
 	back := func(id string, requester claim.Role, from phase.Phase) {
 		t.Helper()
-		move := intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Implementing, Reason: "the spec changed"}
+		move := checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Implementing, Reason: "the spec changed"})
 		if requester == claim.RoleArchitect {
 			// An architect's request names the claim, the generation and the run of accepting its
 			// route read, which the workflow judges again (rootsMoveBack).

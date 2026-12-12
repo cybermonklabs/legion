@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,199 @@
+@@ -21,83 +21,206 @@
   * any app-shell singleton.
   */
  
@@ -126,7 +126,6 @@
 +import type * as Y from "yjs";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
-+import { authoredTrackerPlugin } from "./authored-tracker";
  import {
 -  dispatchMarkPlugins,
 -  remarkDispatchMarksPlugin,
@@ -138,6 +137,13 @@
 -import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 -import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 -import { remarkSoftBreakAsSpace } from "./dispatch-soft-breaks";
++  assemblyParse,
++  guardedParse,
++  type MarkdownAssembly,
++  markdownAssemblyOf,
++} from "./assembly-identity";
++import { authoredTrackerPlugin } from "./authored-tracker";
++import {
 +  assertCreatable,
 +  type BlockSchema,
 +  blockSchemaPlugins,
@@ -259,11 +265,12 @@
 +} from "@milkdown/kit/prose/view";
 +export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
 +export type { Doc as YDoc } from "yjs";
++export type { MarkdownAssembly } from "./assembly-identity";
 +export { holdEditsToBlock } from "./block-edit-hold";
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +221,82 @@ export type {
+@@ -105,22 +228,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -350,7 +357,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +313,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +320,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -381,7 +388,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +345,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +352,103 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -460,6 +467,15 @@
    /** Serialize the current document to markdown via the configured serializer. */
    getMarkdown(): string;
 -  /** Replace the current document with parsed markdown. */
++  /** The assembly of the engine (./assembly-identity.ts) the functions Milkdown's `parserCtx`
++   *  and `serializerCtx` hold now belong to, for a browser check that reads which parser and
++   *  writer the editor runs; `undefined` for a function of none. An identity, through which no
++   *  parse or write is reached. It reads the editor's ctx, so it throws after teardown, as
++   *  `getMarkdown` does. */
++  markdownAssembly(): {
++    readonly parser: MarkdownAssembly | undefined;
++    readonly serializer: MarkdownAssembly | undefined;
++  };
 +  /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
 +   *  it, so it throws for content the editor may not create yet; one that takes no edits only
 +   *  shows it. */
@@ -479,7 +495,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +441,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +457,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -591,7 +607,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +552,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +568,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -605,7 +621,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +583,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +599,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -622,7 +638,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +597,233 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +613,232 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -648,11 +664,10 @@
 +  const schema = ctx.get(schemaCtx);
 +  schema.cached.domParser = creatableDomParser(schema, blockSchema);
 +  const parse = ctx.get(parserCtx);
-+  ctx.set(parserCtx, (markdown) => {
-+    const doc = parse(markdown);
-+    assertCreatable(blockSchema, doc.content);
-+    return doc;
-+  });
++  ctx.set(
++    parserCtx,
++    guardedParse(parse, (doc) => assertCreatable(blockSchema, doc.content))
++  );
 +}
 +
 +/**
@@ -875,7 +890,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +833,114 @@ export async function createProofEditor(
+@@ -304,49 +848,114 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -969,7 +984,7 @@
 +  });
 +
    editor.action((ctx) => {
-+    ctx.set(parserCtx, (markdown) => engine.parseMarkdown(markdown, "inline"));
++    ctx.set(parserCtx, assemblyParse(engine, "inline"));
 +    ctx.set(serializerCtx, engine.serializeMarkdown);
 +    if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
      setDefaultMarkdownParser(ctx.get(parserCtx));
@@ -1009,7 +1024,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +948,199 @@ export async function createProofEditor(
+@@ -354,91 +963,205 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1078,6 +1093,12 @@
        const serializer = editor.ctx.get(serializerCtx);
        return serializer(view.state.doc);
      },
++    markdownAssembly() {
++      return {
++        parser: markdownAssemblyOf(editor.ctx.get(parserCtx)),
++        serializer: markdownAssemblyOf(editor.ctx.get(serializerCtx)),
++      };
++    },
      setMarkdown(markdown: string): void {
 -      // Markdown import only: soft line breaks become spaces here and in the headless parser,
 -      // never in the shared parserCtx, which the clipboard plugin also runs text/plain pastes
@@ -1254,7 +1275,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1150,147 @@ export async function createProofEditor(
+@@ -448,16 +1171,147 @@ export async function createProofEditor(
        }
        return null;
      },

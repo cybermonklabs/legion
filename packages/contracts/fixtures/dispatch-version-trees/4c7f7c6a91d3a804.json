@@ -1,0 +1,49 @@
+{
+  "markdown": "# R\n\nDelivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2.\n\n:::requirement{#r1}\nR's own.\n:::\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "R"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Delivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2."
+          }
+        ]
+      },
+      {
+        "type": "requirement",
+        "attrs": {
+          "blockId": "r1"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "R's own."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "r1",
+      "type": "requirement"
+    }
+  ]
+}

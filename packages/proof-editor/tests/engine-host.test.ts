@@ -5,7 +5,7 @@
  * parse builds, with ids minted and with none, and that document writes through the host to the
  * bytes `serializeMarkdown` writes, so tracking where each block stands changes nothing the writer
  * writes. Each answer's blocks lie inside the Markdown in document order, a read's for the blocks
- * that hold a place in it, a write's for every block of the document.
+ * that hold a place in it, a write's for every block but unidentified descendants of a table.
  *
  * A read's blocks cut the Markdown at each block's mdast range, in UTF-8 bytes, in a list inside a
  * quote inside a typed block. A write's block of a nested list item's paragraph begins after the
@@ -41,17 +41,18 @@ function ordinalIds(json: unknown): unknown {
   });
 }
 
-/** The paths of `doc`'s block nodes, in document order. */
-function blockPaths(doc: ProseMirrorNode): number[][] {
+/** The paths of `doc`'s block nodes, in document order. A write leaves out the unidentified
+ *  descendants of a table: padding can make many such cells, and no caller needs their spans. */
+function blockPaths(doc: ProseMirrorNode, written = false): number[][] {
   const paths: number[][] = [];
-  const visit = (node: ProseMirrorNode, path: number[]) => {
+  const visit = (node: ProseMirrorNode, path: number[], insideTable: boolean) => {
     node.forEach((child, _offset, index) => {
       if (!child.isBlock) return;
-      paths.push([...path, index]);
-      if (!child.isTextblock) visit(child, [...path, index]);
+      if (!written || !insideTable || child.attrs[BLOCK_ID_ATTR]) paths.push([...path, index]);
+      if (!child.isTextblock) visit(child, [...path, index], insideTable || child.type.name === "table");
     });
   };
-  visit(doc, []);
+  visit(doc, [], false);
   return paths;
 }
 
@@ -115,7 +116,7 @@ test("every corpus file reads to the engine's document and writes to its bytes",
     const expected = minting.serializeMarkdown(mintedDoc);
     expect({ file, markdown: written.markdown }).toEqual({ file, markdown: expected });
     expect(written.blocks.map((span) => span.path.join())).toEqual(
-      blockPaths(mintedDoc).map((path) => path.join())
+      blockPaths(mintedDoc, true).map((path) => path.join())
     );
     expectWithin(written.blocks, expected);
   }
@@ -273,7 +274,8 @@ test("a write places a table cell whose HTML holds line endings", async () => {
   await host.ready;
   const cell = (type: string, content: DocumentJSON[]) => ({
     type,
-    content: [{ type: "paragraph", content }],
+    attrs: { blockId: type },
+    content: [{ type: "paragraph", attrs: { blockId: `${type}-paragraph` }, content }],
   });
   const doc = {
     type: "doc",
@@ -297,6 +299,27 @@ test("a write places a table cell whose HTML holds line endings", async () => {
   expect(cut(markdown, spanAt(blocks, [0]))).toBe(markdown.trimEnd());
   expect(cut(markdown, spanAt(blocks, [0, 1, 0]))).toBe('x <span a="\n- y\n">');
   expect(cut(markdown, spanAt(blocks, [0, 1, 0, 0]))).toBe('x <span a="\n- y\n">');
+});
+
+test("a write omits unidentified table descendants but keeps an identified paragraph under them", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const paragraph = { type: "paragraph", attrs: { blockId: "p1" }, content: [{ type: "text", text: "b" }] };
+  const { markdown, blocks } = answered(host.call({
+    op: "write",
+    doc: {
+      type: "doc",
+      content: [{
+        type: "table",
+        content: [
+          { type: "table_header_row", content: [{ type: "table_header", content: [{ type: "paragraph", content: [{ type: "text", text: "h" }] }] }] },
+          { type: "table_row", content: [{ type: "table_cell", content: [paragraph] }] },
+        ],
+      }],
+    },
+  }), "markdown");
+  expect(blocks.map(({ path }) => path)).toEqual([[0], [0, 1, 0, 0]]);
+  expect(cut(markdown, spanAt(blocks, [0, 1, 0, 0]))).toBe("b");
 });
 
 test("empty paragraphs between same-kind lists drop with stable separate-list read-backs in each container", async () => {
@@ -359,7 +382,7 @@ test("a write's blocks stand where joining a split surrogate pair leaves them", 
       { type: "text", text: "\u00A0text", marks: [{ type: "strong" }] },
     ],
   };
-  const cell = (content: DocumentJSON) => ({ type: "table_cell", content: [content] });
+  const cell = (content: DocumentJSON, blockId: string) => ({ type: "table_cell", attrs: { blockId }, content: [content] });
   const doc = {
     type: "doc",
     content: [
@@ -376,8 +399,8 @@ test("a write's blocks stand where joining a split surrogate pair leaves them", 
           {
             type: "table_row",
             content: [
-              cell(words),
-              cell({ type: "paragraph", content: [{ type: "text", text: "b" }] }),
+              cell(words, "astral-cell"),
+              cell({ type: "paragraph", content: [{ type: "text", text: "b" }] }, "plain-cell"),
             ],
           },
         ],
@@ -387,9 +410,9 @@ test("a write's blocks stand where joining a split surrogate pair leaves them", 
   const { markdown, blocks } = answered(host.call({ op: "write", doc }), "markdown");
   expect(markdown).toContain("| &#x10400;**&#xA0;text** | b |");
   expect(cut(markdown, spanAt(blocks, [0, 1, 0]))).toBe("&#x10400;**&#xA0;text**");
-  expect(cut(markdown, spanAt(blocks, [0, 1, 0, 0]))).toBe("&#x10400;**&#xA0;text**");
+  expect(spanAt(blocks, [0, 1, 0, 0])).toBeUndefined();
   expect(cut(markdown, spanAt(blocks, [0, 1, 1]))).toBe("b");
-  expect(cut(markdown, spanAt(blocks, [0, 1]))).toBe("| &#x10400;**&#xA0;text** | b |");
+  expect(spanAt(blocks, [0, 1])).toBeUndefined();
 });
 
 test("a strict read the reader refuses answers the refusal", async () => {

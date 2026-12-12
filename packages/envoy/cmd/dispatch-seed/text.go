@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // mentionKinds is every node kind refs/graph.go's nodeRegistry resolves that text can name, in the
@@ -77,7 +77,7 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 		component := p.components[nth%len(p.components)]
 		return "dispatch://" + p.projects[component.Project].Key + "/component/" + component.ID
 	case "block":
-		return p.documentReference(nth%len(p.documents)) + "#b-" + text.EncodeBlockID(firstParagraphBlock)
+		return p.documentReference(nth%len(p.documents)) + "#b-" + blockaddr.EncodeBlockID(firstParagraphBlock)
 	case "ask_block":
 		ask := p.asks[p.issueAsks[nth%len(p.issueAsks)]]
 		return "dispatch://" + p.issues[ask.Issue].Key + "/ask/" + ask.ID + "#b-" + askQuestionBlock
@@ -178,7 +178,7 @@ func (p *seedPlan) documentMentions(index int) []string {
 	if document.Chain >= 0 {
 		return []string{
 			p.documentReference(document.Chain),
-			p.documentReference(document.Chain) + "#b-" + text.EncodeBlockID(firstParagraphBlock),
+			p.documentReference(document.Chain) + "#b-" + blockaddr.EncodeBlockID(firstParagraphBlock),
 		}
 	}
 	if share(index, len(p.documents), p.sizes.DocumentMentions) == 0 {

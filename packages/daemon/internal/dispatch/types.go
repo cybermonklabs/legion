@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -131,7 +133,14 @@ type Client interface {
 	Ask(ctx context.Context, id string) (Ask, error)
 	// Reviews is every review Dispatch keeps of a document, newest first.
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
-	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
+	// DocumentBlocks reads the typed blocks Dispatch read from one stored document version, with
+	// Dispatch-Trees: 1. A server that answers no tree or block facts fails the read.
+	DocumentBlocks(ctx context.Context, artifactID string, version int) ([]dispatchblocks.Block, error)
+	// CheckBody asks Dispatch whether a body breaks the rules its message and comment routes hold.
+	CheckBody(ctx context.Context, body string) (*BodyRefusal, error)
+	// WriteMarkdown asks Dispatch's serializer to write a document tree the daemon built. A
+	// server without that route answers ErrRouteMissing, which a caller retries.
+	WriteMarkdown(ctx context.Context, doc dispatchbody.Node) (string, error)
 	// PlanDocument reads one version of a document with its typed blocks and the issue carrying
 	// it (the type DocumentVersion): what register_plan reads a plan from at the version its owner
 	// gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
@@ -907,7 +916,7 @@ type Artifact struct {
 }
 
 // Document says whether the artifact is a markdown document (Dispatch's kind `doc`), the one kind
-// whose version Client.DocumentVersion reads: a version of an image or a file is its bytes.
+// whose version Client.DocumentBlocks reads: a version of an image or a file is its bytes.
 func (a Artifact) Document() bool { return a.Kind == "doc" }
 
 // DocumentVersion is one version of a document as the daemon reads a plan from it (PlanDocument on
@@ -939,6 +948,11 @@ type DocumentBlock struct {
 // alone. No plan can be read from that Dispatch until it is upgraded; an empty plan is never
 // assumed.
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+
+// ErrNoBlockContent is PlanDocument's answer to a block that carries no content range: a Dispatch
+// of a build before content_from and content_to. The daemon cuts no opening line or fence itself,
+// so no plan is read from that Dispatch until it is upgraded.
+var ErrNoBlockContent = errors.New("Dispatch answered the block without its content range (content_from, content_to): it predates them; retry after the server is upgraded")
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it

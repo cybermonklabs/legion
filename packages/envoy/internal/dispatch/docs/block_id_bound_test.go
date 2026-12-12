@@ -12,14 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // boundSpec is a spec of two callouts and a paragraph. A browser edit gives the first callout and
-// its paragraph, and the second callout's paragraph, ids past text.MaxBlockIDBytes
+// its paragraph, and the second callout's paragraph, ids past blockaddr.MaxBlockIDBytes
 // (giveLongBlockIDs): the mention of CORE-2 then lies in no block the index can key, and the
 // mention of CORE-1 in a long-id paragraph inside the callout `outer`.
 const boundSpec = ":::callout{#first kind=\"note\" title=\"\"}\nShip it after dispatch://CORE-2.\n:::\n\n" +
@@ -98,7 +98,7 @@ func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *
 	var texts int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from document_block_texts where artifact_id = $1 and length(block_id) > $2
-	`, artifactID, text.MaxBlockIDBytes).Scan(&texts); err != nil || texts != 0 {
+	`, artifactID, blockaddr.MaxBlockIDBytes).Scan(&texts); err != nil || texts != 0 {
 		t.Fatalf("document_block_texts holds %d texts under a long id (%v), want none", texts, err)
 	}
 	if pairs := blockPairsOf(t, database, artifactID); len(pairs) != 1 || pairs[0].BlockID != "outer" || pairs[0].ToKind != "issue" || pairs[0].ToID != "CORE-1" {

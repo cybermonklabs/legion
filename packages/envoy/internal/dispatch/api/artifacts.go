@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -333,7 +333,7 @@ func documentTextRefusal[T string | []byte](content T, file bool) error {
 // unstorableDocumentText is unstorableText of content, a document's text as a string or as bytes,
 // read without a copy where bytes are storable, as nearly every text is.
 func unstorableDocumentText[T string | []byte](field string, content T) *apiError {
-	if raw, isBytes := any(content).([]byte); isBytes && text.StorableBytes(raw) {
+	if raw, isBytes := any(content).([]byte); isBytes && plain.StorableBytes(raw) {
 		return nil
 	}
 	return unstorableText(field, string(content))
@@ -1605,6 +1605,9 @@ type artifactVersionText struct {
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	// TypedBlocks is the installed schema's typed blocks in MarkdownTree, in document order,
+	// with block[] references decoded. It is present, even when empty, with MarkdownTree only.
+	TypedBlocks *[]model.VersionTypedBlock `json:"typed_blocks,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
@@ -1768,6 +1771,9 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
+		if wantsDisplayTrees(r) {
+			answer.TypedBlocks = versionTreeBlocks(r.Context(), markdown, answer.MarkdownTree)
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}

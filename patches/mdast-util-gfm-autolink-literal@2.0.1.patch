@@ -1,0 +1,32 @@
+diff --git a/lib/index.js b/lib/index.js
+index c5ca771c24dd914e342f791716a822431ee32b3a..2dcfce717ffa3775a123865d8269d57aae8aa61e 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -128,11 +128,26 @@ function exitLiteralAutolink(token) {
+ 
+ /** @type {FromMarkdownTransform} */
+ function transformGfmAutolinkLiterals(tree) {
++  const email = /(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu
++  const exec = email.exec
++  // The pattern requires `@`, so a suffix without one cannot match. Returning no match and
++  // resetting `lastIndex` there is the pattern's own result; where `@` remains, run it unchanged.
++  // Without this check, text such as `a_` repeated makes the pattern start at every `_` and scan
++  // the remaining text each time before finding no `@`.
++  email.exec = function (value) {
++    if (value.indexOf('@', this.lastIndex) < 0) {
++      this.lastIndex = 0
++      return null
++    }
++
++    return exec.call(this, value)
++  }
++
+   findAndReplace(
+     tree,
+     [
+       [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
+-      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [email, findEmail]
+     ],
+     {ignore: ['link', 'linkReference']}
+   )

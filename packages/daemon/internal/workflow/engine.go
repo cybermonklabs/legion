@@ -3394,9 +3394,15 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return refused("BACKWARD_REFUSED", fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back",
 			fact.Requester, issue.Key, fact.To)), nil
 	}
-	// The move posts its reason on the issue, so a reason Dispatch would refuse there is refused
-	// here, before anything moves (backwardReasonRefusal).
-	if code, why := backwardReasonRefusal(issue.Phase, fact.To, fact.Reason); code != "" {
+	// The move posts its reason on the issue. The API asked Dispatch to check that post before
+	// this transaction, for the phase it read (BackwardReasonText), and the fact carries the text
+	// it checked. A move that carries another text than the post it makes now was checked for a
+	// phase the task has left, or was never checked, so it is refused and its caller asks again.
+	if text := backwardMoveReason(issue.Phase, fact.To, fact.Reason); text != fact.CheckedReason {
+		return refused("BACKWARD_STALE_ENTRY", fmt.Sprintf("the backward move's reason was not checked with Dispatch for the phase %s stands in now, %s. "+
+			"Read the run that stands before you move it back. This move changed nothing.", issue.Key, issue.Phase)), nil
+	}
+	if code, why := backwardReasonRefusal(fact.ReasonRefusal); code != "" {
 		return refused(code, why), nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -3848,6 +3854,21 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 		return nil, false, err
 	}
 	return nil, signOffAccepts(s.issue, s.walk, pr), nil
+}
+
+// BackwardReasonText is the post the backward move would make for the phase of the task the move
+// is of, read as backward reads it. A move the workflow refuses before it reads the reason answers
+// "", and backward refuses it for that reason first.
+func (e *Engine) BackwardReasonText(ctx context.Context, tx pgx.Tx, fact intake.BackwardMove) (string, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return "", err
+	}
+	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
+	if err != nil || refusal != nil {
+		return "", err
+	}
+	return backwardMoveReason(s.issue.Phase, fact.To, fact.Reason), nil
 }
 
 // signOffAccepts says whether the sign-off of issue, the copy read for the task the sign-off

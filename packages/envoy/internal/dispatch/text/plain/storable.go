@@ -1,4 +1,10 @@
-package text
+// Package plain holds the rules of Dispatch's text that read no Markdown: whether PostgreSQL can
+// store a text, a text made storable, a text cut at a whole character, and the component id's
+// charset. It imports the standard library alone, so a package that needs only these rules (the
+// store's record of GitHub reads, the model, the architecture notes and the commands built on
+// them) links no Markdown engine; internal/dispatch/text, which reads Markdown through the engine,
+// is built on it.
+package plain
 
 import (
 	"bytes"

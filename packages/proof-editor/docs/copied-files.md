@@ -257,9 +257,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
 74. `src/lib-headless.ts` imports `hardBreakHandlers` from `./hard-break-before-html` and spreads what it answers for the engine's own syntax read without the typed-block step in its markdown writer's `handlers`, in `serializeProcessor`'s remark-stringify options, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module; the live editor writes through that writer (85).
-    In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
+    In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as a backslash, a line ending, then the HTML, four spaces past the paragraph's content where the engine opens a block of HTML at the start of the line.
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
-    After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
@@ -348,6 +347,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It re-exports `readAskBlocks` and `askBlockNodes` from legion's own `./ask-block-reader`, the one reader of a document's question blocks: `askBlockNodes` gives every question block node, and `readAskBlocks` the first of each id.
     Its `parseSyntax` takes a fourth argument, `typedBlocks: "none"`, which reads the same assembly's syntax tree through its processor with no typed-block step, as the writer's own probes do: every container directive stays a directive with every attribute its opening line writes.
     It re-exports `DirectiveAttributeFacts` and `DirectiveAttributesFacts` from legion's own `./syntax-facts`, where each attribute of a container directive's `{…}` stands.
+
+90. Which assembly the live editor's parse and write belong to, through legion's own `./assembly-identity`.
+    `src/lib-headless.ts`'s `createHeadlessProof` records the write of each assembly it builds with the options it was built with (`registerAssembly`), with a comment naming the module.
+    `src/lib.ts` sets `parserCtx` to that module's `assemblyParse` of its engine with soft breaks `'inline'` in place of its own closure, its `installCreationGate` wraps the parse through the module's `guardedParse`, and its handle's new `markdownAssembly` answers the module's `markdownAssemblyOf` for what `parserCtx` and `serializerCtx` hold: an identity a browser check reads (`packages/dispatch/e2e/one-markdown-engine.e2e.ts`), through which no parse or write is reached.
+    It re-exports the module's `MarkdownAssembly`.
 
 ## The two micromark copies
 
