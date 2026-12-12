@@ -91,6 +91,7 @@
       "!packages/envoy/internal/intake/processor/testdata/ci-lane/*.golden.json",
       "!packages/envoy/internal/intake/receiver/testdata/slack/event_callback.json",
       "!packages/envoy/internal/intake/receiver/testdata/slack/url_verification.json",
+      "!packages/envoy/internal/webhook/testdata/slack-*.json",
       "!packages/envoy/internal/intake/reconcile/testdata/covered-repositories-*.json",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/internal/explaintest/testdata/**",
