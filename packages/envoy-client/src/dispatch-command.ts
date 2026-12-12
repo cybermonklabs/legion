@@ -575,7 +575,6 @@ export function parseCommand(
     };
   }
   const surface = surfaceFor(tool);
-  const rest = given;
   let positionalIndex = 0;
   let sawFlag = false;
 
@@ -659,9 +658,11 @@ export function parseCommand(
       return undefined;
     }
   };
+  const literalDashRefusal = (name: string): string =>
+    `${name} - is not accepted. Give the literal ${name}; dispatch ${surface.command} does not read values from stdin.`;
 
-  for (let index = 0; index < rest.length; index++) {
-    const token = rest[index] as string;
+  for (let index = 0; index < given.length; index++) {
+    const token = given[index] as string;
     if (!token.startsWith("--")) {
       if (surface.positional !== undefined) {
         const field = surface.positional.fields[positionalIndex];
@@ -669,9 +670,7 @@ export function parseCommand(
           refusePositional(surface.positional.refusal);
         } else if (token === "-") {
           bareDashes.add(`<${field}>`);
-          problems.push(
-            `<${field}> - is not accepted. Give the literal <${field}>; dispatch ${surface.command} does not read values from stdin.`
-          );
+          problems.push(literalDashRefusal(`<${field}>`));
         } else {
           args[field] = token;
           setBy.set(field, `<${field}>`);
@@ -711,7 +710,7 @@ export function parseCommand(
     const entry = surface.flags.get(flag);
     if (entry === undefined) {
       problems.push(`unknown flag ${flag}`);
-      const next = rest[index + 1];
+      const next = given[index + 1];
       if (inline === undefined && next !== undefined && !next.startsWith("--")) index++;
       continue;
     }
@@ -735,7 +734,7 @@ export function parseCommand(
     }
     let value = inline;
     if (value === undefined) {
-      const next = rest[index + 1];
+      const next = given[index + 1];
       // A value that starts with `--` is written `--flag=--value`, so a typo'd next flag reads
       // as this flag's missing value rather than as its text.
       if (next === undefined || next.startsWith("--")) {
@@ -760,7 +759,7 @@ export function parseCommand(
           bareDashes.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
-              ? `${flag} - is not accepted. Give the literal ${flag}; dispatch ${surface.command} does not read values from stdin.`
+              ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
         }
