@@ -1,5 +1,6 @@
 /** @stack real */
-import { gfmItems } from "../web/src/__tests__/markdown-list-items";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmItems, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { expect, test } from "./test";
 import { caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
@@ -14,6 +15,7 @@ const cases = [
   { label: "Tab keeps a lazy literal quote tab", key: "Tab", before: "- z\n- a\n  > p\n        >\tq", words: "a", delta: 1, literal: ">\tq" },
   { label: "Shift+Tab keeps a lazy literal quote tab", key: "Shift+Tab", before: "- z\n  - a\n    > p\n          >\tq", words: "a", delta: -1, literal: ">\tq" },
   { label: "Tab expands the outer quote when an inner quote is lazy", key: "Tab", before: "- z\n- a\n   > > p\n   >\tq", words: "a", delta: 1, last: "     >    q" },
+  { label: "Tab keeps an empty quote tab", key: "Tab", before: "- old\n- move\n  >\t", at: 12, item: 1, delta: 1, last: "    >\t", placed: 14 },
 ] as const;
 
 for (const scenario of cases) {
@@ -44,6 +46,7 @@ for (const scenario of cases) {
     const selection = await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]);
     expect(selection[0]).toBe(selection[1]);
     if ("words" in scenario) expect(after.slice(selection[0] - scenario.words.length, selection[0])).toBe(scenario.words);
+    if ("placed" in scenario) expect(selection).toEqual([scenario.placed, scenario.placed]);
     console.log("CONTAINER_BOUNDARY " + JSON.stringify({ label: scenario.label, before: scenario.before, after, selection, items: gfmItems(after) }));
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(scenario.before);
@@ -104,6 +107,94 @@ for (const [kind, before] of [
     await expect(field).toHaveValue(after);
     await expect(field).toBeFocused();
     expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([8, 8]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const [label, before, after, placed] of [
+  ["empty adopted item", "- z\n  - a\n  -", "- z\n- a\n  -", 7],
+  ["empty adopted item before a quote", "- z\n  - a\n  -\n    > q", "- z\n- a\n  -\n    > q", 7],
+  ["ordered inner list from two", "- z\n  - a\n  - 2. x", "- z\n  - a\n  - 2. x", 9],
+  ["shared parent marker", "- z\n  - - a\n  - b", "- z\n  -\n  - a\n  - b", 13],
+  ["shared marker after a continuation", "- y\n  z\n  - - a", "- y\n  z\n  -\n  - a", 17],
+  ["unmoved sibling tab", "- z\n  - a\n  -\tb\n    -\tc", "- z\n- a\n  -\tb\n    -\tc", 7],
+  ["unmoved quoted sibling tab", "> - z\n>   - a\n>   -\tb", "> - z\n> - a\n>   -\tb", 11],
+] as const) {
+  // SLOW(>=2s): Drives Shift-Tab in the real textarea, including native undo and refusals.
+  test(`container lift without added blanks: ${label}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("a") + 1);
+    await field.press("Shift+Tab");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    if (after !== before) {
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(before);
+    }
+  });
+}
+
+for (const [id, before, at, after, placed] of [
+  ["P-code", "-    ab\n\n    code", 6, "-    a\n-    b\n\n    code", 12],
+  ["P-sibling", "-  ab\n  - kid", 4, "-  a\n-  b\n  - kid", 8],
+  ["P-lazy-dash", "-    ab\n    - kid", 6, "-    a\n-    b\n    - kid", 12],
+  ["P-lazy-quote", "-    ab\n    > kid", 6, "-    a\n-    b\n    > kid", 12],
+  ["P-digit", "9.   ab\n\n    code", 6, "9.   a\n10.  b\n\n    code", 12],
+  ["P-quoted", "> -    ab\n>\n>     code", 8, "> -    a\n> -    b\n>\n>     code", 16],
+  ["P-tab", "-\t ab\n\n    code", 4, "-\t a\n-    b\n\n    code", 10],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea and checks its native undo step.
+  test(`newline retains split content column: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+function codeKinds(markdown: string) {
+  let inline = 0;
+  let block = 0;
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "inlineCode") inline++;
+    if (node.type === "code") block++;
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(fromMarkdown(markdown));
+  return { inline, block };
+}
+
+for (const [id, before, at] of [
+  ["I-code-blank", "- a ```x\n   y``` z", 11],
+  ["I-code-blank-indent", "- a ```x\n   y``` z", 9],
+  ["I-code-blank-tab", "- a ```x\n  \ty``` z", 11],
+  ["I-code-blank-quote", "> - a ```x\n>    y``` z", 15],
+] as const) {
+  // SLOW(>=2s): Splits inline code in the real textarea, then undoes the edit.
+  test(`newline keeps inline code: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    expect(codeKinds(before)).toEqual({ inline: 1, block: 0 });
+    await field.press("Enter");
+    const after = await field.inputValue();
+    expect(codeKinds(after)).toEqual({ inline: 2, block: 0 });
+    const items = gfmItems(after);
+    expect(items).toHaveLength(2);
+    expect(items[0][0]).toMatch(/^a(?:\s|$)/);
+    expect(items[1][0]).toMatch(/(?:\s|^)z$/);
+    await expect(field).toBeFocused();
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
   });

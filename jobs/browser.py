@@ -60,6 +60,7 @@ CONTROL_CLIENTS = [
     ('r14', 'commit', '16fbb6d4e759aac7ab7208ad640914d0c5a5217a'),
     ('marker-padding', 'helpers', MARKER_PADDING_CONTROL),
     ('new-item-marker', 'helpers', 'aa58e87cdbede464772719b1f6bdccf4abcc6dda'),
+    ('reader-boundaries', 'helpers', '6d686219bead33453530945ed76be5d76e3c0cca'),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
@@ -231,5 +232,21 @@ def body(job):
         raise jobs.Failure('browser rows failed: ' + json.dumps({'failed': failed, 'wrong_controls': wrong}))
 
 
+def collect(job):
+    server = jobs.SRC / 'packages/envoy/dispatch-e2e'
+    client = jobs.SRC / 'packages/dispatch/web/dist'
+    contracts = jobs.SRC / 'packages/contracts/dist'
+    tested = job.state.get('tested')
+    if tested is None or not server.is_file() or not client.is_dir() or not contracts.is_dir():
+        return
+    built = jobs.OUT / 'browser/build'
+    built.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(server, built / 'dispatch-e2e')
+    shutil.copytree(client, built / 'web-dist')
+    shutil.copytree(contracts, built / 'contracts-dist')
+    (built / 'tested.json').write_text(json.dumps(tested, indent=2) + '\n')
+    print('BROWSER_BUILD ' + json.dumps({'directory': 'browser/build', 'tested': tested}), flush=True)
+
+
 if __name__ == '__main__':
-    jobs.main('browser', body)
+    jobs.main('browser', body, collect)

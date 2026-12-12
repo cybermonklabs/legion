@@ -119,7 +119,26 @@
       "container boundary moves an empty item before its first HTML without adding a blank",
       "container boundary moves an empty item before its first table without adding a blank",
       "container boundary moves an empty item before its first thematic break without adding a blank",
-      "container boundary moves an empty item before its first ordered list from 2 without adding a blank"
+      "container boundary moves an empty item before its first ordered list from 2 without adding a blank",
+      "container lift without added blanks: empty adopted item",
+      "container lift without added blanks: empty adopted item before a quote",
+      "container lift without added blanks: ordered inner list from two",
+      "container lift without added blanks: shared parent marker",
+      "container lift without added blanks: shared marker after a continuation",
+      "container lift without added blanks: unmoved sibling tab",
+      "container lift without added blanks: unmoved quoted sibling tab",
+      "container boundary move: Tab keeps an empty quote tab",
+      "newline retains split content column: P-code",
+      "newline retains split content column: P-sibling",
+      "newline retains split content column: P-lazy-dash",
+      "newline retains split content column: P-lazy-quote",
+      "newline retains split content column: P-digit",
+      "newline retains split content column: P-quoted",
+      "newline retains split content column: P-tab",
+      "newline keeps inline code: I-code-blank",
+      "newline keeps inline code: I-code-blank-indent",
+      "newline keeps inline code: I-code-blank-tab",
+      "newline keeps inline code: I-code-blank-quote"
     ]
   }
 ]

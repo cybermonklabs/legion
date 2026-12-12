@@ -148,5 +148,53 @@
     "entry": "e2e/container-boundaries.e2e.ts::container boundary moves an empty item before its first quote without adding a blank$",
     "dist": "dist-new-item-marker",
     "expect": 1
+  },
+  {
+    "label": "control-lift-empty-adopted-item",
+    "entry": "e2e/container-boundaries.e2e.ts::container lift without added blanks: empty adopted item$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-lift-empty-before-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::container lift without added blanks: empty adopted item before a quote$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-lift-ordered-inner-list",
+    "entry": "e2e/container-boundaries.e2e.ts::container lift without added blanks: ordered inner list from two$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-lift-shared-parent-marker",
+    "entry": "e2e/container-boundaries.e2e.ts::container lift without added blanks: shared parent marker$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-lift-shared-marker-continuation",
+    "entry": "e2e/container-boundaries.e2e.ts::container lift without added blanks: shared marker after a continuation$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-split-owner",
+    "entry": "e2e/container-boundaries.e2e.ts::newline retains split content column: P-code$",
+    "dist": "dist-reader-boundaries",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-inline-code",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps inline code: I-code-blank$",
+    "dist": "dist-reader-boundaries",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-empty-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab keeps an empty quote tab$",
+    "dist": "dist-reader-boundaries",
+    "expect": 1
   }
 ]
