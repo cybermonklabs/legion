@@ -2449,7 +2449,7 @@ Every line writes an absent value as a missing key: a value the call did not hav
 An empty list is `[]`, a false value is `false`, and no time is written as a zero time.
 Nested values are JSON objects whose keys are those of the daemon's own records.
 The free texts inside nested values, `rules.unread`, the reviewer's `decision.body` and `decision.refused`, and the start line's `unread.reason`, have a URL's credentials replaced, as every top-level text of the daemon's log has (`redact.URLCredentials`).
-A time is RFC 3339 with up to nine fractional digits, in the zone of the daemon's host, whose offset it carries (`Z` where that zone is UTC).
+A time is RFC 3339 with up to nine fractional digits, and carries the offset of its zone: a time the daemon's clock or its store gave is in the zone of the daemon's host (`Z` where that zone is UTC), and a time GitHub or Dispatch gave keeps the offset it came with.
 
 **`workflow: the conflict rule was evaluated`** is written once after each evaluation of the rule that decides whether a confirmed conflict is merged forward now (`classify.ConflictNeedsMerge`), once the transaction that made it commits.
 
