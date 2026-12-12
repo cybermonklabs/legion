@@ -518,8 +518,8 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsWithEndedBranchesT
 }
 
 // refreshSweepSingleFamiliesSeed writes $1 more families of one row each, never rotated, that
-// expire after every candidate of refreshSweepCandidatesSeed and refreshSweepRestSeed: the
-// short-lived logins that make up most families of a live broker's table.
+// expire after every candidate of refreshSweepCandidatesSeed and refreshSweepRestSeed, as logins
+// that never refreshed leave them.
 const refreshSweepSingleFamiliesSeed = `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
 select format('s-%s', lpad(n::text, 6, '0')), format('single-%s', lpad(n::text, 6, '0')), '{}', true, null,
        now() + interval '60 days'
@@ -527,13 +527,13 @@ from generate_series(1, $1::int) n`
 
 // TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesOfOneRow holds the
 // refresh sweep's delete to reading no more for a candidate the larger its family is on a table
-// where families of one row outnumber the large ones, as on a live broker. The planner prices a
-// family check by the table's average family, which such a table makes about one row, so the
-// statement must read a family's redeemable rows whatever that average is. The fixture is
-// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100's, with 50,000 more
-// families of one row. It fails where the delete's call over the 10,000-row family reads more
-// shared blocks than the same call over the 100-row families, under either plan. The rule's own
-// delete is the control, held to failing that comparison under each mode.
+// where families of one row far outnumber the large ones. Which index the planner reads a family
+// through depends on the rest of the table, and the statement must stay bounded whichever table
+// it meets. The fixture is TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100's,
+// with 50,000 more families of one row. It fails where a plan reads oauth_refresh_tokens with no
+// index condition, or where the delete's call over the 10,000-row family reads more shared blocks
+// than the same call over the 100-row families, under either plan. The rule's own delete is the
+// control, held to failing that comparison under each mode.
 func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesOfOneRow(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
