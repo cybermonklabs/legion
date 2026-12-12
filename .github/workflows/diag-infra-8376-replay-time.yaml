@@ -1,0 +1,18 @@
+# DIAGNOSTIC (INFRA-8376, never merged): runs the formal-models job for ci-fold at the ci depth
+# with --enforce-limit, on the runner CI uses, at each push of a diagnostic branch that measures
+# the Go replay's time in both ci-fold jobs: 1a (schedule_traces' Quint runs two at a time), 1b
+# (the fault job runs the Go faults without a plain replay of its own), and both. Each variant is
+# pushed under three branch names, one run each.
+name: diag INFRA-8376 ci-fold replay time
+on:
+  push:
+    branches:
+      - "legion/INFRA-8376.diag-1*"
+jobs:
+  formal-models:
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      # ci-ok-report reads a changes result on every event and posts nothing outside a merge group.
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+      depth: ci
+      models: ci-fold

@@ -325,6 +325,11 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			if !checks.goTests {
 				return nil
 			}
+			// DIAGNOSTIC (INFRA-8376, never merged): a faults leg runs no plain Go replay of its own;
+			// its Go faults start at once against a passing baseline (goFaultTasksWithoutReplay).
+			if model.FaultsLeg {
+				return c.stage("go-tests", func() error { c.goFaultTasksWithoutReplay(m, depth, goTasks); return nil })
+			}
 			return c.stage("go-tests", func() error { return c.goTests(ctx, m, "", "", depth, false, goTasks) })
 		},
 		func(c *session) error {

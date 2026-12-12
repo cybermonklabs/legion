@@ -137,6 +137,31 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	return interrupted
 }
 
+// goFaultTasksWithoutReplay (DIAGNOSTIC, INFRA-8376, never merged) gives each Go fault of a
+// selected Go test a task against a passing baseline, without running the plain Go test: the
+// model job runs that replay at the same head. It records the property's row as passed, with a
+// detail that says it was not run here.
+func (s *session) goFaultTasksWithoutReplay(m manifest.Model, depth manifest.Depth, tasks faultTasks) {
+	for _, test := range m.GoTests {
+		for _, prop := range m.Properties {
+			if prop.GoTest != test.Name {
+				continue
+			}
+			row := report.Row{Model: m.ID, Property: prop.Name, Stage: "go-tests",
+				Verdict: verdict.Verdict{Status: verdict.Pass, Detail: "DIAGNOSTIC: the plain Go replay is not run in this leg; the model job runs it"}}
+			s.record(row)
+			for _, f := range m.Faults {
+				if f.Violates == prop.Name {
+					baseline := row
+					tasks[f.Name] = func(ctx context.Context) []faultCheck {
+						return oneCheck(ctx, func(ctx context.Context) []report.Row { return s.goFault(ctx, m, f, test, "", "", depth, baseline) })
+					}
+				}
+			}
+		}
+	}
+}
+
 func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
 	row := report.Row{Model: m.ID, Stage: "go-tests"}
 	pattern, fuzz := test.Run, ""
