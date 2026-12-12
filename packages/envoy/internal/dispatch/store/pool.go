@@ -1375,18 +1375,8 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	}
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if writeStep, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); writeStep != nil {
-		later := beforeCommit
-		beforeCommit = func(ctx context.Context, tx pgx.Tx) error {
-			if err := writeStep(ctx, tx); err != nil {
-				return err
-			}
-			if later != nil {
-				return later(ctx, tx)
-			}
-			return nil
-		}
-	}
+	writeStep, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	beforeCommit = chainBeforeCommit(writeStep, beforeCommit)
 	if release != nil || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
 	}
@@ -1396,19 +1386,34 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	return tx, nil
 }
 
-// BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
-// that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
+// An error rolls the transaction back, and Commit returns that error.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// WithBeforeRequestWriteCommit installs a step on every transaction opened under ctx or its
-// descendants, before ordinary steps. An independent side effect must use
-// WithoutRequestWriteCommit to omit it without removing idempotency bookkeeping.
+func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
+	if first == nil {
+		return then
+	}
+	if then == nil {
+		return first
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := first(ctx, tx); err != nil {
+			return err
+		}
+		return then(ctx, tx)
+	}
+}
+
+// WithBeforeRequestWriteCommit adds a step on every transaction opened under ctx or its
+// descendants, before ordinary steps. Steps in this slot run in installation order. An independent
+// side effect must use WithoutRequestWriteCommit to omit them without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, step)
+	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
@@ -1424,20 +1429,13 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
 // it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
-	if earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit); earlier != nil {
-		later := step
-		step = func(ctx context.Context, tx pgx.Tx) error {
-			if err := earlier(ctx, tx); err != nil {
-				return err
-			}
-			return later(ctx, tx)
-		}
-	}
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	step = chainBeforeCommit(earlier, step)
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
-// WithoutBeforeCommit returns ctx with the step taken off, for a transaction of a request's that
-// writes none of the request's own work: the document rooms' conditional-edit queue takes its
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the

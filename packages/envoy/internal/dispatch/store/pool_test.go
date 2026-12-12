@@ -716,3 +716,35 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
 	}
 }
+
+func TestRequestWriteCommitStepsChainAndCanBeRemoved(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	step := func(name string) BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return nil
+		}
+	}
+	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
+	write, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	if err := write(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second"}) {
+		t.Fatalf("request-write steps ran %q with error %v, want first then second", ran, err)
+	}
+	without := WithoutRequestWriteCommit(ctx)
+	if got, _ := without.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); got != nil {
+		t.Fatal("request-write step was not removed")
+	}
+	if got, _ := without.Value(beforeCommitKey{}).(BeforeCommit); got == nil {
+		t.Fatal("ordinary step was removed with request-write step")
+	}
+	without = WithoutBeforeCommit(ctx)
+	if got, _ := without.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); got != nil {
+		t.Fatal("WithoutBeforeCommit kept the request-write step")
+	}
+	if got, _ := without.Value(beforeCommitKey{}).(BeforeCommit); got != nil {
+		t.Fatal("WithoutBeforeCommit kept the ordinary step")
+	}
+}
