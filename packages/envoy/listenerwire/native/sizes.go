@@ -17,14 +17,14 @@ import (
 // JSON writes as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax
 // capability words of PresenceCapabilityMaxBytes, and a tmux place at every bound, zoomed false,
 // its indexes at PresenceTmuxIndexMax and its layout at PresenceTmuxLayoutMaxBytes.
-const PresenceMaxBytes = 24221
+const PresenceMaxBytes = 22200
 
 // PositionMaxBytes is the encoded maximum of a native position (EncodeNativePosition), above the
 // legacy position's: both stream identities at StreamIDMaxBytes, the mailbox subject of a session
 // id at NativeSessionIDMaxBytes, whose characters JSON writes as they are, a registration_stream
 // of 64 hexadecimal characters, every sequence and count at JSONSequenceMax, an accounted_at with
 // nine fractional digits, and the longest outcome, OutcomeRegistered.
-const PositionMaxBytes = 4580
+const PositionMaxBytes = 2559
 
 // TransferMaxBytes is the encoded maximum of a transfer state (EncodeTransfer), the most a
 // transfer key's value in envoy_transfers holds, which the provisioning sizes that bucket's value

@@ -24,11 +24,17 @@ body: |-
   `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
   `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
   (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
-  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders). A session id is a
-  NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 3,926 bytes, the
-  largest for which every session subject fits `SubjectMaxBytes` (`ValidNativeSessionID`), and on
-  the legacy path, `<sid>.legacy`, of at most `LegacySessionIDMaxBytes`, 253
-  (`ValidLegacySessionID`); a catch-up verb is at most `CatchupVerbMaxBytes`, 15 bytes. A native
+  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders), a refusal answer naming
+  one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them. A session id
+  is a NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 1,905 bytes
+  (`ValidNativeSessionID`), and on the legacy path, `<sid>.legacy`, of at most
+  `LegacySessionIDMaxBytes`, 253 (`ValidLegacySessionID`). The native bound is computed from both
+  NATS limits: the largest session id for which every session subject and every reply subject
+  fits `SubjectMaxBytes` and every `PUB`, `HPUB` and `SUB` line a session's client sends, measured
+  whole with its verb, spaces and CRLF, fits `NatsMaxControlLineBytes` (4,096), with each size
+  field at `NatsSizeFieldMaxDigits` (9), the subscription id at `NatsSubscriptionIDMaxDigits` (19)
+  and a reply subject's suffix at `NativeReplySuffixMaxBytes` (66), the native libraries' own reply
+  form. A catch-up verb is at most `CatchupVerbMaxBytes`, 15 bytes. A native
   position's key is `n.<pkey>`, the length-prefixed SHA-256 of `envoy-position-key-v1`, the session
   id and the context id (`NativePositionKey`, `NativePosition.KeySubject`), and the
   predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,

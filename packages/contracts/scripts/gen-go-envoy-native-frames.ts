@@ -91,7 +91,12 @@ import {
   ROLE_RECEIPT_REFUSALS,
 } from "../src/envoy-native-receipts";
 import { DIGEST_HEX_LENGTH, RANDOM_ID_HEX_LENGTH } from "../src/envoy-native-text";
-import { SUBJECT_MAX_BYTES } from "../src/subject";
+import {
+  NATS_MAX_CONTROL_LINE_BYTES,
+  NATS_SIZE_FIELD_MAX_DIGITS,
+  NATS_SUBSCRIPTION_ID_MAX_DIGITS,
+  SUBJECT_MAX_BYTES,
+} from "../src/subject";
 import { goRegexp, goWord } from "./gen-go-words";
 
 // gen-go's output for the native delivery's digests, copy and frame headers, budgets, receipt
@@ -231,9 +236,12 @@ ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on. The largest\n// fan-out copy header and the largest service frame of a session copy are functions of the\n// context cap (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which\n// FanoutCopyHeaderBaseBytes and SessionServiceFrameHeaderBaseBytes are every line but\n// Envoy-Session-Contexts. NotificationsSourceLimitMinBytes is the least source limit every budget\n// takes: a sourced head of 82,589 bytes under its 4,608-byte header block, its subject not counted.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
+    ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
+    ["NatsSizeFieldMaxDigits", NATS_SIZE_FIELD_MAX_DIGITS],
+    ["NatsSubscriptionIDMaxDigits", NATS_SUBSCRIPTION_ID_MAX_DIGITS],
     ["StreamIDMaxBytes", STREAM_ID_MAX_BYTES],
     ["ProjectKeyMaxBytes", PROJECT_KEY_MAX_BYTES],
     ["JetStreamHeaderMaxBytes", JETSTREAM_HEADER_MAX_BYTES],
