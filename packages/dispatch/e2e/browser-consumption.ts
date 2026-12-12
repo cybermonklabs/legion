@@ -48,25 +48,23 @@ const environmentNames = [
   "DISPATCH_E2E_RETENTION_BUILD",
 ] as const;
 
-/** The native evidence that binds a side's dist to a build, by the kind of dist the side serves. */
+/** What ties a side's dist to a build, by the kind of dist the side serves. */
 type SourceBinding =
   | "native-test-spawn-declared-input-digests"
-  | "native-build-and-test-spawn-and-preserved-build-cache-evidence"
+  | "build-dispatch-build-directory-commit-file"
   | "none";
 
 /** This tree's own `web/dist` (`webDistOf("a")`) is built by the job's dashboard step, outside
  *  Bazel, and is a declared input of the browser test spawn: Bazel records each of its files'
  *  digests among that spawn's inputs, and the expected commit is the `GITHUB_SHA` Bazel records in
  *  the same spawn's environment. A dist with a `COMMIT` beside it (`distCommit`) is a
- *  `build-dispatch-build.sh` directory, bound through that build's own spawn and receipt, the build
- *  directory the test spawn names, and the preserved build cache. Any other dist has no binding.
- *  Neither binding shows which sources were built. */
+ *  `build-dispatch-build.sh` directory, known by that file alone: a plain workflow step can write
+ *  such a directory with no Bazel build spawn and no receipt, so its label claims neither. Any
+ *  other dist has no binding. Neither binding shows which sources were built. */
 function sourceBindingOf(dir: string): SourceBinding {
   const resolved = resolve(dir);
   if (resolved === webDistOf("a")) return "native-test-spawn-declared-input-digests";
-  return distCommit(resolved) === undefined
-    ? "none"
-    : "native-build-and-test-spawn-and-preserved-build-cache-evidence";
+  return distCommit(resolved) === undefined ? "none" : "build-dispatch-build-directory-commit-file";
 }
 
 export interface BrowserBuildSide {

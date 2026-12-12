@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // ───── the CLI ──────────────────────────────────────────────────────────────
@@ -47,22 +46,17 @@ var twoBuildCLI struct {
 	err  error
 }
 
-func currentCLI(t *testing.T) cliBuild {
+func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
-	current := currentTwoBuildExecutable(t)
+	checkout := b.executable.input.Directory
 	// Every failure inside Do goes to twoBuildCLI.err, never to t: a row that ended inside Do would
 	// leave the Once done with no error and no path for every later row.
 	twoBuildCLI.Do(func() {
-		checkout, err := testcheckout.Find()
-		if err != nil {
-			twoBuildCLI.err = err
-			return
-		}
 		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
 		ctx := testwait.Context(t)
 		// cmdtest owns this binary's directory until TestMain exits, unlike the first row's
 		// TempDir. The bundle is consequently built once and survives all later CLI rows.
-		dir := filepath.Join(filepath.Dir(current.path), "twobuild-cli")
+		dir := filepath.Join(filepath.Dir(b.executable.path), "twobuild-cli")
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			twoBuildCLI.err = err
 			return
@@ -73,19 +67,13 @@ func currentCLI(t *testing.T) cliBuild {
 			twoBuildCLI.err = fmt.Errorf("bundle the current CLI: %w\n%s", err, output)
 			return
 		}
-		path := filepath.Join(dir, "dispatch.js")
-		line, err := writeTwoBuildCurrentBuild("dispatch.js", path, "build-dispatch-cli.sh", checkout, current.input.CheckoutCommit)
-		if err != nil {
-			twoBuildCLI.err = fmt.Errorf("record the current CLI build: %w", err)
-			return
-		}
-		t.Log(line)
-		twoBuildCLI.path = path
+		twoBuildCLI.path = filepath.Join(dir, "dispatch.js")
 	})
 	if twoBuildCLI.err != nil {
 		t.Fatal(twoBuildCLI.err)
 	}
-	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: current.input}
+	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
+	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: b.executable.input}
 }
 
 // cliRun is one run of a CLI.
@@ -194,7 +182,7 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 		server, other *dispatchProcess
 	}{
 		{builds.previousCLI(), builds.current(), builds.previous()},
-		{currentCLI(t), builds.previous(), builds.current()},
+		{builds.currentCLI(t), builds.previous(), builds.current()},
 	} {
 		t.Run(direction.cli.name+" against the "+builds.buildName(direction.server), func(t *testing.T) {
 			requireCLIRoundTrip(t, direction.cli, direction.server, direction.other,
