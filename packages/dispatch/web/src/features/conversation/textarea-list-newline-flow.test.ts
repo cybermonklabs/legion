@@ -24,7 +24,7 @@ for (const [before, expected] of [
     "- [x] Alpha\n\n  more",
     [
       ["Alpha", null, 1, true],
-      ["", null, 1, null],
+      ["[ ]", null, 1, null],
       ["Zed", null, 1, false],
     ],
   ],
@@ -33,7 +33,7 @@ for (const [before, expected] of [
     [
       ["Zero", null, 1, false],
       ["Alpha", "Zero", 2, true],
-      ["", "Zero", 2, null],
+      ["[ ]", "Zero", 2, null],
       ["Zed", "Zero", 2, false],
       ["Bravo", null, 1, true],
     ],

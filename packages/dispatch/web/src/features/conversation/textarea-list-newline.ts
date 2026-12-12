@@ -778,14 +778,11 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  as a link whose title or destination does, stands after the mark (`splitMarks`), on the line
  *  it ends on: the split is on that line, so the mark stays whole in the item. On a blank marker
  *  line, nothing after the marker but maybe a task's box, `[ ]` or `[x]`, of an item that holds
- *  more but no words on a later line, the line keeps a plain empty item, as at the start of the
- *  marker line's words where the box stood alone, and the new item takes the box as it is, with a
- *  space after it where none followed it, and the caret after that space: the editor holds a box
- *  alone on its marker line as an empty task, whose Enter leaves the item empty and makes a new
- *  task of what it held. Blank lines and a paragraph after that box stay as they are under it,
- *  like any later block, and the plain empty item goes above the box: Markdown cannot write the
- *  editor's new task, which holds that paragraph after an empty first one, and the box, which GFM
- *  reads as words until words follow it after a space, then reads as that task. `[X]`
+ *  more but no words on the next line, the new item goes above the kept content. A task leaves
+ *  an unchecked empty task above its kept box, with a space after each box where none followed
+ *  it. The caret stays after the kept box: Markdown cannot write the editor's task with an
+ *  empty first paragraph before its later paragraph, so that box and its blank lines stay as
+ *  written until words typed after it make it the task the editor holds. `[X]`
  *  there asks for no task (`taskFromBox`): GFM and the editor read it as the item's words, which
  *  the key splits as any others. Right after a task's box
  *  that words follow, as in `[x]Zed`, which GFM reads as words, the editor's Enter makes the item
@@ -890,11 +887,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // where it holds such words, the caret stands at their start (`newlineItem`), and the split is in
   // them, as anywhere else in an item's words.
   const blankMarkerLine = head.empty && place <= head.end;
-  // A task's box, with the blanks after it (`markerLineBox`). With words after it on its line, or
-  // alone before words that open on the next line, it gives a new item an empty box; alone on a
-  // blank marker line, it goes on to the new item, and the line left is a plain empty item
-  // (`emptied`). `[X]` alone before no words on the next line is the item's words, as the editor
-  // holds them (`empty`).
+  // A task's box, with the blanks after it (`markerLineBox`). The item above a kept box is an
+  // unchecked task too, so typing there must retain its task state. `[X]` alone before no words
+  // on the next line is the item's words, as the editor holds them (`empty`).
   const box = markerLineBox(text, head, opening !== undefined);
   const emptyBox = box === undefined ? "" : `[ ]${box.slice(3) || " "}`;
   // Where the item's words start, after a task's box.
@@ -926,15 +921,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const breakEnd = goesOn ? lineEnd : undefined;
   const runEnd = wordsRunEnd(found.item, paragraph, paragraphEnd);
   // Where the split leaves the marker line nothing after its marker that it held before: at the
-  // start of its words, where it holds no box, and where a task's box alone on it goes on to the
-  // new item, on a blank marker line and before words that open on the next line (`movesBox`).
+  // start of its words, where it holds no box, or where a task's box alone on it goes on to the
+  // new item with words that open on the next line (`movesBox`).
   // The line left is then a plain empty item with no box, as the editor stores the item it leaves,
   // where GFM would read a box alone as the item's words. Such a line cannot interrupt a paragraph
   // it opens right after (`lineParagraph`), nor can a line of markers it ends, so a blank line goes
   // before it there (`followsParagraph`); where it ends with three or more markers of one bullet,
   // which CommonMark reads as a thematic break, the list takes the other bullet on that line, on
   // the new marker and on each later item (`otherBullet`).
-  const emptied = box === undefined ? !atEnd && place <= boxEnd : blankMarkerLine || movesBox;
+  const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
   const blank =
@@ -1053,10 +1048,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       edits.splice(leading, 0, { end: escapeAt, start: escapeAt, text: "\\" });
       closed += 1;
     }
-    // A blank marker line's own box, if any, goes on to the new item's line, after its marker, and
-    // the line left is a plain empty item (`emptied`), as the editor's Enter in a task's empty
-    // first paragraph moves the item's box and all it holds to the new item and leaves an empty
-    // item.
+    // Before a task's later paragraph, its first paragraph stays empty with the kept box, while
+    // the item above it keeps an unchecked box rather than the writer's plain empty marker.
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
@@ -1110,7 +1103,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // The caret ends right before the inner marker, at the start of the new item's words.
       lineCaret = split + closed + line.length;
     } else {
-      const line = blankMarkerLine ? newMarker : `${newMarker}${emptyBox}`;
+      const line = blankMarkerLine ? `${emptyBox}${newMarker}` : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
       // A blank marker line's box with no blank after it, `[ ]` or `[x]` at the line's end, gets a
       // space after it on the new item's line, as Tab and Shift+Tab write one (`needsSpaceAt`): GFM

@@ -40,8 +40,10 @@ body: |-
   holds the sublist as in a document; after a task, the new item's line, with its empty box, goes
   before the blank line instead, and the new task holds the sublist.
   A task's new empty box keeps a blank line before a later paragraph, so words typed after it
-  stay in a separate paragraph. The newline key, Tab and Shift+Tab add a space after a bare task
-  box where they leave the cursor, so typed words belong to the task. One undo
+  stay in a separate paragraph. The newline key before a kept task box starts an unchecked task
+  above it, so words typed in either item keep that item's task state. The newline key, Tab and
+  Shift+Tab add a space after a bare task box where they leave the cursor, so typed words belong
+  to the task. One undo
   restores the text before the key, including words just typed. The newline key is Shift+Enter in
   the agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
