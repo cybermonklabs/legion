@@ -2,9 +2,10 @@ package mergebot_test
 
 import (
 	"errors"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func stagingCount(t *testing.T, r *stagingRig) int {

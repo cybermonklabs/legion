@@ -119,11 +119,11 @@ func jobTimeoutMessage(message string, elapsed time.Duration) bool {
 // PullRequest reads pull request number of repo (delivery.FetchPullRequestEnd): its head now, and
 // whether and when it merged.
 func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	end, err := delivery.FetchPullRequestEnd(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, number)
+	end, err := delivery.FetchPullRequestEnd(ctx, r.clock, r.client, owner, name, number)
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
@@ -157,11 +157,10 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // A listed artifact that cannot be read whole is a read error, not a final unexplained
 // job: the bot retries it within its recovery reach.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	jobs, err := r.listAttemptJobs(ctx, owner, name, run.ID, max(run.Attempt, 1))
 	if err != nil {
 		return mergebot.RunFailures{}, err
@@ -277,11 +276,10 @@ func explains(job delivery.FetchedJob) bool {
 // or the head or count differs before and after the file read. A moved head names no
 // historical change, and its files must not identify a cause.
 func (r Reads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return mergebot.MemberChange{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	end, err := delivery.FetchPullRequestEnd(ctx, r.clock, r.client, owner, name, number)
 	if err != nil {
 		return mergebot.MemberChange{}, err
@@ -319,13 +317,21 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 	return change, nil
 }
 
+// botRepo names repo's owner and name, and marks ctx with the bot's GitHub caller.
+func botRepo(ctx context.Context, repo string) (context.Context, string, string, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return ctx, "", "", err
+	}
+	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
+}
+
 // CommitTree reads only the root tree of the specified commit.
 func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return "", err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
 		return "", err
@@ -335,11 +341,11 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 
 // IntentRuns binds a dispatch to its exact commit and persisted intent identity.
 func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	runs, err := delivery.ListDispatchRunsAt(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, sha)
+	runs, err := delivery.ListDispatchRunsAt(ctx, r.clock, r.client, owner, name, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +355,7 @@ func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]merg
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {
-			run, err = delivery.FetchMergeGroupAttempt(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, run.RunID, 1)
+			run, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, 1)
 			if err != nil {
 				return nil, err
 			}
@@ -375,11 +381,10 @@ func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID 
 }
 
 func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error) {
-	owner, repository, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, repository, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	appID, _, err := r.client.AppIdentity(ctx)
 	if err != nil {
 		return nil, err

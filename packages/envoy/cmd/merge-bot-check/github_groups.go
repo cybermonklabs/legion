@@ -30,19 +30,10 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
-	var summaries []struct {
+	summaries, err := pageList[struct {
 		ID int64 `json:"id"`
-	}
-	if err := c.pages(ctx, "/repos/"+o.repo+"/rulesets", "", func(raw json.RawMessage) error {
-		var s struct {
-			ID int64 `json:"id"`
-		}
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return err
-		}
-		summaries = append(summaries, s)
-		return nil
-	}); err != nil {
+	}](ctx, c, "/repos/"+o.repo+"/rulesets", "")
+	if err != nil {
 		return err
 	}
 	for _, summary := range summaries {
@@ -269,16 +260,7 @@ func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, c
 }
 
 func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
-	var checks []checkRun
-	err := c.pages(ctx, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs", func(raw json.RawMessage) error {
-		var check checkRun
-		if err := json.Unmarshal(raw, &check); err != nil {
-			return err
-		}
-		checks = append(checks, check)
-		return nil
-	})
-	return checks, err
+	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
 func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, error) {

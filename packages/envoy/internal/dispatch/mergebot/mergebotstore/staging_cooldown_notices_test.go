@@ -1,9 +1,10 @@
 package mergebotstore_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {

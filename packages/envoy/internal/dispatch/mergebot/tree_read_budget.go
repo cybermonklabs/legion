@@ -2,9 +2,23 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
+
+var errTreeReadBudget = errors.New("merge bot reconciliation read budget exhausted")
+
+// treeReadBudget is the GitHub reads one tree step may still make.
+type treeReadBudget int
+
+func (b *treeReadBudget) take() error {
+	if *b <= 0 {
+		return errTreeReadBudget
+	}
+	*b--
+	return nil
+}
 
 // treePass keeps one read allowance across both resume scans and reconciliation.
 // The narrow adapter charges before every reader operation, including failed reads.

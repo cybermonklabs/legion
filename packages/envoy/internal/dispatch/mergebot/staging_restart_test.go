@@ -1,10 +1,11 @@
 package mergebot_test
 
 import (
-	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingBuildChangedMayRestartAtTheSameContents(t *testing.T) {

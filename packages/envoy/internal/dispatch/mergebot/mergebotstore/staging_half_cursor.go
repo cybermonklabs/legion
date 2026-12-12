@@ -3,9 +3,10 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"time"
 )
 
 type halfCursor struct {

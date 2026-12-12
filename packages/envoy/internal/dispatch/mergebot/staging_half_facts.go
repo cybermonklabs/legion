@@ -1,6 +1,9 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // StagingPullFact carries current observed state and the recorded row version
 // against which a retirement must still be valid. Empty Version means no row.
@@ -13,23 +16,18 @@ type StagingPullFact struct {
 
 type StagingPullReader func(context.Context, int) (StagingPullFact, error)
 
+// StagingHalfObsolete is whether every member has a known fact that shows it closed, merged or moved.
 func StagingHalfObsolete(members []Member, facts []StagingPullFact) bool {
 	if len(members) == 0 {
 		return false
 	}
 	for _, m := range members {
-		found := false
-		for _, f := range facts {
-			if f.Number != m.Number {
-				continue
-			}
-			found = true
-			if !f.Known || (!f.State.Closed && !f.State.Merged && (f.State.Head == "" || f.State.Head == m.Head)) {
-				return false
-			}
-			break
+		i := slices.IndexFunc(facts, func(f StagingPullFact) bool { return f.Number == m.Number })
+		if i < 0 {
+			return false
 		}
-		if !found {
+		f := facts[i]
+		if !f.Known || (!f.State.Closed && !f.State.Merged && (f.State.Head == "" || f.State.Head == m.Head)) {
 			return false
 		}
 	}

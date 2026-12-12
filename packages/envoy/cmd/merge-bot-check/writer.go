@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -172,7 +171,6 @@ func boundEventHead(event queueEvent, events []queueEvent, reads []queueRead) (s
 // searchPRs checks GitHub's search cap, since a truncated population cannot pass.
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
 	query := "repo:" + repo + " is:pr " + qualifiers
-	var prs []pullRequest
 	var count struct {
 		Total      int  `json:"total_count"`
 		Incomplete bool `json:"incomplete_results"`
@@ -184,14 +182,7 @@ func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]p
 	if count.Incomplete || count.Total > 1000 {
 		return nil, fmt.Errorf("pull-request search is incomplete (%d results)", count.Total)
 	}
-	err := c.pages(ctx, path, "items", func(raw json.RawMessage) error {
-		var pr pullRequest
-		if err := json.Unmarshal(raw, &pr); err != nil {
-			return err
-		}
-		prs = append(prs, pr)
-		return nil
-	})
+	prs, err := pageList[pullRequest](ctx, c, path, "items")
 	if err == nil && len(prs) != count.Total {
 		return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), count.Total)
 	}

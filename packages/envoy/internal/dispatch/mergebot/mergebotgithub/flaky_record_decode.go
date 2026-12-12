@@ -23,10 +23,13 @@ type RecordWitness struct {
 	Run     int64 `json:"run"`
 	Attempt int   `json:"attempt"`
 }
+
+// known is whether the witness names a run and an attempt.
+func (w RecordWitness) known() bool { return w.Run > 0 && w.Attempt >= 1 }
+
 type RecordConfirmation struct {
-	At      time.Time `json:"at"`
-	Run     int64     `json:"run"`
-	Attempt int       `json:"attempt"`
+	RecordWitness
+	At time.Time `json:"at"`
 }
 type FlakyTarget struct {
 	Target       string             `json:"target"`
@@ -73,16 +76,14 @@ func (r MainRecord) validate(repo string) error {
 		return errors.New("main record is missing target lists")
 	}
 	for _, row := range r.ConfirmedFlaky {
-		if row.Target == "" || !lowerHex(row.InputKey, 64) || !lowerHex(row.MainCommit, 40) || row.Confirmation.At.IsZero() || row.Confirmation.Run <= 0 || row.Confirmation.Attempt < 1 || row.Failed.Run <= 0 || row.Failed.Attempt < 1 || row.Passed.Run <= 0 || row.Passed.Attempt < 1 || len(row.ExcludedRuns) == 0 {
+		if row.Target == "" || !lowerHex(row.InputKey, 64) || !lowerHex(row.MainCommit, 40) || row.Confirmation.At.IsZero() || !row.Confirmation.known() || !row.Failed.known() || !row.Passed.known() || len(row.ExcludedRuns) == 0 {
 			return errors.New("main record has an incomplete flaky target")
 		}
 		if !slices.Contains(row.ExcludedRuns, row.Failed.Run) || !slices.Contains(row.ExcludedRuns, row.Passed.Run) {
 			return errors.New("main record omits witness runs from exclusions")
 		}
-		for _, run := range row.ExcludedRuns {
-			if run <= 0 {
-				return errors.New("main record has an invalid excluded run")
-			}
+		if slices.ContainsFunc(row.ExcludedRuns, func(run int64) bool { return run <= 0 }) {
+			return errors.New("main record has an invalid excluded run")
 		}
 	}
 	for _, row := range r.FailingOnMain {

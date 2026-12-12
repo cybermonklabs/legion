@@ -37,10 +37,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var members []memberRow
 	s := &r.staging
 	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
-	s.Members = make([]mergebot.Member, len(members))
-	for i, m := range members {
-		s.Members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
-	}
+	s.Members = membersOf(members)
 	if first != nil {
 		s.FirstFailure = *first
 	}
@@ -59,14 +56,31 @@ func (s *Store) stagings(ctx context.Context, where string, args ...any) ([]stag
 	}
 	return pgx.CollectRows(rows, scanStaging)
 }
-func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
-	from, to := dayBounds(day)
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+
+// oneStaging is the first staging where names, if any.
+func (s *Store) oneStaging(ctx context.Context, where string, args ...any) (stagingRead, bool, error) {
+	rows, err := s.stagings(ctx, where, args...)
+	if err != nil || len(rows) == 0 {
+		return stagingRead{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+// stagingList is the stagings where names, without their read times.
+func (s *Store) stagingList(ctx context.Context, where string, args ...any) ([]mergebot.Staging, error) {
+	rows, err := s.stagings(ctx, where, args...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]mergebot.Staging, len(rows))
 	for i, r := range rows {
 		out[i] = r.staging
 	}
-	return out, err
+	return out, nil
+}
+func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
+	from, to := dayBounds(day)
+	return s.stagingList(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
@@ -102,10 +116,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	members := make([]memberRow, len(staging.Members))
-	for i, m := range staging.Members {
-		members[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
-	}
+	members := memberRowsOf(staging.Members)
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
  select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
@@ -127,14 +138,11 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	return true, nil
 }
 func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at is null`, repo)
-	if err != nil || len(rows) == 0 {
-		return mergebot.Staging{}, time.Time{}, false, err
-	}
-	return rows[0].staging, rows[0].now, true, nil
+	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.ended_at is null`, repo)
+	return r.staging, r.now, found, err
 }
 
 // transition locks the parent before checking the newest push and its run. Every
@@ -285,19 +293,11 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 }
 
 func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.id=$2`, repo, id)
-	if err != nil || len(rows) == 0 {
-		return mergebot.Staging{}, false, err
-	}
-	return rows[0].staging, true, nil
+	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.id=$2`, repo, id)
+	return r.staging, found, err
 }
 func (s *Store) StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]mergebot.Staging, error) {
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
-	out := make([]mergebot.Staging, len(rows))
-	for i, r := range rows {
-		out[i] = r.staging
-	}
-	return out, err
+	return s.stagingList(ctx, `where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
 }
 func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
