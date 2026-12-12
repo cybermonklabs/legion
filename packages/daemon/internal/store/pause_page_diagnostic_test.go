@@ -76,7 +76,7 @@ func diagnosePausePage(t *testing.T, st *Store, index, heap, tid string, probe p
 	d := pausePageDiagnostic{Index: index, Heap: heap, HeapTID: tid}
 	for _, extension := range []string{"pg_buffercache", "pg_visibility"} {
 		if _, err := st.Pool().Exec(ctx, "create extension if not exists "+extension); err != nil {
-			t.Skipf("skipping page diagnostic: %s requires superuser; CI runs it: %v", extension, err)
+			t.Fatalf("page diagnostic requires superuser for %s: %v", extension, err)
 		}
 	}
 	if err := st.Pool().QueryRow(ctx, `select pg_relation_size($1::regclass), pg_relation_size($1::regclass, 'vm'), all_visible, all_frozen

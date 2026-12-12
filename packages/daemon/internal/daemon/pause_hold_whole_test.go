@@ -136,6 +136,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 	})
 	t.Run("the second owed role keeps the no-process pod", func(t *testing.T) { owedRoundKeepsPod(t, false) })
 	t.Run("an earlier hold keeps the later owed role", func(t *testing.T) { owedRoundKeepsPod(t, true) })
+	t.Run("completed historical resume protects the round bound", TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch)
 }
 
 func pauseProofRecord(t *testing.T, r *pauseDaemonRig, issue string, roles ...claim.Role) api.Issue {

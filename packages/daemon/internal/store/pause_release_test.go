@@ -1180,3 +1180,80 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 		}
 	}
 }
+
+// A held reviewer merge_forward row and a held role_message to the reviewer's token
+// block ClaimsOnlySince: the pod is still needed by that held outbox work, so it must
+// not read as claims-only. This regresses d4650f58c9a3 (#7658) where the reviewer
+// exception was removed: a held outbox row of any kind blocks, with no reviewer filter.
+func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	pause, _ := pauseLegion(t, st, pausedAt)
+	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
+		t.Fatal(err)
+	}
+	ended := pausedAt.Add(time.Minute)
+	endPause(t, st, pause.ID, ended)
+	// A claim that may run, so the pod is not unused for other reasons.
+	c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-implementer"))
+	c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, claim.RoleImplementer, supervise.StateIdle
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+
+	assertNotClaimsOnly := func(when string) {
+		t.Helper()
+		// One-issue read.
+		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{rootIssue})
+		if err != nil || len(filtered) != 1 {
+			t.Fatalf("%s: one-issue read = %+v, %v; want one hold", when, filtered, err)
+		}
+		if !filtered[0].ClaimsOnlySince.IsZero() {
+			t.Errorf("%s: one-issue ClaimsOnlySince = %s, want zero (held outbox blocks)", when, filtered[0].ClaimsOnlySince)
+		}
+		// Sweep.
+		all, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		if err != nil || len(all) != 1 {
+			t.Fatalf("%s: sweep = %+v, %v; want one hold", when, all, err)
+		}
+		if !all[0].ClaimsOnlySince.IsZero() {
+			t.Errorf("%s: sweep ClaimsOnlySince = %s, want zero (held outbox blocks)", when, all[0].ClaimsOnlySince)
+		}
+	}
+
+	// Plant a held merge_forward for the reviewer.
+	if _, err := st.Pool().Exec(ctx, `insert into outbox
+		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+		values ('merge_forward', $1, '{"role":"reviewer"}'::jsonb, 0, $2, '', '', $3)`,
+		rootIssue, pausedAt, pause.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertNotClaimsOnly("held merge_forward for reviewer")
+
+	// Replace with a held role_message to the reviewer's token.
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
+		t.Fatal(err)
+	}
+	reviewerToken := "legion-legion-" + strings.ToLower(rootIssue) + "-reviewer"
+	if _, err := st.Pool().Exec(ctx, `insert into outbox
+		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+		values ('role_message', $1, ('{"role":"' || $4 || '"}')::jsonb, 0, $2, '', '', $3)`,
+		rootIssue, pausedAt, pause.ID, reviewerToken); err != nil {
+		t.Fatal(err)
+	}
+	assertNotClaimsOnly("held role_message to reviewer token")
+
+	// Control: remove all held outbox rows; now ClaimsOnlySince must be set.
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{rootIssue})
+	if err != nil || len(filtered) != 1 {
+		t.Fatalf("control: %+v, %v; want one hold", filtered, err)
+	}
+	if filtered[0].ClaimsOnlySince.IsZero() {
+		t.Error("control: ClaimsOnlySince is zero after removing held outbox; want non-zero (claims-only)")
+	}
+}

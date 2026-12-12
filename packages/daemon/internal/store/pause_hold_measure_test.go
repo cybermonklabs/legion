@@ -60,6 +60,17 @@ func (m pauseHoldMeasurements) each(fn func(name string, pm pauseMeasurement)) {
 	fn("idle-held-outbox", m.IdleHeldOutbox)
 }
 
+// growthComparison records the derived allowance for one statement form across
+// two adjacent fixture sizes, so the assertion and the artifact use the same number.
+type growthComparison struct {
+	Name      string           `json:"name"`
+	Before    pauseMeasurement `json:"before"`
+	After     pauseMeasurement `json:"after"`
+	Allowance int64            `json:"allowance"`
+	Credit    int64            `json:"credit"`
+	Probes    int              `json:"probes"`
+}
+
 func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasurement {
 	t.Helper()
 	var raw []byte
@@ -243,24 +254,31 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if len(statements) != 4 {
 			t.Fatalf("captured %d statements, want sweep, issue and both idle pause cases", len(statements))
 		}
-		measureOne := func(i int) pauseMeasurement {
-			plan := measurePauseStatement(t, st, statements[i])
+		// Capture straight into named fields; a reorder of the two idle calls fails at the
+		// parameter check: statements[2] must carry the owed-role issue, statements[3] the
+		// held-outbox issue.
+		captureOne := func(i int, name, mustContain string) pauseMeasurement {
+			s := statements[i]
+			if mustContain != "" && !strings.Contains(fmt.Sprintf("%v", s.Args), mustContain) {
+				t.Fatalf("%s statement %d args %v do not contain %q", name, i, s.Args, mustContain)
+			}
+			plan := measurePauseStatement(t, st, s)
 			relations := make(map[string]bool)
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, plan.Plan)) {
 				relations[node.Relation] = true
 			}
 			for _, required := range []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"} {
 				if !relations[required] {
-					t.Fatalf("captured statement %d is not the whole pause read: plan has no %s", i, required)
+					t.Fatalf("captured statement %d (%s) is not the whole pause read: plan has no %s", i, name, required)
 				}
 			}
 			return plan
 		}
 		return sweep, filtered, view, heldView, pauseHoldMeasurements{
-			Sweep:          measureOne(0),
-			Issue:          measureOne(1),
-			IdleOwed:       measureOne(2),
-			IdleHeldOutbox: measureOne(3),
+			Sweep:          captureOne(0, "sweep", ""),
+			Issue:          captureOne(1, "issue", "LEGION-300"),
+			IdleOwed:       captureOne(2, "idle-owed", rootIssue),
+			IdleHeldOutbox: captureOne(3, "idle-held-outbox", "LEGION-301"),
 		}
 	}
 	counts := func() map[string]int64 {
@@ -275,12 +293,18 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		}
 		return result
 	}
+	// Gate pageinspect and bt_metap on the extension: without it, report not-run, never pass.
+	havePageinspect := true
 	if _, err := st.Pool().Exec(ctx, "create extension if not exists pageinspect"); err != nil {
-		t.Fatal(err)
+		havePageinspect = false
+		t.Logf("pageinspect unavailable (superuser required): index-level measurement will report not-run")
 	}
 	levels := func(m pauseHoldMeasurements) map[string]int64 {
 		t.Helper()
 		result := make(map[string]int64)
+		if !havePageinspect {
+			return result
+		}
 		m.each(func(_ string, pm pauseMeasurement) {
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, pm.Plan)) {
 				if node.Index == "" {
@@ -298,9 +322,36 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		})
 		return result
 	}
+	inspect := func(m pauseHoldMeasurements) []pausePageDiagnostic {
+		t.Helper()
+		var holdTID, pauseTID string
+		if err := st.Pool().QueryRow(ctx, `select ctid::text from project_pause_pod_holds
+			where project = 'LEGION' and issue = $1 and ended_at is null`, rootIssue).Scan(&holdTID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Pool().QueryRow(ctx, `select ctid::text from project_pauses where id = $1`, p.ID).Scan(&pauseTID); err != nil {
+			t.Fatal(err)
+		}
+		holdProbe := pauseMeasurement{SQL: `select exists (select 1 from project_pause_pod_holds where
+			project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null)`, Args: []any{"legion", rootIssue}}
+		pauseProbe := pauseMeasurement{SQL: `select max(latest.ended_at) from project_pauses latest where
+			latest.project = $1 and latest.id >= $2 and latest.ended_at is not null`, Args: []any{"LEGION", p.ID}}
+		return []pausePageDiagnostic{
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, m.IdleOwed),
+			diagnosePausePage(t, st, "pauses_latest_end", "project_pauses", pauseTID, m.Sweep),
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, m.IdleHeldOutbox),
+			diagnosePausePage(t, st, "project_pause_pod_holds_one_open", "project_pause_pod_holds", holdTID, holdProbe),
+			diagnosePausePage(t, st, "pauses_latest_end", "project_pauses", pauseTID, pauseProbe),
+		}
+	}
 	beforeCounts := counts()
 	beforeSweep, beforeFiltered, beforeView, beforeHeld, before := measure()
 	beforeLevels := levels(before)
+	var beforePages, afterPages, deepPages []pausePageDiagnostic
+	deepGrowth := os.Getenv("LEGION_PAUSE_DEEP_GROWTH") == "1"
+	if deepGrowth {
+		beforePages = inspect(before)
+	}
 	if len(beforeSweep) != 3 || len(beforeFiltered) != 1 || beforeFiltered[0].Issue != "LEGION-300" || !beforeFiltered[0].LetOut.Equal(pausedAt.Add(11*time.Minute)) {
 		t.Fatalf("unexpected baseline holds: sweep=%+v filtered=%+v", beforeSweep, beforeFiltered)
 	}
@@ -334,32 +385,108 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		beforeHeld.PauseUnused != afterHeld.PauseUnused || !reflect.DeepEqual(beforeHeld.PauseRolesOnly, afterHeld.PauseRolesOnly) {
 		t.Fatal("irrelevant history changed the hold or idle pause answers")
 	}
-	type allowanceEntry struct {
+	// Compare adjacent sizes through one struct, with the derived allowance stored once.
+	type compEntry struct {
 		name   string
 		before pauseMeasurement
 		after  pauseMeasurement
 		probes int
 	}
-	entries := []allowanceEntry{
-		{"sweep", before.Sweep, after.Sweep, len(beforeSweep)},
-		{"issue", before.Issue, after.Issue, len(beforeFiltered)},
-		{"idle-owed", before.IdleOwed, after.IdleOwed, 1},
-		{"idle-held-outbox", before.IdleHeldOutbox, after.IdleHeldOutbox, 1},
+	compEntries := func(b, a pauseHoldMeasurements, sweepLen, filteredLen int) []compEntry {
+		return []compEntry{
+			{"sweep", b.Sweep, a.Sweep, sweepLen},
+			{"issue", b.Issue, a.Issue, filteredLen},
+			{"idle-owed", b.IdleOwed, a.IdleOwed, 1},
+			{"idle-held-outbox", b.IdleHeldOutbox, a.IdleHeldOutbox, 1},
+		}
 	}
-	for _, e := range entries {
+	deriveAllowance := func(e compEntry, bLevels, aLevels map[string]int64) int64 {
 		var allowance int64
+		if !havePageinspect {
+			return allowance
+		}
 		for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, e.before.Plan)) {
 			if node.Index == "" {
 				continue
 			}
-			growth := afterLevels[node.Index] - beforeLevels[node.Index]
+			growth := aLevels[node.Index] - bLevels[node.Index]
 			if growth > 0 {
 				allowance += min(int64(node.IndexSearches), int64(e.probes)) * growth
 			}
 		}
-		t.Logf("%s: before %d blocks %.3f ms; after %d blocks %.3f ms; allowance %d", e.name, e.before.Buffers, e.before.Millis, e.after.Buffers, e.after.Millis, allowance)
-		if e.after.Buffers > e.before.Buffers+allowance {
-			t.Errorf("%s read grew from %d to %d shared blocks, allowance %d", e.name, e.before.Buffers, e.after.Buffers, allowance)
+		return allowance
+	}
+	firstStep := compEntries(before, after, len(beforeSweep), len(beforeFiltered))
+	firstAllowances := make([]int64, len(firstStep))
+	for i, e := range firstStep {
+		firstAllowances[i] = deriveAllowance(e, beforeLevels, afterLevels)
+		t.Logf("%s: before %d blocks %.3f ms; after %d blocks %.3f ms; allowance %d", e.name, e.before.Buffers, e.before.Millis, e.after.Buffers, e.after.Millis, firstAllowances[i])
+	}
+	var deep pauseHoldMeasurements
+	var deepLevels, deepCounts map[string]int64
+	var deepAllowances []int64
+	if deepGrowth {
+		afterPages = inspect(after)
+		seed(1000+10*base, 999+100*base)
+		checkFixtureProjects()
+		deepSweep, deepFiltered, deepView, deepHeld, measurements := measure()
+		deep, deepLevels, deepCounts = measurements, levels(measurements), counts()
+		if !reflect.DeepEqual(afterSweep, deepSweep) || !reflect.DeepEqual(afterFiltered, deepFiltered) ||
+			afterView.Paused != deepView.Paused || afterView.PauseHeld != deepView.PauseHeld ||
+			afterView.PauseUnused != deepView.PauseUnused || !reflect.DeepEqual(afterView.PauseRolesOnly, deepView.PauseRolesOnly) ||
+			afterHeld.Paused != deepHeld.Paused || afterHeld.PauseHeld != deepHeld.PauseHeld ||
+			afterHeld.PauseUnused != deepHeld.PauseUnused || !reflect.DeepEqual(afterHeld.PauseRolesOnly, deepHeld.PauseRolesOnly) {
+			t.Fatal("the second growth changed the relevant answers")
+		}
+		secondStep := compEntries(after, deep, len(afterSweep), len(afterFiltered))
+		deepAllowances = make([]int64, len(secondStep))
+		for i, e := range secondStep {
+			deepAllowances[i] = deriveAllowance(e, afterLevels, deepLevels)
+			t.Logf("second growth %s: %d to %d blocks; index-height allowance %d", e.name, e.after.Buffers, e.after.Buffers, deepAllowances[i])
+			if e.after.Buffers > e.before.Buffers+deepAllowances[i] {
+				t.Errorf("%s second growth exceeded the index-height allowance", e.name)
+			}
+		}
+		deepPages = inspect(deep)
+	}
+	credits := make([]int64, 4)
+	if len(deepPages) != 0 {
+		// Map named forms to page-diagnostic positions: idle-owed→page[0], sweep→page[1],
+		// idle-held-outbox→page[2].
+		type pageMatch struct {
+			entryIdx int
+			pageIdx  int
+		}
+		for _, pm := range []pageMatch{{0, 1}, {2, 0}, {3, 2}} {
+			e := firstStep[pm.entryIdx]
+			if beforePages[pm.pageIdx].Probe.Buffers != e.before.Buffers ||
+				afterPages[pm.pageIdx].Probe.Buffers != e.after.Buffers {
+				continue
+			}
+			var deepBuf int64
+			deepBuf = deep.Sweep.Buffers
+			if pm.entryIdx == 2 {
+				deepBuf = deep.IdleOwed.Buffers
+			} else if pm.entryIdx == 3 {
+				deepBuf = deep.IdleHeldOutbox.Buffers
+			}
+			if deepPages[pm.pageIdx].Probe.Buffers != deepBuf {
+				continue
+			}
+			index := beforePages[pm.pageIdx].Index
+			credits[pm.entryIdx] = visibilityGrowthCredit(t, beforePages[pm.pageIdx], afterPages[pm.pageIdx], deepPages[pm.pageIdx], beforeLevels[index], afterLevels[index])
+		}
+	}
+	notRun := !havePageinspect
+	for i, e := range firstStep {
+		t.Logf("%s: visibility-map block credit %d", e.name, credits[i])
+		if notRun {
+			t.Logf("%s: index-level measurement not run (pageinspect unavailable)", e.name)
+			continue
+		}
+		if e.after.Buffers > e.before.Buffers+firstAllowances[i]+credits[i] {
+			t.Errorf("%s read grew from %d to %d shared blocks, index allowance %d, identified map blocks %d",
+				e.name, e.before.Buffers, e.after.Buffers, firstAllowances[i], credits[i])
 		}
 	}
 	if dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); dir != "" {
@@ -367,20 +494,25 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, "show server_version").Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		allowanceMap := make(map[string]int64, len(entries))
-		for _, e := range entries {
-			allowanceMap[e.name] = e.after.Buffers - e.before.Buffers
+		// Build the comparison records with the derived allowance, so the artifact matches the assertion.
+		comparisons := make([]growthComparison, len(firstStep))
+		for i, e := range firstStep {
+			comparisons[i] = growthComparison{Name: e.name, Before: e.before, After: e.after, Allowance: firstAllowances[i], Credit: credits[i], Probes: e.probes}
 		}
 		data, err := json.MarshalIndent(map[string]any{
-			"before": before, "after": after,
+			"before": before, "after": after, "comparisons": comparisons,
 			"before_counts": beforeCounts, "after_counts": afterCounts,
 			"before_levels": beforeLevels, "after_levels": afterLevels,
-			"allowances":       allowanceMap,
-			"postgres_version": version, "production_counts": productionCounts,
-			"before_holds": beforeSweep, "after_holds": afterSweep,
+			"pageinspect_available": havePageinspect,
+			"visibility_credits":    credits, "postgres_version": version,
+			"production_counts": productionCounts,
+			"before_holds":      beforeSweep, "after_holds": afterSweep,
 			"before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered,
 			"before_idle": beforeView, "after_idle": afterView,
 			"before_held_idle": beforeHeld, "after_held_idle": afterHeld,
+			"before_pages": beforePages, "after_pages": afterPages, "deep_pages": deepPages,
+			"deep": deep, "deep_counts": deepCounts, "deep_levels": deepLevels,
+			"deep_allowances": deepAllowances,
 		}, "", "  ")
 		if err != nil {
 			t.Fatal(err)

@@ -318,7 +318,7 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 // while the hold still stands for the all-heads read.
 // OFFSET 0 keeps each EXISTS as a correlated probe; the whole-statement growth test measures it.
 func unusedPausePod(project, issue string) string {
-	return pausePodNeededOnlyByClaims(project, issue, "false") + `
+	return pausePodNeededOnlyByClaims(project, issue) + `
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + ` offset 0)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` offset 0)`
 }
@@ -326,19 +326,10 @@ func unusedPausePod(project, issue string) string {
 // pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a row of the claim
 // each owed launch names (pod_resumes.claim). That column references no claims row, so a launch
 // owed to a claim the store holds no row of fails it, even where another claim of the launch's role
-// stands. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL boolean), it
-// ignores only merge_forward rows for the reviewer and role_message rows to the token of that
-// issue's reviewer claim.
-func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
+// stands.
+func pausePodNeededOnlyByClaims(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
-			and ((` + reviewerWaiting + `) and (
-				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
-				or (o.kind = 'role_message' and exists (select 1 from claims reviewer
-					where reviewer.project = ` + project + ` and reviewer.issue = ` + issue + `
-					and reviewer.role = '` + string(claim.RoleReviewer) + `'
-					and reviewer.token = o.payload->>'role'))
-			)) is not true offset 0)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim offset 0) offset 0)`
 }
@@ -456,10 +447,6 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.queued and r.first_turn_at is null and r.closed_at is null and $3::timestamptz > $2) or
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
-	reviewerWaiting := "false"
-	if len(issues) > 0 {
-		reviewerWaiting = "h.issue = any($4::text[])"
-	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		// The claims inventory reads the whole query; Join avoids a left-deep expression.
 		query := strings.Join([]string{
@@ -468,7 +455,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				`, string(holdUnusedSince), `,
 				`, string(holdRolesOnlySince), `, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", reviewerWaiting), `
+					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue"), `
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
