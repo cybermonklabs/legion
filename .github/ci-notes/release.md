@@ -18,11 +18,11 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names jobs, between it and publish, check what that build hands
+from it anyway. Each build job's names job, between it and publish, checks what that build hands
 publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body, claude_envoy_names the Claude plugin's packed build
-too, and codex_envoy_names the whole Codex tarball.
-A names job runs no dependency code, and publish runs a package's release only when its names jobs
+entries publish writes into the release's body, and claude_envoy_names the two plugins' packed
+builds too.
+A names job runs no dependency code, and publish runs a package's release only when its names job
 succeeded. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
@@ -342,7 +342,8 @@ It is written outside the checkout, as every build here is.
 The private-name checks of what claude_envoy_build hands publish: the plugin it packed, over
 the tarball publish will hand npm (its dist/ and legion/, the very bytes verify-build.sh tarred
 and extract-built put into the package before the pack), and the changelog entries it rendered,
-as legion_names says. A job of its own, because the check reads the deployment's term list
+as legion_names says, and, in its last step, the Codex plugin's whole tarball. A job of its own,
+because the check reads the deployment's term list
 (PRIVATE_NAME_TERMS) and no build job holds it: this one checks out the .github cone and runs
 .github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
 directories out at their repository path under a directory of its own, and runs the check with
@@ -380,7 +381,7 @@ If the script cannot read the archive or verify its pinned digest, it refuses th
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names jobs succeeded, and each later
+A package's first step runs when its build released and its names job succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
 `!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
 the rest of its own package and no other: one package's failure never holds back another
@@ -446,9 +447,8 @@ owner of the @sjawhar scope has published the name once by hand and named this w
 its trusted publisher, this step says so and publishes nothing; any other failure of the
 registry read is an error. Like claude-envoy's steps, none of these gates the legion
 release, the "legion:" steps. Its first step, the Codex tarball's download, waits for
-codex_envoy_names and also for claude_envoy_names: it comes after the Claude tarball's download
-in the same job, so rule 8 of check-release-credentials.sh makes it wait for both scans, and a
-Claude finding stops both packages.
+claude_envoy_names and for the outcome of that job's Codex scan step, so a Claude finding stops
+both packages and a Codex finding the Codex package alone.
 
 ## What the plugin pair check decides
 

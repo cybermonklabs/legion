@@ -27,9 +27,9 @@ description: >-
   (.github/scripts/check-release-credentials.sh reads these steps).
   ci-job-claude-envoy.yaml's claude-envoy job calls it with directory, over the Claude tarball it
   has just packed, public-only, since a pull request's own workflow files run it; release.yaml's
-  claude_envoy_names calls it with artifact and the list over the Claude tarball, and its
-  codex_envoy_names with artifact, the list and package codex-envoy over the Codex tarball, each
-  from the release Environment. Each keeps its own needs, conditions, permissions and checkout.
+  claude_envoy_names calls it with artifact and the list over the Claude tarball and, as its last
+  step, with package codex-envoy over the Codex tarball, from the release Environment. Each keeps
+  its own needs, conditions, permissions and checkout.
 
 inputs:
   package:
@@ -43,7 +43,7 @@ inputs:
   artifact:
     description: >-
       The name of the artifact that holds the packed tarball, for a job that did not pack it
-      (release.yaml's claude_envoy_names and codex_envoy_names). Give this or directory, not both.
+      (release.yaml's claude_envoy_names, for both tarballs). Give this or directory, not both.
     required: false
     default: ""
   directory:
