@@ -825,7 +825,11 @@ func actorWriteMessageReply(t *testing.T, w *actorAnswerWorld, login string, sit
 
 func actorWriteSourceSync(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
 	actorWriteSeedT(t, w, http.MethodPut, sourcePath(rlsOpen, "acme/infra"), map[string]any{"branch": "main"}, http.StatusOK)
-	return w.as(t, login, site.method, actorWritePath(t, site, map[string]string{"key": rlsOpen, "owner": "acme", "repo": "infra"}), map[string]any{})
+	request := withPerson(brokerRequest(t, site.method, actorWritePath(t, site, map[string]string{"key": rlsOpen, "owner": "acme", "repo": "infra"}), map[string]any{}, "", ""), login)
+	if strings.HasPrefix(site.path, "$.value") {
+		request.Header.Set("Prefer", recipientPreference)
+	}
+	return w.serve(t, request)
 }
 
 func actorWriteSourceSave(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
@@ -1181,12 +1185,16 @@ func actorWriteExpectStored(t *testing.T, w *actorAnswerWorld, site sessionActor
 	case strings.Contains(site.route, "/session-groups"):
 		register(actorWriteStoredJSON(t, w, `select to_jsonb(g) from delivery_session_groups g where id=$1`, id), site.path)
 	case strings.Contains(site.route, "/architecture"):
-		if items, ok := body["items"].([]any); ok {
+		member := "items"
+		if strings.HasPrefix(site.path, "$.value") {
+			member = "value"
+		}
+		if items, ok := body[member].([]any); ok {
 			var stored []any
 			for _, item := range items {
 				stored = append(stored, actorWriteStoredJSON(t, w, `select to_jsonb(s) from architecture_sources s where project_key=$1 and repo=$2`, rlsOpen, item.(map[string]any)["repo"]))
 			}
-			register(map[string]any{"items": stored}, site.path)
+			register(map[string]any{member: stored}, site.path)
 		} else {
 			register(actorWriteStoredJSON(t, w, `select to_jsonb(s) from architecture_sources s where project_key=$1 and repo=$2`, rlsOpen, body["repo"]), site.path)
 		}

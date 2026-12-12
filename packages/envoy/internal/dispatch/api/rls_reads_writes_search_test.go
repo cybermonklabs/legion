@@ -3483,6 +3483,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		commentVolatile := []volatileMember{
 			{"created_at", "distinct write times"},
 			{"updated_at", "distinct write times"},
+			{"write_recipients.event_ids", "each write's own events"},
 		}
 		if diff := allPublicDifference(
 			normalize(bareWrite.Body.String(), bareID, hush.issue),

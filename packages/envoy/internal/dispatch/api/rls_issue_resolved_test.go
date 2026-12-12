@@ -29,11 +29,11 @@ import (
 // asks /api/v1/issues unpaged and paged, and /api/v2/issues, for advances=X, none and any, of four
 // servers, each built fresh so it reads the fill's record anew:
 //   - every project public, issue_resolved's fill not done: bob reads every row, gets the stored
-//     text, and its answer is the walking text's under his viewer. The paged /api/v1 request for X
-//     alone is a page of one priority's issues, which gets that page's own statement read from the
-//     stored values (priorityPageSource, priorityPageQuery); its answer is held to the walking
-//     paged text's under his viewer, bound to the arguments the listing sends for the same request
-//     (priorityPageListingArguments);
+//     text, and its answer is the walking text's under his viewer. The /api/v1 requests for X
+//     alone and the paged /api/v2 request use the indexed single-priority statements read from
+//     the stored values (priorityPageSource, priorityPageQuery); each answer is held to its
+//     version's walking text under his viewer, bound to the arguments the listing sends for
+//     the same request (priorityPageListingArguments);
 //   - every project public, the fill done: bob gets the resolved texts, the page's among them, with
 //     the same answer;
 //   - PRIV private (alice its owner), the fill done: bob, who sees PUB and not PRIV, gets the
@@ -130,7 +130,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 		for _, form := range []struct {
 			query string
 			want  []string
-			// onePriority is a form whose paged /api/v1 request is a page of one priority's issues
+			// onePriority is a form whose requests use the indexed single-priority statements
 			// (priorityPageRequest): one advances id and no other key but the page.
 			onePriority bool
 		}{
@@ -148,21 +148,29 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 			} {
 				want := listingTextsV1.selectText(false, request.paged, source)
 				switch {
+				case form.onePriority && source != listingWalk:
+					want = priorityPageTexts.of(source).unpaged
+					if request.paged {
+						want = priorityPageTexts.of(source).atOffset
+					}
 				case request.v2:
 					want = listingTextsV2.selectText(false, true, source)
-				case request.paged && form.onePriority && source != listingWalk:
-					want = priorityPageTexts.of(source).atOffset
 				}
 				response, sent := listingRequestAs(t, handler, trace, "bob", request.target)
 				if sent.sql != want {
 					t.Errorf("%s: %s sent another text than the %s one", name, request.target, map[issueListingSource]string{listingWalk: "walking", listingStored: "stored", listingResolved: "resolved"}[source])
 				}
-				// A page of one priority's issues binds the priority, open, the limit and the offset
-				// (priorityPageStatement); the walking text takes the listing's arguments of the same
-				// request.
+				// A single-priority listing binds the priority and open, then the limit and
+				// offset when paged (priorityPageStatement); the walking text takes the
+				// listing's arguments of the same request.
 				arguments := sent.arguments
-				if isPriorityPageText(sent.sql) {
+				if isPriorityListingText(sent.sql) {
 					arguments = priorityPageListingArguments(t, sent.arguments)
+					if request.v2 {
+						// v2 takes a project array, updated_to and resolved ref keys.
+						arguments[0] = []string{}
+						arguments = slices.Insert(arguments, 17, nil, []string(nil))
+					}
 				}
 				walked := viewedListingAnswer(t, asBob, walker, request.target, request.walking, arguments)
 				if listed := slices.Sorted(slices.Values(walked.keys)); private && !slices.Equal(listed, form.want) {

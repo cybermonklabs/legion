@@ -1213,10 +1213,12 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 // replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
 // kept answer names the definition id where a reply's kept answer names the reply
 // (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
-// the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
-// definition's whose ask, else document, the caller still reads (definitionSourceSeen), having
-// answered the request: a repeat of a message's reply whose message the caller no longer reads is
-// answered as for a message nobody holds, and so is a repeat of this one.
+// the key kept it, {id, state, body} under its status, with its write audience read again and
+// masked for this caller (refreshWriteRecipients), without re-encoding the other members. It
+// reports whether id is a definition's whose ask, else document, the caller still reads
+// (definitionSourceSeen), having answered the request: a repeat of a message's reply whose
+// message the caller no longer reads is answered as for a message nobody holds, and so is a
+// repeat of this one.
 // Replay authority is the session the source ask's recorded author names, under the writer rule
 // Define chose the side question's session by (reviewer.WriterOf): a failed send can clear
 // definitions.writer without changing that author. The author is read with the definition, by its
@@ -1282,7 +1284,12 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	WriteJSON(w, status, kept)
+	stored = s.refreshWriteRecipients(r.Context(), stored)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(stored); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
 	return true
 }
 

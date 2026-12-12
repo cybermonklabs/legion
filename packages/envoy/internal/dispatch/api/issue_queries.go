@@ -1627,6 +1627,18 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		if src.Viewer.Credential != nil {
+			credential := *src.Viewer.Credential
+			if credential.Owner != nil {
+				owner := *credential.Owner
+				credential.Owner = &owner
+			}
+			if credential.Service != nil {
+				service := *credential.Service
+				credential.Service = &service
+			}
+			viewer.Credential = &credential
+		}
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor
