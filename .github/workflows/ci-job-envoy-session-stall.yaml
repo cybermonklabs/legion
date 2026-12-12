@@ -4,12 +4,12 @@ name: CI job envoy-session-stall
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -68,28 +68,7 @@ jobs:
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-session-stall/envoy-session-stall
-      BAZEL_TARGETS: >-
-        //packages/contracts:build
-        //packages/pi-envoy:smoke_role_takeover
-        //packages/envoy-client:bun_test_nats_stall
-        //packages/envoy-client:bun_test_session_stall
-        //packages/claude-envoy:bun_test_stall
-        //packages/envoy-client:bun_test_ci_results
-        //packages/envoy-client:bun_test_nats_credential
-        //packages/envoy-client:bun_test_ci_report
-        //packages/envoy-client:bun_test_newer_subject_delivery
-        //packages/pi-envoy:bun_test_stall
-        //packages/envoy-client:bun_test_comment_mention
-        //packages/pi-envoy:bun_test_role_topics
-        //packages/envoy-client:bun_test_ci_result_refusal_log
-        //packages/envoy-client:bun_test_design_gate_advice
-        //packages/envoy-client:bun_test_dispatch_keyed_resend
-        //packages/envoy-client:bun_test_moved_approval_advice
-        //packages/envoy-client:bun_test_typed_block_insert
-        //packages/envoy-client:bun_test_retired_document_read
-        //packages/envoy-client:bun_test_result_role
-        //.github/ci/jobs:envoy-session-stall_steps
+      CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -262,7 +241,6 @@ jobs:
           job: envoy-session-stall
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-session-stall
-          flags: --test_timeout=900 --test_env=LEGION_E2E_ENVOY_STACK --test_env=LEGION_E2E_DISPATCH_STACK --test_env=LEGION_ENVOY_STACK_BIN
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

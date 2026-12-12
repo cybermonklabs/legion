@@ -46,6 +46,10 @@ The cases check:
 Each case also checks a completed startup inventory against the complete catalog class, including below-threshold tables.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
+On admitted non-pull-request CI runs (merge groups, schedules and ordinary `workflow_dispatch` runs as applicable), the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test` in envoy-go's existing `alone` unit.
+The native package legs skip all seven tests even on pull requests, where `envoy-go-alone` is held.
+This placement keeps other package binaries sharing the service from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
+Case f remains in the regular `dispatch_test` target.
 
 The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their five server binaries.
 A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.

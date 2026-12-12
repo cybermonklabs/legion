@@ -29,7 +29,13 @@ The native command's anchored `--skip` leaves the following rows to the existing
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
 
-- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
+- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads;
+
+- the seven Dispatch HNSW freeze rows (the inventory regression and process cases a–e and g), which run sequentially in the existing `//packages/envoy/cmd/dispatch:dispatch_alone_test` target in envoy-go-alone.
+  The target isolates their fixtures from other package binaries sharing the PostgreSQL service, whose XID counter and snapshot horizon are server-wide.
+
+`envoy-go-alone` runs only when the `alone` population is admitted on a non-pull-request CI run (merge groups, schedules and ordinary `workflow_dispatch` runs as applicable).
+The native package legs skip all seven freeze rows even on pull requests, where the alone producer is held.
 
 ## How the native package assignments are validated
 
