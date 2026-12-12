@@ -38,6 +38,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
 
+- `rolegeneration`: a role's holder generation, kept in one Cloud Storage object outside NATS, which a recovery raises before the role service serves again.
+  Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
+  It imports neither NATS nor Pulumi, so a recovery runs it with neither the store nor the role service up.
+  `envoy-infra roles generation` in `infra/` is its command, and `rolegeneration/rolegenerationtest` is its fake of Cloud Storage.
+
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
@@ -81,7 +86,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 ## The infrastructure module
 
-- `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).
+- `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout, `topology` applies and checks the hub's declared JetStream stores and consumers, `roles generation advance` and `roles generation show` raise and read a role's holder generation in its Cloud Storage object through `rolegeneration`).
 
 - The root `go.work` binds this module with `packages/daemon`, `packages/envoy` and `tools`.
   Go and Bazel resolve one version of each dependency across those four modules; there is no nested workspace.
