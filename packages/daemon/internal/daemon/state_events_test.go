@@ -728,6 +728,9 @@ func (r *admissionStateRig) running(t *testing.T, key, rank string) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		return err
 	})

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -83,6 +84,9 @@ func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.St
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err = records.OpenTreeLifecycle(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
@@ -222,6 +226,9 @@ func putStatusRepairSlot(t *testing.T, pool *store.Pool, records record.Store, i
 		}
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err = records.OpenTreeLifecycle(ctx, tx, project, issue, treelifecycle.AuthorityWorkflow)

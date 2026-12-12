@@ -181,7 +181,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "fact_scope", Default: "`tree`", RequiredBy: "no",
-			Description: "How the daemon serializes its writes within the project: `tree` lets a write the daemon scopes to its issue trees run beside the writes of other trees, under the project barrier held shared and each of its trees' keys; `serial` runs every write under the project barrier held exclusive, one write of the project at a time. `serial` is the way back from `tree` with no rollback of the image.",
+			Description: "How the daemon serializes its writes within the project: `tree` lets a write the daemon scopes to its issue trees run beside the writes of other trees, under the project barrier held shared and each of its trees' keys; `serial` runs every write under the project barrier held exclusive, one write of the project at a time. Until the daemon scopes its writes to their trees, every write holds the barrier exclusive and `tree` behaves as `serial`; once it does, `serial` is the way back from `tree` with no rollback of the image.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.FactScope = v }),
 		},
 		{

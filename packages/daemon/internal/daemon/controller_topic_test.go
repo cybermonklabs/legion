@@ -127,6 +127,9 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
 			return err
 		}); err != nil {

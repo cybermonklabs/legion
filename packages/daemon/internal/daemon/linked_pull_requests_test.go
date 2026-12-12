@@ -1247,6 +1247,9 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

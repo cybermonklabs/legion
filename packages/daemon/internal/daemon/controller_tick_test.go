@@ -221,6 +221,9 @@ func seedSilentPhaseWorker(t *testing.T, pool *store.Pool, key string, lastStep 
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

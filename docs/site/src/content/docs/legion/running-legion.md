@@ -1307,8 +1307,10 @@ What each part is for:
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
   barrier exclusive. Under `serial`, every write holds the barrier exclusive and the daemon applies
-  one write of the project at a time. `serial` is the way back from `tree` without a rollback of
-  the image: set it and restart the daemon.
+  one write of the project at a time. Until the daemon scopes its writes to their trees, every
+  write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
+  does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
+  the daemon.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges

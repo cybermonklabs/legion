@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // probeHandler is a handler that runs probe in its ReadFact, and in its Apply too where inApply is
@@ -138,7 +138,8 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 		t.Parallel()
 		pool := testpg.ForProject(migratedPool(t))
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
-		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, _ pgx.Tx) error {
+		// A fact joins only a transaction the runner opened, as every production join does.
+		if err := store.TransactScoped(ctx, pool, "the open transaction", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
 			return err
 		}); err != nil {

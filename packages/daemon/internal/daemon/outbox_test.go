@@ -2158,7 +2158,13 @@ func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox
 // moment that test's first drain runs at, the row's id and the tester's topic.
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
+	return queueConflictNoticeOn(t, listener.publisher)
+}
+
+// queueConflictNoticeOn is queueConflictNotice with the runner publishing to publisher.
+func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
@@ -4415,6 +4421,9 @@ func openTreeTx(ctx context.Context, tx pgx.Tx, project, tree string) error {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return fmt.Errorf("project token of %s: %w", project, err)
+	}
+	if err := testpg.TakeExclusive(ctx, tx); err != nil {
+		return err
 	}
 	_, err = record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 	return err

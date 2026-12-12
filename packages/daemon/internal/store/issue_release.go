@@ -512,7 +512,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
-// transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
+// transaction under the project barrier. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //

@@ -3244,20 +3244,23 @@ tells nothing: that completion decides the issue.
   that names the cut. Every step is a `pgx` call or a Dispatch or GitHub read that gives up on
   a cancelled context, so the wait for the return is short, and each read is cut on its own at
   the acknowledgement window, so a handling that reaches the limit is most often waiting on the
-  database. One Postgres advisory lock is what
-  it most often waits on,
-  `pg_advisory_xact_lock(hashtext('legion.apply_fact'))`, which every fact takes for the length of
-  its transaction and the daemon's other lifecycle writes take too, so the holder is as often one
-  of those as another fact. Ask the daemon's database who holds it rather than guessing:
+  database. One Postgres advisory lock is what it most often waits on: the project's barrier,
+  `pg_advisory_xact_lock(1208004, hashtext('<project>'))` with `<project>` the daemon's `project`
+  in legion.yaml, which every fact takes exclusive for the length of its transaction, and the
+  daemon's other lifecycle writes take too, so the holder is as often one of those as another fact.
+  A write of the same daemon waits first in the daemon's own fact gate, which holds no connection
+  and so is not in `pg_locks`: there the query below shows only the holder and the writes already
+  past the gate, this daemon's or another's. Ask the daemon's database who holds the barrier
+  rather than guessing:
 
   ```sql
   select a.pid, a.state, a.xact_start, a.query
     from pg_locks l
     join pg_stat_activity a on a.pid = l.pid
    where l.locktype = 'advisory'
-     and l.classid = (hashtext('legion.apply_fact')::bigint >> 32 & 4294967295)::oid
-     and l.objid = (hashtext('legion.apply_fact')::bigint & 4294967295)::oid
-     and l.objsubid = 1
+     and l.classid = 1208004
+     and l.objid = (hashtext('<project>')::bigint & 4294967295)::oid
+     and l.objsubid = 2
    order by l.granted desc, a.xact_start;
   ```
 
@@ -3271,7 +3274,7 @@ tells nothing: that completion decides the issue.
   looking. At the ten-minute floor that line names the floor as what decided the limit; above
   it, `legion config check` prints the same sentence, which an operator can read before
   a rollout. The limit is one acknowledgement window for each of a review's three bounded reads
-  and one more for the fact's transaction and its wait on the apply lock, never below ten
+  and one more for the fact's transaction and its wait for the barrier, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
 
 - <a id="a-handling-that-outlives-its-window"></a>**`an intake fact outlived its acknowledgement window and was held in progress while it ran`**

@@ -742,7 +742,7 @@ func (d IdleReleaseDecline) check(issue string) error {
 
 // DeclineLeftPodClose records the decline of a left pod's close, whose workspace check found work
 // that origin does not hold, could not read the workspace, or found no path of the pod that can
-// read it (internal/daemon's checkLeftPodWorkspace), under the shared serializer as every writer of
+// read it (internal/daemon's checkLeftPodWorkspace), under the project barrier as every writer of
 // the issue's lifecycle takes it. That close marked no release, so there is nothing to cancel: the
 // check queued no stop, and the pod stays with its roles as they are. It answers whether the
 // decline's message was queued, or for a pod no path can read whether the observation's two
@@ -755,7 +755,7 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 // before the round's replacement found work that origin does not hold, could not be made, or found
 // no path of the pod that can make it, in a round that does not break the pod (internal/daemon's
 // keepPodForRound). The round records this as a release's decline is recorded (recordDecline),
-// under the shared serializer: the pod (PodUID), the work, the moment, and the role told. The idle
+// under the project barrier: the pod (PodUID), the work, the moment, and the role told. The idle
 // rule reads the same row as its own decline (pods.IdleDecline). It answers whether the decline's
 // message, or the observation's two notices, were queued.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
@@ -878,8 +878,8 @@ func confirmationOfDecline(pod string, id, startedRow *int64, turnStart *time.Ti
 // condition a release's mark is overtaken on (claimWorkedSince). A read that such a turn ran beside
 // is no word of the disk: the turn can have pushed the work the read found, or made more, so
 // internal/daemon's checkLeftPodWorkspace records no decline from it (the Legion reviewer's point
-// 2 on R6 of #5285). It joins the caller's transaction, under the lifecycle
-// serializer the caller holds.
+// 2 on R6 of #5285). It joins the caller's transaction, under the project
+// barrier the caller holds.
 func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error) {
 	var turned bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1138,11 +1138,11 @@ func declinedWorkTx(ctx context.Context, tx pgx.Tx, project, issue, pod string) 
 // and no rule may keep the pod for it. A decline the table does not hold is success, so a retried
 // delete finishes.
 //
-// It takes no serializer of its own. A caller that joins it to a transaction that also writes the
+// It takes no barrier of its own. A caller that joins it to a transaction that also writes the
 // issue's lifecycle takes the project barrier (TransactScoped) first, before this
 // delete, as every writer of the decline row does (recordDecline's callers): a delete of the row
-// ahead of the serializer would hold the row while waiting for the serializer, and a writer that
-// holds the serializer and writes the row would wait for it, a deadlock
+// ahead of the barrier would hold the row while waiting for the barrier, and a writer that
+// holds the barrier and writes the row would wait for it, a deadlock
 // (checkLeftPodWorkspace in internal/daemon).
 func (s *Store) ForgetIdleDecline(ctx context.Context, project, issue string) error {
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

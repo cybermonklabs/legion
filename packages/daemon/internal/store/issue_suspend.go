@@ -26,7 +26,7 @@ type IssueClose struct {
 }
 
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
-// short transaction under the shared serializer: false, finishing the close without acting, once
+// short transaction under the project barrier: false, finishing the close without acting, once
 // the run it closed is over (the root no longer lingers at its generation, and the issue is no
 // child that left the workflow done), a start that will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's

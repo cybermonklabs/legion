@@ -17,7 +17,10 @@ go_library(
 
 go_test(
     name = "treelock_test",
-    srcs = ["treelock_test.go"],
+    srcs = [
+        "fallback_test.go",
+        "treelock_test.go",
+    ],
     deps = [
         ":treelock",
         "//packages/daemon/internal/platform/pg",

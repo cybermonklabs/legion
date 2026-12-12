@@ -258,6 +258,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}

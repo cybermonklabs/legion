@@ -187,7 +187,7 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // scope it passes: every holder of the fact lock and every lifecycle operation, the wrappers that
 // opened a transaction of their own around a treelifecycle call, and the callers whose transaction
 // a barrier take joins (Service.Pause, the pod release route, cancelRelease, the no-reader notice's
-// end and re-hold, and endRefused's follow).
+// end and re-hold, and the finish of a refused no-reader notice).
 var wantLockSites = []string{
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
@@ -199,7 +199,7 @@ var wantLockSites = []string{
 	"internal/daemon/notice_exceptions.go outbox.noReaderRecordEnded store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/notice_exceptions.go outbox.reholdNotice store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.cancelRelease store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox.go outbox.endRefused store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_task_branch.go outbox.writeJoinConflicts store.TransactScoped(treelock.Exclusive())",
@@ -295,9 +295,8 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 			"\t\treturn treelifecycle.ConfirmCleanup(ctx, tx, \"P\", \"T\", 1)\n\t})\n}\n",
 		"internal/store/helper_site.go": "package store\nfunc helper(ctx context.Context, tx pgx.Tx) error {\n" +
 			"\treturn treelock.Ensure(ctx, tx)\n}\n",
-		"internal/store/mark_site.go": "package store\nfunc (s *Store) Mark(ctx context.Context) error {\n" +
-			"\treturn Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {\n" +
-			"\t\ttreelock.HeldOf(ctx).MarkRunner()\n\t\treturn nil\n\t})\n}\n",
+		"internal/store/mark_site.go": "package store\nfunc mark(ctx context.Context) {\n" +
+			"\ttreelock.HeldOf(ctx).MarkRunner()\n}\n",
 	} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -330,7 +329,7 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 	}
 	slices.Sort(wrapped)
 	if len(wrapped) != 2 ||
-		!strings.HasPrefix(wrapped[0], "internal/store/mark_site.go:4 Store.Mark: marks a held record as the runner's outside store.TransactScoped") ||
+		!strings.HasPrefix(wrapped[0], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
 		!strings.HasPrefix(wrapped[1], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
 		t.Errorf("wrapped = %q, want the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
 	}

@@ -11,7 +11,8 @@ import (
 type Class string
 
 const (
-	// ClassFacts holds intake.ApplyFact and every other transaction that takes the fact lock.
+	// ClassFacts holds every transaction store.TransactScoped runs, the only transactions that take
+	// the project barrier (treelock.ErrNotFacts refuses any other), intake.ApplyFact's among them.
 	ClassFacts Class = "facts"
 	// ClassOutbox holds the outbox lanes, the merge-read lane and its slot.
 	ClassOutbox Class = "outbox"

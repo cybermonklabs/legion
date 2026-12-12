@@ -121,7 +121,7 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
 // would turn a slow queue into a restart. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
-// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// (internal/store's idleBound, 30 s), so a holder of the barrier that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
 // The boot's bound stays the boot's own:

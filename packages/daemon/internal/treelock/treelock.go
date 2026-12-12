@@ -1,8 +1,8 @@
 // Package treelock takes the locks a transaction holds against the project's other writes: the
 // project barrier, shared or exclusive, and the keys of the issue trees it writes, in one order.
 // Only a transaction store.TransactScoped opened takes them, so every holder waits in the fact
-// gate first and a refusal runs the write again exclusive (Next). Older comments' "fact lock" is
-// this barrier held exclusive.
+// gate first and a refusal runs the write again exclusive (Next). Older comments' "fact lock" and
+// "serializer" (the fact or lifecycle serializer) are this barrier held exclusive.
 package treelock
 
 import (

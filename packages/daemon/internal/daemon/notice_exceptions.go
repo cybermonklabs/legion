@@ -324,9 +324,9 @@ const refusedNoReaderOutcome = "not delivered: the listener refused the message 
 // (messageRefused, finishRefused). Only architect and controller notices are decoded.
 // noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
 // row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
+// and its ERROR line keep it (kept), with no moment of delivery. endRefusedNoReader runs the write
+// before the delete in the finish's own transaction, under the runner, so both commit together or
+// neither does. Other rows return no write.
 func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
 	switch row.Kind {
@@ -573,34 +573,34 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
 	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued. A no-reader notice's re-hold re-opens its record, which takes the
-	// barrier (store.ReopenNoReaderNoticeTx), so it runs under the runner, exclusive; the re-hold
-	// of any other notice takes no barrier.
-	rehold := func(ctx context.Context, tx pgx.Tx) error {
+	// barrier (store.ReopenNoReaderNoticeTx), so it runs under the runner, exclusive, and its body
+	// alone re-opens; the re-hold of any other notice takes no barrier and cannot reach the re-open.
+	// markPublish answers whether the re-hold goes on: a superseded catch-up and a publish marked
+	// already write nothing more.
+	markPublish := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if superseded = catchUpSuperseded(*notice.CatchUp, held.Claim, recorded); superseded {
-				return nil
+				return false, nil
 			}
 		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
 		if err != nil || !fresh {
-			return err
+			return false, err
 		}
 		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
-		if notice.Kind == record.WorkspaceNoReaderNotice {
-			if _, err := store.ReopenNoReaderNoticeTx(ctx, tx, observed); err != nil {
-				return err
-			}
-		}
-		// A copy of a catch-up whose row still claims decisions (the confirmed route's answer, in the
-		// row's own run) takes those claims over before the row finishes and its deletion releases
-		// them, so no other start or catch-up names what the copy will.
+		return true, nil
+	}
+	// queue writes the copy. A copy of a catch-up whose row still claims decisions (the confirmed
+	// route's answer, in the row's own run) takes those claims over before the row finishes and its
+	// deletion releases them, so no other start or catch-up names what the copy will.
+	queue := func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
@@ -611,9 +611,22 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return r.records.Enqueue(ctx, tx, row)
 	}
 	if notice.Kind == record.WorkspaceNoReaderNotice {
-		err = store.TransactScoped(ctx, r.pool, "re-hold a no-reader notice", treelock.Exclusive(), rehold)
+		err = store.TransactScoped(ctx, r.pool, "re-hold a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
+				return err
+			}
+			if _, err := store.ReopenNoReaderNoticeTx(ctx, tx, observed); err != nil {
+				return err
+			}
+			return queue(ctx, tx)
+		})
 	} else {
-		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, rehold)
+		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
+				return err
+			}
+			return queue(ctx, tx)
+		})
 	}
 	if err != nil {
 		return err
