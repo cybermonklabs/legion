@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -2047,6 +2048,32 @@ test.each([
 
     expect(line.textContent).toBe(
       `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A search of the present that ran while a search index was still being built after a deploy
+// answers from the indexes that are built, and its meaning half ran: the notice says the keyword
+// half may miss or misrank a hit, not that the search ran on words alone.
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
