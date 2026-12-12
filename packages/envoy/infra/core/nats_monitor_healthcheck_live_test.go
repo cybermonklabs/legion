@@ -5,10 +5,12 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,21 +64,41 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	ctx := context.Background()
 	ctr, _ := testnats.StartImageReady(t, testnats.HubImage, config, healthCheckArgs)
 
-	run := func(cmd string) (int, string) {
+	run := func(cmd string) (int, string, error) {
 		code, r, err := ctr.Exec(ctx, []string{"/bin/sh", "-c", cmd})
-		require.NoError(t, err)
+		if err != nil {
+			return 0, "", fmt.Errorf("exec %q in container: %w", cmd, err)
+		}
 		out, err := io.ReadAll(r)
-		require.NoError(t, err)
-		return code, strings.TrimSpace(string(out))
+		if err != nil {
+			return 0, "", fmt.Errorf("read output of %q in container: %w", cmd, err)
+		}
+		return code, strings.TrimSpace(string(out)), nil
 	}
-	code, v6 := run("cat /proc/sys/net/ipv6/conf/lo/disable_ipv6")
+	code, v6, err := run("cat /proc/sys/net/ipv6/conf/lo/disable_ipv6")
+	require.NoError(t, err)
 	require.Equal(t, 0, code, "read the container's loopback IPv6 setting: %s", v6)
 	require.True(t, strings.HasSuffix(v6, "0"), "UNKNOWN: this container's loopback has no IPv6 (disable_ipv6 %q), so localhost names 127.0.0.1 alone and the run cannot see the defect", v6)
+	var probeErrMu sync.Mutex
+	var probeErr error
 	require.Eventually(t, func() bool {
-		code, _ := run("wget -qO- http://127.0.0.1:8222/healthz")
+		code, _, err := run("wget -qO- http://127.0.0.1:8222/healthz")
+		if err != nil {
+			probeErrMu.Lock()
+			probeErr = err
+			probeErrMu.Unlock()
+			// Stop polling so the test goroutine can report the error.
+			return true
+		}
 		return code == 0
 	}, 30*time.Second, 200*time.Millisecond, "monitoring never answered on 127.0.0.1:8222")
-	return run(command)
+	probeErrMu.Lock()
+	err = probeErr
+	probeErrMu.Unlock()
+	require.NoError(t, err)
+	code, out, err := run(command)
+	require.NoError(t, err)
+	return code, out
 }
 
 // TestThePrivateTasksHealthCheckPasses: beside privateProjects the start script binds monitoring to

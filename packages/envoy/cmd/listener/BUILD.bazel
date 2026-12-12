@@ -13,6 +13,7 @@ go_library(
         "census_records.go",
         "census_series.go",
         "census_store.go",
+        "ci_evidence.go",
         "ci_verify.go",
         "claim_wiring.go",
         "confirmed.go",
@@ -170,6 +171,8 @@ go_test(
         "census_series_test.go",
         "census_store_test.go",
         "chunked_left_out_test.go",
+        "ci_evidence_test.go",
+        "ci_legacy_guard_metrics_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "conditional_role_claim_test.go",
@@ -244,7 +247,6 @@ go_test(
         "full_stream_answer_test.go",
         "gap_notice_live_test.go",
         "gap_notice_test.go",
-        "grace_margin_doc_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
@@ -265,6 +267,7 @@ go_test(
         "interest_subject_query_test.go",
         "issuer_health_test.go",
         "jsapi_program_test.go",
+        "jetstream_twins_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
@@ -280,6 +283,7 @@ go_test(
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
+        "lookup_refusal_fields_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
@@ -308,6 +312,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
         "publishes_test.go",
@@ -489,6 +494,7 @@ go_test(
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
+        "spent_proof_given_up_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
         "start_time_gauge_test.go",
@@ -525,8 +531,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/envoy/infra:README.md",  # keep
-        "//packages/envoy/infra:docs/nats-hub.md",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
@@ -544,6 +548,7 @@ go_test(
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -607,7 +612,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",

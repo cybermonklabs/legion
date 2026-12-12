@@ -25,8 +25,10 @@
 // Each object the upload writes carries the metadata legion-kind (pass, failure, blob, row or
 // marker), legion-run and legion-attempt, which HeadObject reads back: with the object listing,
 // which carries no metadata, that is the bucket's write log. A pass entry, the index row of a pass
-// and each blob carry the tag legion-expire=yes, which the bucket's lifecycle rules match; a
-// failure entry, the index row of a failure and a marker carry none, so no rule deletes them.
+// and each blob carry the tag legion-expire=yes; a failure entry, the index row of a failure and a
+// marker carry none. The bucket's lifecycle rules delete each object under ac/, cas/ and scratch/
+// by its prefix alone, whatever its tags, and an object under index/ only where it carries that
+// tag, so in the shared namespace no rule deletes the index row of a failure or a marker.
 //
 // # The writes
 //
@@ -79,8 +81,8 @@ const (
 	MetaAttempt = "legion-attempt"
 )
 
-// ExpireTag is the tag key the bucket's lifecycle rules match, with the value "yes"
-// (bytehours/lifecycle.json).
+// ExpireTag is the tag key the bucket's index/ lifecycle rule matches, with the value "yes"
+// (bytehours/lifecycle.json); the ac/, cas/ and scratch/ rules match no tag.
 const ExpireTag = "legion-expire"
 
 // Meta is what a write sets beside an object's bytes.
@@ -88,7 +90,8 @@ type Meta struct {
 	Kind    Kind
 	Run     int64
 	Attempt int
-	// Expire tags the object legion-expire=yes, so a lifecycle rule deletes it.
+	// Expire tags the object legion-expire=yes, which the index/ lifecycle rule requires of a row
+	// it deletes.
 	Expire bool
 }
 

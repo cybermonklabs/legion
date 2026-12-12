@@ -147,7 +147,7 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  calls included, with a plain `notifications.>` subscribe nothing
   uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
@@ -155,9 +155,11 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
-  refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
-  deliveries and its CI settlements alike.
+  GitHub's lane, `notifications.github.>`, and the CI revisions' subjects, `envoy.ci.revisions.>`,
+  on which its revision loop sends each head's revision into the stream `ENVOY_CI_REVISIONS`.
+  Every other set denies that lane and holds none of those subjects, so the server refuses every
+  GitHub event and every CI revision a webhook listener publishes as a user without the flag, its
+  webhook deliveries and its CI settlements alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -192,15 +194,19 @@ the declared streams and their declared consumers by name, and a create or updat
 configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
 that reaches).
 
-`ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, holds the notification stream's stored-message get,
-`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
-It can create, change or delete nothing. `SessionPermissions` does not hold it, so no session
-reads the stream's stored messages itself; each takes its own from the consumer its listener
-relays. The same sets hold, for each key-value bucket
-they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info
-and create: a start, and the program's keeper every 30 seconds after, raises a bucket with fewer
-copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
+`ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
+stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (a read-only read of one stored
+message at a time; it can create, change or delete nothing), and `$JS.API.STREAM.NAMES` (read from
+the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket write or stored
+publish so a lagging assigned member is distinguished from a deleted stream). `SessionPermissions`
+holds neither, so a session holding that set alone reads no stored message itself and takes its
+own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
+`legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
+`ListenerPermissions` and the sets built on it (except `EdgePermissions`) hold, for each key-value
+bucket they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside
+its info and create: a start, and the program's keeper every 30 seconds after, raises a bucket with
+fewer copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
 replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
 hub's own listener sets none), and at 1 neither sends a raise.
 
@@ -249,14 +255,10 @@ of `envoy-dispatch` that moves the role lanes off a stream an older listener cre
 lists the stream's consumers. A `machineId` or `sessionUser` user holds none of it, and an edge
 listener's grant takes it out.
 
-`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
-other set, also hold the reads of the task bucket `legion_tasks`: its stream's info, its direct
-and stored-message gets, its watch's consumer create and delete and their flow-control replies.
-No listener of this release reads the bucket: the reads stay for a listener of an earlier release,
-whose task relay read it, since the broker's NATS auth service answers every listener it admits
-with the grant of the broker's own release. They hold no create, update or write of the bucket.
-The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
-`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either.
+The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
+subject of the task bucket `legion_tasks`.
+The topology service keeps its declared store's provisioning calls
+([Permission sets](../README.md#permission-sets)).
 
 The same three sets, and no other, also hold the calls of the census bucket `envoy_census`
 (`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
@@ -946,12 +948,26 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
-The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
-`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
-while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
-nothing of it; that changes the rendered users of every hub with a `listener` or a
-`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with neither keeps its VM.
+The release that removes the task bucket's reads from `ListenerPermissions` also removes them
+from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
+This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
+Upgrading such a hub replaces its VM once, with the outage below.
+A hub with neither keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that subject to
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, while `SessionPermissions` and
+`DaemonPermissions` gain nothing of it; that changes the rendered users of every hub with a
+`listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
+hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that lets the webhook listener publish the CI revisions adds `envoy.ci.revisions.>` to
+`WebhookListenerHostPermissions` alone, and to the auth service's `webhook-listener` kind; every
+other set is unchanged.
+That changes the rendered user of every hub with a `listenerMachineId` user that sets
+`githubWebhook: true`: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the census bucket `envoy_census` adds its calls and its purge to
 `ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
 while every other set gains nothing of it; it likewise changes the rendered users of every hub with

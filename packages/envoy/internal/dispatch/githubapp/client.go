@@ -897,33 +897,49 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 // cannot be minted for it forgets it at once, so an App moved between installations is looked up
 // again within the TTL, or sooner when the old installation is gone.
 func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
-	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
+	token, _, err := c.RepositoryTokenWithReads(ctx, owner, repo)
 	return token, err
 }
 
-// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses
-// at read. Both answers come from the one cache entry: the permissions GitHub named for that
-// token are decoded and kept beside it, so a token is never paired with another mint's grant.
+// TokenReads is what an installation token holds of the two reads a whole CI read of a head is
+// gated on, as GitHub's mint named them for that token: Statuses is Commit statuses, which the
+// head's statuses list needs, and Actions is Actions, which the head's workflow runs need. Each is
+// true where the token holds that permission at read or write.
+type TokenReads struct {
+	Statuses bool
+	Actions  bool
+}
+
+// RepositoryTokenWithReads is RepositoryToken with what that token holds of Commit statuses and
+// Actions (TokenReads). Both answers come from the one cache entry: the permissions GitHub named
+// for that token are decoded and kept beside it, so a token is never paired with another mint's
+// grant.
 //
 // The installation's permissions are remembered separately and can change while a token lives.
-// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
-// away while a token lives can still cause a refused status read, costing the head its statuses
-// alone.
-func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
+// The token's own permissions decide whether CI reconcile reads commit statuses and workflow runs.
+// A grant taken away while a token lives can still cause a refused read, costing the head its
+// statuses or its runs' events alone.
+func (c *Client) RepositoryTokenWithReads(ctx context.Context, owner, repo string) (string, TokenReads, error) {
 	if c == nil {
-		return "", false, ErrNoAppKey
+		return "", TokenReads{}, ErrNoAppKey
 	}
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", false, err
+		return "", TokenReads{}, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		c.repositories.forget(name)
-		return "", false, err
+		return "", TokenReads{}, err
 	}
-	return minted.token, minted.permissions.Statuses == "read", nil
+	return minted.token, TokenReads{Statuses: holds(minted.permissions.Statuses), Actions: holds(minted.permissions.Actions)}, nil
+}
+
+// holds reports whether a token's access to one permission, as GitHub's mint names it, holds that
+// permission's reads: read or write. none and an absent permission hold nothing.
+func holds(access string) bool {
+	return access == "read" || access == "write"
 }
 
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.

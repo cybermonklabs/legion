@@ -19,13 +19,17 @@ func TestTheSpecLifecycleParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"ac/": 30, "cas/": 31, "index/": 45, "scratch/": 7}
+	tagged := map[string]string{"legion-expire": "yes"}
+	want := map[string]struct {
+		days int
+		tags map[string]string
+	}{"ac/": {30, nil}, "cas/": {31, nil}, "index/": {45, tagged}, "scratch/": {7, nil}}
 	if len(rules) != len(want) {
 		t.Fatalf("%d expiration rules, want %d (the multipart rule expires nothing): %+v", len(rules), len(want), rules)
 	}
 	for _, r := range rules {
-		if days, ok := want[r.Prefix]; !ok || r.Days != days || len(r.Tags) != 1 || r.Tags["legion-expire"] != "yes" {
-			t.Errorf("rule %+v, want prefix %q with %d days and the tag legion-expire=yes", r, r.Prefix, days)
+		if w, ok := want[r.Prefix]; !ok || r.Days != w.days || !maps.Equal(r.Tags, w.tags) {
+			t.Errorf("rule %+v, want prefix %q with %d days and the tags %v", r, r.Prefix, w.days, w.tags)
 		}
 	}
 }
@@ -41,10 +45,11 @@ func TestExpiry(t *testing.T) {
 	}{
 		{"a pass entry: its creation plus 30 days, rounded up to midnight", "ac/ee/eeee", tagged, "2026-10-30T15:30:00Z", "2026-11-30T00:00:00Z"},
 		{"a time that is already midnight stays", "ac/ee/eeee", tagged, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"},
-		{"a failure entry has no tag", "ac/ee/eeee", nil, "2026-10-30T15:30:00Z", ""},
-		{"another tag value", "ac/ee/eeee", map[string]string{"legion-expire": "no"}, "2026-10-30T15:30:00Z", ""},
+		{"a failure entry has no tag, and the ac/ rule expires it all the same", "ac/ee/eeee", nil, "2026-10-30T15:30:00Z", "2026-11-30T00:00:00Z"},
+		{"another tag value", "ac/ee/eeee", map[string]string{"legion-expire": "no"}, "2026-10-30T15:30:00Z", "2026-11-30T00:00:00Z"},
 		{"a blob: 31 days", "cas/ab/abcd", tagged, "2026-11-20T08:00:00Z", "2026-12-22T00:00:00Z"},
 		{"an index row: 45 days", "index/v1/k/d/r.json", tagged, "2026-11-20T08:00:00Z", "2027-01-05T00:00:00Z"},
+		{"an index row with no tag, a failure's, matches no rule", "index/v1/k/d/r.json", nil, "2026-11-20T08:00:00Z", ""},
 		{"a drill's entry: the scratch/ rule alone", "scratch/ac/ab/abcd", tagged, "2026-11-20T08:00:00Z", "2026-11-28T00:00:00Z"},
 		{"a marker matches no prefix", "uploads/1-1", tagged, "2026-11-20T08:00:00Z", ""},
 		{"a time in another zone is read in UTC", "ac/ee/eeee", tagged, "2026-10-30T23:30:00-02:00", "2026-12-01T00:00:00Z"},
@@ -60,11 +65,13 @@ func TestExpiry(t *testing.T) {
 }
 
 // lifecycle.json's rules expire each object the upload writes by the name the bucket package
-// gives it (bucket.Namespace) and the tag it sets (bucket.ExpireTag): a pass entry 30 days after
-// its creation, a blob 31, the index row of a pass 45, and an object of the drills' scratch/ namespace
-// 7, whatever other tag it carries; an object without the tag (a failure entry, the row of a
-// failure) and the marker, whose prefix no rule names, never. TestExpiry holds the rules on keys
-// of its own; this holds them to the names the upload writes.
+// gives it (bucket.Namespace) and the tag it sets (bucket.ExpireTag). Under ac/, cas/ and scratch/
+// no tag counts: an action-cache entry expires 30 days after its creation, a failure entry as a
+// pass entry, a blob 31, and each object of the drills' scratch/ namespace 7, its rows and markers
+// included. Under index/ the tag decides: the row of a pass expires at 45 days, and a row without
+// the tag (the row of a failure) never; nor does the shared namespace's marker, whose prefix no
+// rule names. TestExpiry holds the rules on keys of its own; this holds them to the names the
+// upload writes.
 func TestTheSpecRulesExpireTheUploadsNames(t *testing.T) {
 	expire := map[string]string{bucket.ExpireTag: "yes"}
 	digest, key := strings.Repeat("ab", 32), strings.Repeat("1", 64)
@@ -80,10 +87,13 @@ func TestTheSpecRulesExpireTheUploadsNames(t *testing.T) {
 		{bucket.Shared.IndexRow(key, digest, 1, 1, "u", 0), expire, 45},
 		{bucket.Scratch.AC(digest), expire, 7},
 		{bucket.Scratch.CAS(digest), map[string]string{bucket.ExpireTag: "yes", "other": "x"}, 7},
-		{bucket.Shared.AC(digest), nil, 0},
+		{bucket.Shared.AC(digest), nil, 30},
+		{bucket.Shared.IndexRow(key, digest, 1, 1, "u", 0), nil, 0},
 		{bucket.Shared.IndexRow(key, digest, 1, 1, "u", 0), map[string]string{bucket.ExpireTag: "no"}, 0},
-		{bucket.Scratch.AC(digest), nil, 0},
+		{bucket.Scratch.AC(digest), nil, 7},
+		{bucket.Scratch.IndexRow(key, digest, 1, 1, "u", 0), nil, 7},
 		{bucket.Shared.Marker(1, 1), expire, 0},
+		{bucket.Scratch.Marker(1, 1), nil, 7},
 	} {
 		at, ok := bytehours.Expiry(rules, c.name, someBytes, c.tags, created)
 		switch {
@@ -124,18 +134,20 @@ func TestParseLifecycleReadsWhatS3Answers(t *testing.T) {
 	}
 }
 
-// The bucket's applied rules, as get-bucket-lifecycle-configuration answers them: lifecycle.json's,
-// with "ObjectSizeGreaterThan": 0 inside each Filter.And, which the AWS provider of the owner's
-// stack adds. They read as lifecycle.json's rules with that size, so a tagged object of 0 bytes
-// never expires under them and one of a byte expires on its rule's day; lifecycle.json itself,
-// which the package embeds, names no size, so under it the empty object expires too. A size
-// alone as a filter reads the same way.
+// Rules in the shape get-bucket-lifecycle-configuration answers: lifecycle.json's, with
+// "ObjectSizeGreaterThan": 0 inside the index/ rule's Filter.And, which the AWS provider of the
+// owner's stack adds to a tagged rule, and the prefix alone as the filter of the ac/, cas/ and
+// scratch/ rules. They read as lifecycle.json's rules, the index/ rule with that size and the
+// others with none, so under them a tagged index row of 0 bytes never expires and one of a byte
+// expires on its rule's day, while an empty blob expires on the cas/ rule's; lifecycle.json itself, which the package
+// embeds, names no size, so under it the empty index row expires too. A size alone as a filter
+// reads the same way.
 func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 	applied, err := bytehours.ParseLifecycle([]byte(`{"TransitionDefaultMinimumObjectSize": "all_storage_classes_128K", "Rules": [
-		{"Expiration": {"Days": 30}, "ID": "expire-ac-pass", "Filter": {"And": {"Prefix": "ac/", "Tags": [{"Key": "legion-expire", "Value": "yes"}], "ObjectSizeGreaterThan": 0}}, "Status": "Enabled"},
-		{"Expiration": {"Days": 31}, "ID": "expire-cas", "Filter": {"And": {"Prefix": "cas/", "Tags": [{"Key": "legion-expire", "Value": "yes"}], "ObjectSizeGreaterThan": 0}}, "Status": "Enabled"},
+		{"Expiration": {"Days": 30}, "ID": "expire-ac", "Filter": {"Prefix": "ac/"}, "Status": "Enabled"},
+		{"Expiration": {"Days": 31}, "ID": "expire-cas", "Filter": {"Prefix": "cas/"}, "Status": "Enabled"},
 		{"Expiration": {"Days": 45}, "ID": "expire-index-pass", "Filter": {"And": {"Prefix": "index/", "Tags": [{"Key": "legion-expire", "Value": "yes"}], "ObjectSizeGreaterThan": 0}}, "Status": "Enabled"},
-		{"Expiration": {"Days": 7}, "ID": "expire-scratch", "Filter": {"And": {"Prefix": "scratch/", "Tags": [{"Key": "legion-expire", "Value": "yes"}], "ObjectSizeGreaterThan": 0}}, "Status": "Enabled"},
+		{"Expiration": {"Days": 7}, "ID": "expire-scratch", "Filter": {"Prefix": "scratch/"}, "Status": "Enabled"},
 		{"ID": "abort-multipart", "Filter": {"Prefix": ""}, "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -146,23 +158,33 @@ func TestParseLifecycleReadsTheAppliedSizeFilter(t *testing.T) {
 	}
 	for i, r := range applied {
 		s := spec[i]
-		if r.ID != s.ID || r.Prefix != s.Prefix || r.Days != s.Days || !maps.Equal(r.Tags, s.Tags) || r.SizeGreaterThan == nil || *r.SizeGreaterThan != 0 {
-			t.Errorf("applied rule %+v, want lifecycle.json's %+v with a size above 0", r, s)
+		if r.ID != s.ID || r.Prefix != s.Prefix || r.Days != s.Days || !maps.Equal(r.Tags, s.Tags) {
+			t.Errorf("applied rule %+v, want lifecycle.json's %+v", r, s)
+		}
+		switch sized := r.SizeGreaterThan != nil; {
+		case r.Prefix == "index/" && (!sized || *r.SizeGreaterThan != 0):
+			t.Errorf("the applied index/ rule %+v reads with no size above 0", r)
+		case r.Prefix != "index/" && sized:
+			t.Errorf("the applied rule %s reads with a size above %d, and its filter names none", r.ID, *r.SizeGreaterThan)
 		}
 		if s.SizeGreaterThan != nil {
 			t.Errorf("lifecycle.json's rule %s reads with a size above %d, and lifecycle.json names none", s.ID, *s.SizeGreaterThan)
 		}
 	}
 	tagged := map[string]string{"legion-expire": "yes"}
-	created, want := mustTime("2026-11-01T12:00:00Z"), mustTime("2026-12-03T00:00:00Z")
-	if at, ok := bytehours.Expiry(applied, "cas/ab/abcd", 0, tagged, created); ok {
-		t.Errorf("an empty blob expires at %s under the applied rules, which keep an object of 0 bytes", at)
+	created := mustTime("2026-11-01T12:00:00Z")
+	row, rowGone, blobGone := "index/v1/k/d/r.json", mustTime("2026-12-17T00:00:00Z"), mustTime("2026-12-03T00:00:00Z")
+	if at, ok := bytehours.Expiry(applied, row, 0, tagged, created); ok {
+		t.Errorf("an empty index row expires at %s under the applied rules, whose index/ rule keeps an object of 0 bytes", at)
 	}
-	if at, ok := bytehours.Expiry(applied, "cas/ab/abcd", 1, tagged, created); !ok || !at.Equal(want) {
-		t.Errorf("a blob of a byte expires at %s (%v) under the applied rules, want %s", at, ok, want)
+	if at, ok := bytehours.Expiry(applied, row, 1, tagged, created); !ok || !at.Equal(rowGone) {
+		t.Errorf("an index row of a byte expires at %s (%v) under the applied rules, want %s", at, ok, rowGone)
 	}
-	if at, ok := bytehours.Expiry(spec, "cas/ab/abcd", 0, tagged, created); !ok || !at.Equal(want) {
-		t.Errorf("an empty blob expires at %s (%v) under lifecycle.json, want %s", at, ok, want)
+	if at, ok := bytehours.Expiry(spec, row, 0, tagged, created); !ok || !at.Equal(rowGone) {
+		t.Errorf("an empty index row expires at %s (%v) under lifecycle.json, want %s", at, ok, rowGone)
+	}
+	if at, ok := bytehours.Expiry(applied, "cas/ab/abcd", 0, nil, created); !ok || !at.Equal(blobGone) {
+		t.Errorf("an empty blob expires at %s (%v) under the applied rules, whose cas/ rule names no size, want %s", at, ok, blobGone)
 	}
 	alone, err := bytehours.ParseLifecycle([]byte(`{"Rules": [{"ID": "big", "Filter": {"ObjectSizeGreaterThan": 10}, "Status": "Enabled", "Expiration": {"Days": 1}}]}`))
 	if err != nil {

@@ -33,15 +33,14 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
+`ARCHITECTURE.md` holds its components, the Dispatch server's and `infra/`'s parts, the dependency rules, the principles that apply to it alone and links to its component notes; `README.md` has the commands.
+Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
 
 ## Rules
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
-- `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
-  check a change to one of them in `infra/` too.
-
-- Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
+- Check a change to a package that `infra/` imports in `infra/` too, since `infra/` builds apart from this module (`ARCHITECTURE.md`, "The infrastructure module").
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
 

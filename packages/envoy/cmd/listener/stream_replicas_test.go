@@ -117,13 +117,16 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 // bucket, the GitHub route opens CI state, and a listener that gives consumer delivery, as one on
 // a server with no users does once it lists the session consumers, opens the census bucket) at one
 // copy, and its next start creates and updates nothing. The census store opens in the background,
-// so each start waits for its line before it stops the listener.
+// so each start waits for its line before it stops the listener. The CI evidence bucket the GitHub
+// route opens is provisioned before the first start, as a deployment provisions it, and neither
+// start creates or updates it.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
 	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	streams := []string{bus.Stream, "KV_" + bus.InterestBucket, "KV_" + bus.RoleClaimBucket, "KV_" + bus.SessionBucket, "KV_" + bus.KnownSessionBucket, "KV_" + bus.LegionAgentBucket, "KV_" + bus.CIStateBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.CensusBucket}
+	provisionCIEvidence(t, testnats.Connect(t, uri))
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()

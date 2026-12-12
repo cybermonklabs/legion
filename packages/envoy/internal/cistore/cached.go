@@ -47,6 +47,10 @@ type cachedRecord struct {
 	// resettled says the record's snapshot matches its verified SettledHash (resettles), so a
 	// store with verify on settles it again without a verify request.
 	resettled bool
+	// publishing says the record's Ext marks publishing the generation and snapshot of the claim it
+	// carries (State.markCounts): the claim's settlement may have left the listener, so a stale
+	// claim is renewed with its generation rather than reclaimed (RenewSettlement).
+	publishing bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
@@ -74,6 +78,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
 		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hash,
 		resettled:      resettles(st.SettledHash, hash),
+		publishing:     st.publishingMarked(),
 		snapshot:       snapshot,
 	}
 }
@@ -99,9 +104,9 @@ func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 }
 
 // waitsOnAnEnd reports whether st holds its head on something GitHub ends: a check run that has
-// not finished (terminal), or a suite that holds it (suiteHolds). An overflowed record waits on
-// nothing a read could bring, since it never settles; neither does a record whose checks have all
-// finished but carry no run id, nor one that holds no check at all.
+// not finished (terminal), its Ext's OtherRuns included, or a suite that holds it (suiteHolds). An
+// overflowed record waits on nothing a read could bring, since it never settles; neither does a
+// record whose checks have all finished but carry no run id, nor one that holds no check at all.
 func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false
@@ -111,6 +116,9 @@ func waitsOnAnEnd(st State) bool {
 		case catRunning, catQueued:
 			return true
 		}
+	}
+	if holdsOtherRun(st) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

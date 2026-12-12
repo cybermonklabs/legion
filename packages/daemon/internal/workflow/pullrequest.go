@@ -24,8 +24,10 @@ import (
 // it but three, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
-// withdrawal (withdrawUnowed), its landing (mergeForwardLanded) and its clearing
-// (clearMergeForward) - and a write site added later would otherwise have to remember the mark.
+// withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
+// (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
+// readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
+// remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
 // The three exceptions write the row through the store themselves, and each says why where it
@@ -203,16 +205,18 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // that decides nothing). The same test holds that a merge-state read that only confirms what is
 // recorded moves no issue either.
 //
-// Two fields are left out because they are the daemon's bookkeeping of its own reads and asks, not
-// news of the pull request: the first conflicting read still waiting for its second
-// (record.PullRequest.ConflictRead) and the merge forward the daemon asked for (MergeForward). A
-// read that writes or releases the first read writes GitHub's verdict with it, which is named
-// above whenever it changed, and the confirmation writes the head the daemon holds conflicting,
-// which is named too; the ask is the daemon's own act on a conflict it already recorded, its
-// landing rides on the synchronize that moved the head, which is named above, its clearing on a
-// move of the issue or its leave, each a movement of its own, and the end of a second read that
-// decided nothing (workflow's conflictConfirmDone) is a note the daemon leaves itself, as
-// clearing BaseMoved is.
+// Three fields are left out because they are the daemon's bookkeeping of its own reads and asks,
+// not news of the pull request: the first conflicting read still waiting for its second
+// (record.PullRequest.ConflictRead), the merge forward the daemon asked for (MergeForward), and
+// its newest forward-merge observation and answer (ForwardRead). A read that writes or releases
+// the first read writes GitHub's verdict with it, which is named above whenever it changed, and
+// the confirmation writes the head the daemon holds conflicting, which is named too; the ask is
+// the daemon's own act on a conflict it already recorded, its landing and a pending forward-merge
+// read (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named
+// above, its clearing rides on a move of the issue or its leave, each a movement of its own, and a
+// recorded forward-merge answer (forwardMergeComputed) and the end of a second read that decided
+// nothing (workflow's conflictConfirmDone) are notes the daemon leaves itself, as clearing
+// BaseMoved is.
 //
 // A field added to record.PullRequest later is not news to this test until it is named here. The
 // direction that costs something is this one — an unnamed field that is news leaves a tree
@@ -328,7 +332,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
+		// A close does not end the forward-read observation. A same-head reopen keeps it;
+		// readForwardMerge replaces it if the reopen observes a changed head in merging.
+		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
+	}
+	if s.plan != nil {
+		// Queued reads need the same branch-derived task that the store's scanner assigns.
+		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
@@ -348,6 +359,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// (pullRequestScope), as every fact of a pull request is.
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
+		}
+		if recorded.HeadSHA != pr.HeadSHA {
+			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
 			return intake.Result{}, err
@@ -434,6 +450,12 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // pull request that completion waited for, and a head it moves to at any other commit moves
 // nothing and is told to the architect (heldImplementationReady).
 //
+// A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
+// (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
+// synchronize applies nothing. A webhook leaves these fields empty and uses the lifecycle
+// clock alone. GitHub's whole-second clock cannot distinguish a move away and back to the same
+// head within the recorded second; a later read follows GitHub again.
+//
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
@@ -442,6 +464,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
+	}
+	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
+		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
+			"head", pr.HeadSHA, "clock", pr.HeadUpdatedAt)
+		return intake.Result{}, nil
 	}
 	prior := *pr
 	named := record.Named{Before: fact.Before, SHA: fact.HeadSHA, Sender: fact.Sender, At: fact.UpdatedAt}
@@ -473,6 +501,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	issue := &s.issue
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}

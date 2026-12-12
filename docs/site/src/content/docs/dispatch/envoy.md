@@ -73,6 +73,13 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+A `checks` payload has `kind: "checks"`, and `repo`, `number` and `sha`, the commit it settles.
+`check_runs` names each check's run as `{name, id, conclusion}`, with GitHub's own word for the run, and `generation` and `snapshot` order and identify the settlement; a later settlement of the same commit carries `superseded_settlement: "true"`.
+The groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped`, each `{count, checks}`, and `failing_checks`, each failed check's name and link, hold check runs alone.
+A run GitHub concluded `neutral` is in `skipped`, as one concluded `skipped` is, since neither proves a pass.
+Where two GitHub Apps run a check of one name, `check_runs` names the run of highest id among them, and the name is in `failed` where any App's newest run of it failed.
+`statuses` names each context's newest commit status in `success`, `failure` or `error`, as `{context, state, created_at}`, and `all_statuses` each context's newest status in any state, `pending` included, with its `target_url`, `description`, `creator_login` and `creator_id`; each is left out where the record holds none.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
@@ -352,6 +359,7 @@ daemon and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
+That delivery is Dispatch's publish of a comment's mention or a targeted message for a role, which the listener hands to the role's daemon, delivers to a live holder or keeps for the role.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
@@ -457,6 +465,38 @@ A role send the API refuses `404` also raises one exception on
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
 it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
 Legion daemon's own outbox notice, whose row retries by itself.
+
+Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
+its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
+`GET /v1/roles/<role>` for a role. Each lookup says on its `404` whether a Legion daemon takes a
+send. The session lookup's `404` carries `handoff: true` when a send to that session would now be
+handed to its daemon: the Legion agent registry names the session, the answering record of its
+project last said it answers, and the session has no record within the gone horizon. The role
+lookup's `404` for a role no live session holds carries `answering: true` when the role is a
+Legion role token whose project's answering record last said it answers, whether or not a session
+of the role has run. Each field is left out when it is false, and the send and publish routes'
+`404`s never carry it. An edge listener, which hands nothing off, sets neither, and Dispatch reads
+a field that a listener of an earlier release leaves out as false.
+
+After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
+whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
+when the listener hands the message off, and the reply the daemon posts as that session answers
+the attempt. After a role's `404` with `answering`, Dispatch publishes the message on the role's
+topic, on its own identity, with `keep` and naming the post it delivers (`dispatch_post`), and the
+attempt records what the listener's answer names: `sent` to the session a `200` names, the role's
+stopped session the listener handed the message to (`recipient`) or a live session that took the
+role meanwhile (`holder`), or `queued` with no session for a `202`, while the listener keeps the
+copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
+session the listener returns by its own record of session titles. When the listener's expiry
+notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
+session answered as `failed`, with no envelope, so a person can retry it. When the notice says
+`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+targeted message's card warns beside its Retry that sending it in a different mode delivers it
+again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
+Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
+when its send reports. A target whose lookup carries neither field, and a send the listener then
+refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
+daemon writes an answering record yet, so until one does no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
@@ -857,7 +897,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | How often the listener deletes the stream consumers of sessions that read `gone`, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and one that simply ended — its pane closed, its box rebooted — deregisters nothing, so this sweep is what frees the slot it holds, within one pass of the session's record leaving the `envoy_sessions` bucket ([Messages a session missed](#messages-a-session-missed)). A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on the listener task that holds its machine's durable binding; the rest wait for the next pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
 | `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. Unset, the listener leaves an existing bucket as it is, and creates a missing one at `2h`, an hour past the default gone horizon. A bucket an older listener created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
-| `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. A session on a host user that it shares with the host's listener can still have a message stored under that lane, by a stream update that adds a subject transform, since that user keeps the stream's update. A session the auth service admits holds no stream update. For the host's sessions the gap stays open until dispatch://INFRA-840. |
+| `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. A session on a host user that it shares with the host's listener can still have a message stored under that lane, by a stream update that adds a subject transform, since that user keeps the stream's update. A session the auth service admits holds no stream update. For the host's sessions the gap stays open until dispatch://INFRA-840. The same two kinds of user alone may publish the CI revisions, `envoy.ci.revisions.>`, which the listener's revision loop sends into the stream `ENVOY_CI_REVISIONS` while its setting `ENVOY_CI_REVISIONS` is `on`. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | Required with `github`: the webhook secret. |
 | `ENVOY_REVIEWER_APP_ID` | The former name of `ENVOY_VERDICT_APP_ID`, read only while that is unset or blank. A value of it that is not a GitHub App id is logged at WARN and matches no App. |
 | `ENVOY_VERDICT_APP_ID` | Required with `github`, unless the former `ENVOY_REVIEWER_APP_ID` is set: the id of the GitHub App that writes `legion-verdict`. The listener records a `tester` or `architect` check run only from that App, and no `legion-verdict` run from any App. It leaves the App's own check suites out of the CI record in every action, and logs `ci: left out the verdict App's own check suite` or `ci: left out the verdict App's own legion-verdict run` for each of the App's own, so a head settles beside the suite GitHub makes the App on each push, and the daemon's own verdict wakes no role. A value that is not a whole number above 0 with no leading zero refuses startup. Give Dispatch the same value as `DISPATCH_VERDICT_APP_ID` so both programs accept `tester` and `architect` check runs from the same App. |

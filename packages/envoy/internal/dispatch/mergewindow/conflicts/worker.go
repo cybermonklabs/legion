@@ -80,6 +80,8 @@ type Request struct {
 	Questions  []Question `json:"questions"`
 }
 
+func (r Request) fetchToken() string { return r.FetchToken }
+
 // Answer is one question's verdict, with the files git names for a conflict and the reason for
 // an error. Files holds the first of them, sorted, within the answer's bounds; FileCount counts
 // them all.
@@ -120,12 +122,15 @@ type ForwardMergeRequest struct {
 	Deadline   time.Time          `json:"deadline,omitzero"`
 }
 
-// ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
-// so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
-// two parents of which Base holds at least one, the first or the second, and whose tree is the
-// tree a clean re-merge of its two parents writes. A merge that resolved a conflict, or that
-// adds an edit neither parent has, answers false, so an approval of From carries across no change
-// its reviewer did not see.
+func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
+
+// ForwardMergeAnswer says whether From is an ancestor of To and every commit of From..To that
+// Base does not hold merges Base into the branch. ForwardMergeOnly requires a two-parent merge,
+// one parent held by Base in either position, whose tree is the tree a clean re-merge writes.
+// BaseMergesOnly also accepts a two-parent merge whose re-merge conflicts, but neither a merge
+// whose parents merge cleanly to another tree nor one with three or more parents.
+// ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
+// worker built before BaseMergesOnly was added still serves clean-merge proofs.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
 // least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
 // more than two parents.
@@ -135,6 +140,7 @@ type ForwardMergeRequest struct {
 type ForwardMergeAnswer struct {
 	Pair             ForwardMergePair `json:"pair"`
 	ForwardMergeOnly bool             `json:"forward_merge_only"`
+	BaseMergesOnly   bool             `json:"base_merges_only"`
 	ConflictMerges   []string         `json:"conflict_merges"`
 	Error            string           `json:"error,omitempty"`
 }
@@ -773,9 +779,9 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put f
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, merges, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	answer, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only, ConflictMerges: merges}
+	return answer
 }

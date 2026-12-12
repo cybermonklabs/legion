@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // wrongLastSequenceReplicated is JetStream's wrong last sequence as the leader of a stream of more
@@ -81,6 +83,32 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 // the held one.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
+	return c.holdReplicatingWrite(t, stream, subject, "")
+}
+
+// HoldReplicatingFilteredWrite is HoldReplicatingWrite for a write that names the last sequence of
+// filter, a subject pattern that holds subject, rather than of subject alone: the held write carries
+// Nats-Expected-Last-Subject-Sequence, the last sequence of any subject filter matches, and
+// Nats-Expected-Last-Subject-Sequence-Subject, filter, as jetstream.WithExpectLastSequenceForSubject
+// writes them. While it is held, the leader answers every other write that names filter's last
+// sequence 10164, whatever subject of filter it writes (nats-server's
+// checkMsgHeadersPreClusteredProposal keeps filter itself in expectedPerSubjectInProcess). A write
+// that names only its own subject's last sequence (a literal KV update of another subject of
+// filter) is not that write's competitor: the leader takes it beside the held one. Subject must hold
+// a message; everything else HoldReplicatingWrite requires holds here too.
+func (c *Cluster) HoldReplicatingFilteredWrite(t testing.TB, stream, subject, filter string) func() {
+	t.Helper()
+	if filter == "" {
+		t.Fatalf("hold a filtered write of %s in %s with no filter", subject, stream)
+	}
+	return c.holdReplicatingWrite(t, stream, subject, filter)
+}
+
+// holdReplicatingWrite is HoldReplicatingWrite, and with filter set HoldReplicatingFilteredWrite.
+// Keep a hold short: freezing routes past a Raft election timeout can elect a new stream or
+// metadata leader, dropping the held write or leaving a request unanswered.
+func (c *Cluster) holdReplicatingWrite(t testing.TB, stream, subject, filter string) func() {
+	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
 	if info.Config.Replicas < 2 {
 		t.Fatalf("stream %s has %d copy, want more than one: only a replicated stream holds a write in process", stream, info.Config.Replicas)
@@ -99,6 +127,22 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	if err != nil {
 		t.Fatalf("read the last message of %s in %s: %v", subject, stream, err)
 	}
+	// expected is the sequence the held write names: subject's last, or filter's last, the last
+	// message of any subject filter matches.
+	expected := last.Sequence
+	if filter != "" {
+		front, err := js.GetLastMsg(stream, filter)
+		if err != nil {
+			t.Fatalf("read the last message of %s in %s: %v", filter, stream, err)
+		}
+		expected = front.Sequence
+	}
+	expect := func(msg *natsgo.Msg, sequence uint64) {
+		msg.Header.Set(natsgo.ExpectedLastSubjSeqHdr, strconv.FormatUint(sequence, 10))
+		if filter != "" {
+			msg.Header.Set(expectedLastSubjectSequenceSubject, filter)
+		}
+	}
 
 	thaws := make([]func(), 0, len(c.routes))
 	for _, route := range c.routes {
@@ -116,7 +160,7 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 			held.Header[name] = values
 		}
 	}
-	held.Header.Set(natsgo.ExpectedLastSubjSeqHdr, strconv.FormatUint(last.Sequence, 10))
+	expect(held, expected)
 	ack, err := js.PublishMsgAsync(held)
 	if err != nil {
 		thaw()
@@ -157,7 +201,10 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
 	// cleanup registered above.
 	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
-		_, err := js.Publish(subject, last.Data, natsgo.ExpectLastSequencePerSubject(last.Sequence+1), natsgo.AckWait(readWait))
+		probe := natsgo.NewMsg(subject)
+		probe.Data = last.Data
+		expect(probe, expected+1)
+		_, err := js.PublishMsg(probe, natsgo.AckWait(readWait))
 		return err, errors.Is(err, wrongLastSequenceReplicated)
 	})
 	return release
@@ -172,6 +219,11 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 // earlier records, as the purge it rewrites did. Nats-Expected-Last-Subject-Sequence is no part of
 // the record but the condition its writer sent it under; the rewrite carries its own.
 var heldRecordHeaders = []string{"KV-Operation", natsgo.MsgRollup}
+
+// expectedLastSubjectSequenceSubject is the header that names the subject pattern whose last
+// sequence a write's Nats-Expected-Last-Subject-Sequence names (nats-server's
+// JSExpectedLastSubjSeqSubj), which nats.go's legacy JetStream context writes no option for.
+const expectedLastSubjectSequenceSubject = "Nats-Expected-Last-Subject-Sequence-Subject"
 
 // AwaitReplicated waits until every copy of stream, a stream of more than one copy on the cluster,
 // has applied every write its leader has committed (awaitApplied), and fails the test when one has
@@ -296,7 +348,7 @@ func (kv *RacedKeyValue) race(key string, write func() error) error {
 	release := kv.cluster.HoldReplicatingWrite(kv.t, "KV_"+bucket, "$KV."+bucket+"."+key)
 	err := write()
 	release()
-	if !errors.Is(err, wrongLastSequenceReplicated) {
+	if !replicatedWrongLastSequence(err) {
 		kv.t.Errorf("the write of %s raced against a write still being replicated was answered %v, want the replicated stream's wrong last sequence, 10164", key, err)
 	}
 	kv.mu.Lock()
@@ -323,4 +375,47 @@ func (kv *RacedKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
 
 func (kv *RacedKeyValue) Purge(key string, opts ...natsgo.DeleteOpt) error {
 	return kv.race(key, func() error { return kv.KeyValue.Purge(key, opts...) })
+}
+
+// replicatedWrongLastSequence reports whether err is the replicated stream's wrong last sequence,
+// 10164, as the legacy handle answers it (nats.APIError) or as the jetstream handle does
+// (jetstream.APIError).
+func replicatedWrongLastSequence(err error) bool {
+	var api *jetstream.APIError
+	return errors.Is(err, wrongLastSequenceReplicated) ||
+		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant
+}
+
+// Watching wraps inner, the bucket's jetstream handle, so that its conditional writes race as the
+// legacy handle's do and count with them: a write given its caller's context
+// (bus.KeyValue.CreateWithin, UpdateWithin, DeleteWithin) goes through the jetstream handle, so a
+// test installs both (bus.NewKeyValue(raced, raced.Watching(inner), streams)).
+func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &racedJetStream{KeyValue: inner, raced: kv}
+}
+
+// racedJetStream is RacedKeyValue's jetstream twin.
+type racedJetStream struct {
+	jetstream.KeyValue
+	raced *RacedKeyValue
+}
+
+func (j *racedJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	var revision uint64
+	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Create(ctx, key, value, opts...); return err })
+	return revision, err
+}
+
+func (j *racedJetStream) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	var revision uint64
+	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Update(ctx, key, value, last); return err })
+	return revision, err
+}
+
+func (j *racedJetStream) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	return j.raced.race(key, func() error { return j.KeyValue.Delete(ctx, key, opts...) })
+}
+
+func (j *racedJetStream) Purge(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	return j.raced.race(key, func() error { return j.KeyValue.Purge(ctx, key, opts...) })
 }

@@ -261,7 +261,10 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 // the last miss with ctx's cause wrapped beside it, in an error that says the member had not
 // applied what ("the bucket", "the stream") when the wait ended, so its caller wraps one error
 // however the wait ended: between two reads, or during a read that ctx cut. Any other error, a
-// refusal included, is returned at once: only a member that has not caught up is waited out.
+// refusal included, is returned at once: only a member that has not caught up is waited out. The
+// first miss logs waiting to logger, the WARN that says a start waited and for what: named, the
+// caller's attribute naming the bucket or the stream, then the miss and the pause before the next
+// read, as awaitStream logs its first read that is short.
 func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting string, named slog.Attr, missing func(error) bool, read func() (T, error)) (T, error) {
 	var lastMiss error
 	for attempt := 1; ; attempt++ {
@@ -465,16 +468,19 @@ func (r *readLimit) answered(took time.Duration) {
 // to: a read the server left unanswered within its limit (lost), or one it answered, an error of
 // the server's included (answered), its time read on the same clock.
 func (r *readLimit) settle(sent time.Time, answered bool, err error) {
-	if !answered || unanswered(err) {
+	switch {
+	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
+	case !answered || unanswered(err):
 		r.lost()
-		return
+	default:
+		r.answered(r.clock.Now().Sub(sent))
 	}
-	r.answered(r.clock.Now().Sub(sent))
 }
 
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
 // limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
-// read of the run from what this one came to (readLimit.settle). answered is false when the limit
+// read of the run from what this one came to (readLimit.settle): a read lost with its connection
+// or refused while it reconnects leaves the limit as it was. answered is false when the limit
 // or ctx passed first, and wait is the limit the read had, so a caller's error names it. Its
 // callers are the reads a start makes of one request, sent again while unanswered (readAgain), and
 // the reads of a wait on a stream (awaitStream).
@@ -539,6 +545,9 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 // left unanswered doubles the next one's limit, up to RequestTimeout, and each answered one sets it
 // from that send's time. The first answer, an error of the server's included, is returned at once
 // with the value its send returned, and nothing the server answered is sent again.
+// A read left unanswered during a leader election is safe to send again. Each further send logs
+// request to logger. read must be safe to call again while an earlier, abandoned call is still
+// waiting, and must stop when its per-send context ends. This adds no total wait beyond ctx.
 //
 // ctx bounds the whole read, and its caller gives it the deadline it waits in all, such as
 // RequestTimeout: a request a server drops is never answered later (sentAgain), and nats.go's

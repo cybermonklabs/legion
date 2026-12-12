@@ -48,10 +48,10 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
+// It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
+// claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
+// not name a retired claim. It holds the session to the one the claim records; activity reads the
+// session no further than its field. A session the claim does not record gets claim.InvalidSecret
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //

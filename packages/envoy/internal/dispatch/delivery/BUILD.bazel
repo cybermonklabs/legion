@@ -205,6 +205,7 @@ go_test(
         "run_jobs_plan_test.go",
         "session_titles_plan_test.go",
         "settings_cache_test.go",
+        "settlement_readers_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
@@ -238,6 +239,7 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
@@ -285,6 +287,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",

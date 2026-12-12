@@ -802,6 +802,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if claimID == "" {
 		return publishRefused
 	}
+	own := SettlementClaim{ID: claimID, Generation: generation, Hash: snapshot, ClaimedAt: claimedAt}
 	if requested != 0 {
 		wait, waiting := z.waitOf(key)
 		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID != claimID {
@@ -809,12 +810,42 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 	}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+	if err == nil && held && store.evidence.Opened() {
+		var bridged bool
+		if bridged, err = store.bridgeBeforePublish(state); err == nil && bridged {
+			state, held, err = store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+		}
+	}
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
 		return publishUnread
 	}
-	if !held {
+	if !held || !sameClaim(*state.Claim, own) {
 		return publishRefused
+	}
+	if state.Claim.Verify {
+		if store.markHook != nil {
+			store.markHook(false)
+		}
+		marked, err := store.markPublishing(key, own)
+		if err != nil {
+			logger.Warn("checks publishing mark failed", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishUnread
+		}
+		if !marked {
+			return publishRefused
+		}
+		if store.markHook != nil {
+			store.markHook(true)
+		}
+		state, held, err = store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, store.clock.Now().UnixMilli(), z.debounce)
+		if err != nil {
+			logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishUnread
+		}
+		if !held || !sameClaim(*state.Claim, own) || !state.publishingMarked() {
+			return publishRefused
+		}
 	}
 	env, err := settlementEnvelope(state, contracts.NowMillis())
 	if err != nil {
@@ -851,15 +882,20 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		)
 		return publishFailed
 	}
+	var recordSeq uint64
+	if state.Ext != nil {
+		recordSeq = state.Ext.EvidenceSeq
+	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
 		slog.String("repo", state.Repo),
 		slog.String("number", state.Number),
 		slog.String("sha", state.SHA),
 		slog.Uint64("generation", state.Generation),
-		slog.String("snapshot", snapshot),
+		slog.String("snapshot", own.Hash),
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
+		slog.Uint64("record_seq", recordSeq),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {

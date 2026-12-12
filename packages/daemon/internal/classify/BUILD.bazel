@@ -39,11 +39,13 @@ go_test(
         "settlement_replay_test.go",
         "settlement_reset_property_test.go",
         "settlement_test.go",
+        "shared_name_settlements_test.go",
         "skipped_decides_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
     ],
     data = [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_classification_all",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],

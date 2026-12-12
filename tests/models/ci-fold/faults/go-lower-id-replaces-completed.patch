@@ -1,0 +1,17 @@
+# go-lower-id-replaces-completed: a later observation of a lower check-run id replaces the name's completed run in the Go fold, which violates foldAgrees.
+--- a/packages/envoy/internal/cistore/evidence_fold.go
++++ b/packages/envoy/internal/cistore/evidence_fold.go
+@@ -30,6 +30,12 @@ func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint6
+ 		for _, o := range observations {
+ 			if value.observeRun(evidenceRun(o), seq) {
+ 				changed = true
+ 			}
++			// A later observation of a lower check-run id replaces the name's completed run.
++			value.Record.CheckRuns = slices.DeleteFunc(value.Record.CheckRuns, func(run cievidence.CheckRun) bool {
++				replaced := run.Name == o.CheckName && run.ID > int64(o.CheckRunID) && run.Status == cievidence.RunCompleted
++				changed = changed || replaced
++				return replaced
++			})
+ 		}
+ 		value.askForHeldRuns()
+ 		return changed

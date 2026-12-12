@@ -2,12 +2,14 @@
 package modelreplay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,9 +50,16 @@ const (
 	picksKey  = "mbt::nondetPicks"
 )
 
-// ReadITF reads one Quint MBT trace. State indices and MBT fields must be present.
+// ReadITF reads one Quint MBT trace. State indices and MBT fields must be present. A trace whose
+// JSON names one object member twice, whose vars list a variable twice (Quint 0.35.0's two MBT
+// names excepted), or whose state holds a member that is neither a listed variable, an MBT field
+// nor #meta is refused: decoding it into maps would drop the other copy or the member unread.
 func ReadITF(r io.Reader) (Trace, error) {
-	dec := json.NewDecoder(r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return Trace{}, fmt.Errorf("read ITF trace: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var wire struct {
 		Vars   []string         `json:"vars"`
@@ -68,6 +77,9 @@ func ReadITF(r io.Reader) (Trace, error) {
 		}
 		return Trace{}, fmt.Errorf("read ITF trace after first value: %w", err)
 	}
+	if err := duplicateMember(data); err != nil {
+		return Trace{}, fmt.Errorf("read ITF trace: %w", err)
+	}
 	if len(wire.States) == 0 {
 		return Trace{}, errors.New("ITF trace has no states")
 	}
@@ -76,8 +88,12 @@ func ReadITF(r io.Reader) (Trace, error) {
 	}
 	trace := Trace{States: make([]State, 0, len(wire.States))}
 	for _, name := range wire.Vars {
-		// Quint 0.35.0's Rust backend can list each MBT field twice.
-		if name != actionKey && name != picksKey && !slices.Contains(trace.Vars, name) {
+		switch {
+		case name == actionKey || name == picksKey:
+			// Quint 0.35.0's Rust backend can list each MBT field twice.
+		case slices.Contains(trace.Vars, name):
+			return Trace{}, fmt.Errorf("ITF vars lists %q twice", name)
+		default:
 			trace.Vars = append(trace.Vars, name)
 		}
 	}
@@ -89,6 +105,79 @@ func ReadITF(r io.Reader) (Trace, error) {
 		trace.States = append(trace.States, s)
 	}
 	return trace, nil
+}
+
+// duplicateMember reports the first object of data, one whole JSON value the caller decoded
+// already, that names a member twice. Names compare as decoded, so an escape and the character it
+// spells are one name. A Go map keeps only the last of two such members, so this reads the bytes.
+func duplicateMember(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	// The first decode keeps numbers as text; so must this one, or a number beyond float64 that the
+	// first decode took would fail here.
+	dec.UseNumber()
+	type step struct {
+		member string
+		index  int // -1 where the step is a member
+	}
+	var path []step
+	// seen holds the names of the open object at each depth, reused across its siblings.
+	var seen []map[string]struct{}
+	where := func() string {
+		var b strings.Builder
+		b.WriteString("$")
+		for _, s := range path {
+			if s.index < 0 {
+				b.WriteString("[" + strconv.Quote(s.member) + "]")
+			} else {
+				b.WriteString("[" + strconv.Itoa(s.index) + "]")
+			}
+		}
+		return b.String()
+	}
+	var value func(depth int) error
+	value = func(depth int) error {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch token {
+		case json.Delim('{'):
+			for len(seen) <= depth {
+				seen = append(seen, make(map[string]struct{}))
+			}
+			names := seen[depth]
+			clear(names)
+			for dec.More() {
+				token, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, _ := token.(string)
+				if _, ok := names[name]; ok {
+					return fmt.Errorf("the object at %s names the member %q twice", where(), name)
+				}
+				names[name] = struct{}{}
+				path = append(path, step{member: name, index: -1})
+				if err := value(depth + 1); err != nil {
+					return err
+				}
+				path = path[:len(path)-1]
+			}
+		case json.Delim('['):
+			for i := 0; dec.More(); i++ {
+				path = append(path, step{index: i})
+				if err := value(depth + 1); err != nil {
+					return err
+				}
+				path = path[:len(path)-1]
+			}
+		default:
+			return nil
+		}
+		_, err = dec.Token()
+		return err
+	}
+	return value(0)
 }
 
 func readState(raw map[string]any, vars []string) (State, error) {
@@ -105,6 +194,16 @@ func readState(raw map[string]any, vars []string) (State, error) {
 	picks, ok := raw[picksKey].(map[string]any)
 	if !ok {
 		return State{}, fmt.Errorf("expected a %s record", picksKey)
+	}
+	var unlisted []string
+	for name := range raw {
+		if name != "#meta" && name != actionKey && name != picksKey && !slices.Contains(vars, name) {
+			unlisted = append(unlisted, name)
+		}
+	}
+	if len(unlisted) > 0 {
+		slices.Sort(unlisted)
+		return State{}, fmt.Errorf("member %q is no listed variable", unlisted[0])
 	}
 	decodedPicks, err := decodeRecord(picks)
 	if err != nil {

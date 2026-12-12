@@ -23,7 +23,8 @@ const moduleRoot = ".."
 
 // passedOver is each site outside cievidence that names conclusion words or constants and classes
 // no conclusion, keyed by its file, its function (or declaration), its kind and what it tests,
-// with why it is no second table. A new site is read by a person before it joins this list.
+// with why it is no second table. A new entry is read by the reviewer of the pull request that adds
+// it, before that pull request merges.
 var passedOver = map[string]string{
 	"cmd/cipher/main.go cmdExec switch state": "the state of an agent-secrets request (granted, pending, denied, cancelled, expired), no conclusion",
 	"cmd/spec-check/citations.go readNeeds expression result": "the result a workflow's needs context gives an awaited job (success, failure, cancelled or skipped), " +
@@ -32,6 +33,10 @@ var passedOver = map[string]string{
 		"concluded action_required, with no pull request), which the record writes with a status of its own; it gives no class or group",
 	"internal/cistore/cistore.go reportedStatus if chain s.Conclusion": "the stored form of a workflow run waiting for approval (status waiting, conclusion action_required), " +
 		"which gives the status GitHub reported; it gives no class or group",
+	"internal/cistore/render.go buildBeforeClassify switch c.Conclusion": "the build before's frozen grouping (its classify, copied word for word), used only to " +
+		"compare with the settlement the build before published, read by a person; delete it once no record the build before last settled remains",
+	"internal/cistore/render.go buildBeforeClassify switch c.Status": "the build before's frozen grouping (its classify, copied word for word), used only to " +
+		"compare with the settlement the build before published, read by a person; delete it once no record the build before last settled remains",
 	"internal/cistore/render.go classify switch c.Status":              "a check run's status before it completes; its conclusion is classed by Conclusion.Class above it",
 	"internal/contracts/normalize.go TerminalStatusState switch state": "a commit status's state (success, failure, error), no conclusion",
 	"internal/dispatch/delivery/ci_results.go reportingJob switch *named[0].Conclusion": "the exact word skipped, not its class: a job GitHub skipped ran no step and " +
@@ -80,10 +85,10 @@ var conclusionConstant = regexp.MustCompile(`Conclusion(Success|Failure|TimedOut
 // table. It parses every non-test Go file of the module outside cievidence and fails for each
 // switch, map or slice literal, if chain, and || or && expression outside those, that tests a
 // conclusion against conclusion words or constants, or that names two or more of them, unless it
-// is a stored set whose elements are cievidence's constants (namedSites) or a site a person passed
-// over (passedOver): a test of a commit status's state or of a check run's status names some of
-// the same words and classes no conclusion. Each reader that classes a conclusion (classUsers)
-// calls Conclusion.Class.
+// is a stored set whose elements are cievidence's constants (namedSites) or a site whose entry the
+// reviewer of the pull request that added it read (passedOver): a test of a commit status's state or
+// of a check run's status names some of the same words and classes no conclusion. Each reader that
+// classes a conclusion (classUsers) calls Conclusion.Class.
 func TestTheConclusionTableIsOneTable(t *testing.T) {
 	aliases := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/githubapp/conclusion.go"))
 	for _, name := range []string{"Conclusion", "ConclusionClass"} {
@@ -108,7 +113,8 @@ func TestTheConclusionTableIsOneTable(t *testing.T) {
 				t.Errorf("%s: %s", site.at, problem)
 			}
 		default:
-			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, or have a person add it to passedOver with why it classes none",
+			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, "+
+				"or add it to passedOver with why it classes none, for the reviewer of the pull request that adds the entry to read before it merges",
 				site.at, site.kind, site.key, strings.Join(site.values, ", "))
 		}
 	}

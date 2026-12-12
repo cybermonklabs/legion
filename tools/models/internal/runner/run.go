@@ -250,8 +250,10 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 // (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
 // and records them in that order. A fault waits only for the baselines it is checked against: a
 // Quint fault starts once each stage that checks its property has decided that property, beside
-// the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the faults
-// start after both search stages, as each checker runs alone.
+// the checks still running, and a Go fault once the Go stage has ended. Where the run searches the
+// faults with TLC alone (selection.Model.FaultsInTLC), a Quint fault reads no baseline and starts
+// as soon as the pool has room. With --jobs 1 the faults start after both search stages, as each
+// checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
 	if slices.Contains(model.Stages, "typecheck") {
@@ -345,8 +347,8 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			tasks, ready, workers := make(faultTasks), map[string]<-chan struct{}{}, 1
 			if st != nil {
 				st.faults(c, tasks, ready)
-				if st.tlc != nil && !st.tlc.unavailable() {
-					workers = st.tlc.workers
+				if tlc := cmp.Or(st.faultTLC, st.tlc); tlc != nil && !tlc.unavailable() {
+					workers = tlc.workers
 				}
 			}
 			// A Go fault's task exists once its Go test has passed, so it is ready once the Go

@@ -1,6 +1,7 @@
 package natsgrant
 
 import (
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -90,6 +91,13 @@ func IntakeProcessor() Permissions {
 			publish = append(publish, intakeOrderedConsumerCalls(kvStream+bucket)...)
 		}
 	}
+	bucket := cievidence.EvidenceBucketName
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+kvStream+bucket,
+		jsAPI+"STREAM.MSG.GET."+kvStream+bucket,
+		kvSubjects+bucket+".>",
+		jsAPI+"STREAM.NAMES")
+	publish = append(publish, intakeOrderedConsumerCalls(kvStream+bucket)...)
 	publish = append(publish,
 		bus.CIRevisionSubjectPrefix+">",
 		githubLane,

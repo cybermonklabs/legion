@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
-import { answerInboxReads } from "../../__tests__/send-answers";
+import { answerInboxReads, answerInboxReadsByType } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -149,16 +149,17 @@ test("the body carries the list's read mark and the filters the list is under", 
   // Nothing narrowed: both kinds, and no list for the three fields, which the route reads as
   // every value.
   expect(markAllReadBody({}, AS_OF)).toEqual({ kind: ["reply", "agent"], read_through: AS_OF });
+  // A Type filter that narrows the threads is named by type, for the route by type.
   expect(
     markAllReadBody(
-      { priority: ["P0", "none"], project: ["CORE"], type: ["reply"], urgency: ["none"] },
+      { priority: ["P0", "none"], project: ["CORE"], type: ["comment"], urgency: ["none"] },
       AS_OF
     )
   ).toEqual({
-    kind: ["reply"],
     priority: ["P0", "none"],
     project: ["CORE"],
     read_through: AS_OF,
+    type: ["comment"],
     urgency: ["none"],
   });
 });
@@ -240,6 +241,49 @@ test("a refused press brings the rows and the counts back and says nothing was m
   expect(inboxCount()).toBe("2");
   expect(unread()).toBe("2");
   expect(listed()).toBe("2");
+});
+
+// Under a Type filter that narrows the threads, the press goes to the route by type with the
+// types the list shows, so a list of Comment and Message marks no ask's thread: the answered
+// question's thread beside them stays unread. An old server, which serves no route by type,
+// answers 404, and the press is refused rather than sent to the route by kind, which would mark
+// every thread.
+test("a press under Comment and Message marks by type, and an old server's 404 refuses it", async () => {
+  const user = userEvent.setup();
+  const byKind = answerInboxReads();
+  const byType = answerInboxReadsByType();
+  const settle = Promise.withResolvers<{ marked: number }>();
+  byType.mockReturnValueOnce(settle.promise);
+  const rows = [
+    replyRow("c1", { kind: "comment" }),
+    replyRow("m1", { kind: "message" }),
+    replyRow("q1", { ask_type: "question", kind: "ask" }),
+  ];
+  const { client } = renderBar(rows, 3, { type: ["comment", "message"] });
+
+  await markAllFromMore(user);
+  await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
+  expect(byType.mock.calls[0]?.[0]).toEqual({ read_through: AS_OF, type: ["comment", "message"] });
+  expect(byKind).not.toHaveBeenCalled();
+  // At once: the comment and the message thread are read, the question's thread is not.
+  await waitFor(() => expect(unread()).toBe("1"));
+  expect(inboxCount()).toBe("1");
+  settle.resolve({ marked: 2 });
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+
+  cleanup();
+  byType.mockRejectedValue(
+    new ApiError(404, {
+      code: "NOT_FOUND",
+      error: "no route for POST /api/v1/me/inbox/read-by-type",
+    })
+  );
+  renderBar(rows, 3, { type: ["question"] });
+  await markAllFromMore(user);
+  expect((await screen.findByRole("alert")).textContent).toBe(MARK_ALL_REFUSED_TEXT);
+  expect(byType.mock.calls.at(-1)?.[0]).toEqual({ read_through: AS_OF, type: ["question"] });
+  expect(byKind).not.toHaveBeenCalled();
+  expect(unread()).toBe("3");
 });
 
 // A read of the list asked before the press - an event's refresh, say - answers the rows as they

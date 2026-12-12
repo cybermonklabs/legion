@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Where two GitHub Apps' check runs share a name, the settled checks message names in
+  `check_runs` the run of highest id among them, whole, so a name's id never goes down, and puts the
+  name in `failed` where any App's newest run of it failed, else in `cancelled` where any App's
+  newest run of it was cancelled, so one App's pass of a name never hides another App's failure;
+  `failing_checks` links the run that failed. The message also carries `all_statuses`, each
+  context's newest commit status in any state, `pending` included, with its link, description and
+  creator, beside `statuses`, which keeps each context's newest `success`, `failure` or `error` as
+  before. Where a listener of the release before last settled a head that this release groups
+  otherwise, this release settles it again with the same `check_runs` at the next generation, which
+  every reader takes as newer. `checks settlement published` names `record_seq`, the sequence of
+  the head's evidence record the settlement was derived from.
+time: 2026-12-11T18:18:29Z
+custom:
+    Issue: pr8560

@@ -223,7 +223,7 @@ type verifyRequest struct {
 // requestVerify writes the verify request of head for generation and claimID and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
-// head is served by the same read.
+// head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin).
 func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
@@ -231,7 +231,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	kv := s.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Put(key, buf) })
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
@@ -242,7 +242,7 @@ func (s *Store) dropRequest(key string, revision uint64) {
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(verifyKeyPrefix+"."+key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, verifyKeyPrefix+"."+key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -305,7 +305,7 @@ func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
+		state.Claim.ClaimedAt = max(s.clock.Now().UnixMilli(), state.Claim.ClaimedAt+1)
 		return true, nil
 	})
 	if err != nil || !refreshed {
@@ -336,20 +336,21 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 }
 
 // stopEpisode is the give-up's transition of state at now, the one transition every stop of an
-// episode writes (stopVerify, Writer.RetireVerify): it lets the claim go, moves Generation past the
-// claim's episode (bumpGeneration), so no answer to its request authorizes anything and no
-// holder of the claim refreshes it, and marks the record stopped. VerifyStopped is the snapshot
-// the claim carries, as the listener that claimed it computed it, and never a hash of the record
-// taken here: a listener holds a head stopped only while the record hashes to VerifyStopped by its
-// own snapshot (verifyStopped), and a listener of another release computes the snapshot
-// otherwise. VerifyStops counts the stops of that snapshot in a row, and VerifyRetryAt is when
+// episode writes (stopVerify, Writer.RetireVerify): it clears publishing, lets the claim go, moves
+// Generation past the claim's episode (bumpGeneration), so no answer to its request authorizes
+// anything and no holder of the claim refreshes it, and marks the record stopped.
+// VerifyStopped is the snapshot the claim carries, as the listener that claimed it computed it,
+// and never a hash of the record taken here: a listener holds a head stopped only while the
+// record hashes to VerifyStopped (verifyStopped). Another release may compute a different
+// snapshot. VerifyStops counts consecutive stops of that snapshot, and VerifyRetryAt is when
 // its backoff runs out (verifyBackoffAfter), or zero where the head's last observation is ttl old
 // at now, ttl being the bucket's (zero for none). Nothing else of the record changes. state
 // carries a claim.
 func stopEpisode(state *State, ttl time.Duration, now int64) {
 	hash := state.Claim.Hash
-	state.Claim = nil
+	clearPublishing(state)
 	bumpGeneration(state)
+	state.Claim = nil
 	if state.VerifyStopped == hash {
 		state.VerifyStops++
 	} else {
@@ -503,12 +504,13 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 // for the next read, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at
 // revision), and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out.
+// marker brings the watch nothing that would take it out. The delete is sent under ctx
+// (bus.KeyValue.DeleteWithin).
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
@@ -840,6 +842,12 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
 		}
+		return
+	}
+	// A changed-key notification may be this wait's own publishing mark. It must not
+	// shorten the retry floor; holder loss and overflow above still end the wait.
+	if wait.retryAt != 0 && now < wait.retryAt {
+		z.keepWait(key, wait)
 		return
 	}
 	wait.retryAt = 0

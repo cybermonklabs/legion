@@ -509,6 +509,32 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// claimMovedTo writes c over the claim the store holds of its token (store.Store.ReadClaim), and
+// fails the test where the store holds none. It admits that stored claim as it stands, as the
+// daemon's revive admits it (supervise's revive), and then writes c as claimAs does, so the write
+// moves the claim from the state it stood in, as a decision of its machine does, and the claim
+// store dates that move (store's upsertClaim).
+func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	stored, held, err := s.st.ReadClaim(s.ctx, c.Token)
+	s.must("the read of claim "+string(c.Token), err)
+	if !held {
+		s.t.Fatalf("seed the move of claim %s: the store holds no such claim", c.Token)
+	}
+	admitted, err := s.st.AdmitClaim(s.ctx, stored)
+	s.must("the admission of claim "+string(c.Token), err)
+	c.TreeEpoch = admitted.TreeEpoch
+	return s.writeAdmitted(c)
+}
+
+// writeAdmitted writes c, a claim the store has admitted, as its machine last persisted it
+// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
+// stream last reported (store.Store.PutClaimStep), and answers c.
+func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
+	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
 		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
@@ -532,8 +558,8 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 // state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
 // left in a start that has not reached its agent's ready, the moment its start began (the claim
 // store's starting_since, stamped the same way), which the state dates such a claim's `working` by
-// where nothing else of its start holds a time. A zero at leaves the row as claimAs wrote it, at
-// the wall clock.
+// alongside any pending task, start row or wake of its role. A zero at leaves the row as claimAs
+// wrote it, at the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	c = s.claimAs(c)
@@ -549,7 +575,11 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 }
 
 // enqueue queues payload for issue due at nextAt (record.Store.Enqueue), as the writer of that
-// row does, and answers the row's id.
+// row does, dates the row queued at nextAt, and answers the row's id. The outbox stamps a row's
+// created_at with Postgres's now(), and the slots reading dates a working holder by the queued
+// time of each start of its roles (record.Store.HolderClaims), so a seed's start row dated so
+// would put the wall clock into the state; the row's created_at is written at nextAt instead, as
+// claimAt dates a claim.
 func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt time.Time) int64 {
 	s.t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, nextAt)
@@ -560,6 +590,9 @@ func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt tim
 		id, err = s.records.EnqueueID(ctx, tx, row)
 		return err
 	})
+	if _, err := s.st.Pool().Exec(s.ctx, `update outbox set created_at = $2 where id = $1`, id, nextAt); err != nil {
+		s.t.Fatalf("date the outbox row %d of %s queued at %s: %v", id, issue, nextAt, err)
+	}
 	return id
 }
 

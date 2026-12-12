@@ -371,7 +371,7 @@ func (r *Reads) compareActions(ctx context.Context, writer Writer, client *githu
 			return nil, errActionsHeld
 		}
 	}
-	second, err := r.heads.ReadWhole(ctx, client, head)
+	second, err := r.heads.ReadWhole(ctx, client, head, writer, r.config.Clock.Now)
 	if err != nil {
 		return nil, err
 	}

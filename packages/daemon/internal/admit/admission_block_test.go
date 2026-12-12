@@ -145,6 +145,17 @@ func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 	return reflect.DeepEqual(got, want)
 }
 
+// assertEachBlockChanged fails where two consecutive events carry the same block, so a count of
+// events is a count of changed blocks.
+func assertEachBlockChanged(t *testing.T, events []record.StateAdmission) {
+	t.Helper()
+	for i := 1; i < len(events); i++ {
+		if reflect.DeepEqual(decodedBlock(t, events[i].Admission), decodedBlock(t, events[i-1].Admission)) {
+			t.Fatalf("admission events %d and %d both carry the block %s, want each event to carry a changed block", i, i+1, events[i].Admission)
+		}
+	}
+}
+
 // An admission pass ends with the project's admission block, judged afresh after every write of
 // its fact, and writes the block's state event where the block moved and nowhere else.
 // The event and the state route give the same block.
@@ -164,6 +175,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		if len(after) != len(before)+events {
 			t.Fatalf("the change wrote %d admission events, want %d", len(after)-len(before), events)
 		}
+		assertEachBlockChanged(t, after)
 		got, previous := decodedBlock(t, after[len(after)-1].Admission), decodedBlock(t, before[len(before)-1].Admission)
 		if reflect.DeepEqual(got, previous) {
 			t.Fatalf("the event carries the block %s it carried before the change", after[len(after)-1].Admission)
@@ -190,7 +202,10 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 1, func() { tick(t, pool, admission, "tick") })
+		// Two changed blocks. The pass that grants the slot leaves the rank decision stale, since
+		// the decision names no holder, so that pass's end asks for the next read. That read's own
+		// pass publishes the block with the rank current.
+		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -291,9 +306,18 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	}
 
 	tick(t, pool, admission, "tick")
-	if after := admissionEvents(t, pool); len(after) != len(events)+2 {
-		t.Fatalf("the tick and its rank answer queued %d admission events, want two: one unread and one granting the slot",
+	// Three changed blocks: one with the rank unread and one granting the slot, and then one more.
+	// The pass that grants the slot leaves the rank decision stale, since the decision names no
+	// holder, so that pass's end asks for the next read. That read's own pass publishes the block
+	// with the rank current.
+	after := admissionEvents(t, pool)
+	if len(after) != len(events)+3 {
+		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
 			len(after)-len(events))
+	}
+	assertEachBlockChanged(t, after)
+	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+		t.Fatalf("the last event carries the block %s, want the block the state serves, %v", after[len(after)-1].Admission, want)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
@@ -307,15 +331,16 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Parallel()
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
-	// published applies the tick and its answer, and compares the final block with the state.
+	// published applies the tick and its answers, and compares the final block with the state.
 	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string, writes int) {
 		t.Helper()
 		before := len(admissionEvents(t, pool))
 		tick(t, pool, admission, "tick")
 		events := admissionEvents(t, pool)
 		if len(events) != before+writes {
-			t.Fatalf("the tick and its answer wrote %d admission events, want %d", len(events)-before, writes)
+			t.Fatalf("the tick and its answers wrote %d admission events, want %d", len(events)-before, writes)
 		}
+		assertEachBlockChanged(t, events)
 		got := events[len(events)-1].Admission
 		if want := servedBlock(t, pool, admission); !sameServedBlock(t, decodedBlock(t, got), want) {
 			t.Fatalf("the pass published the block %s, want the block the state serves after it, %v", got, want)
@@ -336,7 +361,10 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first}, 1)
+		// Two changed blocks. The pass that promotes leaves the rank decision stale, since the
+		// decision names no holder, so that pass's end asks for the next read. That read's own
+		// pass publishes the block with the rank current.
+		published(t, pool, admission, []string{first}, 2)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 

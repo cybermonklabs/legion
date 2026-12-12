@@ -164,7 +164,7 @@ func (r *Reads) readRequested(ctx context.Context, writer Writer, head contracts
 	if err != nil {
 		return Answer{}, nil, "", nil, true
 	}
-	answer, err = r.heads.ReadWhole(ctx, client, head)
+	answer, err = r.heads.ReadWhole(ctx, client, head, writer, r.config.Clock.Now)
 	if err != nil {
 		if _, held := Held(err); held || ctx.Err() != nil {
 			return Answer{}, client, "", nil, true
