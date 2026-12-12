@@ -894,6 +894,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			}
 			return publishEnded
 		}
+		_, _ = store.ReleaseClaim(key, generation, claimID, claimedAt)
 		logger.Warn("checks publish failed",
 			slog.String("error", err.Error()),
 			slog.String("topic", env.Topic),
