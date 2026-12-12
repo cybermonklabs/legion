@@ -141,6 +141,9 @@ type Task struct {
 	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
 	// version is compared with it (sameParent), so a running task's parent does not change.
 	ParentRef string
+	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
+	// information, not a stored execution handle. Supported refuses it until selection is built.
+	IssueRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
 	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
@@ -231,13 +234,15 @@ type Giver string
 
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
-// out, so it names no `steps`, `owner` or `merges` (Validate).
+// out, so it names no `steps`, `owner`, `merges` or `issue` (Validate).
 type Element struct {
 	// ID is the block's id, Of the task it is an element of, and Under the block it stands
 	// directly under: Of, or an element of Of.
 	ID, Of, Under string
+	// IssueRef keeps the source even when a non-executable element names it; Validate refuses it.
+	IssueRef string
 	// Names are the attributes the block names that only a task carries out, in the order
-	// steps, owner, merges.
+	// steps, owner, merges, issue.
 	Names []string
 }
 

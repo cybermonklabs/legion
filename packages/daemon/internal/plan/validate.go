@@ -104,6 +104,7 @@ const (
 	taskNeeds
 	taskOwner
 	taskPartOf
+	taskIssue
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -132,6 +133,7 @@ var causeWords = [causes]string{
 	taskNeeds:              "tasks that need other tasks",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
+	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -141,7 +143,7 @@ var causeWords = [causes]string{
 	noTaskBlock:            "plans with no task block",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner or merges",
+	elementNames:           "elements that name steps, owner, merges or issue",
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
@@ -209,7 +211,7 @@ func (r *reasons) refusals() []Refusal {
 // defines that would share a name with an agent of another role (numberedRoleRefusals), in the
 // order of its role blocks; each task block whose `parent` names an id of the plan's document that
 // no typed block of the version holds (Task.MissingParent), in the document's order; each element
-// that names `steps`, `owner` or `merges` (Element.Names), in the document's order, since Legion
+// that names `steps`, `owner`, `merges` or `issue` (Element.Names), in the document's order, since Legion
 // does not carry out an element; for each task, each `needs` word that names an element
 // (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
 // then each `needs` word that is a reference into another issue (Task.OutsideIssue), naming that
@@ -253,7 +255,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 				under = fmt.Sprintf("%s, an element of %s", element.Under, element.Of)
 			}
 			return fmt.Sprintf("task block %s is an element of task %s: it stands under %s. "+
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and %s names %s.",
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and %s names %s.",
 				element.ID, element.Of, under, element.ID, wordList(element.Names))
 		})
 	}
@@ -531,7 +533,7 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported is what this release does not carry out yet: more than one task, more than one
 // task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
-// for each task, `needs`, `owner`, a task that is a part of another (Places), the key owner on a
+// for each task, `needs`, `owner`, `issue`, a task that is a part of another (Places), the key owner on a
 // role but acceptance, acceptance with a key but owner or with none, a role named at two steps,
 // no implementer, each step of a role that reads the implementer's pull request with no
 // implementer step before it, and each step after the implementer's whose role d gives the type
@@ -586,6 +588,9 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 	}
 	if t.PartOf != "" {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
+	}
+	if t.IssueRef != "" {
+		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
 		stepReasons(t, d, found)

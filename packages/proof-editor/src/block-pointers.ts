@@ -34,6 +34,7 @@ import { blockIdOf } from "./editor/schema/block-ids";
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 // An ask of an issue, `dispatch://<ISSUE>/ask/<id>`, and a part of one, which a `#b-` fragment
 // follows. The id holds no `/`, `?`, `#` or whitespace, as Go's `itemSegment` reads it, and no
 // character a reference ends at (`referenceEnd`: quotes, angle and square brackets, a backtick,
@@ -74,7 +75,7 @@ export function askReferenceIssue(value: string): string | undefined {
  * `%q`), or undefined when it is one. A part of an ask is refused with a reason of its own: it
  * names a block of the ask's text, not the ask a decision settles.
  */
-export function askReferenceProblem(value: string): string | undefined {
+function askReferenceProblem(value: string): string | undefined {
   if (ASK_PART_REFERENCE.test(value)) {
     return `${JSON.stringify(value)} is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>`;
   }
@@ -82,6 +83,36 @@ export function askReferenceProblem(value: string): string | undefined {
     return `${JSON.stringify(value)} is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>`;
   }
   return undefined;
+}
+
+/** Why a value is not exactly one canonical issue address, as pmdoc validates it. An issue
+ *  scalar may name another issue; it grants no execution assignment. */
+function issueReferenceProblem(value: string): string | undefined {
+  if (!ISSUE_REFERENCE.test(value)) {
+    return `${JSON.stringify(value)} is not an issue as Dispatch writes one: dispatch://<KEY>`;
+  }
+  return undefined;
+}
+
+/** Why an ask or issue scalar is invalid, including a command's non-string value. */
+function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+  if (typeof value !== "string") return `must be an ${kind} reference`;
+  return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
+}
+
+/** Throws when the typed block `typeName`'s ask or issue attribute `name` may not hold `value`. */
+export function assertScalarReference(
+  typeName: string,
+  name: string,
+  kind: "ask" | "issue",
+  value: unknown
+): void {
+  const problem = scalarReferenceProblem(kind, value);
+  if (problem !== undefined) {
+    throw new Error(
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+    );
+  }
 }
 
 /**

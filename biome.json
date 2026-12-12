@@ -12,6 +12,7 @@
       "**",
       "!!packages/contracts/fixtures/approval-readers",
       "!!packages/contracts/fixtures/classification",
+      "!!packages/contracts/fixtures/composed-workflows",
       "!!packages/contracts/fixtures/daemon-api",
       "!!packages/contracts/fixtures/daemon-notice",
       "!!packages/contracts/fixtures/dispatch-results",

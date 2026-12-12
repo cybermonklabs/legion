@@ -1,0 +1,625 @@
+{
+  "admission": {
+    "active": [
+      "ACME-2",
+      "ACME-4"
+    ],
+    "blocked": [
+      {
+        "blockedBy": [
+          "ACME-2"
+        ],
+        "issue": "ACME-1"
+      },
+      {
+        "blockedBy": [
+          "ACME-4"
+        ],
+        "issue": "ACME-3"
+      }
+    ],
+    "cap": 4,
+    "held": [
+      {
+        "heldBy": [
+          "ACME-4"
+        ],
+        "issue": "ACME-3",
+        "reason": "awaiting_children"
+      }
+    ],
+    "p0Bound": {
+      "bound": null,
+      "configured": null
+    },
+    "p0Holders": 0,
+    "slots": {
+      "belowFirstWaiting": {
+        "count": 0
+      },
+      "cap": 4,
+      "idle": {
+        "count": 0
+      },
+      "inUse": 2,
+      "issue": {
+        "count": 0
+      },
+      "line": "slots: 2 of 4 in use (0 P0): 2 working (oldest 2026-12-08T19:23Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 2 in all (oldest 2026-12-08T19:23Z). No issue waits for a slot.",
+      "p0": 0,
+      "person": {
+        "count": 0
+      },
+      "startedWithoutSlot": {
+        "count": 2,
+        "oldest": "2026-12-08T19:23:15.643614Z"
+      },
+      "stopped": {
+        "count": 0
+      },
+      "waitOnlyForSlot": {
+        "count": 0
+      },
+      "working": {
+        "count": 2,
+        "oldest": "2026-12-08T19:23:15.839939Z"
+      }
+    },
+    "trees": [
+      "ACME-1",
+      "ACME-3"
+    ],
+    "waiting": [
+      "ACME-1"
+    ]
+  },
+  "capabilities": [
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-663): dispatches task subagents, each on the model its role configures",
+      "name": "subagents",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "eval-js",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "eval-python",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "browser",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "lsp",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "codegraph",
+      "status": "unchecked"
+    },
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-663): searches the web through the web-search tool",
+      "name": "web-search",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "skills",
+      "status": "unchecked"
+    },
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-663): reaches the MCP servers the deployment configures",
+      "name": "mcp",
+      "status": "unchecked"
+    },
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-629): loads the Oh My Pi extensions the repository it works carries",
+      "name": "repository-extensions",
+      "status": "unchecked"
+    },
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools",
+      "name": "dispatch-envoy-tools",
+      "status": "unchecked"
+    },
+    {
+      "detail": "no session has reported yet (dispatch://LEGION-631): reads and writes GitHub through its plain `gh` and `git` on its role's App token file",
+      "name": "github",
+      "status": "unchecked"
+    },
+    {
+      "configLine": "capabilities.decided.secrets: \"\u003creason\u003e\"",
+      "detail": "the tmux runtime enrolls no process with the secrets broker",
+      "name": "secrets",
+      "source": "configuration",
+      "status": "open"
+    },
+    {
+      "configLine": "capabilities.decided.model-fallback: \"\u003creason\u003e\"",
+      "detail": "not read: the plugin gate could not read retry.modelFallback",
+      "name": "model-fallback",
+      "source": "boot",
+      "status": "open"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "toolchain",
+      "status": "unchecked"
+    },
+    {
+      "detail": "the tmux runtime runs the host's tools, which no probe checks",
+      "name": "claude-code",
+      "status": "unchecked"
+    },
+    {
+      "configLine": "capabilities.decided.resource-limits: \"\u003creason\u003e\"",
+      "detail": "the tmux runtime sets no requests or limits on a pane",
+      "name": "resource-limits",
+      "source": "configuration",
+      "status": "open"
+    },
+    {
+      "detail": "the tmux runtime runs no probe pod",
+      "name": "pool-capacity",
+      "source": "configuration",
+      "status": "present"
+    },
+    {
+      "detail": "the tmux runtime runs no repository cache",
+      "name": "repository-cache-room",
+      "source": "caches",
+      "status": "present"
+    },
+    {
+      "detail": "dispatch://LEGION-5: reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload",
+      "name": "network",
+      "status": "withheld"
+    },
+    {
+      "detail": "dispatch://LEGION-200: installs or configures its own dependencies in the pod: Legion owns its dependencies",
+      "name": "operator-setup",
+      "status": "withheld"
+    },
+    {
+      "detail": "dispatch://LEGION-551, dispatch://LEGION-205: acts under a production identity of its own",
+      "name": "production-identities",
+      "status": "withheld"
+    }
+  ],
+  "claimsToRefresh": 0,
+  "consumers": [
+    {
+      "lastHandledAt": "2026-12-08T19:23:17.060479655Z",
+      "name": "legion-go-ACME-dispatch",
+      "oldestAgeSeconds": 0,
+      "oldestAt": "2026-12-08T19:23:17.077507125Z",
+      "stalled": false,
+      "waiting": 2
+    },
+    {
+      "lastHandledAt": null,
+      "name": "legion-go-ACME-github",
+      "oldestAgeSeconds": null,
+      "oldestAt": null,
+      "stalled": false,
+      "waiting": 0
+    },
+    {
+      "lastHandledAt": null,
+      "name": "legion-go-ACME-wake",
+      "oldestAgeSeconds": null,
+      "oldestAt": null,
+      "stalled": false,
+      "waiting": 0
+    }
+  ],
+  "contract": {
+    "caller": 312,
+    "daemon": 312
+  },
+  "daemon": {
+    "boots": 1,
+    "firstBootAt": "2026-12-08T19:23:14.974158Z",
+    "project": "ACME",
+    "schemaVersion": 20261205174728,
+    "startedAt": "2026-12-08T19:23:15.045391424Z",
+    "stateId": "8314d7ac-8928-43eb-97a1-b90c37ba345e",
+    "stateRun": "81059ee6-cbd6-4cb5-9650-2d21fa0e9956",
+    "stateSeq": 36
+  },
+  "heldOutboxRows": [],
+  "intakeGiveUps": {
+    "consumers": [],
+    "newest": []
+  },
+  "issues": {
+    "ACME-1": {
+      "architect": {
+        "lastReady": "2026-12-08T19:23:15.392389Z",
+        "locator": {
+          "claim": "legion-acme-acme-1-architect",
+          "incarnation": "31001:900001",
+          "runtime": "tmux",
+          "tmux": {
+            "pane": "%1",
+            "window": "@1"
+          }
+        },
+        "pendingTask": {
+          "queuedAt": "2026-12-08T19:23:15.343191Z"
+        },
+        "pluginContract": 312,
+        "session": "ses_legion-acme-acme-1-architect",
+        "state": "ready",
+        "updateState": "none"
+      },
+      "assignments": [
+        {
+          "drawnAt": "2026-12-08T19:23:15.212247Z",
+          "experiment": "memory",
+          "mode": "off",
+          "variant": ""
+        }
+      ],
+      "defaultBranch": "main",
+      "designGate": {
+        "approvedVersion": 1,
+        "artifactId": "370439bf-aeca-4701-a347-1cf4381cb82c",
+        "currentVersion": 1
+      },
+      "entryQueuedAt": "2026-12-08T19:23:15.343191Z",
+      "gatedSteps": [
+        {
+          "approvedVersion": 1,
+          "artifactId": "370439bf-aeca-4701-a347-1cf4381cb82c",
+          "currentVersion": 1,
+          "status": "approved",
+          "step": "spec"
+        }
+      ],
+      "generation": 1,
+      "givenEntry": 1,
+      "key": "ACME-1",
+      "memoryDrawMode": "off",
+      "memoryDrawnAt": "2026-12-08T19:23:15.212247Z",
+      "memoryGroup": "none",
+      "phase": "admitted",
+      "phaseEntry": 1,
+      "priority": null,
+      "quietHours": 0.0003763971652777778,
+      "rank": "U",
+      "repo": "acme/widgets",
+      "resolvedPriority": null,
+      "rootRank": "U",
+      "status": "in_progress",
+      "tree": "ACME-1",
+      "treeMovedAt": "2026-12-08T19:23:15.706026Z",
+      "treeRuns": true,
+      "waitingLine": {
+        "holdsSlot": false,
+        "kind": "waiting_on_issue",
+        "length": 1,
+        "part": "returned",
+        "partLength": 1,
+        "partPlace": 1,
+        "place": 1,
+        "priority": null,
+        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T19:23:15Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself.",
+        "since": "2026-12-08T19:23:15.643614Z"
+      },
+      "why": {
+        "reason": "It gave its admission slot back to wait on ACME-2 at 2026-12-08T19:23:15Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. The promotion passes over it while that wait lasts, and after the wait it takes a free slot again by itself. It waits on ACME-2, which is not done.",
+        "state": "waiting"
+      },
+      "workers": {}
+    },
+    "ACME-2": {
+      "architect": {
+        "locator": {
+          "claim": "legion-acme-acme-2-architect",
+          "incarnation": "31002:900002",
+          "runtime": "tmux",
+          "tmux": {
+            "pane": "%2",
+            "window": "@2"
+          }
+        },
+        "pluginContract": 0,
+        "session": "",
+        "state": "launching",
+        "updateState": "none"
+      },
+      "assignments": [
+        {
+          "drawnAt": "2026-12-08T19:23:15.212247Z",
+          "experiment": "memory",
+          "mode": "off",
+          "variant": ""
+        }
+      ],
+      "defaultBranch": "main",
+      "entryQueuedAt": "2026-12-08T19:23:15.839939Z",
+      "generation": 1,
+      "givenEntry": 1,
+      "key": "ACME-2",
+      "memoryDrawMode": "off",
+      "memoryDrawnAt": "2026-12-08T19:23:15.212247Z",
+      "memoryGroup": "none",
+      "phase": "planning",
+      "phaseEntry": 1,
+      "priority": null,
+      "quietHours": 0.0003763971652777778,
+      "rank": "V",
+      "repo": "acme/widgets",
+      "resolvedPriority": null,
+      "rootRank": "U",
+      "slot": {
+        "admittedAt": "2026-12-08T19:23:15.6721Z",
+        "index": 0,
+        "since": "2026-12-08T19:23:15.839939Z",
+        "state": "working"
+      },
+      "status": "in_progress",
+      "tree": "ACME-1",
+      "treeMovedAt": "2026-12-08T19:23:15.706026Z",
+      "workers": {
+        "planner": {
+          "claim": {
+            "locator": {
+              "claim": "legion-acme-acme-2-planner",
+              "incarnation": "31003:900003",
+              "runtime": "tmux",
+              "tmux": {
+                "pane": "%3",
+                "window": "@3"
+              }
+            },
+            "pendingTask": {
+              "phase": "planning",
+              "queuedAt": "2026-12-08T19:23:15.839939Z"
+            },
+            "pluginContract": 0,
+            "session": "",
+            "state": "launching",
+            "updateState": "none"
+          },
+          "pass": 0,
+          "rounds": 0
+        }
+      }
+    },
+    "ACME-3": {
+      "architect": {
+        "lastReady": "2026-12-08T19:23:16.761041Z",
+        "locator": {
+          "claim": "legion-acme-acme-3-architect",
+          "incarnation": "31004:900004",
+          "runtime": "tmux",
+          "tmux": {
+            "pane": "%4",
+            "window": "@4"
+          }
+        },
+        "pendingTask": {
+          "queuedAt": "2026-12-08T19:23:16.731246Z"
+        },
+        "pluginContract": 312,
+        "session": "ses_legion-acme-acme-3-architect",
+        "state": "ready",
+        "updateState": "none"
+      },
+      "assignments": [
+        {
+          "drawnAt": "2026-12-08T19:23:16.65574Z",
+          "experiment": "memory",
+          "mode": "off",
+          "variant": ""
+        }
+      ],
+      "defaultBranch": "main",
+      "designGate": {
+        "approvedVersion": 1,
+        "artifactId": "8f802bf5-1395-4661-905c-d1a0c514f327",
+        "currentVersion": 1
+      },
+      "entryQueuedAt": "2026-12-08T19:23:16.731246Z",
+      "gatedSteps": [
+        {
+          "approvedVersion": 1,
+          "artifactId": "8f802bf5-1395-4661-905c-d1a0c514f327",
+          "currentVersion": 1,
+          "status": "approved",
+          "step": "spec"
+        }
+      ],
+      "generation": 1,
+      "key": "ACME-3",
+      "memoryDrawMode": "off",
+      "memoryDrawnAt": "2026-12-08T19:23:16.65574Z",
+      "memoryGroup": "none",
+      "phase": "awaiting_children",
+      "priority": null,
+      "quietHours": 0.000005347720833333333,
+      "rank": "W",
+      "repo": "acme/widgets",
+      "resolvedPriority": null,
+      "rootRank": "W",
+      "status": "in_progress",
+      "tree": "ACME-3",
+      "treeMovedAt": "2026-12-08T19:23:17.041804Z",
+      "treeRuns": true,
+      "why": {
+        "reason": "It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open.",
+        "state": "blocked"
+      },
+      "workers": {
+        "planner": {
+          "claim": {
+            "locator": {
+              "claim": "legion-acme-acme-3-planner",
+              "incarnation": "31005:900005",
+              "runtime": "tmux",
+              "tmux": {
+                "pane": "%5",
+                "window": "@5"
+              }
+            },
+            "pluginContract": 0,
+            "session": "",
+            "state": "launching",
+            "updateState": "none"
+          },
+          "pass": 0,
+          "rounds": 0
+        }
+      }
+    },
+    "ACME-4": {
+      "assignments": [
+        {
+          "drawnAt": "2026-12-08T19:23:16.65574Z",
+          "experiment": "memory",
+          "mode": "off",
+          "variant": ""
+        }
+      ],
+      "defaultBranch": "main",
+      "generation": 1,
+      "key": "ACME-4",
+      "memoryDrawMode": "off",
+      "memoryDrawnAt": "2026-12-08T19:23:16.65574Z",
+      "memoryGroup": "none",
+      "phase": "planning",
+      "phaseEntry": 1,
+      "priority": null,
+      "quietHours": 0.000005347720833333333,
+      "rank": "X",
+      "repo": "acme/widgets",
+      "resolvedPriority": null,
+      "rootRank": "W",
+      "slot": {
+        "admittedAt": "2026-12-08T19:23:17.026547Z",
+        "index": 1,
+        "since": "2026-12-08T19:23:17.017686Z",
+        "state": "working"
+      },
+      "status": "in_progress",
+      "tree": "ACME-3",
+      "treeMovedAt": "2026-12-08T19:23:17.041804Z",
+      "workers": {}
+    }
+  },
+  "pendingStatusWrites": [
+    {
+      "attempts": 0,
+      "issue": "ACME-4",
+      "nextAt": "2026-12-08T19:23:17.033484Z",
+      "payload": {
+        "kind": "ordinary",
+        "observedStatus": "todo",
+        "status": "in_progress"
+      }
+    }
+  ],
+  "repositories": {
+    "caches": [],
+    "live": [
+      {
+        "apps": {
+          "implement": true,
+          "review": true
+        },
+        "repo": "acme/widgets"
+      }
+    ],
+    "withoutWebhookApp": [
+      {
+        "reason": "the webhook App check failed: GITHUB_APP_UNCONFIGURED: the app has no private key configured",
+        "repo": "acme/widgets"
+      }
+    ]
+  },
+  "settings": {
+    "admission_cap": 4,
+    "bind": "127.0.0.1",
+    "capabilities": {
+      "decided": {}
+    },
+    "controller": "operator",
+    "controller_session_max_age_hours": 0,
+    "controller_turn_bound_minutes": 0,
+    "controller_wake_interval_seconds": 3600,
+    "daemon_url": "http://daemon.example",
+    "dispatch_url": "http://dispatch.example",
+    "envoy_url": "http://127.0.0.1:40287",
+    "gates": {
+      "design": [
+        "spec"
+      ]
+    },
+    "hooks": [],
+    "launch_failure_limit": 3,
+    "linger_hours": 0,
+    "nats_urls": [
+      "nats://127.0.0.1:42001"
+    ],
+    "omp_launch_prefix": [],
+    "pod_update_grace_minutes": 0,
+    "pod_update_max_open_rounds": null,
+    "pod_update_rounds_per_minute": null,
+    "port": 38287,
+    "probe_interval_seconds": 30,
+    "production_check_hours": 0,
+    "project": "ACME",
+    "projects": {
+      "ACME": {
+        "default_steps": [
+          "planner",
+          "implementer",
+          "tester",
+          "reviewer",
+          "acceptance:owner"
+        ],
+        "deploys": [],
+        "experiments": [],
+        "memory": {
+          "config_files": []
+        },
+        "production_check": "off",
+        "slack_channels": []
+      }
+    },
+    "prompt_failure_limit": 3,
+    "prompt_retire_limit": 2,
+    "provider_keys": [],
+    "repository_renames": [],
+    "review_round_cap": 3,
+    "role_config_files": {},
+    "runtime": {
+      "name": "tmux"
+    },
+    "slow_command_timeout_seconds": 300,
+    "stalled_tree_notice_hours": 0,
+    "state_dir": "\u003cscratch\u003e/lg2689530828",
+    "tree_stop_timeout_seconds": 60,
+    "worker_backends": {},
+    "worker_background_hours": 0,
+    "worker_boot_registration_deadline_intervals": 3,
+    "worker_boot_timeout_seconds": 120,
+    "worker_rpc_timeout_seconds": 5,
+    "worker_silence_minutes": 0,
+    "worker_stop_timeout_seconds": 10,
+    "worker_stream_port": 0,
+    "worker_wake_burst": 0,
+    "worker_wakes_per_minute": 0
+  },
+  "strandedClaims": [],
+  "wakesWaiting": []
+}
