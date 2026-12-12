@@ -294,6 +294,8 @@ A task's block names in `needs`, by their ids, the tasks it needs, and the task 
 A task with no implementation step, such as `:::plan_task{#t needs="a b" steps="tester reviewer"}`, attests the work of the implementation tasks its needs reach, directly or through tasks that implement nothing, or of those among them its block names in `attests`.
 Legion opens its pull request on that joined work, and each of its `tester` and `reviewer` steps reads that work and reports on each of those tasks: a failed report names in `failed_tasks` each task it fails, and every other task it attests passed that read.
 Legion sends each failed task that is not done back to its own last implementation step with the report, then joins the work again and has the step read it again in its own session.
+A commit that changes a task's work after one of its steps passed makes that pass stale: once the task's last step passed again, that step runs again at the new head in its own agent's session.
+While the task stands at its merge, such a step runs again beside the merge, the merger keeps its run and is told not to merge, and it merges once each of those steps passed again at that head.
 Each time a step passes the final work of an implementation task, Legion tells the head that step read to the agent of each started implementation task that needs that work, and starts or stops none of them.
 A task is done only once each task it needs is done, its head holds the heads at which they passed, and each step that attests it passed at its current head.
 A task that is done keeps its verdicts, and a later failure of a step that attests it is a defect of the issue, which Legion records.
