@@ -31,6 +31,7 @@ go_library(
         "project_scope.go",
         "proxy_port.go",
         "publish_in_process.go",
+        "raise_holder_epochs.go",
         "recipients.go",
         "relay_socket.go",
         "relay_socket_caller.go",

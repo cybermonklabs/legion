@@ -9,6 +9,21 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [
+        "manifest.json",
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

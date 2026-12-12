@@ -82,7 +82,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		[]string{contracts.LegacyAgentSubject(ordinary), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", ordinary, err)
 	}
-	if _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: ordinary, MachineID: "test-machine", Role: "reviewer"}); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: ordinary, MachineID: "test-machine", Role: "reviewer"}); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", ordinary, err)
 	}
 	if err := registry.WaitForCacheReady(ctx); err != nil {

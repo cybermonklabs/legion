@@ -80,8 +80,7 @@ func (kv streamMessageReads) Create(key string, value []byte) (uint64, error) {
 			return kv.Update(key, value, marker)
 		}
 	}
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
+	if isWrongLastSequence(err) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
 	return 0, err
