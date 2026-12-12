@@ -36,11 +36,6 @@ func UpdateWork() uint64 { return updateWork.Load() }
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 
-// indexByteWork counts the bytes an IndexByte search reaches, including a match if it finds one.
-func indexByteWork(length, found int) uint64 {
-	return indexWork(length, found, 1)
-}
-
 // indexWork counts the bytes a search reaches through its match or, on a miss, to the end.
 func indexWork(length, found, matchLength int) uint64 {
 	if found < 0 {

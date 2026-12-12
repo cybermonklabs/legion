@@ -218,7 +218,7 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "| ax | b | c |\n| --- | :---: | ---: |\n| dy | e | f |\n\n```\ncodez\n```\n\n![alt2](src.png) tail\n"; markdown != want {
+	if want := "| ax |  b  |  c |\n| -- | :-: | -: |\n| dy |  e  |  f |\n\n```\ncodez\n```\n\n![alt2](src.png) tail\n"; markdown != want {
 		t.Fatalf("after the browser editor's edits, the document renders %q, want %q", markdown, want)
 	}
 	for _, attr := range []struct {
