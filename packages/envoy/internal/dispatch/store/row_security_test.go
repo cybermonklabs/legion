@@ -212,6 +212,21 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"artifact_review_named_version":    invoker,
 	"artifact_review_carried_version":  invoker,
 	"artifact_reviews_carries_version": invoker,
+	// main's fill of a copied approval's carries_version (20261210180602), each run as its
+	// invoker. asks_approved_review_identity_readable is SQL over its argument alone and reads no
+	// table. The trigger function reads artifact_reviews only for an approval request whose
+	// approval.approved is an object without the key carries_version: every write of this build
+	// names it, null included (model.AskApprovalApproved through docs.EncodeApproval: the insert
+	// of api's openApprovalAsk and the updates of api's handBackApprovalAsk and docs'
+	// rewriteApprovalAsk), so only an older release's write and the migration's own backfill
+	// reach that read, both as the owner, which bypasses row security. Were a request's write to
+	// reach it, the reviews it reads are those of approval.artifact_id, the document the request
+	// was opened on, which belongs to the ask's own issue, or is the ask's own document: their
+	// policy (dispatch_artifact_visible, through dispatch_artifact_row_visible) is then the rule
+	// of the ask's own policy (dispatch_issue_or_document_visible), which that write passes, so it
+	// sees every review the copy can name.
+	"asks_approved_review_identity_readable":  invoker,
+	"asks_normalize_approved_carries_version": invoker,
 	// The relay reads only the deleted sources; insert triggers owe their transition rows.
 	// Their queues are class N and none needs owner privileges.
 	"refs_decisions_forms_relay":                           invoker,
