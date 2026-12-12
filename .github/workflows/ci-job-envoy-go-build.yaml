@@ -98,12 +98,13 @@ jobs:
     # The paired checks and release builds below share go-envoy's module and build stores.
     # ci-caches.yaml fills their build inputs on main. Restore once before the paired build:
     # restoring later would overwrite its work and unpack over read-only module sources.
-    # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
-    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    # Broad changes to shared Envoy packages took 12m41s to 15m27s. The longest
+    # run reached the old 15-minute job limit. Bazel tests took 177-249 s and
+    # darwin vet took 449-543 s. Half again 15m27s rounds up to 24 minutes,
+    # leaving room for the pmdoc differential's 3-minute limit.
+    timeout-minutes: 24
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 24 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
       # packing and Go formatting run only in the harness pool.
       CONFIGURED_GROUP: envoy-go-build/envoy-go-build

@@ -383,6 +383,26 @@ func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool
 	return response.Installed, nil
 }
 
+// ProjectDefaultRepo is project's default repository as Dispatch lists it, `<owner>/<name>`, ""
+// for a project that has none: GET /api/v1/projects, the one route that names a project's
+// default_repo, which lists every project and carries no default_repo for one with none. A
+// project the list does not hold is an error naming it.
+func (c *HTTPClient) ProjectDefaultRepo(ctx context.Context, project string) (string, error) {
+	var projects []struct {
+		Key         string `json:"key"`
+		DefaultRepo string `json:"default_repo"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/projects", nil, &projects); err != nil {
+		return "", err
+	}
+	for _, listed := range projects {
+		if listed.Key == project {
+			return listed.DefaultRepo, nil
+		}
+	}
+	return "", fmt.Errorf("Dispatch lists no project %s", project)
+}
+
 func deref(value *string) string {
 	if value == nil {
 		return ""
@@ -1182,7 +1202,7 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
-			attributes[attribute.Name] = attribute.Value
+			attributes[attribute.Name] = string(attribute.Value)
 		}
 		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
 	}
