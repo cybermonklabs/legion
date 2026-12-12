@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"syscall"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -243,4 +245,128 @@ func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 	})
 	requireFrameOf(t, standIn, publisher, sessionID, "after the same process rebound")
 	requireProcessMoves(t, d, 0, 1)
+}
+
+// A rebind whose acquisition read another process holding the binding counts a binding move for
+// every relay its gain starts, although the process held the binding before. A relays the
+// session, which answers done to a frame of A's. Deleting the durable makes A's health monitor
+// lose the binding, and listener-before-bind holds A's rebuild while B, whose first bind read A
+// holding it, binds, starts the session's relay, counting one binding move, and frames a message
+// the session answers done. Released, A's acquisition reads B holding the binding, as A's control
+// stream reports before B stops; once B has let the binding go, A binds again. A's rebind record
+// names branch holder, with B's durable as the holder evidence of a read between the test's reads
+// of the server's time around it; A's gain start of the session names that bind and move kind
+// binding; and A's binding series rose by one with it.
+func TestARebindThatFindsAnotherHolderCountsABindingMove(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	const machine, sessionID = "moves-rebind-holder", "ses_moves_rebind_holder"
+	durable := bus.ListenerDurable(machine)
+	a := startMoveListener(t, uri, machine, false, relayLogOn)
+	publisher := connectPublisher(t, uri)
+	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), sessionID, listenertest.Done)
+	registerMoveSession(t, a, sessionID)
+	requireFrameOf(t, standIn, publisher, sessionID, "A relays the session")
+	b := startMoveListener(t, uri, machine, true, relayLogOn)
+	b.Control.Release(t, initialBindHold(t, b).ID)
+	b.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	rebind := a.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
+	seq := a.Control.Seq(t)
+	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete the durable of %s: %v", machine, err)
+	}
+	a.Control.AwaitReached(t, seq, rebind)
+	awaitLogRecords(t, a, relayEventEnd, map[string]any{"session_id": sessionID}, 1)
+	b.WaitForOutput(t, readyLine)
+	bBind := awaitLogRecords(t, b, relayEventBind, nil, 1)[0]
+	bStart := awaitLogRecords(t, b, relayEventStart, map[string]any{"session_id": sessionID}, 1)[0]
+	requireGainStart(t, bStart, bBind["bind_id"], nil, true)
+	requireFrameOf(t, standIn, publisher, sessionID, "B relays the session")
+	requireProcessMoves(t, b, 0, 1)
+	held := awaitDurableInfo(t, publisher, durable, true)
+	if held.Config.DeliverSubject != bBind["deliver_subject"] {
+		t.Fatalf("the durable B holds delivers to %s, and B's bind record names %v", held.Config.DeliverSubject, bBind["deliver_subject"])
+	}
+	requireProcessMoves(t, a, 0, 0)
+	readFrom := serverNow(t, publisher)
+	seq = a.Control.Seq(t)
+	a.Control.Release(t, rebind.ID)
+	a.Control.Await(t, seq, "A's acquisition to read B holding the binding", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventBindHolderRead && event.Acquisition == 2
+	})
+	readTo := serverNow(t, publisher)
+	stopMoveListener(t, b, publisher, machine)
+	aRebind := awaitLogRecords(t, a, relayEventBind, nil, 2)[1]
+	requireLiveBindRecord(t, aRebind, bindBranchHolder, held, time.Time{}, time.Time{}, readFrom, readTo, bindReadConsumerInfo)
+	aStart := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": sessionID, "bind_id": aRebind["bind_id"]}, 1)[0]
+	requireGainStart(t, aStart, aRebind["bind_id"], nil, true)
+	requireProcessMoves(t, a, 0, 1)
+}
+
+// The docs window holder-never-relayed, a false binding move the estimate counts on purpose. A
+// relays the session, which answers done to a frame of A's. Deleting the durable makes A's health
+// monitor lose the binding, and listener-before-bind holds A's rebuild while B binds with
+// listener-before-ownership-drain holding its relay loop, so its gain starts no relay. Released,
+// A's acquisition reads B holding the binding. B then ends by SIGKILL rather than SIGTERM: a stop
+// releases every hold of the observation build, and the loop could then start the session's relay
+// before B's relays stop. B's control stream holds no gain start or pull request of the session,
+// its relay log no relay_start of it, and its series no move. A binds again: its rebind record
+// names branch holder, and its gain start of the session, whose consumer is still the one A
+// created and delivered from, counts a binding move, although the session's previous relay was
+// A's own.
+func TestARebindToAHolderThatNeverRelayedTheSessionCountsAFalseBindingMove(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	const machine, sessionID = "moves-never-relayed", "ses_moves_never_relayed"
+	durable := bus.ListenerDurable(machine)
+	a := startMoveListener(t, uri, machine, false, relayLogOn)
+	publisher := connectPublisher(t, uri)
+	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), sessionID, listenertest.Done)
+	registerMoveSession(t, a, sessionID)
+	requireFrameOf(t, standIn, publisher, sessionID, "A relays the session")
+	b := startMoveListener(t, uri, machine, true, relayLogOn)
+	loop := b.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
+	b.Control.Release(t, initialBindHold(t, b).ID)
+	b.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	rebind := a.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
+	seq := a.Control.Seq(t)
+	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete the durable of %s: %v", machine, err)
+	}
+	a.Control.AwaitReached(t, seq, rebind)
+	awaitLogRecords(t, a, relayEventEnd, map[string]any{"session_id": sessionID}, 1)
+	b.WaitForOutput(t, readyLine)
+	awaitRelaying(t, b, []bool{true})
+	b.Control.AwaitReached(t, 0, loop)
+	bBind := awaitLogRecords(t, b, relayEventBind, nil, 1)[0]
+	held := awaitDurableInfo(t, publisher, durable, true)
+	if held.Config.DeliverSubject != bBind["deliver_subject"] {
+		t.Fatalf("the durable B holds delivers to %s, and B's bind record names %v", held.Config.DeliverSubject, bBind["deliver_subject"])
+	}
+	requireProcessMoves(t, a, 0, 0)
+	readFrom := serverNow(t, publisher)
+	seq = a.Control.Seq(t)
+	a.Control.Release(t, rebind.ID)
+	a.Control.Await(t, seq, "A's acquisition to read B holding the binding", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventBindHolderRead && event.Acquisition == 2
+	})
+	readTo := serverNow(t, publisher)
+	prior := sessionConsumerInfo(t, publisher, sessionID)
+	for _, event := range b.Control.Events(t, 0) {
+		if event.Kind == listenertest.EventGainStart || (event.Kind == listenertest.EventPullRequest && event.SessionID == sessionID) {
+			t.Fatalf("B's relay loop, held since before its bind, started its gain or relayed the session: %+v", event)
+		}
+	}
+	requireProcessMoves(t, b, 0, 0)
+	b.Signal(t, syscall.SIGKILL)
+	b.WaitExit(t, "SIGKILL")
+	awaitDurableInfo(t, publisher, durable, false)
+	if starts := listenerRecords(b, relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 0 {
+		t.Fatalf("B, whose relay loop was held from its bind to its end, started the session's relay: %v", starts)
+	}
+	aRebind := awaitLogRecords(t, a, relayEventBind, nil, 2)[1]
+	requireLiveBindRecord(t, aRebind, bindBranchHolder, held, time.Time{}, time.Time{}, readFrom, readTo, bindReadConsumerInfo)
+	aStart := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": sessionID, "bind_id": aRebind["bind_id"]}, 1)[0]
+	requireGainStart(t, aStart, aRebind["bind_id"], prior, true)
+	requireProcessMoves(t, a, 0, 1)
 }
