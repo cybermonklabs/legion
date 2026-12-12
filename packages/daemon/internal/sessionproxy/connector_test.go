@@ -139,7 +139,7 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts.options(opts.login, false), cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
 	if err != nil {
 		t.Fatalf("NewDialer: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts.options(opts.login, false), cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
 	if err != nil {
 		t.Fatalf("NewDialer: %v", err)
 	}
@@ -485,8 +485,9 @@ type tokenRequest struct {
 // expires lifetime after it is minted, or one hour after when lifetime is zero, which is what IAM
 // Credentials gives a request that names no lifetime.
 type iamCredentialsFake struct {
-	t        *testing.T
-	lifetime time.Duration
+	t          *testing.T
+	lifetime   time.Duration
+	loginToken func() string
 
 	mu    sync.Mutex
 	asked []tokenRequest
@@ -520,6 +521,9 @@ func (f *iamCredentialsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		token = impersonatedAPIToken
 	case slices.Equal(body.Scope, loginScopes):
 		token = impersonatedLoginToken
+		if f.loginToken != nil {
+			token = f.loginToken()
+		}
 	default:
 		f.t.Errorf("the IAM Credentials fake was asked for a token as %s with the scopes %v, which no source has", account, body.Scope)
 		http.Error(w, "unknown scopes", http.StatusBadRequest)
@@ -742,8 +746,12 @@ type adminAPIFake struct {
 	caKey *ecdsa.PrivateKey
 	caPEM string
 
-	mu    sync.Mutex
-	calls []adminCall
+	mu          sync.Mutex
+	calls       []adminCall
+	privateIP   bool
+	beforeIssue func(context.Context, string) error
+	issued      map[string]string
+	serial      int64
 }
 
 func newAdminAPIFake(t *testing.T) *adminAPIFake {
@@ -787,10 +795,8 @@ func (f *adminAPIFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Region:          "us-central1",
 			DatabaseVersion: "POSTGRES_16",
 			BackendType:     "SECOND_GEN",
-			// A public address only. It is loopback, so even a dial that took it would stay on
-			// the test's machine.
-			IpAddresses:  []*sqladmin.IpMapping{{Type: "PRIMARY", IpAddress: "127.0.0.1"}},
-			ServerCaCert: &sqladmin.SslCert{Cert: f.caPEM},
+			IpAddresses:     []*sqladmin.IpMapping{{Type: f.ipType(), IpAddress: "127.0.0.1"}},
+			ServerCaCert:    &sqladmin.SslCert{Cert: f.caPEM},
 		})
 	case r.Method == http.MethodPost && r.URL.Path == generateEphemeralCertPath:
 		// The fake records the request before it reads the body. So the test checks the
@@ -811,18 +817,43 @@ func (f *adminAPIFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.completeCall(i, body.AccessToken)
+		if f.beforeIssue != nil {
+			if err := f.beforeIssue(r.Context(), body.AccessToken); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		cert, err := f.issue(body.PublicKey)
 		if err != nil {
 			f.t.Errorf("issue the ephemeral certificate: %v", err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		f.mu.Lock()
+		if f.issued == nil {
+			f.issued = make(map[string]string)
+		}
+		f.issued[cert] = body.AccessToken
+		f.mu.Unlock()
 		writeJSON(f.t, w, &sqladmin.GenerateEphemeralCertResponse{EphemeralCert: &sqladmin.SslCert{Cert: cert}})
 	default:
 		f.record(call)
 		f.t.Errorf("the connector called %s %s, which the Admin API fake does not answer", r.Method, r.URL.Path)
 		http.Error(w, "not found", http.StatusNotFound)
 	}
+}
+
+func (f *adminAPIFake) ipType() string {
+	if f.privateIP {
+		return "PRIVATE"
+	}
+	return "PRIMARY"
+}
+
+func (f *adminAPIFake) certificateToken(cert *x509.Certificate) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.issued[certificatePEM(cert.Raw)]
 }
 
 // issue signs a client certificate for the connector's public key with the server CA, as the
@@ -836,9 +867,13 @@ func (f *adminAPIFake) issue(publicKeyPEM string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	f.mu.Lock()
+	f.serial++
+	serial := f.serial + 1
+	f.mu.Unlock()
 	now := time.Now()
 	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
-		SerialNumber: big.NewInt(2),
+		SerialNumber: big.NewInt(serial),
 		Subject:      pkix.Name{CommonName: "legion-sessions"},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.Add(time.Hour),
@@ -884,7 +919,7 @@ func dialThroughConnector(t *testing.T, signer Signer, google googleEndpoints, a
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin+"/"))...)
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts.options(opts.login, false), cloudsqlconn.WithAdminAPIEndpoint(admin+"/"))...)
 	if err != nil {
 		t.Fatalf("NewDialer: %v", err)
 	}

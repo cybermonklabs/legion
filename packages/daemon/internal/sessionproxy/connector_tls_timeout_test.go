@@ -186,7 +186,7 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 		t.Fatalf("connectorOptions: %v", err)
 	}
 	before := connectorGoroutines()
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts.options(opts.login, false), cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
 	if err != nil {
 		t.Fatalf("NewDialer: %v", err)
 	}
