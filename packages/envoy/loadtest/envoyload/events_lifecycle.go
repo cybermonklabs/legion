@@ -82,6 +82,9 @@ const (
 	registryLive         = "live"
 	registryUnresponsive = "unresponsive"
 	registryGone         = "gone"
+	// registryRoute is the listener's registry route, GET /v1/registry/<session id>: its pattern,
+	// which envoy_listener_requests_total counts each read of it under as its path.
+	registryRoute = "/v1/registry/"
 )
 
 // The series the lifecycle makers feed.
@@ -265,10 +268,27 @@ type registryRead struct {
 	Answer RefusalAnswer `json:"answer"`
 }
 
+// names is the state the read's answer names, and whether it names one: 200 with the state live
+// or unresponsive, or 404 with the state gone. Any other answer names none.
+func (r registryRead) names() (string, bool) {
+	switch {
+	case r.Answer.Status == http.StatusOK && (r.State == registryLive || r.State == registryUnresponsive):
+		return r.State, true
+	case r.Answer.Status == http.StatusNotFound && r.State == registryGone:
+		return r.State, true
+	}
+	return "", false
+}
+
+// listenerRequests is the one request of LifecycleSessions a registry read sends.
+type listenerRequests interface {
+	ListenerRequest(ctx context.Context, instance string, build func(listenerURL, bearer string) (*http.Request, error)) (RefusalAnswer, error)
+}
+
 // readRegistry reads s's state from its listener's registry.
-func readRegistry(ctx context.Context, sessions LifecycleSessions, s silencedSession) (registryRead, error) {
+func readRegistry(ctx context.Context, sessions listenerRequests, s silencedSession) (registryRead, error) {
 	answer, err := sessions.ListenerRequest(ctx, s.Listener, func(listenerURL, bearer string) (*http.Request, error) {
-		return lifecycleRequest(http.MethodGet, listenerURL+"/v1/registry/"+url.PathEscape(s.SessionID)+"?include=unresponsive", bearer, nil)
+		return lifecycleRequest(http.MethodGet, listenerURL+registryRoute+url.PathEscape(s.SessionID)+"?include=unresponsive", bearer, nil)
 	})
 	answer.SessionID = s.SessionID
 	read := registryRead{Answer: answer}

@@ -150,30 +150,14 @@ func (s *workloadSessions) ListenerBuildTags(instance string) ([]string, error) 
 }
 
 // ListenerRequest is RefusalActions' request on the load workload: the generation's own client,
-// as the workload's event closures read it.
+// as the workload's event closures read it, sent as a session's own client sends it
+// (sessionClient.ListenerRequest).
 func (s *workloadSessions) ListenerRequest(ctx context.Context, instance string, build func(listenerURL, bearer string) (*http.Request, error)) (RefusalAnswer, error) {
 	client := s.work.clients[instance]
 	if client == nil {
 		return RefusalAnswer{}, fmt.Errorf("registration_refusal: no listener generation %s has started", instance)
 	}
-	r, err := build(client.URL, client.Token)
-	if err != nil {
-		return RefusalAnswer{}, err
-	}
-	httpClient := client.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	response, err := httpClient.Do(r.WithContext(ctx))
-	if err != nil {
-		return RefusalAnswer{}, err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, refusalAnswerLimit))
-	if err != nil {
-		return RefusalAnswer{}, err
-	}
-	return RefusalAnswer{At: time.Now().UTC(), Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After"), Body: string(body)}, nil
+	return sessionClient{client}.ListenerRequest(ctx, instance, build)
 }
 
 // ChangeBrokerStandIn is RefusalActions' stand-in change on the load workload's stand-in.

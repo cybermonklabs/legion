@@ -4,11 +4,13 @@ package envoyload
 // through"; "The comparison record"). It starts the taps, the stream reader and the binding reads
 // before any compared program starts, and opens no subscription on a session's relay subject: the
 // relay frames are side A's record of each session's own subscription (DriverRecord.Arrivals). It
+// keeps the run's book of the holds of its sessions' registrations (keepRegistrationHolds). It
 // scrapes each program once the programs run, as each phase starts and every 10 seconds between
-// the programs' start and the end stop, each scrape after a sample of the request tap; it runs the
-// census case, the binding freshness case or the probe stops a knob names at the time "Run rules
-// of side B" gives, the stops on the run's probe control; it reads the run's own settle before the
-// end stop; and its finalizers, in order, admit the never-relayed population (a run of the variant
+// the programs' start and the end stop, each scrape after a sample of the request tap, and at each
+// 10-second round first reads the registry of each session under a hold; it runs the census case,
+// the binding freshness case or the probe stops a knob names at the time "Run rules of side B"
+// gives, the stops on the run's probe control; it reads the run's own settle before the end stop;
+// and its finalizers, in order, admit the never-relayed population (a run of the variant
 // unrelayed_plant), compare every shutdown relay end (ShutdownRelayEndFinalizer) and write the
 // comparison object, every section its run makes.
 //
@@ -105,6 +107,9 @@ type ProgramMetrics struct {
 //   - SessionGaps: each gap of those subscriptions, from the phases' session_stops, the run's
 //     registrations and the records of the events that close a session's connection
 //     (sessionGapsOf);
+//   - States: each session's registry state, from the run's registrations and the phases'
+//     session_stops, with side B's own holds of the sessions' registrations and the observer's
+//     reads of the held sessions' registries (sessionStatesOf);
 //   - Processes: each listener generation the program map lists, its machine from the run file,
 //     its process id from its own relay log records, or where it wrote none from the lifetime id
 //     its /metrics served (countersAttempt.recordOf), and its kill from kill_delivering_replica's
@@ -175,7 +180,6 @@ type countersPhase struct {
 // The inputs of the comparison that may have no source (runRecord.absent).
 const (
 	inputExpected   = "the records each caused event must cause"
-	inputStates     = "each session's registry state"
 	inputServed     = "the listener build's served-series list"
 	inputStored     = "the independent stream consumer's stored messages"
 	inputRoleSends  = "the harness's role sends"
@@ -194,8 +198,6 @@ var recordGaps = map[string]struct {
 	clauses []string
 }{
 	inputExpected: {"side B cannot read the records an event of the run must cause", []string{"events.records"}},
-	inputStates: {"side A's driver gives none: its session driver keeps no span of a session's registry state, live, unresponsive or gone " +
-		"(DriverRecord.SessionStates)", []string{"counters.owed-age"}},
 	inputServed: {"side A's driver gives none: the builder removes its worktree after the build, and no build result holds " +
 		"cmd/listener/testdata/served-series.txt at the build's commit (BuildResult.ServedSeries)", []string{"counters.owed-age"}},
 	inputStored: {"side A's driver gives none: the workload's own ordered consumer (OfferedTracker) reads them, and no driver read gives them " +
@@ -238,8 +240,9 @@ func (r *runRecord) missingFor(checks []string) []string {
 // countersRecordOf decodes side A's record of run, rec, with the record's load sections load where
 // the finalization gives them, which stand for rec's parts of the same name, and every listener's
 // relay log records, which name each generation's process and the relays each caused event must
-// end. It names each part that does not read.
-func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, relay []LocatedRecord) (runRecord, []string) {
+// end; it builds each session's registry state from that record and held, side B's own holds and
+// reads of the held sessions' registries. It names each part that does not read.
+func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, relay []LocatedRecord, held heldRegistries) (runRecord, []string) {
 	if load != nil {
 		rec.Programs, rec.Processes, rec.Events, rec.Faults, rec.Drives = load.Programs, load.Processes, load.Events, load.Faults, load.Drives
 		rec.ConsumerReads, rec.Phases, rec.Evaluator = load.ConsumerReads, load.Phases, load.Evaluator
@@ -295,6 +298,7 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 	out.Frames, out.Replies = receiptTranscripts(frames)
 	out.Arrivals = arrivalFrames(rec.Arrivals, frames)
 	out.SessionGaps = sessionGapsOf(stops, registrations, out.Events, rec.At)
+	out.States = sessionStatesOf(registrations, stops, held)
 	expected, unread := expectedRecordsOf(out.Events, registrations, relay, run.Settle)
 	out.Expected = expected
 	if len(unread) == 0 {
@@ -529,6 +533,113 @@ func sessionGapsOf(stops []StopTranscript, registrations []RegistrationTranscrip
 	}
 	slices.SortStableFunc(out, func(a, b OwedGap) int { return cmp.Or(a.From.Compare(b.From), strings.Compare(a.Session, b.Session)) })
 	return out
+}
+
+// heldRegistries is side B's own evidence of its sessions' registry states: each hold of a
+// session's registrations (RegistrationHold) and each of the observer's reads of a held session's
+// registry (RegistryRead).
+type heldRegistries struct {
+	holds []RegistrationHold
+	reads []RegistryRead
+}
+
+// RegistryRead is one of the counters observer's reads of a held session's registry at a scrape
+// round, as readRegistry reads it: the session, the listener generation read, the host's readings
+// just before and just after the read, the state the answer's body names, "" for none, the answer,
+// and the error of a read that got none.
+type RegistryRead struct {
+	SessionID string        `json:"session_id"`
+	Listener  string        `json:"listener"`
+	StartedAt time.Time     `json:"started_at"`
+	EndedAt   time.Time     `json:"ended_at"`
+	State     string        `json:"state"`
+	Answer    RefusalAnswer `json:"answer"`
+	Error     string        `json:"error"`
+}
+
+// names is the state the read names: its answer's (registryRead.names), none for a read that got
+// no answer.
+func (r RegistryRead) names() (string, bool) {
+	if r.Error != "" {
+		return "", false
+	}
+	return registryRead{State: r.State, Answer: r.Answer}.names()
+}
+
+// The kinds of moment of a session's registry state, in the order sessionStatesOf takes two at
+// one instant: an accepted registration, a stop's start, a hold's start, a read of the registry
+// and a stop's accepted delete.
+const (
+	stateRegistered = iota
+	stateStopping
+	stateHeld
+	stateRead
+	stateDeleted
+)
+
+// stateMoment is one moment of a session's registry state: when, its kind, and the state it
+// starts, "" for an unknown one.
+type stateMoment struct {
+	at    time.Time
+	kind  int
+	state string
+}
+
+// sessionStatesOf is each session's registry state as the harness knows it (OwedStateSpan), in
+// session and time order, by the rule of a span:
+//   - a session is live from each registration its listener accepted (status 200) while the driver
+//     keeps registering it;
+//   - a stop ends its registrations at its start, and the session is gone from its delete's answer
+//     where its listener accepted the delete (status 200);
+//   - from the start of a hold of its registrations its state is unknown until one of the
+//     observer's reads of its registry names one, from the read's end; the state a read named
+//     holds until the next read, stop or hold, or the next accepted registration, and a read that
+//     names none, or got no answer, leaves the state unknown from its end. The release of a hold
+//     changes nothing until the session's next registration.
+//
+// Two spans of one state in a row are one. A moment no span covers is unknown.
+func sessionStatesOf(registrations []RegistrationTranscript, stops []StopTranscript, held heldRegistries) []OwedStateSpan {
+	moments := map[string][]stateMoment{}
+	add := func(session string, at time.Time, kind int, state string) {
+		moments[session] = append(moments[session], stateMoment{at: at, kind: kind, state: state})
+	}
+	for _, g := range registrations {
+		if g.Status == http.StatusOK {
+			add(g.SessionID, g.At, stateRegistered, registryLive)
+		}
+	}
+	for _, s := range stops {
+		add(s.SessionID, s.StartedAt, stateStopping, "")
+		if s.Delete.Status == http.StatusOK {
+			add(s.SessionID, cmp.Or(s.Delete.AnsweredAt, s.StartedAt), stateDeleted, registryGone)
+		}
+	}
+	for _, h := range held.holds {
+		add(h.SessionID, h.HeldAt, stateHeld, "")
+	}
+	for _, r := range held.reads {
+		state, _ := r.names()
+		add(r.SessionID, r.EndedAt, stateRead, state)
+	}
+	var out []OwedStateSpan
+	for _, session := range slices.Sorted(maps.Keys(moments)) {
+		list := moments[session]
+		slices.SortStableFunc(list, func(a, b stateMoment) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.kind, b.kind)) })
+		open := -1
+		for _, m := range list {
+			if open >= 0 && out[open].State == m.state {
+				continue
+			}
+			if open >= 0 {
+				out[open].To, open = new(m.at), -1
+			}
+			if m.state != "" {
+				out = append(out, OwedStateSpan{SessionID: session, State: m.state, From: m.at})
+				open = len(out) - 1
+			}
+		}
+	}
+	return slices.DeleteFunc(out, func(s OwedStateSpan) bool { return s.To != nil && !s.To.After(s.From) })
 }
 
 // relayProcesses is each listener generation programs lists: its machine from run's file, its
@@ -1198,25 +1309,28 @@ func relayRefusalsNotExercisedList(notExercised map[string]string) []relayRefusa
 // cut's scrape; the served samples of that cut; side A's record of the run; the workload cut the
 // record holds; every listener's relay log records; the stream readings; the binding reads; the
 // acknowledgement tap's observation, nil where it is incomplete (AckErr); the census and binding
-// freshness cases' records; and each listener output stream read whole, with whether every one of
-// them read.
+// freshness cases' records; each hold of the run's sessions' registrations and each of the
+// rounds' reads of a held session's registry; and each listener output stream read whole, with
+// whether every one of them read.
 type CountersEvidence struct {
-	Run      *EffectiveRun
-	Settle   *SettleResult
-	Baseline []ProgramMetrics
-	Phases   []CountersPhaseScrape
-	Rounds   []CountersRound
-	Final    []ProgramMetrics
-	Served   []ServedSample
-	Records  runRecord
-	Cut      time.Time
-	Relay    []LocatedRecord
-	Readings StreamReadings
-	Binding  BindingReads
-	Acks     *AckTapObservation
-	AckErr   error
-	Census   *CensusCaseRecord
-	Gauge    *GaugeCaseRecord
+	Run           *EffectiveRun
+	Settle        *SettleResult
+	Baseline      []ProgramMetrics
+	Phases        []CountersPhaseScrape
+	Rounds        []CountersRound
+	Final         []ProgramMetrics
+	Served        []ServedSample
+	Records       runRecord
+	Cut           time.Time
+	Relay         []LocatedRecord
+	Readings      StreamReadings
+	Binding       BindingReads
+	Acks          *AckTapObservation
+	AckErr        error
+	Census        *CensusCaseRecord
+	Gauge         *GaugeCaseRecord
+	Holds         []RegistrationHold
+	RegistryReads []RegistryRead
 
 	outputs      []listenerOutput
 	outputsWhole bool
@@ -1426,6 +1540,12 @@ type countersAttempt struct {
 	settle        *SettleResult
 	lastScrape    []ProgramMetrics
 	neverRelayed  *NeverRelayed
+	// holds is the run's book of the holds of its sessions' registrations, which the attempt keeps
+	// from its start (keepRegistrationHolds) until stopHolds; registryReads is each read of a held
+	// session's registry its rounds made (readHeldRegistries).
+	holds         *registrationHolds
+	stopHolds     func()
+	registryReads []RegistryRead
 	// endRecord is side A's record as the attempt read it before the end stop, once the settle
 	// returned: the run abandons its sessions at the workload cut, so a read after the cut holds no
 	// frame, registration or live session, and the finalizers read this one.
@@ -1471,11 +1591,12 @@ func newCountersAttempt(run *EffectiveRun, clk clock.Clock) (*countersAttempt, e
 
 // start starts the taps, the stream reader and the binding reads, in that order, on the run's
 // observer connection, each with one reading taken before it returns, so every compared program's
-// first request, delivery and bind fall inside them; the attempt reads the run through v from then
-// on. The readers run on a lifetime of their own, past the work deadline, through the finalizers.
-// No reader subscribes a session's relay subject: the send route's probe reads a relay subject no
-// subscription holds as a stopped session (cmd/listener/connection_probe.go), so the relay frames
-// are side A's record of the sessions' own subscriptions.
+// first request, delivery and bind fall inside them, and keeps the run's book of the holds of its
+// sessions' registrations from before any session starts; the attempt reads the run through v from
+// then on. The readers run on a lifetime of their own, past the work deadline, through the
+// finalizers. No reader subscribes a session's relay subject: the send route's probe reads a relay
+// subject no subscription holds as a stopped session (cmd/listener/connection_probe.go), so the
+// relay frames are side A's record of the sessions' own subscriptions.
 func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) {
 	conn, err := v.ObserverConn(ctx)
 	if err != nil {
@@ -1514,6 +1635,9 @@ func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) 
 		Connz: viewConnz(v), Varz: viewVarzNow(v), Now: a.clock.Now, Sleep: a.clock.Sleep}
 	a.stream.readOnce(ctx, StreamReadPeriodic, "")
 	a.binding.ReadOnce(ctx)
+	if a.holds, a.stopHolds, err = keepRegistrationHolds(a.run); err != nil {
+		return fmt.Errorf("counters: %w", err)
+	}
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	a.stopReaders = cancel
 	// The stream reader reads as the reader of this run (RunFor), so the event bracket hook reads
@@ -1577,7 +1701,8 @@ func (a *countersAttempt) closeTaps() {
 	a.requests, a.replies, a.acks = nil, nil, nil
 }
 
-// stop ends the scrape rounds, the readers and the taps, once the comparison is written.
+// stop ends the scrape rounds, the readers, the taps and the run's book of holds, once the
+// comparison is written.
 func (a *countersAttempt) stop() {
 	a.endRounds()
 	a.mu.Lock()
@@ -1590,7 +1715,12 @@ func (a *countersAttempt) stop() {
 	a.readers.Wait()
 	a.mu.Lock()
 	a.closeTaps()
+	stopHolds := a.stopHolds
+	a.stopHolds = nil
 	a.mu.Unlock()
+	if stopHolds != nil {
+		stopHolds()
+	}
 }
 
 // scrape reads the /metrics of every program generation running now through the driver, each
@@ -1661,8 +1791,10 @@ func (a *countersAttempt) startRounds(ctx context.Context) {
 	})
 }
 
-// takeRound takes the scrape round that began at at, unless life ended during its scrape.
+// takeRound takes the scrape round that began at at, its reads of the held sessions' registries
+// first, unless life ended during its scrape.
 func (a *countersAttempt) takeRound(life context.Context, at time.Time) {
+	a.readHeldRegistries(life)
 	metrics, err := a.scrape(life)
 	if life.Err() != nil {
 		return
@@ -1674,6 +1806,36 @@ func (a *countersAttempt) takeRound(life context.Context, at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rounds = append(a.rounds, round)
+}
+
+// readHeldRegistries reads the registry of each session under a hold now (registrationHolds.held),
+// one at a time, at the listener it registers with, each read bounded by bus.RequestTimeout and
+// kept with the host's readings just before and just after it, its answer and its error. A session
+// that no longer runs is read no more, and a read life cut short is no read.
+func (a *countersAttempt) readHeldRegistries(life context.Context) {
+	a.mu.Lock()
+	holds := a.holds
+	a.mu.Unlock()
+	for _, h := range holds.held() {
+		listener, requests, running := h.listener()
+		if !running {
+			continue
+		}
+		read := RegistryRead{SessionID: h.SessionID, Listener: listener, StartedAt: a.clock.Now()}
+		ctx, cancel := context.WithTimeout(life, bus.RequestTimeout)
+		got, err := readRegistry(ctx, requests, silencedSession{SessionID: h.SessionID, Listener: listener})
+		cancel()
+		read.EndedAt, read.State, read.Answer = a.clock.Now(), got.State, got.Answer
+		if err != nil {
+			read.Error = err.Error()
+		}
+		if life.Err() != nil {
+			return
+		}
+		a.mu.Lock()
+		a.registryReads = append(a.registryReads, read)
+		a.mu.Unlock()
+	}
 }
 
 // endRounds ends the scrape rounds and waits for the one in flight.
@@ -2351,6 +2513,8 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 	}
 	records, problems := a.recordOf(view, fin, ev.Relay)
 	ev.Records = records
+	held := a.held()
+	ev.Holds, ev.RegistryReads = held.holds, held.reads
 	missing = append(missing, problems...)
 	if requests == nil || acks == nil || stream == nil || binding == nil {
 		missing = append(missing, "the taps and readers: they did not start")
@@ -2379,10 +2543,11 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 
 // recordOf is side A's record of the run (countersRecordOf): as v reads it now, or in the
 // finalization, fin set, as the attempt read it before the end stop (endRecord), with fin's load
-// sections; with the listeners' relay log records relay; with each listener generation's process
-// id, where its records name none, from the lifetime id its scrapes served
-// (fillServedProcessIDs); and with the commit the run builds its listener from. It names each part
-// that does not read, and the record at the end stop of an attempt that reached none.
+// sections; with the listeners' relay log records relay; with side B's own holds and reads of the
+// held sessions' registries so far (held); with each listener generation's process id, where its
+// records name none, from the lifetime id its scrapes served (fillServedProcessIDs); and with the
+// commit the run builds its listener from. It names each part that does not read, and the record
+// at the end stop of an attempt that reached none.
 func (a *countersAttempt) recordOf(v driverReads, fin *FinalizationInput, relay []LocatedRecord) (runRecord, []string) {
 	if v == nil {
 		return runRecord{}, []string{"side A's record: the taps and readers did not start, so the observer holds no view of the run's driver"}
@@ -2403,10 +2568,18 @@ func (a *countersAttempt) recordOf(v driverReads, fin *FinalizationInput, relay 
 			problems = append(problems, "side A's record at the end stop: the attempt reached no end stop, and a read after the workload cut holds no frame, registration or live session")
 		}
 	}
-	out, more := countersRecordOf(a.run, rec, load, relay)
+	out, more := countersRecordOf(a.run, rec, load, relay, a.held())
 	problems = append(append(problems, more...), fillServedProcessIDs(out.Processes, a.allScrapes())...)
 	out.ListenerBuild = &OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: out.gap(inputServed)}
 	return out, problems
+}
+
+// held is side B's own evidence of its sessions' registry states so far: each hold of the run's
+// book and each read of a held session's registry the rounds made.
+func (a *countersAttempt) held() heldRegistries {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return heldRegistries{holds: a.holds.record(), reads: slices.Clone(a.registryReads)}
 }
 
 // allScrapes is every scrape the observer took: the baseline, each phase's, each round's and the
@@ -2709,16 +2882,25 @@ func valuesAgree(a, b HarnessValue) bool {
 	return *a.Value == *b.Value
 }
 
+// connectionLossesUnobserved is why the comparison writer's record says that the frames a
+// session's own connection lost are not observed: a frame its subscription dropped as a slow
+// consumer, or lost while its connection was down, reads as a frame never sent, and no gap of the
+// session's subscription stands for it.
+const connectionLossesUnobserved = "side A's record holds no slow-consumer error, dropped count, disconnect or reconnect of a simulated session's own connection " +
+	"(DriverView.Record), so a frame that connection lost reads as a frame never sent and no gap of the session's subscription stands for it"
+
 // writeComparison writes comparison: the receipts, the binding, the never-relayed population, the
 // restart reasons and their windows, the lifecycle makers' feeds, the relay refusals, the oldest
 // owed age, the probe, the alert rows, the per-minute readings, the role-send log, the binding
 // gauges' harness values, the census, the series counts at two session cardinalities, the API
 // section and every series of the settled scrape; its record lists each gap of the sessions'
-// subscriptions with the branch the again count read it by. It returns the comparison object as
-// its result's (FinalizerResult.Comparison) once the record validates against comparison-v1, and
-// stops the taps and readers. It passes where the record validates and the settle compared;
-// otherwise it is incomplete with each missing input, each input side A's record gives no source
-// of that the record's checks read, and each refusal.
+// subscriptions with the branch the again count read it by, says that the frames a session's own
+// connection lost are not observed (connectionLossesUnobserved), and lists each hold of the
+// sessions' registrations and each read of a held session's registry the registry states were
+// built from. It returns the comparison object as its result's (FinalizerResult.Comparison) once
+// the record validates against comparison-v1, and stops the taps and readers. It passes where the
+// record validates and the settle compared; otherwise it is incomplete with each missing input,
+// each input side A's record gives no source of that the record's checks read, and each refusal.
 func (a *countersAttempt) writeComparison(ctx context.Context, fin *FinalizationInput) (FinalizerResult, error) {
 	defer a.stop()
 	ev, missing := a.evidence(ctx, fin)
@@ -2776,6 +2958,8 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	harness.add("owed_age.go", owedAge.Harness...)
 	gaps := judgeSubscriptionGaps(ev.Records.SessionGaps, buildRelays(in.Records, in.Processes), ev.Records.Arrivals, in.Deliveries, deliveriesErr)
 	record["subscription_gaps"] = gaps
+	record["connection_losses_observed"], record["connection_losses_reason"] = false, connectionLossesUnobserved
+	record["registration_holds"], record["registry_reads"] = nonNilSlice(ev.Holds), nonNilSlice(ev.RegistryReads)
 
 	if len(a.stopsByPhase) > 0 {
 		var problems []string
@@ -2948,8 +3132,8 @@ func owedListeners(run *EffectiveRun, fin *FinalizationInput) []OwedListener {
 // finalized outputs; the observer's own rounds, each with every listener's answered scrape; the
 // frames of the sessions' own subscriptions side A's record holds, and as gaps the spans the
 // stream readings cannot name every removal of, each listener connection's reconnects and each
-// gap of the sessions' subscriptions the record shows; the stream readings' removals; and the
-// driver's registry states and owed messages.
+// gap of the sessions' subscriptions the record shows; the stream readings' removals; each
+// session's registry state (sessionStatesOf); and the driver's owed messages.
 func (a *countersAttempt) owedAgeInput(ev *CountersEvidence, in ReceiptsInput, listeners []OwedListener) OwedAgeInput {
 	owed := OwedAgeInput{Receipts: in, Listeners: listeners, Frames: ev.Records.Arrivals, States: ev.Records.States, Owed: ev.Records.Owed}
 	if b := ev.Records.ListenerBuild; b != nil {
@@ -4237,8 +4421,9 @@ func lifecycleFeedValues(events []EventRecord) []HarnessValue {
 // two session cardinalities: the phase whose live_sessions axis is above 1, and the phase before
 // it. The low phase's samples are the scrape taken as the high phase started, the high phase's the
 // settled scrape; each phase's live sessions and offered values are its script's, as the driver
-// offered them. A run that reads no series counts has none, and so has a run whose record gives no
-// offered value, since an added series no offered value admits would fail.
+// offered them, with the requests the observer made itself in the phase (ownRequestsOffered). A
+// run that reads no series counts has none, and so has a run whose record gives no offered value,
+// since an added series no offered value admits would fail.
 func cardinalityOf(run RunFile, ev *CountersEvidence) *Cardinality {
 	if !slices.Contains(run.Checks, trafficCheck) {
 		return nil
@@ -4252,6 +4437,7 @@ func cardinalityOf(run RunFile, ev *CountersEvidence) *Cardinality {
 		if i := slices.IndexFunc(ev.Records.Phases, func(p countersPhase) bool { return p.Name == name }); i >= 0 {
 			c.LiveSessions, c.Offered = ev.Records.Phases[i].LiveSessions, nonNilSlice(ev.Records.Phases[i].Offered)
 		}
+		c.Offered = ownRequestsOffered(c.Offered, name, ev)
 		return c
 	}
 	var lowSamples, highSamples []ServedSample
@@ -4265,6 +4451,41 @@ func cardinalityOf(run RunFile, ev *CountersEvidence) *Cardinality {
 	}
 	c := CardinalityRecord(phaseOf(run.Phases[high-1].Name), lowSamples, phaseOf(run.Phases[high].Name), highSamples)
 	return &c
+}
+
+// listenerRequestsSeries is the listener's count of the requests /v1 admitted, by the credential
+// that admitted each and the route it reached (cmd/listener's newListenerRequests).
+const listenerRequestsSeries = "envoy_listener_requests_total"
+
+// ownRequestsOffered is offered, phase's offered values, with the requests the observer itself
+// sent a listener in the phase: the registry route its reads of the held sessions' registries
+// reached (readHeldRegistries) added to envoy_listener_requests_total's path, where it read one
+// from the phase's start scrape to the next phase's, or to the end for the last. Side A's drivers
+// offer their own requests alone, so without them the series the reads add would be no offer of
+// the harness's. offered itself is left as it is.
+func ownRequestsOffered(offered []CardinalityOffered, phase string, ev *CountersEvidence) []CardinalityOffered {
+	i := slices.IndexFunc(ev.Phases, func(s CountersPhaseScrape) bool { return s.Phase == phase })
+	if i < 0 {
+		return offered
+	}
+	from, to := ev.Phases[i].At, time.Time{}
+	if i+1 < len(ev.Phases) {
+		to = ev.Phases[i+1].At
+	}
+	if !slices.ContainsFunc(ev.RegistryReads, func(r RegistryRead) bool {
+		return !r.StartedAt.Before(from) && (to.IsZero() || r.StartedAt.Before(to))
+	}) {
+		return offered
+	}
+	out := slices.Clone(offered)
+	j := slices.IndexFunc(out, func(o CardinalityOffered) bool { return o.Metric == listenerRequestsSeries && o.Label == "path" })
+	switch {
+	case j < 0:
+		return append(out, CardinalityOffered{Metric: listenerRequestsSeries, Label: "path", Values: []string{registryRoute}})
+	case !slices.Contains(out[j].Values, registryRoute):
+		out[j].Values = append(slices.Clone(out[j].Values), registryRoute)
+	}
+	return out
 }
 
 // The schemas the comparison record validates against, which refer to each other by $id.

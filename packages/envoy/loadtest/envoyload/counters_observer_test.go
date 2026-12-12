@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // countersTestView is a double of side A's driver view as the counters observer reads it
@@ -401,7 +404,9 @@ while :; do sleep 0.05; done`
 // relays, its process from the record's program map and its own relay records, and its served
 // series, the baseline build's from side A's record. It lacks no input h-v-events reads: the run
 // made no event, so no record each caused event must cause is missing; and with no served-series
-// list of the listener's build, its oldest owed age compares no sample of any round.
+// list of the listener's build, its oldest owed age compares no sample of any round. Its own
+// record says that the frames a session's own connection lost are not observed, naming the record
+// side A gives none of, and lists no hold of a session's registrations and no registry read.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
 	v := &countersTestView{metrics: capturedListenerMetrics(t), record: DriverRecord{BaselineSeries: map[string][]string{"m0a": baselineListenerServed(t)}}}
@@ -441,6 +446,17 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	}
 	if gaps, ok := f.Record["subscription_gaps"].([]subscriptionGapRecord); !ok || len(gaps) != 0 {
 		t.Errorf("the comparison writer's record lists the gaps of the sessions' subscriptions as %#v, want none in a run that closed no session's connection", f.Record["subscription_gaps"])
+	}
+	if observed, ok := f.Record["connection_losses_observed"].(bool); !ok || observed ||
+		!strings.Contains(fmt.Sprint(f.Record["connection_losses_reason"]), "slow-consumer error, dropped count, disconnect or reconnect") {
+		t.Errorf("the comparison writer's record says connection losses observed %v, for %v; want false, naming the record side A gives none of",
+			f.Record["connection_losses_observed"], f.Record["connection_losses_reason"])
+	}
+	holds, _ := f.Record["registration_holds"].([]RegistrationHold)
+	reads, _ := f.Record["registry_reads"].([]RegistryRead)
+	if holds == nil || reads == nil || len(holds) != 0 || len(reads) != 0 {
+		t.Errorf("the comparison writer's record lists the holds %#v and the registry reads %#v, want none of each in a run that held no session",
+			f.Record["registration_holds"], f.Record["registry_reads"])
 	}
 	if err := comparisonSchemaError(t, "", end.Comparison); err != nil {
 		t.Fatalf("the end record's comparison violates comparison-v1: %v", err)
@@ -563,10 +579,13 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 		if res.Verdict != VerdictIncomplete || res.Record["schema"] == nil || res.Comparison != nil {
 			t.Errorf("a record of h-v-counters with no API section: %s %v, written %v", res.Verdict, res.Record["schema"], res.Comparison != nil)
 		}
-		for _, input := range []string{inputStates, inputServed, inputStored} {
+		for _, input := range []string{inputServed, inputStored} {
 			if !named(res, input) {
 				t.Errorf("a record of h-v-counters does not name %s, which side A's record gives none of: %v", input, res.Record["missing"])
 			}
+		}
+		if named(res, "registry state") {
+			t.Errorf("a record of h-v-counters names the sessions' registry states missing, which side B builds itself: %v", res.Record["missing"])
 		}
 	})
 }
@@ -1065,7 +1084,7 @@ func TestTheOwedFramesAreEachSessionsOwnArrivals(t *testing.T) {
 	}
 	rec := DriverRecord{At: at(60), Frames: []FrameTranscript{again},
 		Arrivals: []RelayFrameArrival{arrival("ses_a", 1, 7, 1), arrival("ses_absent", 2, 9, 1), arrival("ses_a", 4, 8, 1), arrival("ses_a", 5, 8, 2)}}
-	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, &LoadSections{Phases: phases}, nil)
+	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, &LoadSections{Phases: phases}, nil, heldRegistries{})
 	if len(problems) != 0 {
 		t.Fatalf("problems %v", problems)
 	}
@@ -1118,7 +1137,7 @@ func TestTheSessionGapsAreReadFromSideAsRecord(t *testing.T) {
 			Evidence: []EventEvidence{{Kind: "fault_act", Detail: string(raw(act))}}}}}),
 	}
 	rec := DriverRecord{At: at(60), Registrations: []RegistrationTranscript{registration("ses_moved", "m1a", 30), registration("ses_r", "m0a", 40)}}
-	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, load, nil)
+	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, load, nil, heldRegistries{})
 	if len(problems) != 0 {
 		t.Fatalf("problems %v", problems)
 	}
@@ -1137,6 +1156,74 @@ func TestTheSessionGapsAreReadFromSideAsRecord(t *testing.T) {
 		if g.Session != w.session || g.Instance != "" || !g.From.Equal(at(w.from)) || !g.To.Equal(at(w.to)) || !strings.Contains(g.Cause, w.cause) {
 			t.Errorf("gap %d is %+v, want %s's from %ds to %ds naming %q", i, g, w.session, w.from, w.to, w.cause)
 		}
+	}
+}
+
+// Each session's registry state is built from the run's record and side B's own holds and reads
+// (sessionStatesOf): live from each registration its listener accepted, a refused one changing
+// nothing; unknown from the start of a hold until a read names a state, which then holds until the
+// next read; unknown again from a read that got no answer, and a read whose answer names no state
+// changing that nothing; a hold's release changing nothing until the next accepted registration,
+// live again; a stop ending the registrations at its start, the session gone from the delete its
+// listener accepted, or unknown where the delete got no answer; a held session a read finds gone,
+// gone. A session no maker held is live from its first accepted registration on.
+func TestTheRegistryStatesAreBuiltFromTheRunsRegistrationsHoldsReadsAndStops(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	raw := func(v any) json.RawMessage {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	registration := func(session string, s, status int) RegistrationTranscript {
+		return RegistrationTranscript{SessionID: session, ListenerInstance: "m0a", At: at(s), Status: status}
+	}
+	read := func(session string, s, status int, state, failed string) RegistryRead {
+		return RegistryRead{SessionID: session, Listener: "m0a", StartedAt: at(s).Add(-100 * time.Millisecond), EndedAt: at(s), State: state,
+			Answer: RefusalAnswer{SessionID: session, Status: status, Body: fmt.Sprintf(`{"state":%q}`, state)}, Error: failed}
+	}
+	load := &LoadSections{Phases: raw([]map[string]any{{"name": "one",
+		"registration_transcripts": []RegistrationTranscript{registration("ses_held", 0, 200), registration("ses_held", 3, 429),
+			registration("ses_stop_unanswered", 1, 200), registration("ses_reaped", 0, 200)},
+		"session_stops": []StopTranscript{{SessionID: "ses_stop_unanswered", ListenerInstance: "m0a", StartedAt: at(30), Delete: StopAnswer{Err: "the call got no answer"}}},
+	}, {"name": "two",
+		"registration_transcripts": []RegistrationTranscript{registration("ses_held", 70, 200)},
+		"session_stops":            []StopTranscript{{SessionID: "ses_held", ListenerInstance: "m0a", StartedAt: at(80), Delete: StopAnswer{Status: 200, AnsweredAt: at(81)}}},
+	}})}
+	rec := DriverRecord{At: at(90), Registrations: []RegistrationTranscript{registration("ses_free", 2, 200)}}
+	held := heldRegistries{
+		holds: []RegistrationHold{{SessionID: "ses_held", Listener: "m0a", HeldAt: at(10), ReleasedAt: new(at(65))}, {SessionID: "ses_reaped", Listener: "m0a", HeldAt: at(10)}},
+		reads: []RegistryRead{read("ses_held", 20, 200, registryLive, ""), read("ses_held", 30, 200, registryLive, ""),
+			read("ses_held", 40, 200, registryUnresponsive, ""), read("ses_held", 50, 0, "", "read ses_held from the registry of m0a: connection refused"),
+			read("ses_held", 55, 503, "", ""), read("ses_held", 60, 200, registryUnresponsive, ""), read("ses_reaped", 20, 404, registryGone, "")},
+	}
+	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, load, nil, held)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
+	}
+	type span struct {
+		session, state string
+		from, to       int
+	}
+	const open = -1
+	want := []span{{"ses_free", registryLive, 2, open}, {"ses_held", registryLive, 0, 10}, {"ses_held", registryLive, 20, 40},
+		{"ses_held", registryUnresponsive, 40, 50}, {"ses_held", registryUnresponsive, 60, 70}, {"ses_held", registryLive, 70, 80},
+		{"ses_held", registryGone, 81, open}, {"ses_reaped", registryLive, 0, 10}, {"ses_reaped", registryGone, 20, open},
+		{"ses_stop_unanswered", registryLive, 1, 30}}
+	if len(got.States) != len(want) {
+		t.Fatalf("the registry states %+v, want %+v", got.States, want)
+	}
+	for i, w := range want {
+		s := got.States[i]
+		if s.SessionID != w.session || s.State != w.state || !s.From.Equal(at(w.from)) || (w.to == open) != (s.To == nil) || s.To != nil && !s.To.Equal(at(w.to)) {
+			t.Errorf("span %d is %+v, want %s %s from %ds to %ds", i, s, w.session, w.state, w.from, w.to)
+		}
+	}
+	if missing := got.missingFor([]string{"h-v-counters"}); slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "registry state") }) {
+		t.Errorf("the record names the registry states missing: %v", missing)
 	}
 }
 
@@ -1183,6 +1270,171 @@ func TestTheCountersObserverScrapesInRoundsUntilTheEndStop(t *testing.T) {
 	}
 }
 
+// At each of its scrape rounds the observer first reads the registry of each session a hold of
+// the run's book holds then, at the listener that session registers with, and keeps each read
+// with the host's readings around it and its answer; a session whose hold was released, or that no
+// longer runs, is not read. The book is the run's from the observer's start to its stop.
+func TestEachRoundFirstReadsTheRegistryOfEachHeldSession(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	clk := clocktest.New(t0)
+	var mu sync.Mutex
+	var seen []string
+	note := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, what)
+	}
+	states := []string{registryLive, registryUnresponsive}
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, found := strings.CutPrefix(r.URL.Path, registryRoute)
+		if r.Method != http.MethodGet || !found || r.URL.Query().Get("include") != "unresponsive" || r.Header.Get("Authorization") != "Bearer run-bearer" {
+			note("unexpected " + r.Method + " " + r.URL.String())
+			http.NotFound(w, r)
+			return
+		}
+		note("read " + session)
+		mu.Lock()
+		state := "more reads than the test answers"
+		if len(states) > 0 {
+			state, states = states[0], states[1:]
+		}
+		mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"session_id":%q,"state":%q}`, session, state)
+	}))
+	t.Cleanup(registry.Close)
+	_, v := countersTestCluster(t)
+	v.metrics = func(context.Context, string) ([]byte, error) {
+		note("scrape")
+		return []byte("# TYPE envoy_roles_held gauge\nenvoy_roles_held 1\n"), nil
+	}
+	run := countersTestRun([]string{"h-v-counters"}, nil)
+	rec := startedRecorder(t, newMemoryStore(), "counters-registry-reads", "pod-1", time.Now().UTC(), ExecutorLoad)
+	ctx := testwait.Context(t)
+	a, _ := countersPrepare(t, &countersObserver{clock: clk}, run, rec)
+	t.Cleanup(a.stop)
+	if registrationHoldsOf(run) != nil {
+		t.Fatal("the run has a book of holds before the observer starts")
+	}
+	v.run(t, ctx, a, "before")
+	book := registrationHoldsOf(run)
+	if book == nil {
+		t.Fatal("the observer keeps no book of the run's holds once it starts")
+	}
+	client := sessionClient{&listenerclient.Client{URL: registry.URL, Token: "run-bearer", HTTP: registry.Client()}}
+	running := func() (string, listenerRequests, bool) { return "m0a", client, true }
+	release := book.begin("ses_held", "m0a", t0, running)
+	book.begin("ses_stopped", "m0a", t0, func() (string, listenerRequests, bool) { return "", nil, false })
+	book.begin("ses_released", "m0a", t0, running)(t0)
+	v.run(t, ctx, a, "after")
+	clk.AwaitArmedAt(t, "the wait for the second round", t0.Add(countersRoundInterval))
+	clk.Advance(countersRoundInterval)
+	clk.AwaitArmedAt(t, "the wait for the third round", t0.Add(2*countersRoundInterval))
+	release(t0.Add(15 * time.Second))
+	clk.Advance(countersRoundInterval)
+	clk.AwaitArmedAt(t, "the wait for the fourth round", t0.Add(3*countersRoundInterval))
+	v.run(t, ctx, a, "end")
+
+	a.mu.Lock()
+	reads := slices.Clone(a.registryReads)
+	a.mu.Unlock()
+	mu.Lock()
+	order := slices.Clone(seen)
+	mu.Unlock()
+	// The baseline scrape, two rounds that read ses_held first, a round after its release, and the
+	// settle's scrape.
+	if want := []string{"scrape", "read ses_held", "scrape", "read ses_held", "scrape", "scrape", "scrape"}; !slices.Equal(order, want) {
+		t.Errorf("the observer's reads and scrapes ran as %q, want %q", order, want)
+	}
+	if len(reads) != 2 {
+		t.Fatalf("the registry reads %+v, want ses_held's at the first two rounds", reads)
+	}
+	for i, want := range []struct {
+		at    time.Time
+		state string
+	}{{t0, registryLive}, {t0.Add(countersRoundInterval), registryUnresponsive}} {
+		r := reads[i]
+		state, named := r.names()
+		if r.SessionID != "ses_held" || r.Listener != "m0a" || !r.StartedAt.Equal(want.at) || !r.EndedAt.Equal(want.at) || r.State != want.state ||
+			r.Answer.Status != http.StatusOK || r.Error != "" || !named || state != want.state {
+			t.Errorf("read %d is %+v, want ses_held's at m0a at %s naming %s", i, r, want.at, want.state)
+		}
+	}
+	a.stop()
+	if registrationHoldsOf(run) != nil {
+		t.Error("the run's book of holds outlives the observer's stop")
+	}
+}
+
+// The observer's reads of the held sessions' registries are the harness's own requests: the series
+// counts take the registry route as a path of envoy_listener_requests_total the harness offered in
+// each phase the observer read a registry in, beside the values its drivers offered, so the series
+// of that path the reads add passes where they read in both phases, and fails, naming the path,
+// where they read in one. The record's own offered values are left as they are.
+func TestTheSeriesCountsTakeTheRegistryReadsAsTheHarnesssOwnRequests(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	run := RunFile{Checks: []string{trafficCheck}, Phases: []RunPhase{{Name: "one", Axes: map[string]float64{"live_sessions": 1}},
+		{Name: "two", Axes: map[string]float64{"live_sessions": 10}}}}
+	subscribe := "POST /v1/interests/subscribe"
+	plugin := CardinalityOffered{Metric: "envoy_registrations_total", Label: "plugin", Values: []string{"pi-envoy"}}
+	low := fmt.Sprintf("# TYPE %[1]s counter\n%[1]s{credential=\"shared_token\",path=%[2]q} 1\n", listenerRequestsSeries, subscribe)
+	requests := func(path string, n float64) ServedSample {
+		return ServedSample{Program: cmdListener, InstanceID: "m0a", Series: listenerRequestsSeries, Type: "counter",
+			Labels: map[string]string{"credential": "shared_token", "path": path}, Value: n}
+	}
+	evidence := func(reads ...time.Duration) *CountersEvidence {
+		ev := &CountersEvidence{
+			Phases: []CountersPhaseScrape{{Phase: "one", At: t0},
+				{Phase: "two", At: t0.Add(time.Minute), Metrics: []ProgramMetrics{{Program: programListener, InstanceID: "m0a", Body: []byte(low)}}}},
+			Final:  []ProgramMetrics{},
+			Served: []ServedSample{requests(subscribe, 3), requests(registryRoute, 2)},
+			Records: runRecord{absent: map[string]string{}, Phases: []countersPhase{{Name: "one", LiveSessions: new(1.0), Offered: []CardinalityOffered{plugin}},
+				{Name: "two", LiveSessions: new(10.0), Offered: []CardinalityOffered{plugin, {Metric: listenerRequestsSeries, Label: "path", Values: []string{subscribe}}}}}},
+		}
+		for _, at := range reads {
+			ev.RegistryReads = append(ev.RegistryReads, RegistryRead{SessionID: "ses_held", Listener: "m0a", StartedAt: t0.Add(at), EndedAt: t0.Add(at + time.Millisecond)})
+		}
+		return ev
+	}
+	added := func(t *testing.T, c *Cardinality) CardinalityAdded {
+		t.Helper()
+		if c == nil {
+			t.Fatal("no series counts")
+		}
+		for _, m := range c.Metrics {
+			for _, a := range m.Added {
+				if m.Metric == listenerRequestsSeries && a.Labels["path"] == registryRoute {
+					return a
+				}
+			}
+		}
+		t.Fatalf("the series counts %+v add no series of the registry route", c.Metrics)
+		return CardinalityAdded{}
+	}
+
+	both := evidence(5*time.Second, 70*time.Second)
+	c := cardinalityOf(run, both)
+	if a := added(t, c); a.Verdict != RowPass || a.Rules["path"] != RuleOffered {
+		t.Errorf("reads in both phases: the registry route's series %+v, want it passed as offered", a)
+	}
+	if !c.Low.offers(listenerRequestsSeries, "path", registryRoute) || !c.High.offers(listenerRequestsSeries, "path", registryRoute) ||
+		!c.High.offers(listenerRequestsSeries, "path", subscribe) || !c.Low.offers("envoy_registrations_total", "plugin", "pi-envoy") {
+		t.Errorf("the offered values %+v and %+v, want the drivers' with the registry route in each phase", c.Low.Offered, c.High.Offered)
+	}
+	if got := both.Records.Phases[1].Offered[1].Values; !slices.Equal(got, []string{subscribe}) {
+		t.Errorf("the record's own offered paths of phase two became %v", got)
+	}
+	c = cardinalityOf(run, evidence(70*time.Second))
+	if a := added(t, c); a.Verdict != RowFail || !strings.Contains(deref(a.Reason), `"`+registryRoute+`"`) ||
+		c.Low.offers(listenerRequestsSeries, "path", registryRoute) || !c.High.offers(listenerRequestsSeries, "path", registryRoute) {
+		t.Errorf("reads in phase two alone: the registry route's series %+v, offered %+v and %+v; want it failed, offered in phase two alone", a, c.Low.Offered, c.High.Offered)
+	}
+	if c = cardinalityOf(run, evidence()); c.Low.offers(listenerRequestsSeries, "path", registryRoute) || c.High.offers(listenerRequestsSeries, "path", registryRoute) {
+		t.Errorf("no read: the offered values %+v and %+v hold the registry route", c.Low.Offered, c.High.Offered)
+	}
+}
+
 // connzReadOf is a complete binding read at at whose /connz lists one connection of user, cid.
 func connzReadOf(at time.Time, user string, cid uint64) BindingRead {
 	return BindingRead{StartedAt: at, Connz: []BindingConnzRead{{Server: "nats-0", Pages: []ConnzRead{{ServerID: "NSERVER0", Now: at,
@@ -1193,7 +1445,7 @@ func connzReadOf(at time.Time, user string, cid uint64) BindingRead {
 // of side A's record of the sessions' own subscriptions; as gaps, a reconnect of a listener's
 // connection that the binding reads' /connz saw, the spans the stream readings cannot name each
 // removal of, and each gap of a session's subscription the record shows; the stream readings'
-// removals; the driver's registry states; and, with no served-series list in the driver's record,
+// removals; the record's registry states; and, with no served-series list in the driver's record,
 // the listener build's commit and why it has none.
 func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 	t.Parallel()
@@ -1238,7 +1490,7 @@ func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 		t.Errorf("the gaps %+v, want the stream's new identity, m0a's reconnect and the stop of ses_stopped", in.Gaps)
 	}
 	if !slices.Equal(in.States, states) || in.Listeners[0].InstanceID != "m0a" {
-		t.Errorf("the states %+v and listeners %+v, want the driver's and the run's", in.States, in.Listeners)
+		t.Errorf("the states %+v and listeners %+v, want the record's and the run's", in.States, in.Listeners)
 	}
 	if in.Build.Commit != testHarnessCommit || in.Build.ServedSeries != nil || !strings.Contains(in.Build.ServedSeriesError, "no served-series list") {
 		t.Errorf("the build %+v, want the listener's commit and why it has no served-series list", in.Build)
@@ -1571,7 +1823,7 @@ func TestSideAsRecordIsReadAsTheComparisonReadsIt(t *testing.T) {
 		LastConsumerRead: raw(ConsumerReadRecord{At: at(50), Values: []any{map[string]any{"name": "session-ses_a", "created": at(12)}}}),
 		BaselineSeries:   map[string][]string{"m0a": {"envoy_a"}, "m0b": {"envoy_a", "envoy_b"}}}
 	relay := []LocatedRecord{{RelayRecord: RelayRecord{Instance: "m0a", ProcessID: "p-m0a"}}}
-	got, problems := countersRecordOf(run, rec, load, relay)
+	got, problems := countersRecordOf(run, rec, load, relay, heldRegistries{})
 	if len(problems) != 0 {
 		t.Fatalf("problems %v", problems)
 	}
@@ -1647,7 +1899,7 @@ func TestTheRecordsEachCausedEventMustCauseAreReadFromTheRun(t *testing.T) {
 	}
 	t.Run("each row's records", func(t *testing.T) {
 		t.Parallel()
-		got, problems := countersRecordOf(run, DriverRecord{}, events(2, nil), relay)
+		got, problems := countersRecordOf(run, DriverRecord{}, events(2, nil), relay, heldRegistries{})
 		if len(problems) != 0 {
 			t.Fatalf("problems %v", problems)
 		}
@@ -1673,14 +1925,14 @@ func TestTheRecordsEachCausedEventMustCauseAreReadFromTheRun(t *testing.T) {
 	})
 	t.Run("an event no row reads", func(t *testing.T) {
 		t.Parallel()
-		got, _ := countersRecordOf(run, DriverRecord{}, events(2, map[string][]EventRecord{"role_holder_kill": {{StartedAt: at(50)}}}), relay)
+		got, _ := countersRecordOf(run, DriverRecord{}, events(2, map[string][]EventRecord{"role_holder_kill": {{StartedAt: at(50)}}}), relay, heldRegistries{})
 		if why := got.gap(inputExpected); !strings.Contains(why, "role_holder_kill") {
 			t.Errorf("an event of no row: the input's gap %q, want role_holder_kill named", why)
 		}
 	})
 	t.Run("a kill that names fewer sessions than it moved", func(t *testing.T) {
 		t.Parallel()
-		got, _ := countersRecordOf(run, DriverRecord{}, events(3, nil), relay)
+		got, _ := countersRecordOf(run, DriverRecord{}, events(3, nil), relay, heldRegistries{})
 		if why := got.gap(inputExpected); !strings.Contains(why, "kill_delivering_replica#1") {
 			t.Errorf("a kill of 3 sessions whose record names 2: the input's gap %q, want the kill named", why)
 		}

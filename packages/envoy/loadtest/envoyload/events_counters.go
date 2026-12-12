@@ -16,7 +16,9 @@ package envoyload
 // MakerAcks and MakerFences on the taps and the run's kill fences, which side B's counters observer
 // holds. A driver without the extension a maker needs fails that maker's step, naming it.
 // plant_gap's setup is a setup hook of workload.go (RegisterSetupHook), which runs before any
-// session starts.
+// session starts. The load workload's hold of a session's registrations keeps its start and its
+// release in the run's book of holds, where the counters observer keeps one
+// (keepRegistrationHolds), which the observer reads each held session's registry from.
 
 import (
 	"cmp"
@@ -24,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"slices"
@@ -2349,7 +2352,9 @@ func apiAnswer(subject string, err error) APIAnswer {
 }
 
 // HoldRegistrations is MakerSessions' hold of the session's own registrations: its registration
-// interval is held past any run until the release puts the interval back.
+// interval is held past any run until the release puts the interval back. In a run whose counters
+// observer keeps the run's holds (keepRegistrationHolds), the hold's start and its release are
+// kept there, on the session driver's clock, with the listener the session registers with.
 func (s *workloadSessions) HoldRegistrations(sessionID string) (func(), error) {
 	sess, err := s.running(sessionID)
 	if err != nil {
@@ -2361,7 +2366,155 @@ func (s *workloadSessions) HoldRegistrations(sessionID string) (func(), error) {
 	if err := s.SetRegistrationInterval(sessionID, heldRegistrationInterval); err != nil {
 		return nil, err
 	}
-	return func() { _ = s.SetRegistrationInterval(sessionID, interval) }, nil
+	released := registrationHoldsOf(s.work.oc.Run).begin(sessionID, sess.listener, s.now(), s.heldListener(sessionID))
+	return func() {
+		_ = s.SetRegistrationInterval(sessionID, interval)
+		released(s.now())
+	}, nil
+}
+
+// heldListener answers the listener generation the running session registers with now, the one
+// that answered its last accepted registration, and the requests that reach it through the
+// session's own client; false once the session no longer runs. The session driver hands out the
+// session under its lock, and a session's listener and client never change (a move makes a new
+// session), so the counters observer sends these from a goroutine of its own and reads no map the
+// run's program starts write (loadWorkload.clients).
+func (s *workloadSessions) heldListener(sessionID string) func() (string, listenerRequests, bool) {
+	return func() (string, listenerRequests, bool) {
+		sess, err := s.running(sessionID)
+		if err != nil {
+			return "", nil, false
+		}
+		return sess.listener, sessionClient{sess.client}, true
+	}
+}
+
+// sessionClient is the listener requests of one listener generation's client: a running
+// session's own (workloadSessions.heldListener), or the load workload's client of the generation
+// (workloadSessions.ListenerRequest).
+type sessionClient struct {
+	client *listenerclient.Client
+}
+
+// ListenerRequest sends the request build makes, given the base URL of the client's listener and
+// the run's API bearer, on the client's HTTP client, http.DefaultClient where it has none, and
+// answers what the listener answered: when, its status, its Retry-After and its body, cut at
+// refusalAnswerLimit bytes. instance is the listener the client already reaches.
+func (c sessionClient) ListenerRequest(ctx context.Context, _ string, build func(listenerURL, bearer string) (*http.Request, error)) (RefusalAnswer, error) {
+	r, err := build(c.client.URL, c.client.Token)
+	if err != nil {
+		return RefusalAnswer{}, err
+	}
+	response, err := cmp.Or(c.client.HTTP, http.DefaultClient).Do(r.WithContext(ctx))
+	if err != nil {
+		return RefusalAnswer{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, refusalAnswerLimit))
+	if err != nil {
+		return RefusalAnswer{}, err
+	}
+	return RefusalAnswer{At: time.Now().UTC(), Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After"), Body: string(body)}, nil
+}
+
+// RegistrationHold is one hold of a session's own registrations (MakerSessions.HoldRegistrations)
+// in a run of the counters observer: the session, the listener generation it registered with as
+// the hold began, when the hold began, and when its release put the session's registrations back,
+// nil while it holds.
+type RegistrationHold struct {
+	SessionID  string     `json:"session_id"`
+	Listener   string     `json:"listener"`
+	HeldAt     time.Time  `json:"held_at"`
+	ReleasedAt *time.Time `json:"released_at"`
+}
+
+// heldSession is one hold as a run's book keeps it, with the session's listener now and the
+// requests that reach it (workloadSessions.heldListener).
+type heldSession struct {
+	RegistrationHold
+	listener func() (string, listenerRequests, bool)
+}
+
+// registrationHolds is one run's book of the holds of its sessions' registrations, in the order
+// they began.
+type registrationHolds struct {
+	mu    sync.Mutex
+	holds []*heldSession
+}
+
+// runRegistrationHolds is the book of each run whose counters observer keeps one, by the run as
+// the driver applies it (EffectiveRun), from the observer's start to its stop.
+var runRegistrationHolds sync.Map
+
+// keepRegistrationHolds starts run's book, to which HoldRegistrations writes each hold of the
+// run's sessions from then on, and answers it with the function that stops keeping it. A run whose
+// book is already kept is refused.
+func keepRegistrationHolds(run *EffectiveRun) (*registrationHolds, func(), error) {
+	book := &registrationHolds{}
+	if _, taken := runRegistrationHolds.LoadOrStore(run, book); taken {
+		return nil, nil, errors.New("another observer of the run already keeps its registration holds")
+	}
+	return book, func() { runRegistrationHolds.CompareAndDelete(run, book) }, nil
+}
+
+// registrationHoldsOf is run's book, nil where no observer keeps one.
+func registrationHoldsOf(run *EffectiveRun) *registrationHolds {
+	book, _ := runRegistrationHolds.Load(run)
+	held, _ := book.(*registrationHolds)
+	return held
+}
+
+// begin keeps a hold of sessionID's registrations from at, the session registering with listener
+// as it began, and answers the hold's release, which keeps the time of its first call; current
+// answers the session's listener at each later read. A nil book keeps nothing.
+func (b *registrationHolds) begin(sessionID, listener string, at time.Time, current func() (string, listenerRequests, bool)) func(time.Time) {
+	if b == nil {
+		return func(time.Time) {}
+	}
+	h := &heldSession{RegistrationHold: RegistrationHold{SessionID: sessionID, Listener: listener, HeldAt: at}, listener: current}
+	b.mu.Lock()
+	b.holds = append(b.holds, h)
+	b.mu.Unlock()
+	return func(releasedAt time.Time) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if h.ReleasedAt == nil {
+			h.ReleasedAt = new(releasedAt)
+		}
+	}
+}
+
+// held is each session under a hold now, once, in the order its first unreleased hold began.
+func (b *registrationHolds) held() []heldSession {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []heldSession
+	for _, h := range b.holds {
+		if h.ReleasedAt == nil && !slices.ContainsFunc(out, func(o heldSession) bool { return o.SessionID == h.SessionID }) {
+			out = append(out, *h)
+		}
+	}
+	return out
+}
+
+// record is each hold, in the order they began.
+func (b *registrationHolds) record() []RegistrationHold {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]RegistrationHold, len(b.holds))
+	for i, h := range b.holds {
+		out[i] = h.RegistrationHold
+		if h.ReleasedAt != nil {
+			out[i].ReleasedAt = new(*h.ReleasedAt)
+		}
+	}
+	return out
 }
 
 // Register is MakerSessions' registration of the session now, its resume point set to resume

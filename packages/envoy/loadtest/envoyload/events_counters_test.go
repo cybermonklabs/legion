@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // makerWorld is a fake of everything side B's makers act through, on the synctest bubble's clock:
@@ -2050,4 +2051,90 @@ func (c listenertestControl) StartHolds(_ context.Context, instance string) (lis
 		return listenertest.StartHoldReport{}, err
 	}
 	return control.StartHolds(c.t), nil
+}
+
+// The load workload's hold of a session's registrations (workloadSessions.HoldRegistrations) holds
+// its registration interval past any run and, in a run whose counters observer keeps the run's
+// book of holds, keeps the hold there: the session, the listener it registers with and the start,
+// on the session driver's clock; while the session runs, its listener and own client for the
+// observer's reads, and none once it stops; and the time of the release's first call, after which
+// the session is held no more and its interval is back. One run keeps one book, and a run whose
+// book no observer keeps holds the session and keeps nothing.
+func TestTheWorkloadKeepsEachHoldOfARegistrationInTheRunsBook(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := t0
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	at := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = t0.Add(d)
+	}
+	client := &listenerclient.Client{URL: "http://m0a.example", Token: "run-bearer"}
+	run := &EffectiveRun{}
+	workload := func() (*workloadSessions, *listenerSession) {
+		sess := &listenerSession{id: "ses_held", listener: "m0a", client: client, interval: 15 * time.Second, wake: make(chan struct{}, 1)}
+		return &workloadSessions{ListenerSessions: &ListenerSessions{now: clock, sessions: map[string]*listenerSession{"ses_held": sess}},
+			work: &loadWorkload{oc: &ObserverContext{Run: run}}}, sess
+	}
+	interval := func(sess *listenerSession) time.Duration {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.interval
+	}
+
+	book, stop, err := keepRegistrationHolds(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	if _, _, err := keepRegistrationHolds(run); err == nil {
+		t.Error("a second book of one run's holds was kept")
+	}
+	s, sess := workload()
+	release, err := s.HoldRegistrations("ses_held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := interval(sess); got != heldRegistrationInterval {
+		t.Errorf("the held session registers every %s, want %s", got, heldRegistrationInterval)
+	}
+	held := book.held()
+	if len(held) != 1 || held[0].SessionID != "ses_held" || held[0].Listener != "m0a" || !held[0].HeldAt.Equal(t0) || held[0].ReleasedAt != nil {
+		t.Fatalf("the book holds %+v, want ses_held's hold at m0a from %s", held, t0)
+	}
+	listener, requests, running := held[0].listener()
+	if own, ok := requests.(sessionClient); listener != "m0a" || !running || !ok || own.client != client {
+		t.Errorf("the held session's listener is %q (running %v) through %#v, want m0a through its own client", listener, running, requests)
+	}
+	at(time.Minute)
+	release()
+	at(2 * time.Minute)
+	release()
+	if got := interval(sess); got != 15*time.Second {
+		t.Errorf("the released session registers every %s, want its 15s back", got)
+	}
+	if record := book.record(); len(record) != 1 || record[0].ReleasedAt == nil || !record[0].ReleasedAt.Equal(t0.Add(time.Minute)) || len(book.held()) != 0 {
+		t.Errorf("the book records %+v and holds %+v, want ses_held's hold released at %s and held no more", record, book.held(), t0.Add(time.Minute))
+	}
+	s.ListenerSessions.mu.Lock()
+	delete(s.ListenerSessions.sessions, "ses_held")
+	s.ListenerSessions.mu.Unlock()
+	if _, _, running := held[0].listener(); running {
+		t.Error("a session that stopped is read at its listener")
+	}
+
+	stop()
+	unkept, sess := workload()
+	if _, err := unkept.HoldRegistrations("ses_held"); err != nil {
+		t.Fatal(err)
+	}
+	if got := interval(sess); got != heldRegistrationInterval || registrationHoldsOf(run) != nil || len(book.record()) != 1 {
+		t.Errorf("a run whose book no observer keeps: interval %s, book %v, the stopped book's %d holds", got, registrationHoldsOf(run), len(book.record()))
+	}
 }
