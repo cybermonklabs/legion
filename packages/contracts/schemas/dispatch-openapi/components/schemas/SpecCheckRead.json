@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "run_id",
+    "attempt"
+  ],
+  "type": "object"
+}

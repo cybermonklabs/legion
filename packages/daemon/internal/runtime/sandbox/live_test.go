@@ -275,7 +275,10 @@ type liveEnv struct {
 	record, work, from string
 	// operatorPodFile is the run's copy of deploy/kubernetes/operator-route/pod.yml, its token
 	// audience filled in, the operator's pod every launch carries; operatorConfigMap is the run's
-	// copy of the ConfigMap it names.
+	// copy of the ConfigMap it names. The caller makes that copy as the header of the models file it
+	// copies says: models.yml's where modelRoute is gateway, with each endpoint placeholder filled or
+	// the operator route README's "One provider" taken; models-key-file.yml's where it is key-file,
+	// which hands the agent no OpenAI key, with "One provider" taken.
 	operatorPodFile, operatorConfigMap string
 	// The agent-secrets checks' inputs: the production broker, the sha256 of the automatic rule's
 	// dummy value, the checkout's agent-secrets binary, and the token file the caller mints for

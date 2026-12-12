@@ -290,6 +290,25 @@ func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, 
 	return nil
 }
 
+// MarkDeliveryRan logs the delivery the mark left on the row, read back from the claim store: the
+// mark writes one column of the row, and the model reads each write as the whole delivery it
+// leaves. A mark the store refused (supervise.ErrNoSuchDelivery, supervise.ErrOtherDelivery) wrote
+// nothing, and logs nothing.
+func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
+	if err := s.take(token); err != nil {
+		return err
+	}
+	if err := s.Store.MarkDeliveryRan(ctx, token, id); err != nil {
+		return err
+	}
+	marked, found, err := s.Store.ReadClaim(ctx, token)
+	if err != nil || !found || marked.Pending == nil {
+		return fmt.Errorf("read back the delivery %s marked on %s: found %t, %v", id, token, found, err)
+	}
+	s.land(token, marked.Pending)
+	return nil
+}
+
 // newsModelUnknown is the version a record started its run from where nothing has said it yet
 // (newsModelRecord.base), and the version a closure reaches from it while no credit reaches it.
 const newsModelUnknown = -1
@@ -731,7 +750,7 @@ func storedFrom(d *supervise.Delivery) newsModelStored {
 // it once and hand the map to every reader of it (lagging, standing).
 func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervise.Delivery) {
 	m.t.Helper()
-	claims, err := m.claims.Claims(m.r.ctx)
+	claims, err := m.claims.EveryClaimOfProject(m.r.ctx, "legion")
 	if err != nil {
 		m.fail("read the stored claims: %v", err)
 	}
@@ -818,17 +837,18 @@ func (m *newsModel) markOpenings(rows ...*newsModelRow) {
 	}
 }
 
-// stepRecord is the record of the agent of the child's running step (record.Issue.Running) as that
-// agent reads it (newsModelRow.reads): the one record of the child an opening of the gate settles
-// (tellGateMoved, workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the
-// tester's while the child stands in testing and the reviewer's while it stands in reviewing.
+// stepRecord is the record of the agent of the child's running step (record.Issue.Running, under
+// the name of the step's claim, record.RunningStep.RunsAsAgent) as that agent reads it
+// (newsModelRow.reads): the one record of the child an opening of the gate settles (tellGateMoved,
+// workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the tester's while
+// the child stands in testing and the reviewer's while it stands in reviewing.
 func (m *newsModel) stepRecord() *newsModelRecord {
 	m.t.Helper()
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child == nil || len(child.Running) == 0 {
 		m.fail("%s runs no step, want the step of its tester or its reviewer: %+v", pathChild, child)
 	}
-	return m.child.reads(child.Running[0].Agent)
+	return m.child.reads(child.Running[0].RunsAsAgent)
 }
 
 // rows is the two told rows the model follows, and agents every claim that credits one.

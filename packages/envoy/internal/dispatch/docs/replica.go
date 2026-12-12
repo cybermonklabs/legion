@@ -1,9 +1,14 @@
 package docs
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -13,162 +18,104 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// renderedReplica is the copy of a room's document its update observer renders and the room's
-// reads walk (readLive). ygo fires the observer after the transaction has released the document's
-// lock (sjawhar/ygo v1.55.1-sami.2, crdt/doc.go, transactInternal), and a walk of the live tree
-// takes no lock (crdt/yxml.go), so a render or read of the live tree can walk it while another
-// transaction writes it: a torn walk reads a healthy document as one outside the schema, logs a
-// false WARN and counts the update as a content change. Only a holder of mu writes or walks the
-// replica.
+// roomRendering is a room's rendering state, which classifies every commit into the room under
+// the document's write lock, and delivers every logged commit under deliver. It keeps no copy of
+// the room's document: every read of the room reads the live document inside one crdt.Doc.View.
 //
-// The replica moves only through the room's commits, one at a time and in the order they committed
-// (crdt.UpdateLog). ygo appends each committed transaction's update to the room's log under the
-// document's lock, before any observer of that transaction runs, and the update observer that holds
-// mu drains the log and classifies each update it applies against the replica as that update left
-// it. Observers of two transactions run concurrently and in either order, so whichever runs first
-// classifies both, each against the room as the commit before it left it. Catching the replica up
-// to the live document instead took in every commit since the last one rendered: a published
-// write's observer that ran first counted a browser's edit in its own change, which credits no
-// one, and the browser's own observer then found nothing changed and credited no one either. The
-// update an observer is handed cannot stand in for the log: the later of two updates applied first
-// deletes what its transaction deleted while its own insertions wait for the earlier one's - a
-// tree no transaction left.
+// The rendering state is the room's markdown, layout and block offsets (rendering), its top-level
+// blocks with the ask ids each holds (blocks), the ask set they make (asks), its commit position
+// (seq), the fragment generation of the resident read (resident) and the schema verdict of its
+// rendering (verdict). The commit note (note) writes them, under the document's write lock, for
+// each commit ygo notes (crdt.WithCommitNote): every transaction that commits a change, a remote
+// apply that only parks included, and ygo's format cleanup in a commit of its own. The load writes
+// them first, before it arms the note and before ygo hands the room to anyone (keepRendering, arm).
+// They are read inside the note, or inside a read of the live document (crdt.Doc.View), which
+// holds the read lock no commit runs beside; the verdict alone is also read without a lock
+// (residentVerdict). So a reader inside a View finds the rendering, the position and the
+// generation of one commit, the last one.
 //
-// A logged commit is two parts, and the replica takes both: the update ygo handed the room's
-// observers (crdt.LoggedUpdate.Update), what the transaction integrated, and what it parked
-// (Parked) - the structs and deletions waiting for something the document lacks, which the room
-// holds and the update leaves out, as Yjs's update event does. So the replica is the room's copy,
-// what the room holds parked included, and when the commit that fills a gap arrives the replica
-// integrates what waited behind it just as the room does. Without the parked part the replica
-// would not be the room: what a reader takes from it (readLive) and its encoded state, which
-// carries parked structs (crdt.EncodeStateAsUpdateV1), would both leave out what the room is
-// holding, and the commit that fills the gap - whose update carries only what that commit's own
-// transaction integrated - would integrate nothing of what waited, so the replica would never
-// hold it. A commit that only parked has no update observer (ygo calls none for a transaction
-// that changes nothing), so the room drains its entry right after the transaction instead, from
-// ygo's after-transaction callback (onLoadDocument), whatever path the update reached the room by.
+// The note classifies the commit from the state it left, through the view's reads alone (it takes
+// no lock of the document's: no ToDelta, no GetXmlFragment, no encode): the blocks it touched, the
+// changed types' top-level blocks and, where the fragment itself changed, the children inserted
+// and deleted against blocks; and then its class, by the first of these that applies:
 //
-// Applying the parked part integrates nothing, so it renders nothing new: its transaction names
-// no changed type (crdt.Transaction.ChangedTypes), so it touches no block of the record the
-// update is classified against (noteChangedTypes, touchedBlocks), which takeLocked resets before
-// the update's own apply and again once the update is classified. Both transactions therefore
-// record into the one update's record, which is what the classification is of: the room's state
-// as the commit left it, what it parked included. One commit is consumed, classified and
-// recorded once, whether it parked anything or not (takeLocked).
+//   - a published live write's commit takes the rendering the write made of its fork, where the
+//     room's state is exactly the fork's (publishedOn says why that is exact): nothing renders;
+//   - a commit that touched no block and not the fragment, in a room holding a rendering, changed
+//     nothing: nothing is read;
+//   - a room holding a rendering splices the changed, inserted and deleted blocks into it
+//     (pmdoc.Layout.Splice), each block read through the view, unless more than maxTouchedBlocks
+//     blocks changed, a top-level child is not an element, or a guard of Splice declines;
+//   - anything else renders the room whole, through the view.
 //
-// The observer renders the replica after an update only when it can neither know the update is a
-// margin write's publish into the room its fork was warm-built from (liveWriteOrigin.marginOnly
-// says why that changes no text) nor reuse the rendering the published live write that made the
-// update made of it (changedBy). Both are exact.
-// The write's rendering (publishedRendering) is taken only on the replica, epoch and foreign
-// count the operation's own fork read found, the replica's under its lock at the position that
-// read copied (warmFork): a replica still at both has consumed, through that read, every commit
-// the fork was read from, and since then only published live writes' commits, which under the
-// writer slot are this write's earlier updates, which the fork holds too - so the replica after
-// the update is the fork after the operation, and rendering is deterministic over one state. That
-// holds only on the room instance the fork was read from: a cold fork, read from the store, holds
-// what the room may not and records no rendering, and a room reloaded since the read has a replica
-// of its own at another epoch. A published update the room's load already holds is no commit: ygo
-// calls no update observer for it and logs nothing, so there is nothing to classify. A replica
-// outside the schema (one holding no rendering) renders the update, so such an update still logs
-// and counts as changed.
+// The note answers that class as an immutable commitNote, which ygo logs beside the commit's update
+// on every open update log (crdt.LoggedUpdate.Note): its position, whether it changed the
+// markdown, the ask ids its state holds, its verdict and the blocks it touched.
 //
-// Where the observer does measure an update itself (updateChangesMarkdown), it renders no more of
-// the replica than the update can have changed, and each of its three paths is exact too. The
-// replica records, for the update it applies, the top-level blocks of its document fragment the
-// update changed anything in (noteChangedTypes, touchedBlocks): a change anywhere in a block
-// integrates or deletes an item in a type that block contains, and a block inserted, deleted or
-// moved changes the fragment itself, which is recorded as an update to render whole. The
-// rendering reads nothing but the fragment. So an update that touched
-// no block and not the fragment left the rendering as it was (untouched); one that touched some
-// blocks, and not the fragment, left every other block's tree as it was, and pmdoc.Layout.Splice
-// renders just those blocks into the markdown, answering exactly what a whole render answers or
-// declining where a guard says the rest of the document could read them differently
-// (incremental); anything else is rendered whole, as it always was (whole).
-//
-// The replica starts from the room as of its last commit, which is either the state the log
-// records as of just before the room's first transaction since its load (start) or, for a room
-// that has committed nothing since the log opened, the copy a read of that room takes
-// (startFromRead for a plain read, atPoint for an exact one). The second is why a room in use
-// holds one copy of its document rather than a fresh one for every read: a read of a room with
-// no replica copies the whole document under the room's lock (holdLive, atPoint), and a room
-// nothing has written in this process - the room a cold write's settlement loads
-// (publishLiveWrite), or one opened to be read - would be copied like that for as long as it
-// stands. Handing the first such copy to the replica also keeps the room's next commit from
-// building a second document beside the one the room already holds.
-//
-// The load rendered the state the log records already (onLoadDocument), and hands that rendering,
-// with its layout, to the replica's first run (replicaRendering), which takes it in place of
-// rendering that state again (start says why it is exact, and startFromRead why a read's copy of
-// a room that has committed nothing is that same state). The replica holds it only through a weak
-// pointer, so it adds no resident memory: the next collection takes it, and a first run that
-// starts after that renders what it starts from, as every run after a recover does.
-type renderedReplica struct {
-	mu sync.Mutex
-	// waiting counts the update observers waiting for mu (lockForUpdate).
-	waiting atomic.Int32
+// Delivery is after the lock: every drainer of the room's log - the update observer, the
+// after-transaction drain, the room query's drain (observeRoomDoc) and the read points (atPoint,
+// committedSince) - takes deliver, drains the log, and hands each entry in log order to the room's
+// classifier (classifyDrained) with its note's facts, then releases deliver. An entry leaves the
+// log only under deliver and is delivered before deliver is released, so a reader that drains
+// under deliver finds every commit before it delivered, and no entry is delivered twice. Lock
+// order: deliver, then a room state's mu; no drainer holds the document's lock while it delivers,
+// and the note takes neither.
+type roomRendering struct {
+	// room is the room's name, for the lines the rendering state logs and the hooks it calls.
+	room string
+	// deliver is held from a drain of log until every entry that drain handed over is delivered
+	// (takeEntries). It also guards delivered.
+	deliver sync.Mutex
 	log     *crdt.UpdateLog
-	doc     *crdt.Doc
-	// fragment is doc's document fragment, the one shared type the rendering reads; nil with doc.
-	fragment *crdt.YXmlFragment
-	// rendering is the room's rendering as the replica's latest update left it, or as the log's
-	// base rendered before any (replicaRendering): the markdown and the pmdoc.Layout recorded
-	// with it. It is nil while the document is outside the schema, and replaced whole, never
-	// written in place, so a holder of one the replica has let go of keeps a markdown and a
-	// layout that go together (atPoint).
-	rendering *replicaRendering
-	// touched records the top-level blocks of fragment the update being applied changed, and
-	// whether it is to be rendered whole (touchedBlocks). noteChangedTypes records into it as
-	// doc's transactions commit (start), and takeLocked resets it before each update it applies
-	// and again once that update is classified, so no block reference outlives the update's
-	// classification - on the recover path too, which resets it as it drops the document.
-	touched touchedBlocks
-	// seq is the room instance's commit position: how many of the room's commits since its load
-	// the log has handed over, through every drain and every recover. Each update's class carries
-	// the position it was handed over at (documentUpdateClass.seq), the order the room's durable
-	// writers store them in (flushThrough). Guarded by mu.
-	seq uint64
-	// classify records each update a drain hands over (Service.classifyDrained), set by the
-	// room's load before ygo hands the room to anyone. Nil for a replica nothing classifies.
+	// delivered is the commit position of the entry delivered last.
+	delivered uint64
+	// classify records each entry a drain hands over (Service.classifyDrained), set by the room's
+	// load before ygo hands the room to anyone. Nil for a rendering state nothing classifies.
 	classify drainClassifier
-	// epoch names the replica's run from one state it started from: keepReplica draws it from
-	// replicaEpochs when it makes the replica, and recover draws a fresh one whenever the replica
-	// starts again, so it is unique in the process. No replica of another room instance - the one
-	// a reload leaves behind has a replica of its own - and no run of this replica before a
-	// recover ever stands at the epoch this one does. It is written under mu and read without it.
-	// It is what a fork read's rendering is keyed on (mark, standsAt) and what tells a read's
-	// copy of the room from one a recover has left behind (startFromRead).
-	epoch atomic.Uint64
-	// foreign counts the logged updates the replica has consumed - applied, or handed to recover -
-	// whose origin is not a published live write's (*liveWriteOrigin). A drain adds to it while it
-	// holds mu, update by update in commit order (consumed), and anyone may read it without mu. An
-	// exact read of the replica records epoch and foreign with the state it copies (atPoint), and
-	// a later reader that finds both unchanged knows that every commit the replica consumed since
-	// that read was a published live write's: under the writer slot, only the reader's own write's
-	// earlier updates. A race goes the safe way: a foreign commit the replica consumes after the
-	// read changes the count.
-	foreign atomic.Uint64
-	// paths is the service's count of the way each rendering was had (renderPathCounts), which
-	// keepReplica hands over: the replica counts the paths its update observer takes.
-	paths *renderPathCounts
-	// logger is the service's logger as the service holds it (Service.logger), which keepReplica
-	// hands over and each line of the replica resolves (logTo). Nil writes where the default
-	// points, as a replica no service made does.
-	logger *slog.Logger
-	// loaded is the load's rendering of the room (replicaRendering), held weakly, which
-	// keepReplica hands over and the replica's first run takes (start). It is the load's own
-	// render of the room, or, for a load that took a cold socket's preload, the rendering that
-	// socket's admission made of the very state the load took (takePreload). start and recover
-	// clear it, under mu, so no run but the first ever takes it.
-	loaded weak.Pointer[replicaRendering]
-	// verdict is what the room's latest rendering said of its document against the Proof schema
-	// (schemaVerdict): the load's (onLoadDocument), then each rendering the update observer takes
-	// (start, keep, a whole render in updateChangesMarkdown, or a published write's rendering
-	// changedBy takes), each written while holding mu, in commit order. A socket's admission
-	// reads it without the lock (residentVerdict), so admitting a socket to a warm room renders
-	// nothing. A rendering the replica holds is one inside the schema, so the verdict stands at
-	// inside whenever rendering is not nil.
+	// cursor is the room instance (its roomCursor), set by the load before it arms the note: the
+	// instance a write's fork read names (forkReadMark), nil for a rendering state no load made.
+	cursor *roomCursor
+
+	// rendering is the room's markdown, layout and block offsets as its last commit left them
+	// (layoutRendering), nil while its state does not render, after a panic of the note, and
+	// before the load gives it one. It is replaced whole, never written in place.
+	rendering *layoutRendering
+	// fragment is the live document root resolved during load (keepRendering), before any reader
+	// needs to take a view.
+	fragment *crdt.YXmlFragment
+	// blocks are the fragment's top-level children as of rendering, in order, each with its block
+	// id and the ask ids its tree holds (roomBlock). While rendering is not nil, every block's ask
+	// ids are exact.
+	blocks []roomBlock
+	// asks is the union of blocks' ask ids, nil while rendering is nil. A note shares it, so no one
+	// writes it once a note holds it: a commit that changes the set makes another.
+	asks map[string]struct{}
+	// seq is the room instance's commit position: how many commits the note has noted since the
+	// load armed it. ygo logs a replay with no note, so a replay takes none.
+	seq uint64
+	// lastTaken is the write's fork read and the position of the last commit that took its write's
+	// rendering (publishedOn).
+	lastTaken takenRendering
+	// scratch is what the note reuses from one commit to the next.
+	scratch noteScratch
+	// notes are the JSON of the notes made while a test's commit note hook is set
+	// (CommitNotesForTest), written in the note and read inside a View.
+	notes [][]byte
+	// resident holds the live room's read entry, by fragment generation (residentRead).
+	resident residentRendering
+	// verdict is what the room's rendering said of its document against the Proof schema
+	// (schemaVerdict), written by the load and by the note. A socket's admission reads it without
+	// the lock (residentVerdict), so admitting a socket to a warm room renders nothing. A
+	// rendering the room holds is one inside the schema, so the verdict stands at inside whenever
+	// rendering is not nil.
 	verdict atomic.Int32
+
+	// paths is the service's count of the way each rendering was had (renderPathCounts), hooks
+	// its test hooks (commitHooks), and logger its logger (Service.logger), which keepRendering
+	// hands over and each line of the rendering state resolves (logTo).
+	paths  *renderPathCounts
+	hooks  *commitHooks
+	logger *slog.Logger
 }
 
 type schemaVerdict int32
@@ -189,812 +136,1030 @@ func verdictOf(err error) schemaVerdict {
 	return verdictUnknown
 }
 
-// recordVerdict records what the room's latest rendering, which ended with err, said of it. Its
-// caller holds mu, or is the load, before ygo hands the room to anyone.
-func (r *renderedReplica) recordVerdict(err error) {
-	r.verdict.Store(int32(verdictOf(err)))
+// String is the word a commit note's JSON gives the verdict.
+func (v schemaVerdict) String() string {
+	switch v {
+	case verdictInsideSchema:
+		return "inside"
+	case verdictOutsideSchema:
+		return "outside"
+	}
+	return "unknown"
 }
 
-// residentVerdict is the schemaVerdict the room resident for room recorded at its latest
-// rendering (renderedReplica.verdict): the answer readDocument's render of the document gives,
-// since the replica renders the room as of each update it takes, as readDocument reads it. A room
-// not resident, or one whose replica is gone, is verdictUnknown.
-func (s *Service) residentVerdict(room string) schemaVerdict {
+// residentRoom is room's resident document and rendering state. It answers nil, nil where no room
+// is resident, and the live document with a nil rendering state where the room's load listed none.
+func (s *Service) residentRoom(room string) (*crdt.Doc, *roomRendering) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
-		return verdictUnknown
+		return nil, nil
 	}
-	replica := s.replicaOf(live)
-	if replica == nil {
-		return verdictUnknown
-	}
-	return schemaVerdict(replica.verdict.Load())
+	return live, s.renderingOf(live)
 }
 
-// replicaRendering is one rendering of a room's document: the markdown, and the pmdoc.Layout the
-// same render recorded of it, valid only with that markdown. The two are one value, so a
-// rendering never stands without the layout it was recorded with: the replica keeps one
-// (renderedReplica.rendering), a room's load hands the replica one of the state it starts from
-// (onLoadDocument, renderedReplica.start), and a published live write's operation offers the
-// room's update observer one of the state its update leaves (publishedRendering). A rendering is
-// never written in place once made, so every holder of one reads the markdown and the layout of
-// one render.
-type replicaRendering struct {
+// residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
+// without a resident rendering state has verdictUnknown.
+func (s *Service) residentVerdict(room string) schemaVerdict {
+	_, rendering := s.residentRoom(room)
+	if rendering == nil {
+		return verdictUnknown
+	}
+	return schemaVerdict(rendering.verdict.Load())
+}
+
+// layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
+// room's document: the load's, a published live write's, a splice's or a whole render's. Its
+// offsets are never nil (layoutRenderingWith), so a resident read takes them as they are.
+type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
+	offsets  []pmdoc.BlockOffset
 }
 
-// replicaEpochs is where every renderedReplica.epoch is drawn from, so no two replicas in the
-// process, and no two runs of one replica either side of a recover, ever stand at one epoch.
-var replicaEpochs atomic.Uint64
+// layoutRenderingWith packages one rendering. A rendering that identified no blocks holds an
+// empty, not a nil, slice of offsets.
+func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
+	if offsets == nil {
+		offsets = []pmdoc.BlockOffset{}
+	}
+	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
+}
 
-// renderPathCounts counts, one counter per path, how the renderings a room's update observer, its
-// replica's start and a document write need were had, so a test can assert that the path it means
-// to exercise ran rather than pass by rendering the replica, and a measurement build can report how
-// often each one fires.
-// The service keeps one (Service.renderPaths) and hands each replica a pointer to it (keepReplica).
-// Nothing in the service reads them.
+// renderPathCounts counts how readers, the commit notes and writes obtained their renderings. All
+// rooms use the service's counters (keepRendering); tests and measurement builds read them to tell
+// reuse from rendering.
 type renderPathCounts struct {
-	observerReused atomic.Uint64
-	// observerRendered counts the logged updates the update observer applied and then rendered the
-	// replica whole for (updateChangesMarkdown's whole path).
-	observerRendered atomic.Uint64
-	// observerMarginOnly counts the logged updates the update observer classified as unchanged
-	// without rendering, since they were margin writes' publishes into the room instance their
-	// fork was warm-built from (liveWriteOrigin.marginOnly).
-	observerMarginOnly atomic.Uint64
-	// observerIncremental counts the logged updates the update observer applied and then rendered
-	// only the top-level blocks they changed for, splicing them into the replica's markdown
-	// (updateChangesMarkdown's incremental path).
-	observerIncremental atomic.Uint64
-	// observerUntouched counts the logged updates the update observer classified as unchanged
-	// without rendering, since they changed nothing under the document's fragment
-	// (updateChangesMarkdown's untouched path).
-	observerUntouched atomic.Uint64
-	// beforeFromReplica counts the operations whose rendering of their fork before they applied was
-	// the room replica's, which held the very state the fork was read from.
-	beforeFromReplica atomic.Uint64
+	// noteReused counts the commits whose note took the rendering a published live write made of
+	// the very state the commit left, in place of one of its own (publishedOn).
+	noteReused atomic.Uint64
+	// noteRendered counts the commits whose note rendered the room whole.
+	noteRendered atomic.Uint64
+	// noteIncremental counts the commits whose note rendered only the top-level blocks they
+	// changed or inserted, splicing them into the room's markdown (pmdoc.Layout.Splice).
+	noteIncremental atomic.Uint64
+	// noteUntouched counts the commits whose note found them unchanged without rendering,
+	// since they changed nothing under the document's fragment.
+	noteUntouched  atomic.Uint64
+	beforeFromRoom atomic.Uint64
 	// beforeFromWrite counts the operations whose rendering of the fork before them was the one the
 	// write's previous operation made of the fork it left.
 	beforeFromWrite atomic.Uint64
 	// beforeRendered counts the operations that rendered their fork before applying.
 	beforeRendered atomic.Uint64
-	// catchUpFromLoad counts the replica runs that took the load's rendering of their base
-	// (replicaRendering) in place of rendering it (renderedReplica.start).
-	catchUpFromLoad atomic.Uint64
-	// catchUpRendered counts the replica runs that rendered the base they started from: a first
-	// run whose load's rendering was collected or never made, and every run after a recover.
-	catchUpRendered atomic.Uint64
+	// residentReadBuilds counts builds started by resident reads, one per cache miss shared
+	// by all readers of that generation while the build is in progress.
+	residentReadBuilds atomic.Uint64
+	// residentReadJoins counts resident reads that found a build of their generation in
+	// flight and waited for it instead of starting one.
+	residentReadJoins atomic.Uint64
 }
 
-// maxTouchedBlocks is the most top-level blocks one update may change a type in and still be
-// rendered block by block: touchedBlocks holds no more, so an update's record stays a few words
-// whatever it changed, and an update past it is rendered whole.
+// maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
+// be spliced into the room's rendering block by block (pmdoc.Layout.Splice): a commit past it is
+// rendered whole.
 const maxTouchedBlocks = 64
 
-// touchedBlocks is what the update a replica applies touched under its document fragment: blocks
-// lists the top-level blocks it changed something in, each once, and whole says that it changed
-// the fragment itself, touched more blocks than blocks holds (maxTouchedBlocks), or changed
-// something no walk could place in a block, so the update is rendered whole and blocks no
-// longer matters. noteChangedTypes records into it; updateChangesMarkdown and
-// spliceTouched read it, under the replica's mu.
-type touchedBlocks struct {
-	blocks []crdt.SharedType
-	whole  bool
+// maxMemoizedTopTypes is the most entries noteScratch.tops keeps between commits: a commit that
+// climbs a deep chain drops the map on clear instead of leaving it on the room.
+const maxMemoizedTopTypes = 256
+
+// topBlockResult is the memoized answer of noteScratch.topLevelBlock for one visited type.
+type topBlockResult struct {
+	block crdt.SharedType
+	under bool
 }
 
-// touch records block, a top-level block of the fragment, as changed by the update, unless the
-// update is already rendered whole; a block past maxTouchedBlocks renders it whole.
-func (t *touchedBlocks) touch(block crdt.SharedType) {
-	if t.whole || slices.Contains(t.blocks, block) {
-		return
+// topLevelBlock is the top-level block of root, a document fragment, that changed, a type a
+// commit changed, lies in, with no bound on how deep it lies: nil with under true for root itself,
+// and under false for a type of another root. It memoizes every type it visits in s.tops for the
+// duration of one note, so a deep chain of changed types costs linear rather than quadratic steps.
+func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.SharedType, under bool) {
+	if changed == root {
+		return nil, true
 	}
-	if len(t.blocks) == maxTouchedBlocks {
-		t.whole = true
-		return
+	if hit, ok := s.tops[changed]; ok {
+		return hit.block, hit.under
 	}
-	t.blocks = append(t.blocks, block)
-}
-
-// reset forgets what the last update touched, dropping its references to the blocks and keeping
-// the list's array for the next update.
-func (t *touchedBlocks) reset() {
-	clear(t.blocks)
-	t.blocks, t.whole = t.blocks[:0], false
-}
-
-// drainClassifier records update, which the room's log handed over at commit position seq, given
-// whether it changed the room's rendered markdown and the ask blocks it left when it did. It
-// reports whether the update is one the room's settlement follows, whether it changed the
-// content, and whether this process made it - a peer's update or a published live write's,
-// rather than another process's append a catch-up applied. It runs holding the replica's mu, so
-// the room's own record of what each update introduced moves forward in commit order.
-//
-// asks answers the id of every ask block the update left. It finds them only when called, so a
-// classifier that never reads them - an identity repair's, which returns before it does - walks
-// nothing, and it is valid only during the call, since it reads the replica, which only a holder
-// of mu may. It is nil when there are no ask blocks to record: the update changed no rendered
-// markdown, was handed to recover, or left a document that does not render. An asks that answers
-// nil says the same of an update it was called for: it could not read the document it had to
-// walk, and logged that, so its caller records nothing of the update's ask blocks rather than
-// take an empty set for the room's own (observeAskBlocksForUpdate).
-type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, asks func() map[string]struct{}) (settles, contentChanged, local bool)
-
-// lockForUpdate takes mu for the update observer. A read only tries mu, and takes it only while
-// no observer waits for it, so the observer waits at most for the one read already walking the
-// replica: a read that took mu from under a waiting observer would make it wait for a second walk.
-func (r *renderedReplica) lockForUpdate() {
-	r.waiting.Add(1)
-	r.mu.Lock()
-	r.waiting.Add(-1)
-}
-
-// observe is the update observer's turn with the replica: it waits for mu (lockForUpdate) and
-// drains the room's update log (drainLocked), classifying each update as it takes it (changedBy).
-// The observer and an exact read (atPoint) are the holders of mu that wait for it, and the ones
-// that drain the log: every committed update is classified exactly once, by whichever of them
-// reaches the log first. It reports whether any update it classified is one the room's settlement
-// follows, whether any changed the content, and whether any was made on this process.
-func (r *renderedReplica) observe(room string) (settles, changed, local bool) {
-	r.lockForUpdate()
-	defer r.mu.Unlock()
-	return r.drainLocked(room)
-}
-
-// drainLocked drains the room's update log and moves the replica through what it hands over
-// (takeLocked). The caller holds mu.
-func (r *renderedReplica) drainLocked(room string) (settles, changed, local bool) {
-	base, updates := r.log.Drain()
-	// A base recorded for a replica that already holds a copy is the state that copy was taken
-	// at (startFromRead, atPoint), so it starts nothing: the first commit after a read started
-	// the replica records the room as it stood when that read copied it, and no transaction
-	// moved it since.
-	return r.takeLocked(room, base, updates)
-}
-
-// takeLocked moves the replica through what one drain of the room's log handed over - base, when
-// it recorded one and the replica holds no copy, and updates - in commit order, classifying each
-// update as it takes it (changedBy) and calling the replica's classify, when set, with each
-// update, its commit position, whether it changed the room's rendered markdown and the ask blocks
-// it left. The caller holds mu, so the room's own record of what each update introduced moves
-// forward in commit order.
-//
-// Each update is applied in the two parts the log hands over: Update, the structs and deletions
-// the transaction integrated, and then what it parked (crdt.LoggedUpdate.Parked), nil when it
-// parked nothing. Either failing leaves the replica holding a state the room never had, so it
-// goes to recover with the rest of the drain. The two are one commit: it is consumed, classified
-// and recorded once, and renderedReplica says why the second apply changes no rendering.
-func (r *renderedReplica) takeLocked(room string, base []byte, updates []crdt.LoggedUpdate) (settles, changed, local bool) {
-	note := func(update crdt.LoggedUpdate, contentChanged bool, asks func() map[string]struct{}) {
-		r.seq++
-		if r.classify == nil {
-			return
+	path := s.path[:0]
+	cur := changed
+	var result topBlockResult
+	for {
+		if hit, ok := s.tops[cur]; ok {
+			result = hit
+			break
 		}
-		settled, credited, made := r.classify(update, r.seq, contentChanged, asks)
-		settles = settles || settled
-		changed = changed || credited
-		local = local || made
-	}
-	if base != nil && r.doc == nil {
-		r.start(room, base)
-	}
-	for i, update := range updates {
-		if r.doc == nil {
-			r.recover(room, updates[i:], note)
-			return settles, changed, local
-		}
-		r.touched.reset()
-		if err := crdt.ApplyUpdateV1(r.doc, update.Update, nil); err != nil {
-			logTo(r.logger).Error("dispatch: apply a committed update to the document's rendered copy", "room", room, "error", err)
-			r.recover(room, updates[i:], note)
-			return settles, changed, local
-		}
-		if update.Parked != nil {
-			if err := crdt.ApplyUpdateV1(r.doc, update.Parked, nil); err != nil {
-				logTo(r.logger).Error("dispatch: apply what a committed update parked to the document's rendered copy", "room", room, "error", err)
-				r.recover(room, updates[i:], note)
-				return settles, changed, local
-			}
-		}
-		published, rendering := r.consumed(update)
-		contentChanged, asks := r.changedBy(room, published, rendering)
-		note(update, contentChanged, asks)
-		r.touched.reset()
-	}
-	return settles, changed, local
-}
-
-// noteChangedTypes records into what txn, a transaction of fragment's document, changed under
-// fragment: each type ygo says txn changed (crdt.Transaction.ChangedTypes) is fragment itself, so
-// the update is rendered whole, or sits in a top-level block, the type just below fragment on its
-// Parent chain, which it records as touched; a chain that ends at another root type is outside
-// what the rendering reads, and touches nothing. A type more than pmdoc.MaxTreeDepth levels down
-// stands deeper than any node a document in the schema holds, so the walk up from it stops there
-// and the update is rendered whole, which is exact for any update: each walk costs at most the
-// schema's depth, however deep a peer nested the types it changed. start registers
-// it on each document the replica makes, after applying the base, so it runs for the transactions
-// of the updates takeLocked applies, under mu.
-func noteChangedTypes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, into *touchedBlocks) {
-	if into.whole {
-		return
-	}
-	root := crdt.SharedType(fragment)
-	for _, changed := range txn.ChangedTypes() {
-		if changed == root {
-			into.whole = true
-			return
-		}
-		block, parent := changed, changed.Parent()
-		for level := 1; parent != nil && parent != root; level++ {
-			if level == pmdoc.MaxTreeDepth {
-				into.whole = true
-				return
-			}
-			block, parent = parent, parent.Parent()
-		}
+		path = append(path, cur)
+		parent := cur.Parent()
 		if parent == nil {
-			continue
+			result = topBlockResult{under: false}
+			break
 		}
-		into.touch(block)
-		if into.whole {
-			return
+		if parent == root {
+			result = topBlockResult{block: cur, under: true}
+			break
 		}
+		cur = parent
 	}
+	if s.tops == nil {
+		s.tops = make(map[crdt.SharedType]topBlockResult)
+	}
+	for _, node := range path {
+		s.tops[node] = result
+	}
+	clear(path)
+	s.path = path[:0]
+	return result.block, result.under
 }
 
-// changedBy classifies the update the replica has just applied and counted (consumed), published
-// when a published live write made it, nil otherwise, and rendering that write's operation's
-// rendering of it: whether it changed the room's rendered markdown, and the ask blocks it left
-// when it did (drainClassifier). It measures the update against the replica
-// (updateChangesMarkdown) only when nothing else tells. A published live write's update can tell
-// in two ways, tried in this order:
-//
-//   - it is a margin write's publish into the room instance its fork was warm-built from
-//     (liveWriteOrigin.marginOnly, which says why that changes no text), so it changed nothing,
-//     while the replica renders at all: one outside the schema renders the update, since the
-//     render is what says what the document is now;
-//   - its operation's rendering (publishedRendering), when that rendering was made on this
-//     replica's epoch and foreign count and the replica still stands at both (standsAt): the
-//     replica is then the fork the operation rendered, so the rendering is the replica's, and the
-//     update changed the markdown exactly when it differs from the replica's before it. The
-//     replica takes that rendering, markdown and layout together (replicaRendering). A change the
-//     operation did not see as one carries no ask blocks, so it is measured after all.
-//
-// renderedReplica says why the last one is exact. The caller holds mu.
-func (r *renderedReplica) changedBy(room string, published *liveWriteOrigin, rendering publishedRendering) (bool, func() map[string]struct{}) {
-	if published != nil && published.marginOnly && r.rendering != nil {
-		r.paths.observerMarginOnly.Add(1)
-		return false, nil
+// drainClassifier records update, which the room's log handed over at commit position seq (0 for
+// a replay, which takes none), given whether it changed the room's rendered markdown and, when it
+// did, the ask blocks it left: the caller's own copy of its note's set, which the classifier may
+// keep (roomState.askBlocks), nil where the note knows none - a state that does not render, or a
+// note that panicked - so the room's record of its ask blocks stays as it is
+// (observeAskBlocksForUpdate). It reports whether the update is one the room's settlement follows,
+// whether it changed the content, and whether this process made it - a peer's update or a
+// published live write's, rather than another process's append a catch-up applied. It runs under
+// the room's deliver, so the room's own record of what each update introduced moves forward
+// in commit order.
+type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (settles, contentChanged, local bool)
+
+// commitNote is the class the room's commit note gave one commit, which ygo logs beside it
+// (crdt.LoggedUpdate.Note): its position, whether it changed the rendered markdown, the ask block
+// ids of the state it left (nil where none is known: its state does not render, or the note
+// panicked), its schema verdict, and the top-level blocks it touched. Nothing writes it once the
+// note has returned it; asks is shared with the room and with the notes before and after it.
+type commitNote struct {
+	seq            uint64
+	contentChanged bool
+	asks           map[string]struct{}
+	verdict        schemaVerdict
+	touched        []touchedBlock
+}
+
+// touchedBlock is one top-level block a commit touched: its block id, as the rendering state
+// recorded it ("" for none; a deleted block's as recorded before the commit, every other's as
+// read after it), and how the commit touched it.
+type touchedBlock struct {
+	id   string
+	kind blockTouch
+}
+
+// blockTouch is how a commit touched a top-level block. A block moved is one deleted and one
+// inserted.
+type blockTouch uint8
+
+const (
+	blockTouchChanged blockTouch = iota + 1
+	blockTouchInserted
+	blockTouchDeleted
+)
+
+// String is the word a commit note's JSON gives the touch.
+func (k blockTouch) String() string {
+	switch k {
+	case blockTouchChanged:
+		return "changed"
+	case blockTouchInserted:
+		return "inserted"
+	case blockTouchDeleted:
+		return "deleted"
 	}
-	if published != nil && r.standsAt(rendering.forkReadMark) {
-		if rendered := rendering.rendered; rendered != nil {
-			if r.rendering != nil && r.rendering.markdown == rendered.markdown {
-				r.paths.observerReused.Add(1)
-				return false, nil
+	return ""
+}
+
+// MarshalJSON writes the note as {"seq", "contentChanged", "asks", "verdict", "touched"}: asks
+// sorted, touched sorted by kind and then id, and each an array even when empty.
+func (n *commitNote) MarshalJSON() ([]byte, error) {
+	type touchedJSON struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	}
+	asks := make([]string, 0, len(n.asks))
+	for id := range n.asks {
+		asks = append(asks, id)
+	}
+	slices.Sort(asks)
+	touched := make([]touchedJSON, len(n.touched))
+	for index, block := range n.touched {
+		touched[index] = touchedJSON{ID: block.id, Kind: block.kind.String()}
+	}
+	slices.SortFunc(touched, func(a, b touchedJSON) int {
+		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return json.Marshal(struct {
+		Seq            uint64        `json:"seq"`
+		ContentChanged bool          `json:"contentChanged"`
+		Asks           []string      `json:"asks"`
+		Verdict        string        `json:"verdict"`
+		Touched        []touchedJSON `json:"touched"`
+	}{n.seq, n.contentChanged, asks, n.verdict.String(), touched})
+}
+
+// roomBlock is one top-level child of the room's fragment as the rendering state records it: the
+// child (an element, or a text, which no document inside the schema holds at its top level), its
+// block id ("" for none), and the non-empty credited block ids its tree holds (each ask, decision
+// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them).
+type roomBlock struct {
+	node crdt.SharedType
+	id   string
+	asks []string
+}
+
+// takenRendering is a write's fork read (forkReadMark) and the commit position of the last commit
+// that took that write's rendering.
+type takenRendering struct {
+	mark forkReadMark
+	seq  uint64
+}
+
+// noteScratch is what the note reuses from one commit to the next, under the document's write
+// lock: the touched blocks, the old blocks' indices, the new blocks and the trees read of them by
+// index, the runs a splice reads, and a spare list of blocks. Each is cleared when the note
+// returns, so it holds no reference to a block between commits.
+type noteScratch struct {
+	changed     map[crdt.SharedType]struct{}
+	tops        map[crdt.SharedType]topBlockResult
+	path        []crdt.SharedType
+	index       map[crdt.SharedType]int
+	reread      []int
+	droppedAsks bool
+	nodes       []*pmdoc.Node
+	runs        []pmdoc.BlockRun
+	spare       []roomBlock
+}
+
+// clear drops every reference the scratch holds, keeping its storage unless tops grew past
+// maxMemoizedTopTypes.
+func (s *noteScratch) clear() {
+	clear(s.changed)
+	if len(s.tops) > maxMemoizedTopTypes {
+		s.tops = nil
+	} else {
+		clear(s.tops)
+	}
+	clear(s.path)
+	clear(s.index)
+	clear(s.nodes)
+	clear(s.spare)
+	s.droppedAsks = false
+	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
+}
+
+// commitHooks are the service's test hooks of the rooms' commit notes, deliveries and queued
+// classes. Each is nil outside tests; a test sets it before the room loads, and may clear it while
+// rooms commit, so each is held atomically.
+type commitHooks struct {
+	// afterCommitNote runs inside the note, under the document's write lock, once the note is
+	// complete, with the note's JSON. While it is set every note is also recorded for
+	// CommitNotesForTest.
+	afterCommitNote atomic.Pointer[func(room string, note []byte)]
+	// afterClassDelivered runs under deliver for each entry a drain hands over, a replay too,
+	// before the room's classifier queues it, with the room instance's cursor, the entry's
+	// position (0 for a replay), the entry and its note (nil for a replay).
+	afterClassDelivered atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
+	// afterClassQueued runs in queueUpdateClass, under the room state's lock, with the class it
+	// queues.
+	afterClassQueued atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
+	// afterForkPointPosition runs inside forkPoint's live-document read, after it has read the
+	// commit position and before it copies the document.
+	afterForkPointPosition atomic.Pointer[func(room string)]
+	// beforeReadPointDrain runs in atPoint after its live-document read has returned and before
+	// its drain under deliver.
+	beforeReadPointDrain atomic.Pointer[func(room string)]
+	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
+	// returned (with the snapshot taken) and before it installs its entry.
+	beforeResidentBuildPublish atomic.Pointer[func(room string)]
+	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
+	beforeStoredTextCounts atomic.Pointer[func(room string)]
+}
+
+// note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
+// lock for each commit it notes, before it logs the commit and before any observer runs, with
+// view, a read of the state the commit left. It moves the commit position and, where the commit
+// changed anything under the fragment, the fragment generation of the resident read, clearing its
+// entry, rendering and flight; classifies the commit (roomRendering) through view's reads
+// alone; brings the rendering state to the state the commit left; offers the resident read this
+// commit's rendering at the generation it moved to; and answers the commit's commitNote.
+//
+// A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
+// released): the commit counts as a content change with no ask blocks known and an unknown
+// verdict, and the room drops its rendering, so the commits after it render whole until one
+// renders.
+func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
+	r.seq++
+	note := &commitNote{seq: r.seq}
+	moved := false
+	fragment := r.fragment
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !moved {
+				r.moveGeneration()
 			}
-			if askBlocks := rendering.askBlocks; askBlocks != nil {
-				// The operation's rendering is its own value, which the replica takes
-				// whole: it holds nothing of the ask block ids beside it. The write
-				// rendered this state, so it is inside the schema, whatever the replica's
-				// rendering before it said.
-				r.rendering = rendered
-				r.recordVerdict(nil)
-				r.paths.observerReused.Add(1)
-				return true, func() map[string]struct{} { return askBlocks }
+			r.rendering, r.asks = nil, nil
+			r.verdict.Store(int32(verdictUnknown))
+			r.blocks = appendChildBlocks(nil, view, fragment)
+			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
+			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
+		}
+		r.scratch.clear()
+		r.noted(note)
+		value = note
+	}()
+	root := crdt.SharedType(fragment)
+	if r.scratch.changed == nil {
+		r.scratch.changed = make(map[crdt.SharedType]struct{})
+	}
+	changed := r.scratch.changed
+	fragmentChanged, inFragment := false, false
+	for _, kind := range view.ChangedTypes() {
+		block, under := r.scratch.topLevelBlock(root, kind)
+		switch {
+		case !under:
+		case block == nil:
+			fragmentChanged, inFragment = true, true
+		default:
+			changed[block], inFragment = struct{}{}, true
+		}
+	}
+	if inFragment {
+		r.moveGeneration()
+	}
+	moved = true
+
+	before := r.rendering
+	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
+	published, taken := r.publishedOn(txn, view)
+	switch {
+	case stale:
+	case taken:
+		if r.rereadAsks(view, blocks) {
+			r.paths.noteReused.Add(1)
+			r.take(note, before, published.rendering)
+			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
+			r.finish(blocks, fragmentChanged, inFragment)
+			return note
+		}
+	case !inFragment && before != nil:
+		r.paths.noteUntouched.Add(1)
+		note.asks, note.verdict = r.asks, verdictInsideSchema
+		return note
+	case before != nil && len(note.touched) <= maxTouchedBlocks:
+		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
+			r.paths.noteIncremental.Add(1)
+			r.take(note, before, spliced)
+			r.finish(blocks, fragmentChanged, inFragment)
+			return note
+		}
+	}
+	if stale {
+		blocks = r.childBlocks(view, fragment)
+	}
+	r.renderWhole(view, fragment, blocks, note, before)
+	r.finish(blocks, fragmentChanged || stale, inFragment)
+	return note
+}
+
+// moveGeneration moves the resident read's fragment generation and drops its entry, rendering and
+// flight, which describe the generation before. The caller is the note, under the document's
+// write lock.
+func (r *roomRendering) moveGeneration() {
+	cache := &r.resident
+	cache.mu.Lock()
+	cache.generation++
+	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	cache.mu.Unlock()
+}
+
+// touch records on note the top-level blocks the commit touched - each block a changed type lies
+// in, and, where the fragment itself changed, every child inserted and every one deleted, found by
+// comparing each of the fragment's children (crdt.YXmlFragment.EachChild), elements and texts
+// alike, with blocks - with no cap, and answers the blocks the commit left: blocks itself, written
+// in place, for a commit that did not change the fragment, and otherwise a new list in the
+// scratch's spare. Each changed and inserted block's id is read again, and its index listed in the
+// scratch's reread for its ask ids (rereadAsks); the runs a splice reads (pmdoc.BlockRun) are left
+// in the scratch. stale says blocks did not hold what the fragment held before the commit - a
+// changed block that is not among them, or a child the walk cannot name - which only a whole
+// render, rebuilding them, answers.
+func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fragmentChanged bool, note *commitNote) (blocks []roomBlock, stale bool) {
+	scratch := &r.scratch
+	changed := scratch.changed
+	old := r.blocks
+	if !fragmentChanged {
+		if len(changed) == 0 {
+			return old, false
+		}
+		hits := 0
+		for index := range old {
+			edit := pmdoc.BlockKept
+			if _, hit := changed[old[index].node]; hit {
+				hits++
+				edit = pmdoc.BlockChanged
+				old[index].id = blockIDOf(view, old[index].node)
+				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
+				scratch.reread = append(scratch.reread, index)
+			}
+			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
+			if hits == len(changed) {
+				if rest := len(old) - index - 1; rest > 0 {
+					scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockKept, rest)
+				}
+				break
+			}
+		}
+		return old, hits != len(changed)
+	}
+	if scratch.index == nil {
+		scratch.index = make(map[crdt.SharedType]int, len(old))
+	}
+	for index, block := range old {
+		scratch.index[block.node] = index
+	}
+	next := scratch.spare[:0]
+	taken := 0
+	deleteThrough := func(end int) {
+		for ; taken < end; taken++ {
+			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
+			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
+			if len(old[taken].asks) > 0 {
+				// Its ask ids leave the room's set, which is made again (rereadAsks).
+				scratch.droppedAsks = true
 			}
 		}
 	}
-	return r.updateChangesMarkdown(room)
+	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		node, named := child.(crdt.SharedType)
+		if !named {
+			stale = true
+			return false
+		}
+		at, kept := scratch.index[node]
+		if kept && at >= taken {
+			deleteThrough(at)
+			taken = at + 1
+			block := old[at]
+			edit := pmdoc.BlockKept
+			if _, hit := changed[node]; hit {
+				edit = pmdoc.BlockChanged
+				block.id = blockIDOf(view, node)
+				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
+				scratch.reread = append(scratch.reread, len(next))
+			}
+			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
+			next = append(next, block)
+			return true
+		}
+		block := roomBlock{node: node, id: blockIDOf(view, node)}
+		note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchInserted})
+		scratch.reread = append(scratch.reread, len(next))
+		scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockInserted, 1)
+		next = append(next, block)
+		return true
+	})
+	deleteThrough(len(old))
+	scratch.spare = next
+	return next, stale
 }
 
-// consumed counts update, which the replica has just applied or handed to recover, in foreign
-// unless a published live write committed it. For such a write's update it returns the origin and
-// takes the operation's rendering out of it (liveWriteOrigin.rendering), so nothing of it - its
-// markdown, its layout or its ask blocks - outlives the update's classification; any other update
-// gets nil and no rendering. The caller holds mu.
-func (r *renderedReplica) consumed(update crdt.LoggedUpdate) (*liveWriteOrigin, publishedRendering) {
-	published, _ := update.Origin.(*liveWriteOrigin)
+// appendChildBlocks appends fragment's top-level children as roomBlocks, with their block ids read
+// through view and no ask ids, to dst.
+func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
+	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		node, _ := child.(crdt.SharedType)
+		dst = append(dst, roomBlock{node: node, id: blockIDOf(view, node)})
+		return true
+	})
+	return dst
+}
+
+// childBlocks is the fragment's children as blocks, with their ids and no ask ids, in the
+// scratch's spare: what a whole render after a commit that left blocks stale starts from.
+func (r *roomRendering) childBlocks(view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
+	r.scratch.spare = appendChildBlocks(r.scratch.spare[:0], view, fragment)
+	return r.scratch.spare
+}
+
+// blockIDOf is node's block id, read through view: its pmdoc.BlockIDAttr attribute, "" for a block
+// carrying none and for a child that is not an element.
+func blockIDOf(view *crdt.ApplyView, node crdt.SharedType) string {
+	element, ok := node.(*crdt.YXmlElement)
+	if !ok {
+		return ""
+	}
+	value, _ := view.XMLAttribute(element, pmdoc.BlockIDAttr)
+	id, _ := value.(string)
+	return id
+}
+
+// readBlock is the tree of blocks[index], read through view (pmdoc.ReadBlockForRenderingInView)
+// once for the commit and kept in the scratch by index, so a splice and the ask ids read it once.
+// A child that is not an element has no tree.
+func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, index int) (*pmdoc.Node, error) {
+	nodes := &r.scratch.nodes
+	if len(*nodes) != len(blocks) {
+		*nodes = slices.Grow((*nodes)[:0], len(blocks))[:len(blocks)]
+	}
+	if tree := (*nodes)[index]; tree != nil {
+		return tree, nil
+	}
+	element, ok := blocks[index].node.(*crdt.YXmlElement)
+	if !ok {
+		return nil, pmdoc.ErrSchema
+	}
+	tree, err := pmdoc.ReadBlockForRenderingInView(view, element)
+	if err != nil {
+		return nil, err
+	}
+	(*nodes)[index] = tree
+	return tree, nil
+}
+
+// askIDsOf is the non-empty credited block ids tree holds (pmdoc.WalkCreditedBlocks), the ids
+// askBlockIDs collects for a whole document, nil for none.
+func askIDsOf(tree *pmdoc.Node) []string {
+	var ids []string
+	pmdoc.WalkCreditedBlocks(tree, func(id string) {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	})
+	return ids
+}
+
+// askUnion is the union of blocks' ask block ids.
+func askUnion(blocks []roomBlock) map[string]struct{} {
+	union := make(map[string]struct{})
+	for _, block := range blocks {
+		for _, id := range block.asks {
+			union[id] = struct{}{}
+		}
+	}
+	return union
+}
+
+// rereadAsks reads again, through view, the ask ids of each changed and inserted block the commit
+// left (touch's reread) - whatever the markdown did, since an id can change while the markdown
+// does not (the renderer writes U+0000 in a block id as U+FFFD) - and makes the room's set: its
+// own, shared, where no block the commit changed, inserted or deleted held an ask block before it
+// or holds one after, and otherwise the union of every block's. A room holding no rendering knows
+// no block's ask ids (asks is nil), so every block's are read. It reports false where a block does
+// not read, which only a whole render answers.
+func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) bool {
+	again := r.scratch.droppedAsks
+	reread := func(index int) bool {
+		tree, err := r.readBlock(view, blocks, index)
+		if err != nil {
+			return false
+		}
+		asks := askIDsOf(tree)
+		if len(asks) > 0 || len(blocks[index].asks) > 0 {
+			again = true
+		}
+		blocks[index].asks = asks
+		return true
+	}
+	if r.asks == nil {
+		again = true
+		for index := range blocks {
+			if !reread(index) {
+				return false
+			}
+		}
+	} else {
+		for _, index := range r.scratch.reread {
+			if !reread(index) {
+				return false
+			}
+		}
+	}
+	if !again {
+		return true
+	}
+	r.asks = askUnion(blocks)
+	return true
+}
+
+// takenPublish is the rendering a published live write's commit takes in place of one of its own
+// (publishedOn), with the write's fork read.
+type takenPublish struct {
+	rendering *layoutRendering
+	mark      forkReadMark
+}
+
+// publishedOn answers the rendering the commit takes from the live write that published it, and
+// whether it takes one. It takes the write's operation's rendering (liveWriteOrigin.rendering,
+// which applyLive made of the fork the operation left) only when all of these hold, each read under
+// the write lock and in this order, so the last runs only for a publish that met the others:
+//
+//   - the commit's origin is the write's *liveWriteOrigin, and the rendering holds markdown, layout
+//     and block offsets;
+//   - the write's fork was read warm, at position p of this room instance, where the room held no
+//     pending delete range (forkReadMark);
+//   - every commit of this room instance since p is an earlier publish of the same write that took
+//     its rendering here: for the write's first publish the position before this commit is p, and
+//     for a later one the last commit that took a rendering (lastTaken) is that write's, at the
+//     position before this commit;
+//   - the state vector the commit left (crdt.ApplyView.StateVector) is the fork's after the
+//     operation (publishedRendering.forkVector).
+//
+// The room's state is then the fork's. The fork is a copy of the room at p with its pending queue
+// (crdt.Doc.Clone). A state vector counts only integrated structs, a struct a drain integrates
+// moves its client's clock, and the fork's own transactions never retry its pending queue, which
+// only a remote apply retries: so equal vectors say the publish integrated the operation's structs
+// and released no parked struct, whichever client a parked struct waits on. A parked delete range
+// applies when a struct of its client integrates and moves no clock, which no vector shows, hence
+// the condition on delete ranges at p. An update made on the room's own state parks nothing, and
+// by induction each later publish of the write lands on the state the fork held before that
+// operation. Any other commit since p - a format cleanup after a publish, a browser's keystroke -
+// breaks the chain, and the commit is classified from the state it left. The rendering leaves the
+// origin either way, so nothing of it outlives this note.
+func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView) (takenPublish, bool) {
+	published, _ := txn.Origin.(*liveWriteOrigin)
 	if published == nil {
-		r.foreign.Add(1)
-		return nil, publishedRendering{}
+		return takenPublish{}, false
 	}
 	rendering := published.rendering
 	published.rendering = publishedRendering{}
-	return published, rendering
-}
-
-// mark is the replica's epoch and foreign count as of now, epoch first: what an exact read of the
-// replica records beside the state it copies (atPoint, warmFork). An exact read holds mu while
-// it reads both; a reader without mu sees counts that can only move on, the safe way.
-func (r *renderedReplica) mark() forkReadMark {
-	return forkReadMark{epoch: r.epoch.Load(), foreign: r.foreign.Load(), warm: true}
-}
-
-// standsAt reports whether mark is a warm fork read's and the replica still stands at its epoch
-// and foreign count: since that read it has consumed only published live writes' commits.
-func (r *renderedReplica) standsAt(mark forkReadMark) bool {
-	return mark.warm && r.epoch.Load() == mark.epoch && r.foreign.Load() == mark.foreign
-}
-
-// start makes the replica from base, the room's state as of just before the first update its log
-// hands over, or as an exact read of a room with no replica copied it (atPoint), and takes
-// base's rendering (replicaRendering) as the one the replica's next update is measured against.
-// It subscribes noteChangedTypes to the new document's transactions once base is applied, with
-// that document's own fragment, so what it records is each later update's (startAt). A base that
-// does not apply leaves no replica (recover).
-//
-// The replica's first run takes the load's rendering (loaded) as base's rather than render base,
-// when the rendering is still there: a weak pointer that no longer answers it, or a load that made
-// none (a document outside the schema), leaves the run to render base, as every run after a
-// recover does. start clears loaded either way, base applied or not, so no later run takes it.
-// The load's rendering is base's exactly:
-//
-//   - base is the room's whole state as of just before the first transaction to run on it after
-//     its log opened: ygo encodes it under the document's lock before that transaction's fn runs,
-//     for each open log still waiting for one (sjawhar/ygo v1.55.1-sami.2, crdt/update_log.go,
-//     OpenUpdateLog and recordUpdateLogBases; crdt/doc.go, transactInternal), and only a
-//     transaction changes the state, so base is the state the log opened on;
-//   - the load's rendering is of that same state. A load that read the store itself renders the
-//     room's tree before it opens the log (onLoadDocument), and nothing commits on the room in
-//     between: ygo hands the room's document to no peer or caller until the load hook returns
-//     (provider/websocket/server.go, loadRoom closes the room's ready barrier after it), and the
-//     load hands the document to nothing between the render and OpenUpdateLog. A load that took a
-//     cold socket's preload renders nothing at all: its rendering is the one that socket's
-//     admission made, and the load takes the admission's state and its rendering together only
-//     while the durable head still stands at the version that admission read (takePreload), so the
-//     state the room decoded is the state that rendering was made of. Either way the state the
-//     load's rendering is of is the state the log opened on, which is base;
-//   - rendering is deterministic over one state, and the load's read of the tree (pmdoc.Read)
-//     differs from the one here (pmdoc.ReadForRendering) only in copying the attribute values it
-//     reads, which the render does not write.
-//
-// A run after a recover starts from the base the log records at some later commit
-// (crdt.UpdateLog.Reset), which the load never rendered; recover clears loaded too, so even a
-// recover before the first run leaves nothing to take. The caller holds mu.
-func (r *renderedReplica) start(room string, base []byte) {
-	doc := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(doc, base, nil); err != nil {
-		logTo(r.logger).Error("dispatch: make the document's rendered copy", "room", room, "error", err)
-		r.loaded = weak.Pointer[replicaRendering]{}
-		r.doc, r.fragment, r.rendering = nil, nil, nil
-		r.verdict.Store(int32(verdictUnknown))
-		return
+	rendered, mark := rendering.rendered, rendering.forkReadMark
+	if rendered == nil || rendered.layout == nil || rendered.offsets == nil {
+		return takenPublish{}, false
 	}
-	r.startAt(doc)
+	if mark.cursor == nil || mark.cursor != r.cursor || !mark.noPendingDeletes {
+		return takenPublish{}, false
+	}
+	before := r.seq - 1
+	if before != mark.seq && r.lastTaken != (takenRendering{mark: mark, seq: before}) {
+		return takenPublish{}, false
+	}
+	if !maps.Equal(view.StateVector(), rendering.forkVector) {
+		return takenPublish{}, false
+	}
+	return takenPublish{rendering: rendered, mark: mark}, true
 }
 
-// startFromRead is the replica started from doc, the copy a read of the room has just taken
-// (snapshotDocument), for that read to walk while it holds mu, which the caller releases. It
-// returns nil, taking nothing and holding nothing, for a replica the copy cannot start, and the
-// read walks its copy as it did before. The copy is taken either way (holdLive), so a read pays
-// for this the replica's render alone, once for the room.
-//
-// The copy stands for the room only while the room has committed nothing the replica has yet to
-// take: a replica holding no document whose log holds no update, read here after the copy was
-// taken, and standing at epoch, the epoch the read found before it took the copy. The copy
-// encodes under the room's own document lock, so a transaction committing while it is taken
-// either logged its update, which this read of the log sees, or had not reached the lock when
-// the encode read the room. So a copy this starts the replica from is the room as of its last
-// commit, which is the state the log's own base would start the replica from: the first
-// transaction to commit after this records that same state as the base, which takeLocked then
-// passes over.
-//
-// The epoch is what tells that state from the one a recover leaves, which is the same state and
-// means the opposite: a commit the replica could not place emptied the log (crdt.UpdateLog.Reset)
-// and dropped the document, so the room holds commits the copy was taken before. recover draws a
-// fresh epoch for every such restart, under mu, so a replica still at the epoch the read found
-// has recovered neither since that read nor while this call waited for mu. Installed across a
-// recover, the copy would answer every later read of the room as the room without those commits:
-// the room's next commit records a fresh base that takeLocked passes over, the replica holding a
-// document again, and the updates built on what it lost wait in its pending set until the room
-// unloads.
-func (r *renderedReplica) startFromRead(doc *crdt.Doc, epoch uint64) *crdt.Doc {
-	if r.waiting.Load() > 0 || !r.mu.TryLock() {
+// take makes rendering, a rendering inside the schema of the state the commit left, the room's, and
+// records on note whether the markdown changed and the room's ask set. A rendering whose markdown
+// equals the one before keeps that string, so the room holds one.
+func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering) {
+	if before != nil && before != rendering && before.markdown == rendering.markdown {
+		kept := *rendering
+		kept.markdown = before.markdown
+		rendering = &kept
+	}
+	note.contentChanged = before == nil || before.markdown != rendering.markdown
+	note.asks, note.verdict = r.asks, verdictInsideSchema
+	r.rendering = rendering
+	r.verdict.Store(int32(verdictInsideSchema))
+}
+
+// splice is the room's rendering after the commit, spliced from before (pmdoc.Layout.Splice) with
+// the runs touch left, each block Splice reads read through view, or nil where a child is not an
+// element or a guard of Splice declines.
+func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
+	for _, block := range blocks {
+		if _, element := block.node.(*crdt.YXmlElement); !element {
+			return nil
+		}
+	}
+	read := func(index int) (*pmdoc.Node, error) {
+		if index < 0 || index >= len(blocks) {
+			return nil, pmdoc.ErrSchema
+		}
+		return r.readBlock(view, blocks, index)
+	}
+	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	if !ok {
 		return nil
 	}
-	if r.doc != nil || r.log.Pending() > 0 || r.epoch.Load() != epoch {
-		r.mu.Unlock()
-		return nil
-	}
-	r.startAt(doc)
-	return doc
+	return layoutRenderingWith(markdown, offsets, layout)
 }
 
-// startAt makes doc the replica's document and takes its rendering as the one the replica's next
-// update is measured against: the load's rendering (loaded) where the replica still holds it, as
-// start says, and a render of doc otherwise. It subscribes noteChangedTypes to doc's transactions,
-// with doc's own fragment, so what it records is each later update's. The caller holds mu.
-func (r *renderedReplica) startAt(doc *crdt.Doc) {
-	loaded := r.loaded.Value()
-	r.loaded = weak.Pointer[replicaRendering]{}
-	fragment := doc.GetXmlFragment(fragmentName)
-	r.doc, r.fragment = doc, fragment
-	doc.OnAfterTransaction(func(txn *crdt.Transaction) { noteChangedTypes(txn, fragment, &r.touched) })
-	if loaded != nil {
-		r.rendering = loaded
-		r.recordVerdict(nil)
-		r.paths.catchUpFromLoad.Add(1)
+// renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
+// render of a document is (renderPathCounts, countDocumentRender), and records the class on note:
+// a rendering that changed the markdown or not, with the ask ids of its tree, from which every
+// block's are made again; or, for a state that does not render, a content change with no ask
+// blocks known and the verdict its error gives (verdictOf), which drops the room's rendering, so
+// the commits after it render whole until one renders.
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
+	r.paths.noteRendered.Add(1)
+	tree, err := pmdoc.ReadInView(view, fragment)
+	var rendering *layoutRendering
+	if err != nil {
+		err = documentSchemaError(err)
+	} else {
+		rendering, err = layoutRenderingOf(tree)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrDocOutsideSchema):
+			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", LoggedError(err))
+		case errors.Is(err, ErrDocNewerContent):
+			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", r.room, "error", LoggedError(err))
+		default:
+			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", LoggedError(err))
+		}
+		verdict := verdictOf(err)
+		r.rendering, r.asks = nil, nil
+		r.verdict.Store(int32(verdict))
+		note.contentChanged, note.asks, note.verdict = true, nil, verdict
 		return
 	}
-	r.paths.catchUpRendered.Add(1)
-	r.rendering = nil
-	markdown, _, layout, err := renderDocumentForUpdate(r.fragment)
-	if err == nil {
-		r.rendering = &replicaRendering{markdown: markdown, layout: layout}
-	}
-	r.recordVerdict(err)
+	r.asks = asksOfTree(view, blocks, tree)
+	r.take(note, before, rendering)
 }
 
-// recover answers a replica that could not take an update, which leaves it holding no state the
-// room had: the log hands over every update it holds and records a fresh base at the room's next
-// commit (crdt.UpdateLog.Reset), so the replica starts again exactly there, at a fresh epoch. Each
-// update it could not place - the rest of this drain and what the reset handed over - is consumed
-// all the same (consumed), and noted as a content change with no ask blocks, since nothing
-// tells what it changed: crediting a connected browser with an edit that changed nothing loses
-// less than an edit credited to nobody. The replica drops the load's rendering (loaded), if its
-// first run has not taken it: nothing ties the base the reset records to the state the load
-// rendered (start).
-func (r *renderedReplica) recover(room string, unplaced []crdt.LoggedUpdate, note func(update crdt.LoggedUpdate, changed bool, asks func() map[string]struct{})) {
-	unplaced = append(unplaced, r.log.Reset()...)
-	r.doc, r.fragment, r.rendering = nil, nil, nil
-	r.loaded = weak.Pointer[replicaRendering]{}
-	r.verdict.Store(int32(verdictUnknown))
-	r.touched.reset()
-	r.epoch.Store(replicaEpochs.Add(1))
-	for _, update := range unplaced {
-		r.consumed(update)
-	}
-	logTo(r.logger).Error("dispatch: the document's rendered copy starts again at the room's next commit; updates it could not place count as content changes",
-		"room", room, "updates", len(unplaced))
-	for _, update := range unplaced {
-		note(update, true, nil)
-	}
-}
-
-// atPoint reads live, the room document this replica follows, as of an exact commit position:
-// take reads the replica under mu, and the call answers seq, the position of the last commit the
-// state take read holds, every update through which has a class in the room's queue, read, what
-// the replica knows of that state beyond the state itself (replicaRead), and settles, for the
-// updates it classified, as observe does. A durable writer that forks or versions the room from
-// what take reads stores those updates first (flushThrough), so what it writes follows the room's
-// commit order.
-//
-// It waits for mu as the update observer does and drains the log as the observer would,
-// classifying what it drains, so the replica then holds the room through its last drained update.
-// take is handed that position and the replica's document - an encode (Service.readPoint), a
-// clone (Service.forkPoint) or a walk of its tree (Service.treePoint) - and a take that wants the
-// room at one position alone reads nothing where the drain left the replica elsewhere
-// (Service.forkPoint's at). mu is released as soon as take returns: the caller does its database
-// work holding no replica lock.
-//
-// A replica holding no state - the room has had no transaction since its load, or the replica is
-// in its recover state, waiting for the base the room's next commit records - has no document for
-// take to read, so the room's state is taken from live under live's document lock instead. That
-// copy is exact when the log hands over nothing after it: every commit before the log's last
-// reset (or its opening) was handed over, and classified, before it (UpdateLog.Reset hands over
-// every update it holds), and the first commit after it records a base before its transaction
-// runs, under the same document lock the copy takes. A base the log hands over after the copy
-// means a commit ran; the replica then starts from it, and the read is taken again. The caller
-// must not hold live's document lock.
-//
-// A copy found exact that way starts the replica, as a plain read's does (startFromRead), so a
-// room nothing has written in this process - the room a cold write's settlement loads
-// (publishLiveWrite), or one opened to be read - is copied once for the room rather than once a
-// read, and the room's next commit measures against this copy rather than building a second
-// document beside the one the room already holds. It is the room as of its last commit, which is
-// what the replica starts from: it was taken, and found exact, holding mu, which the observer
-// takes for every commit it classifies and recover takes to start the replica again, so no
-// commit and no recover lies between the copy and the start. startFromRead, whose copy is taken
-// without mu, says what it takes to know the same there.
-//
-// take then reads the replica's own document, as it does at every other position, so copied is
-// nil for every read take ran on. copied is the caller's, to decode once mu is released, only
-// where the copy could not start the replica (start): the one read take does not run for.
-func (r *renderedReplica) atPoint(room string, live *crdt.Doc, take func(seq uint64, doc *crdt.Doc)) (copied []byte, seq uint64, read replicaRead, settles bool) {
-	r.lockForUpdate()
-	defer r.mu.Unlock()
-	settles, _, _ = r.drainLocked(room)
-	for r.doc == nil {
-		state := crdt.EncodeStateAsUpdateV1(live, nil)
-		base, updates := r.log.Drain()
-		if base == nil && len(updates) == 0 {
-			// A copy the replica cannot start rendered nothing, so nothing vouches for its
-			// rendering; its mark names the run of the replica the copy was taken in either
-			// way. A copy that starts it is the replica's document from here on, which take
-			// reads as it reads the replica at any other position.
-			r.start(room, state)
-			if r.doc == nil {
-				return state, r.seq, replicaRead{mark: r.mark()}, settles
-			}
+// asksOfTree makes every block's ask ids again from tree, the whole tree the commit left, and
+// answers their union: block by block where tree holds one top-level node for each of the
+// fragment's children, each an element, and otherwise by reading each block through view.
+func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[string]struct{} {
+	byChild := tree != nil && len(tree.Children) == len(blocks)
+	for _, block := range blocks {
+		if _, element := block.node.(*crdt.YXmlElement); !element {
+			byChild = false
 			break
 		}
-		took, _, _ := r.takeLocked(room, base, updates)
-		settles = settles || took
 	}
-	take(r.seq, r.doc)
-	read = replicaRead{mark: r.mark()}
-	if r.rendering != nil {
-		read.markdown = &r.rendering.markdown
+	for index := range blocks {
+		var asks []string
+		if byChild {
+			asks = askIDsOf(tree.Children[index])
+		} else if element, ok := blocks[index].node.(*crdt.YXmlElement); ok {
+			if block, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
+				asks = askIDsOf(block)
+			}
+		}
+		blocks[index].asks = asks
 	}
-	return nil, r.seq, read, settles
+	return askUnion(blocks)
 }
 
-// replicaRead is what a read of the replica at an exact commit position (atPoint) knows of the
-// state it copied beyond the state itself: mark, the replica's epoch and foreign count there, and
-// markdown, the replica's rendering of that very state, nil for a replica that rendered none - one
-// outside the schema, or one a copy taken from the room itself could not start. Both are
-// read under the replica's lock and after the drain that brought the replica to the position, so
-// the rendering is of the state the read copied, and a replica that still stands at the mark has
-// consumed only published live writes' commits since (standsAt). A live write's fork read keeps
-// both (warmFork). The markdown points into the replica's own rendering, which no one writes in
-// place: the replica replaces the rendering with a new one, never mutates the one it held
-// (replicaRendering), so the reader may keep the markdown once mu is released.
-type replicaRead struct {
+// finish brings the rendering state to the commit: the blocks it left, which replace the room's
+// list where the commit made a new one (replaced), the old list going to the scratch for the next
+// such commit; and, for a commit that changed anything under the fragment, the resident read's
+// rendering at the generation the commit moved to, where the room holds one (a rendering always
+// holds block offsets), so a resident read inside a View renders nothing for this version and
+// shares its markdown.
+func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
+	if replaced {
+		old := r.blocks
+		r.blocks = blocks
+		clear(old)
+		r.scratch.spare = old[:0]
+	}
+	if !inFragment || r.rendering == nil {
+		return
+	}
+	r.resident.mu.Lock()
+	r.resident.rendering = r.rendering
+	r.resident.mu.Unlock()
+}
+
+// noted runs the test's commit note hook, still under the write lock, and records the note's JSON
+// for CommitNotesForTest while a hook is set.
+func (r *roomRendering) noted(note *commitNote) {
+	if r.hooks == nil {
+		return
+	}
+	hook := r.hooks.afterCommitNote.Load()
+	if hook == nil {
+		return
+	}
+	raw, err := json.Marshal(note)
+	if err != nil {
+		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
+		return
+	}
+	r.notes = append(r.notes, raw)
+	(*hook)(r.room, raw)
+}
+
+// drainedOutcome is what one slice of delivered log entries asks of the room's settlement: whether
+// any entry is one a settlement follows, whether any changed the content, and whether any was made
+// on this process.
+type drainedOutcome struct {
+	settles bool
+	changed bool
+	local   bool
+}
+
+// drain waits for deliver, drains the room's update log and delivers every entry it holds
+// (takeEntries). It reports whether the drain handed over a log base and splits the settlement
+// outcomes between entries at or before through and entries past it: through == math.MaxUint64
+// sends every entry to before.
+func (r *roomRendering) drain(through uint64) (hasBase bool, before, after drainedOutcome) {
+	r.deliver.Lock()
+	defer r.deliver.Unlock()
+	base, entries := r.log.Drain()
+	before, after = r.takeEntries(entries, through)
+	return base != nil, before, after
+}
+
+// observe is a drainer's turn with the room's log: it delivers every entry the log holds and
+// answers their settlement outcome.
+func (r *roomRendering) observe() drainedOutcome {
+	_, got, _ := r.drain(math.MaxUint64)
+	return got
+}
+
+// allClassified reports whether every commit the room has taken is classified: deliver is free and
+// the log holds no commit. ygo logs each commit under the document's lock, before any read of the
+// room can see it, and every drain holds deliver from the log it empties until it has handed each
+// entry it took to the room's classifier (drain, takeEntries), which queues its class
+// (classifyDrained, queueUpdateClass). So a free deliver over an empty log says no commit is
+// between the room and its class. A deliver another holds says nothing of the log - a drain holds
+// it, or the load as it drops the log's base (dropLogBase) - so it answers false. It only tries
+// deliver: it waits for no drain.
+func (r *roomRendering) allClassified() bool {
+	if !r.deliver.TryLock() {
+		return false
+	}
+	unclassified := r.log.Pending()
+	r.deliver.Unlock()
+	return unclassified == 0
+}
+
+// position is the room's commit position (seq), read inside one read of live.
+func (r *roomRendering) position(live *crdt.Doc) uint64 {
+	var seq uint64
+	live.View(func(*crdt.ApplyView) {
+		seq = r.seq
+	})
+	return seq
+}
+
+// dropLogBase records the update log's initial base with one empty transaction on live and drains
+// the log under deliver to drop it before the load arms the commit note: ygo's OpenUpdateLog
+// records a whole-state base on the first transaction after it opens and keeps it until Drain.
+func (r *roomRendering) dropLogBase(live *crdt.Doc) {
+	live.Transact(func(*crdt.Transaction) {})
+	r.deliver.Lock()
+	_, _ = r.log.Drain()
+	r.deliver.Unlock()
+}
+
+// takeEntries delivers what one drain of the room's log handed over, in commit order: each entry
+// to the room's classifier (classify) with its note's facts - its position, whether it changed
+// the markdown and, where it did, a copy of its ask set, which the classifier may keep - having
+// first handed it to the test's delivery hook (commitHooks.afterClassDelivered). An entry with no
+// note whose update is the empty update is a replay (ygo logs one for a commit that changed
+// nothing and parked only delete ranges the room held parked already): it commits nothing of the
+// room's state, so it takes no position and no class, and only its parked bytes are queued for
+// the store (classifyDrained). An entry with no note and an update is no commit ygo leaves
+// unnoted: it is delivered as a content change with no ask blocks known, at the next position,
+// and logged. Outcomes of entries with seq > split accumulate into after rather than through;
+// split == math.MaxUint64 sends every entry to through. The caller holds deliver.
+func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (through, after drainedOutcome) {
+	for _, entry := range entries {
+		note, _ := entry.Note.(*commitNote)
+		var seq uint64
+		var contentChanged bool
+		var asks map[string]struct{}
+		switch {
+		case note != nil:
+			seq, contentChanged = note.seq, note.contentChanged
+			if contentChanged {
+				asks = maps.Clone(note.asks)
+			}
+		case bytes.Equal(entry.Update, emptyUpdateV1):
+		default:
+			seq, contentChanged = r.delivered+1, true
+			logTo(r.logger).Error("dispatch: the room logged a commit its note did not note; it counts as a content change", "room", r.room, "position", seq)
+		}
+		if seq != 0 {
+			r.delivered = seq
+		}
+		if r.hooks != nil {
+			if hook := r.hooks.afterClassDelivered.Load(); hook != nil {
+				(*hook)(r.room, r.cursor, seq, entry, note)
+			}
+		}
+		if r.classify == nil || (seq == 0 && len(entry.Parked) == 0) {
+			continue
+		}
+		settled, credited, made := r.classify(entry, seq, contentChanged, asks)
+		target := &through
+		if seq > split {
+			target = &after
+		}
+		target.settles = target.settles || settled
+		target.changed = target.changed || credited
+		target.local = target.local || made
+	}
+	return through, after
+}
+
+// pointRead is what a read of the room at an exact commit position (atPoint) knows of the state
+// it copied beyond the state itself: mark, the room instance and that position (forkReadMark), and
+// markdown, the room's rendering of that very state, nil where nothing vouches for one. A live
+// write's fork read keeps both (warmFork).
+type pointRead struct {
 	mark     forkReadMark
 	markdown *string
 }
 
-// drainedSeq is atPoint without the read: it drains the room's log as the update observer would,
-// classifying what it drains, and returns the commit position the replica then stands at, every
-// update through which has a class in the room's queue, with whether an update it classified is
-// one the room's settlement follows. A position equal to an earlier read point's says the room has
-// committed nothing since that read: in the recover state too, since the log hands over, and the
-// replica counts, every commit there is.
-func (r *renderedReplica) drainedSeq(room string) (seq uint64, settles bool) {
-	r.lockForUpdate()
-	defer r.mu.Unlock()
-	settles, _, _ = r.drainLocked(room)
-	return r.seq, settles
-}
-
-// keepReplica makes the replica live's update observer keeps, moving through log, live's update
-// log, and lists it for live's reads (readLive) while live is resident (listResident). The listing
-// holds the replica weakly too, and the observer, which live holds, holds the replica, so the
-// replica, a whole copy of live, is collected with live and in the same cycle. A reader holding an
-// evicted instance of the room reaches that instance's replica or none, never its successor's. The
-// replica takes a fresh epoch (replicaEpochs), counts its paths on the service's renderPaths, and
-// learns what each update touched through noteChangedTypes (start).
-//
-// loaded is the rendering of live as log opened on it, or nil when the load made none: the load's
-// own render, or the rendering a cold socket's admission made of the state that load took in place
-// of reading the room itself, which is of that same state because the load takes it only while the
-// durable head still stands at the version the admission read (takePreload). The replica holds it
-// only weakly, for its first run to take in place of rendering its base (start): once the caller
-// drops it, nothing holds it, so it adds no resident memory and the next collection takes it.
-func (s *Service) keepReplica(live *crdt.Doc, log *crdt.UpdateLog, loaded *replicaRendering) *renderedReplica {
-	replica := &renderedReplica{log: log, paths: &s.renderPaths, logger: s.logger, loaded: weak.Make(loaded)}
-	replica.epoch.Store(replicaEpochs.Add(1))
-	listResident(&s.replicas, live, weak.Make(replica))
-	return replica
-}
-
-// readLive runs read against live, a room's resident document, as of one moment: live's replica
-// when it holds every update the room has committed (renderedReplica.hold), else a copy taken
-// under live's document lock (snapshotDocument) - whenever another holds the replica's lock or
-// the update observer waits for it, and in the moment between a commit and the observer that
-// classifies it. A copy taken because the room has committed nothing since it loaded starts the
-// replica instead of being thrown away (startFromRead), so a room read and never written is
-// copied once rather than once a read. A read never waits for the replica's lock here: the update
-// observer takes it for each peer update before ygo broadcasts the update to the room's other
-// browsers, so a read queued behind it would stall their keystrokes for its walk, and every read
-// queued behind that one too. The one read that waits for that lock is a read of a room behind
-// the stored head, which lists the room's not-yet-stored updates before it merges them into the
-// stored document (unstoredSnapshot through observeRoomDoc, storedWithUpdates): it takes the
-// lock as the observer does, for one drain of the room's update log and the renders that drain
-// classifies, and then it is a read of the store rather than of the room. It opens no transaction
-// on live, which would hold live's document lock, and so every browser's update to the room, for
-// the whole walk. The caller must not hold live's document lock - be inside a Yjs transaction on
-// it - since the copy encodes under that lock, and read must not keep doc past its return.
-func (s *Service) readLive(room string, live *crdt.Doc, read func(doc *crdt.Doc)) error {
-	doc, release, err := s.holdLive(room, live)
-	if err != nil {
-		return err
+// keepRendering makes room's rendering state over live, whose commits log on log, before anyone can
+// use live, and lists it under live (renderingOf). loaded is the load's rendering of live, nil where
+// the load made none, renderErr why, and tree the tree it read, nil where it read none: the load's
+// own render, or the rendering and tree a cold socket's admission made of the state that load took
+// in place of reading the room itself, which is of that same state because the load takes it only
+// while the durable head still stands at the version the admission read (takePreload). The room
+// holds loaded as its rendering, at generation 0 of its resident read too, and reads its blocks,
+// with the ask ids each holds, from live's fragment and tree. The caller arms the note last
+// (arm). The weak listing lets reads reach only the rendering state of the document they hold, and
+// live holds the note and the observers, so the state is collected with the room.
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
+	fragment := live.GetXmlFragment(fragmentName)
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering.rendering, rendering.resident.rendering = loaded, loaded
+	verdict := verdictUnknown
+	switch {
+	case loaded != nil:
+		verdict = verdictInsideSchema
+	case renderErr != nil:
+		verdict = verdictOf(renderErr)
 	}
-	defer release()
-	read(doc)
-	return nil
+	rendering.verdict.Store(int32(verdict))
+	live.View(func(view *crdt.ApplyView) {
+		blocks := appendChildBlocks(nil, view, fragment)
+		rendering.blocks = blocks
+		if loaded != nil {
+			rendering.asks = asksOfTree(view, blocks, tree)
+		}
+	})
+	listResident(&s.renderings, live, weak.Make(rendering))
+	return rendering
 }
 
-// holdLive is live as of one moment, as readLive reads it, for the caller to walk until it calls
-// release: the replica, holding its lock, or a copy, which starts the replica when it can
-// (startFromRead) and is then held under that lock too. A caller that must take the room as of
-// one moment under a lock of its own takes it here under that lock and walks it once it has
-// released that lock (captureLiveTextAndAuthors).
-//
-// The replica's epoch is read before the copy is taken, and the copy may start the replica only
-// while the replica still stands at it: a recover between the two leaves the replica holding no
-// document and an empty log, which is what a copy is taken for, while the room holds commits the
-// copy was taken before (startFromRead).
-func (s *Service) holdLive(room string, live *crdt.Doc) (doc *crdt.Doc, release func(), err error) {
+// arm installs the room's commit note on live (crdt.Doc.SetCommitNote, outside any transaction),
+// the load's last step before ygo hands the room to anyone: from here on every commit is noted.
+func (r *roomRendering) arm(live *crdt.Doc) {
+	live.SetCommitNote(r.note)
+}
+
+// fragmentOf returns live's document fragment: the cached one kept by its rendering state (taking
+// no document lock), or live.GetXmlFragment for a document with no rendering state. The caller
+// must not hold live's document lock.
+func (s *Service) fragmentOf(live *crdt.Doc) *crdt.YXmlFragment {
+	if rendering := s.renderingOf(live); rendering != nil {
+		return rendering.fragment
+	}
+	return live.GetXmlFragment(fragmentName)
+}
+
+// readLive runs read against live, a room's resident document, inside one read of live
+// (crdt.Doc.View), passing the view and live's fragment (cached on the room's rendering state).
+// read must call nothing that takes live's lock and must not keep view past its return.
+func (s *Service) readLive(live *crdt.Doc, read func(view *crdt.ApplyView, fragment *crdt.YXmlFragment)) error {
 	if live == nil {
-		return nil, nil, errDocUnloaded
+		return errDocUnloaded
 	}
-	var epoch uint64
-	replica := s.replicaOf(live)
-	if replica != nil {
-		if doc := replica.hold(); doc != nil {
-			return doc, replica.mu.Unlock, nil
-		}
-		epoch = replica.epoch.Load()
-	}
-	copied, err := snapshotDocument(live)
-	if err != nil {
-		return nil, nil, err
-	}
-	if s.afterReadCopy != nil {
-		s.afterReadCopy(room)
-	}
-	if replica != nil {
-		if doc := replica.startFromRead(copied, epoch); doc != nil {
-			return doc, replica.mu.Unlock, nil
-		}
-	}
-	return copied, func() {}, nil
+	fragment := s.fragmentOf(live)
+	live.View(func(view *crdt.ApplyView) {
+		read(view, fragment)
+	})
+	return nil
 }
 
-// replicaOf is the replica live's update observer keeps (keepReplica, from the room's load), or nil
-// for a document no room loaded or whose replica has been collected. live is a room's resident
-// document, the key the replica is listed under.
-func (s *Service) replicaOf(live *crdt.Doc) *renderedReplica {
-	if listed, ok := s.replicas.Load(weak.Make(live)); ok {
-		return listed.(weak.Pointer[renderedReplica]).Value()
+// renderingOf is the rendering state live's room keeps (keepRendering, from the room's load), or nil
+// for a document no room loaded or whose state has been collected. live is a room's resident
+// document, the key the state is listed under.
+func (s *Service) renderingOf(live *crdt.Doc) *roomRendering {
+	if listed, ok := s.renderings.Load(weak.Make(live)); ok {
+		return listed.(weak.Pointer[roomRendering]).Value()
 	}
 	return nil
 }
 
-// liveTree is the tree of live, the document resident under room, as of one moment (readLive).
-func (s *Service) liveTree(room string, live *crdt.Doc) (*pmdoc.Node, error) {
-	var tree *pmdoc.Node
-	var treeErr error
-	if err := s.readLive(room, live, func(doc *crdt.Doc) { tree, treeErr = treeOf(doc) }); err != nil {
+// validOwnedTree validates snapshot, an owned tree read from a live document (pmdoc.ReadOwnedInView),
+// or wraps readErr with documentSchemaError when the read failed.
+func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, error) {
+	if readErr != nil {
+		return pmdoc.ValidDocument{}, documentSchemaError(readErr)
+	}
+	valid, err := pmdoc.ValidateReadDocument(snapshot)
+	if err != nil {
+		return pmdoc.ValidDocument{}, documentSchemaError(err)
+	}
+	return valid, nil
+}
+
+// liveTree is the tree-only read of a resident document: it reads an owned tree inside one
+// live-document read (readLive, pmdoc.ReadOwnedInView) and validates it once the read returns
+// (validOwnedTree), so a room outside the schema answers OutsideSchemaError and one holding an
+// element this build cannot read answers ErrDocNewerContent.
+func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
+	var snapshot *pmdoc.Node
+	var readErr error
+	if err := s.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+	}); err != nil {
 		return nil, err
 	}
-	return tree, treeErr
-}
-
-// hold returns the replica holding mu, which the caller releases, when it holds every update the
-// room has committed - its log holds none the observer has yet to classify - so it is the room as
-// of the last commit. It returns nil, holding nothing, for a replica another holds mu on (the
-// update observer, or another read) or the observer waits for (lockForUpdate), one neither a
-// commit nor a read has started yet (start, startFromRead, atPoint), and one behind the room's
-// latest commit: a read never moves the replica, since an update applied by a read would be
-// rendered by no observer and credited to nobody, which is the loss the log exists to prevent
-// (renderedReplica).
-func (r *renderedReplica) hold() *crdt.Doc {
-	if r.waiting.Load() > 0 || !r.mu.TryLock() {
-		return nil
-	}
-	if r.doc == nil || r.log.Pending() > 0 {
-		r.mu.Unlock()
-		return nil
-	}
-	return r.doc
-}
-
-// updateChangesMarkdown reports whether the update the replica took last changed the room's
-// rendered markdown, the only document content a version stores, keeps the new rendering
-// (replicaRendering), and answers, when it changed, the ask blocks the update left
-// (drainClassifier). It reads the replica, the room's document as of that update, so its caller
-// holds mu, and it reads no more of it than the update can have changed (touchedBlocks), on one
-// of three paths:
-//
-//   - untouched: an update that touched no block and not the fragment, on a replica that holds a
-//     rendering, changed nothing: nothing is read or rendered;
-//   - incremental: an update that touched some top-level blocks and not the fragment itself, on
-//     such a replica, left the fragment's blocks as many and in the order the layout
-//     recorded, so pmdoc.Layout.Splice renders just the touched blocks into the markdown, read
-//     by pmdoc.ReadBlockForRendering, unless one of its guards declines;
-//   - whole: anything else - the fragment itself changed, more blocks were touched than the
-//     replica records, the replica holds no rendering, the fragment holds a different number of
-//     children than the layout records or one that is not an element, a touched block is no
-//     longer among the fragment's children, or Splice declined - renders the replica whole
-//     through renderDocumentForUpdate, recording a fresh layout from the same render.
-//
-// renderedReplica says why the first two answer exactly what the whole render would. The trees
-// read never outlive the caller's turn with the replica, so they carry none of pmdoc.Read's copy.
-// An update that changes only what no rendering carries - an anchor mark, or a heading id or list
-// item label the browser editor derives - is no content change. A document that does not render
-// counts as changed, with no ask blocks, and leaves the replica no rendering. It is the
-// observer's measure of every update, which changedBy reaches without it only where it already
-// knows the answer this would give: a margin write's publish into the room its fork was built
-// from, or a published write's own rendering of the same state.
-func (r *renderedReplica) updateChangesMarkdown(room string) (bool, func() map[string]struct{}) {
-	if !r.touched.whole && r.rendering != nil {
-		if len(r.touched.blocks) == 0 {
-			r.paths.observerUntouched.Add(1)
-			return false, nil
-		}
-		if changed, asks, ok := r.spliceTouched(room); ok {
-			r.paths.observerIncremental.Add(1)
-			return changed, asks
-		}
-	}
-	r.paths.observerRendered.Add(1)
-	markdown, tree, layout, err := renderDocumentForUpdate(r.fragment)
-	r.recordVerdict(err)
+	valid, err := validOwnedTree(snapshot, readErr)
 	if err != nil {
-		r.rendering = nil
-		switch {
-		case errors.Is(err, ErrDocOutsideSchema):
-			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", room, "error", err)
-		case errors.Is(err, ErrDocNewerContent):
-			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", room, "error", err)
-		default:
-			logTo(r.logger).Error("dispatch: read updated document", "room", room, "error", err)
-		}
-		return true, nil
+		return nil, err
 	}
-	if !r.keep(markdown, layout) {
-		return false, nil
-	}
-	return true, func() map[string]struct{} { return askBlockIDs(tree) }
-}
-
-// spliceTouched is updateChangesMarkdown's incremental path: it splices the touched blocks'
-// rendering into the replica's markdown (pmdoc.Layout.Splice) and reports whether that changed
-// it, with the ask blocks the update left when it did, or ok false where the update must be
-// rendered whole. Splice wants the document's top-level blocks as many and in the order the layout
-// recorded, which an update that did not change the fragment leaves them, and every touched block
-// among them, which a touched block deleted with its parent's own deletion is not; it checks the
-// rest itself. The ask blocks are those of the blocks the new layout says hold one, read only when
-// asked for: the document node is never an ask, so they are the whole tree's. A block the walk
-// cannot read leaves it with no answer to give, so it logs the failure and answers nil, which
-// records nothing of the update's ask blocks (observeAskBlocksForUpdate), as a whole render that
-// cannot read the document does. The caller holds mu.
-func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() map[string]struct{}, ok bool) {
-	children := r.fragment.Children()
-	if len(children) != r.rendering.layout.Blocks() {
-		return false, nil, false
-	}
-	touched := make([]int, 0, len(r.touched.blocks))
-	for index, child := range children {
-		element, isElement := child.(*crdt.YXmlElement)
-		if !isElement {
-			return false, nil, false
-		}
-		if slices.Contains(r.touched.blocks, crdt.SharedType(element)) {
-			touched = append(touched, index)
-		}
-	}
-	if len(touched) != len(r.touched.blocks) {
-		return false, nil, false
-	}
-	read := func(index int) (*pmdoc.Node, error) {
-		return pmdoc.ReadBlockForRendering(children[index].(*crdt.YXmlElement))
-	}
-	markdown, layout, ok := r.rendering.layout.Splice(r.rendering.markdown, touched, read)
-	if !ok {
-		return false, nil, false
-	}
-	if !r.keep(markdown, layout) {
-		return false, nil, true
-	}
-	return true, func() map[string]struct{} {
-		ids := map[string]struct{}{}
-		for _, index := range layout.CreditedBlocks() {
-			block, err := read(index)
-			if err != nil {
-				logTo(r.logger).Error("dispatch: read a block of the updated document to list its ask blocks", "room", room, "error", err)
-				return nil
-			}
-			addAskBlockIDs(ids, block)
-		}
-		return ids
-	}, true
-}
-
-// keep makes markdown, rendered with layout, the replica's rendering (replicaRendering), a
-// rendering inside the schema (recordVerdict), and reports whether it changed the replica's
-// markdown: the replica takes layout either way, and keeps the markdown string it holds where
-// markdown equals it. The caller holds mu.
-func (r *renderedReplica) keep(markdown string, layout *pmdoc.Layout) bool {
-	r.recordVerdict(nil)
-	if held := r.rendering; held != nil && held.markdown == markdown {
-		// The replica's own string, not the equal one just rendered, with the layout the new
-		// render recorded, which is the one later updates splice into.
-		r.rendering = &replicaRendering{markdown: held.markdown, layout: layout}
-		return false
-	}
-	r.rendering = &replicaRendering{markdown: markdown, layout: layout}
-	return true
+	return valid.Node(), nil
 }

@@ -23,29 +23,13 @@
 -- table's own cascade does, when a record goes.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
+-- .down.sql file exists — so the way back is the one transaction that closes the header of
+-- 20261114061900_phase_entry_verbatim, the newest of the four migrations of contract 146, run with
+-- the daemon stopped and before the one the phase entry's own header carries
 -- (20261111225552_phase_entry.up.sql). It is the way back of this migration, of
 -- 20261113182000_architect_entry_upgrade, of 20261114020537_claim_entry_handshake and of
--- 20261114061900_phase_entry_verbatim, whose headers carry the same block. 20261113182000's
--- header says what each statement prints, why the block runs first and why it drops the wakes
--- still unsent.
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases drop column if exists entry_verbatim;
---   delete from schema_version where version = 20261114061900;
---   alter table claims drop column if exists handshake_entry;
---   alter table claims drop column if exists handshake_generation;
---   alter table claims drop column if exists handshake_queued_at;
---   alter table claims drop column if exists handshake_confirmed_at;
---   delete from schema_version where version = 20261114020537;
---   delete from schema_version where version = 20261113182000;
---   delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
---   drop table if exists architect_stalled_notices;
---   delete from schema_version where version = 20261113181500;
---   commit;
---   SQL
+-- 20261114061900_phase_entry_verbatim. 20261113182000's header says what each statement prints,
+-- why the block runs first and why it drops the wakes still unsent.
 --
 -- The drop of this table and the delete of this migration's row go together. The release before
 -- this one reads no such table, so it needs neither to run: the delete is what makes the version
@@ -57,6 +41,8 @@
 -- root whose claim is still failed or retired at the roll-forward, with no start of its run that
 -- is the daemon's next move for it (none queued in the last ten minutes, or only one that has
 -- already run against the claim and left it failed or retired), wakes the controller once more.
+--
+-- It carries no way back of its own: the way back of 20261114061900_phase_entry_verbatim undoes it.
 create table architect_stalled_notices (
     issue text not null references issues (key) on delete cascade,
     tree text not null,

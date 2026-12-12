@@ -371,11 +371,11 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 // namespaceReapPoll is how often a wait for a role's processes to go asks again: the span between
-// two passes of cleanExitedGeneration, of runRoleShim's drain, of killDescendants and of
-// sweepUserNamespace. Ten milliseconds, because what each wait is there for is a git or a jj that
-// leaves on its SIGTERM in milliseconds. A pass is a read of /proc and what it reads of each
-// process, short enough that a teardown is not held past what its processes need, and cheap
-// enough to run for the whole of a deadline nothing answers inside.
+// two passes of cleanExitedGeneration, of role-init's drain and kill (endRoleProcesses), of
+// killDescendants and of sweepUserNamespace. Ten milliseconds, because what each wait is there for
+// is a git or a jj that leaves on its SIGTERM in milliseconds. A pass is a read of /proc and what
+// it reads of each process, short enough that a teardown is not held past what its processes need,
+// and cheap enough to run for the whole of a deadline nothing answers inside.
 const namespaceReapPoll = 10 * time.Millisecond
 
 // Cleanup finishes before the exit is reported, credentials are removed or a new generation is

@@ -28,13 +28,8 @@ import (
 // the author did not mean. Neither shows up in a test of the exchange itself, because the exchange
 // is right in both cases — only the document is wrong.
 //
-// This half of that guarantee does not read the guide. It reads claims_doc_extract.txt, this
-// package's own copy of that list, which internal/textcheck's TestTheClaimExtractIsTheGuidesClaimList
-// holds equal to the guide's bullets; the two together say what the one test used to say. The
-// split is what takes docs/kubernetes.md out of this job's filter: a declared read applies to
-// every compiled source file of a run, so a test that reads the guide starts the whole envoy Go
-// lane on a documentation-only edit however the run selects it, and only a test that does not
-// read it at all stops doing that.
+// This test does not read the guide. It reads claims_doc_extract.txt, this package's committed
+// copy of that list, and holds the extract's claim names to the code.
 //
 // What is compared: the names the extract lists, against the keys decide writes into an exchange
 // session's extra claims, which is where this provider's opaque tokens carry them. The code's side
@@ -62,8 +57,7 @@ import (
 // would be missed. A reader still owns all of that. What it does own is the two sets drifting
 // apart while each side looks right on its own.
 //
-// claimsExtractFile is read from this package's own directory, where the file sits beside the code
-// it is about and needs no declared read of its own.
+// claimsExtractFile is read from this package's own directory.
 const claimsExtractFile = "claims_doc_extract.txt"
 
 // The listed identities and the subject tokens decide is asked to decide on here. The account
@@ -111,6 +105,7 @@ const (
 // sides are read: the extract's names, and the keys decide writes for the four project scopes a
 // token can be issued under, with the scope it grants.
 func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
+	t.Parallel()
 	documented := extractedClaims(t)
 	issued := issuedClaims(t)
 	slices.Sort(documented)
@@ -154,8 +149,9 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	// the configured issuer's (audience, hasAudience), and the library, which is what resolves a
 	// token's key, is not in this call at all.
 	unread := oidc.NewKeysAt("https://keys.example/unread")
+	cluster := []oidc.NamedIssuer{{URL: claimsIssuer}}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: claimsIssuer, Keys: unread, ExchangeAudience: claimsAudience,
+		Issuers: cluster, ExchangeIssuers: cluster, ExchangeAudience: claimsAudience,
 		Accounts: []kubernetes.AccountEntry{{Account: claimsPodAccount, Project: claimsProject, Person: claimsPerson}},
 		Reads:    []kubernetes.ReadEntry{{Account: claimsReadAccount, Service: claimsReadService, Session: claimsSessionName}},
 	})
@@ -331,13 +327,8 @@ func issuedClaims(t *testing.T) []string {
 // per line, with the blank lines and the `#` header passed over. A name the file carries twice is
 // returned twice, so the caller's slices.Equal fails on it rather than a set hiding it.
 //
-// The parse is a split and a filter because the extract is written to be parsed that way. It knows
-// nothing of the guide's bullets, its backticks or its em dash — reading that shape is
-// internal/textcheck's job, on the guide itself — so no reader of the guide's own shape is shared
-// between the two halves of this check, which is the parser that could agree with itself while
-// both drift. The reading of the extract itself is the same few lines in both halves
-// (internal/textcheck's extractLines): a copy rather than a shared package, since the two live in
-// different packages of this module and sharing nine lines would cost a package of its own.
+// The parse is a split and a filter because the extract is written to be parsed that way. It reads
+// the extract alone, not the guide's Markdown bullets.
 func extractedClaims(t *testing.T) []string {
 	t.Helper()
 	// Read it and fail when it cannot be read: a skip here would be an absence that reads exactly

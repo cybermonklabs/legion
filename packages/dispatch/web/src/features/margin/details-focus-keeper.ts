@@ -53,14 +53,18 @@ const BUSY: MutationObserverInit = {
  *  (`ControlIdentity`). */
 export const HISTORY_ENTRY_ATTRIBUTE = "data-history-entry";
 
-/** What tells a control apart across a redraw, where React draws it anew as another element: the
- *  history entry it stands in, its own `id`, its tag, its role and its name, in one key. The lost
- *  control's identity is read from the lost control itself once it is lost, all but its entry,
- *  which is the one it stood in when it took the focus, since a control removed from inside its
- *  entry no longer finds it around it. So a control renamed since it took the focus, as a Pin
- *  that the reader's press or another session's change relabelled Unpin is, is still known as the
- *  same control when it is drawn anew. */
+/** A redrawn control's key combines its item's identity with its current id, tag, role and name.
+ *  The item is kept from focus-in, before removal can detach it; see the module doc of `components/focus-place.ts`. */
 type ControlIdentity = string;
+
+const ITEM_ATTRIBUTES = [
+  HISTORY_ENTRY_ATTRIBUTE,
+  "data-details-property",
+  "data-details-row",
+  "data-margin-item",
+  "data-pin",
+] as const;
+const ITEM_SELECTOR = ITEM_ATTRIBUTES.map((attribute) => `[${attribute}]`).join(", ");
 
 /** A stretch of the window from `top` down to `bottom`, in CSS pixels. */
 interface Span {
@@ -268,12 +272,8 @@ function busy(control: Element): boolean {
 
 /** Keeps the focus inside `root` (`useDetailsFocusKeeper`) until the returned function is called. */
 function keepFocusIn(root: HTMLElement): () => void {
-  // The control inside the box that holds the focus: the watch of the reader's presses on it,
-  // which names it, and the history entry it stood in when it took the focus (`ControlIdentity`),
-  // which a control removed from inside its entry no longer finds around it (`entryOf`). Its loss
-  // while a press stands is the reader's, and the keeper hands the focus on.
-  let held: { readonly entry: string | null; readonly press: PressWatch<HTMLElement> } | null =
-    null;
+  // Keep the focused control's item before removal detaches it; see the module doc of `components/focus-place.ts`.
+  let held: { readonly item: string | null; readonly press: PressWatch<HTMLElement> } | null = null;
   // The move the keeper makes a task after the held control was lost: every record heard since,
   // and the timer that makes it.
   let pending: { readonly records: MutationRecord[]; readonly timer: number } | null = null;
@@ -292,7 +292,7 @@ function keepFocusIn(root: HTMLElement): () => void {
     // so the reader's press on it still stands.
     if (held?.press.control !== target) {
       held?.press.stop();
-      held = { entry: entryOf(target), press: watchPresses(target) };
+      held = { item: itemOf(target), press: watchPresses(target) };
     }
     observer.observe(root, WATCHED);
   }
@@ -356,7 +356,7 @@ function keepFocusIn(root: HTMLElement): () => void {
     if (pending === null || held === null) return;
     const { records } = pending;
     pending = null;
-    const { entry, press } = held;
+    const { item, press } = held;
     const { control } = press;
     // A focus a site's passive effect or the reader put somewhere since stays where they put it,
     // and so does one still on the lost control once it stands again.
@@ -371,7 +371,7 @@ function keepFocusIn(root: HTMLElement): () => void {
     if (!drawn(root)) return;
     const removal = removalOf(control, records);
     const stood = placeOf(control, root, removal);
-    const replacement = replacementOf(identityOf(control, entry), root, records, stood);
+    const replacement = replacementOf(identityOf(control, item), root, records, stood);
     const target =
       replacement ??
       (press.stands()
@@ -456,11 +456,10 @@ function removalOf(control: Node, records: readonly MutationRecord[]): MutationR
   return removal;
 }
 
-/** The identity of `control` (`ControlIdentity`) in the history entry `entry`: its own `id`, tag,
- *  role and name as they stand now. */
-function identityOf(control: HTMLElement, entry: string | null): ControlIdentity {
+/** Combines the held item's key with the control's current name and shape; see the module doc of `components/focus-place.ts`. */
+function identityOf(control: HTMLElement, item: string | null): ControlIdentity {
   return JSON.stringify([
-    entry,
+    item,
     control.id,
     control.tagName,
     control.getAttribute("role"),
@@ -468,11 +467,12 @@ function identityOf(control: HTMLElement, entry: string | null): ControlIdentity
   ]);
 }
 
-/** The id of the history entry `control` stands in; null outside every entry. */
-function entryOf(control: Element): string | null {
-  return (
-    control.closest(`[${HISTORY_ENTRY_ATTRIBUTE}]`)?.getAttribute(HISTORY_ENTRY_ATTRIBUTE) ?? null
-  );
+/** Reads the nearest history entry, property, card or pin's key; see the module doc of `components/focus-place.ts`. */
+function itemOf(control: Element): string | null {
+  const item = control.closest(ITEM_SELECTOR);
+  return item === null
+    ? null
+    : JSON.stringify(ITEM_ATTRIBUTES.map((attribute) => item.getAttribute(attribute)));
 }
 
 /** Where the lost control stood. A removed one's place is the gap its `removal` left between the
@@ -556,7 +556,7 @@ function replacementOf(
           !control.matches(CONTROLS) ||
           control.matches(":disabled") ||
           !drawn(control) ||
-          identityOf(control, entryOf(control)) !== identity
+          identityOf(control, itemOf(control)) !== identity
         ) {
           continue;
         }

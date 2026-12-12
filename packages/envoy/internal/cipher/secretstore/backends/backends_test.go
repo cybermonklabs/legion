@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
@@ -136,7 +137,12 @@ func loadListing() (string, []listedPackage, error) {
 	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	cmd.Dir = moduleRoot
+	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
+	dir, err := testcheckout.Path(moduleRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr string

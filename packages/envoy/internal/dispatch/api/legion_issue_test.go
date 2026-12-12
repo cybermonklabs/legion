@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/state.json TestAnIssuesLegionRead os.ReadFile (daemonStateGoldenPath, ../../../../contracts/fixtures/daemon-api): the state document the daemon's own internal/api/state_golden_test.go writes, whose waitingOn the read must answer under the API's names
-
 import (
 	"encoding/json"
 	"fmt"

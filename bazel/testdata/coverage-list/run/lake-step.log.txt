@@ -1,0 +1,36 @@
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5806141Z env:
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5806602Z   GOPROXY: https://proxy.golang.org|direct
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5807037Z   JOB_TIMEOUT_MINUTES: 20
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5807682Z   AIRLOCK_MODEL: /home/runner/work/legion/legion/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5808357Z   GOTOOLCHAIN: local
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5808653Z ##[endgroup]
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5924755Z ##[end-action id=__self_2.__run;outcome=success;conclusion=success;duration_ms=23]
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5979944Z ##[group]Run lake build
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5980386Z ^[[36;1mlake build^[[0m
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.5981012Z ^[[36;1mtest -x .lake/build/bin/airlock-model^[[0m
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6005439Z shell: /usr/bin/bash -e {0}
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6005831Z env:
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6006154Z   GOPROXY: https://proxy.golang.org|direct
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6006853Z   JOB_TIMEOUT_MINUTES: 20
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6007457Z   AIRLOCK_MODEL: /home/runner/work/legion/legion/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6008103Z   GOTOOLCHAIN: local
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6008379Z   ELAN_HOME: /home/runner/work/_temp/elan
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6008709Z ##[endgroup]
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6518440Z info: airlock: no previous manifest, creating one from scratch
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:37.6519713Z info: toolchain not updated; already up-to-date
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:38.5530552Z ✔ [2/11] Built Airlock.Model (821ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:39.7550377Z ✔ [3/11] Built Airlock.Proofs (1.2s)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:39.7551910Z ✔ [4/11] Built Airlock.Model:c.o (1.2s)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:39.8551418Z ✔ [5/11] Built Airlock.Proofs:c.o (125ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:39.9552932Z ✔ [6/11] Built Airlock (209ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:40.0555304Z ✔ [8/11] Built Airlock:c.o (61ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:40.4558059Z ✔ [9/11] Built Main (480ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.2555241Z ✔ [10/11] Built Main:c.o (787ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7558999Z ✔ [11/11] Built «airlock-model»:exe (541ms)
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7569576Z Build completed successfully (11 jobs).
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7682827Z ##[group]Run bash packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7683902Z ^[[36;1mbash packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean^[[0m
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7707643Z shell: /usr/bin/bash -e {0}
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7707995Z env:
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7708503Z   GOPROXY: https://proxy.golang.org|direct
+airlock-lean / airlock-lean	UNKNOWN STEP	2026-12-01T22:03:41.7708948Z   JOB_TIMEOUT_MINUTES: 20

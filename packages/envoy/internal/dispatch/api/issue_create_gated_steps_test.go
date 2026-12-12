@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ type heldStatementKey struct{}
 
 func newHeldStatement(t *testing.T, match string) *heldStatement {
 	held := &heldStatement{match: match, reached: make(chan struct{}), release: make(chan struct{}), ended: t.Context().Done()}
-	t.Cleanup(held.let)
+	testcleanup.Add(t, held.let)
 	return held
 }
 

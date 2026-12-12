@@ -13,10 +13,13 @@
 #   - a head after it whose order script prints nothing, or that lacks the script: the step
 #     fails, so no image of such a head is built unstamped.
 #
-# Run from the repository root: bash .github/scripts/worker-image-contract-order.test.sh
+# Run from anywhere: bash .github/scripts/worker-image-contract-order.test.sh
 set -euo pipefail
 
-root=$(git rev-parse --show-toplevel)
+# The repository root is two directories above this file, as every harness here takes it, so the
+# harness reads the workflow beside it wherever it runs, a Bazel runfiles tree among them, which
+# holds no git repository.
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 readonly workflow="${root}/.github/workflows/worker-image.yaml"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/worker-image-contract-order-test.XXXXXX")
 readonly scratch

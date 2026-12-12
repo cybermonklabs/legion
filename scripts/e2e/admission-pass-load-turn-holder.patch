@@ -1,0 +1,184 @@
+diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
+index ca41254..018d043 100644
+--- a/packages/daemon/internal/intake/facts.go
++++ b/packages/daemon/internal/intake/facts.go
+@@ -3508,2 +3508,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+ 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
++	ctx = noteTurnHolder(ctx, source, eventID, fact)
+ 	joins := store.CommitScoped(ctx)
+@@ -3561,3 +3562,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+ 		result = applied
+-		if err := settle(ctx, tx); err != nil {
++		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
+ 			return err
+@@ -3593,3 +3594,5 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
+ 	for _, handler := range handlers {
++		began := turnNow()
+ 		applied, err := handler.Apply(ctx, tx, fact)
++		noteHandler(ctx, handler, began)
+ 		if err != nil {
+@@ -3739,2 +3742,3 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
+ func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
++	defer noteLockWait(ctx, turnNow())
+ 	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
+diff --git a/packages/daemon/internal/intake/turn_hold.go b/packages/daemon/internal/intake/turn_hold.go
+new file mode 100644
+index 0000000..6218529
+--- /dev/null
++++ b/packages/daemon/internal/intake/turn_hold.go
+@@ -0,0 +1,107 @@
++package intake
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"os"
++	"sync"
++	"time"
++
++	"github.com/sjawhar/legion/daemon/internal/store"
++)
++
++// The admission-pass load rig's temporary reading of what holds the fact turn: each fact that held
++// its pool's turn (store.Pool.FactTurn) longer than turnHolderLong logs one line once it hands the
++// turn on, naming the fact, how long it held the turn, its wait for the fact lock and each
++// handler's time. Only the rig's builds hold it, through the turn patch the rig applies to an
++// arm's tree, and the daemon's own sources never do.
++
++// turnHolderLong is how long a fact holds the turn before its line is written: 5 s, or the Go
++// duration LEGION_RIG_TURN_HOLD_LONG gives, which the rig's smoke shortens so its short run writes
++// the line too.
++var turnHolderLong = func() time.Duration {
++	raw := os.Getenv("LEGION_RIG_TURN_HOLD_LONG")
++	if raw == "" {
++		return 5 * time.Second
++	}
++	long, err := time.ParseDuration(raw)
++	if err != nil || long < 0 {
++		panic(fmt.Sprintf("LEGION_RIG_TURN_HOLD_LONG is %q, want a Go duration of 0 or more", raw))
++	}
++	return long
++}()
++
++// turnHolderLine is the message of that line.
++const turnHolderLine = "intake: a fact held the fact turn (temporary)"
++
++// turnHolder is what ApplyFact's fact spent its turn on, as far as it has run.
++type turnHolder struct {
++	mu       sync.Mutex
++	lockWait time.Duration
++	handlers []turnHandlerTime
++	settle   time.Duration
++}
++
++// turnHandlerTime is one handler's time on the fact, the handler named by its Go type.
++type turnHandlerTime struct {
++	Handler string        `json:"handler"`
++	Took    time.Duration `json:"took"`
++}
++
++type turnHolderKey struct{}
++
++// noteTurnHolder is ctx carrying a turnHolder for the fact, and the note the release of the
++// fact's turn calls with how long the turn was held (store.WithTurnNote).
++func noteTurnHolder(ctx context.Context, source, eventID string, fact Fact) context.Context {
++	holder := &turnHolder{}
++	ctx = context.WithValue(ctx, turnHolderKey{}, holder)
++	return store.WithTurnNote(ctx, func(held time.Duration) {
++		if held <= turnHolderLong {
++			return
++		}
++		holder.mu.Lock()
++		defer holder.mu.Unlock()
++		slog.Info(turnHolderLine, "fact", fmt.Sprintf("%T", fact), "source", source, "event_id", eventID, "held", held,
++			"lock_wait", holder.lockWait, "handlers", holder.handlers, "settle", holder.settle)
++	})
++}
++
++// turnNow is the clock the timed steps start from.
++func turnNow() time.Time { return time.Now() }
++
++// holderOf is ctx's turnHolder, nil where ctx carries none.
++func holderOf(ctx context.Context) *turnHolder {
++	holder, _ := ctx.Value(turnHolderKey{}).(*turnHolder)
++	return holder
++}
++
++// noteLockWait adds the wait for the fact lock that began at began.
++func noteLockWait(ctx context.Context, began time.Time) {
++	if holder := holderOf(ctx); holder != nil {
++		holder.mu.Lock()
++		defer holder.mu.Unlock()
++		holder.lockWait += time.Since(began)
++	}
++}
++
++// noteHandler records handler's time on the fact, which began at began.
++func noteHandler(ctx context.Context, handler Handler, began time.Time) {
++	if holder := holderOf(ctx); holder != nil {
++		holder.mu.Lock()
++		defer holder.mu.Unlock()
++		holder.handlers = append(holder.handlers, turnHandlerTime{Handler: fmt.Sprintf("%T", handler), Took: time.Since(began)})
++	}
++}
++
++// noteSettle runs settle and records its time.
++func noteSettle(ctx context.Context, settle func() error) error {
++	began := time.Now()
++	err := settle()
++	if holder := holderOf(ctx); holder != nil {
++		holder.mu.Lock()
++		defer holder.mu.Unlock()
++		holder.settle += time.Since(began)
++	}
++	return err
++}
+diff --git a/packages/daemon/internal/store/pool.go b/packages/daemon/internal/store/pool.go
+index 6987ebc..322783b 100644
+--- a/packages/daemon/internal/store/pool.go
++++ b/packages/daemon/internal/store/pool.go
+@@ -245,3 +245,4 @@ func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
+ 	case p.factTurn <- struct{}{}:
+-		return sync.OnceFunc(func() { <-p.factTurn }), nil
++		end := heldTurn(ctx)
++		return sync.OnceFunc(func() { report := end(); <-p.factTurn; report() }), nil
+ 	case <-ctx.Done():
+diff --git a/packages/daemon/internal/store/turn_hold.go b/packages/daemon/internal/store/turn_hold.go
+new file mode 100644
+index 0000000..06eeee9
+--- /dev/null
++++ b/packages/daemon/internal/store/turn_hold.go
+@@ -0,0 +1,32 @@
++package store
++
++import (
++	"context"
++	"time"
++)
++
++// turnNoteKey is the context key of the function the release of a fact's turn reports how long
++// the turn was held to (WithTurnNote). It is the admission-pass load rig's temporary reading of
++// what holds the fact turn: only the rig's builds hold it, through the turn patch the rig applies
++// to an arm's tree, and the daemon's own sources never do.
++type turnNoteKey struct{}
++
++// WithTurnNote is ctx carrying note, which the release of the turn FactTurn gives on ctx calls,
++// once the turn is handed on, with how long the turn was held.
++func WithTurnNote(ctx context.Context, note func(held time.Duration)) context.Context {
++	return context.WithValue(ctx, turnNoteKey{}, note)
++}
++
++// heldTurn starts the clock of a turn taken on ctx: the function it answers, called as the turn
++// is released, reads how long it was held and answers the report to make once it is handed on.
++func heldTurn(ctx context.Context) func() func() {
++	note, _ := ctx.Value(turnNoteKey{}).(func(time.Duration))
++	took := time.Now()
++	return func() func() {
++		held := time.Since(took)
++		if note == nil {
++			return func() {}
++		}
++		return func() { note(held) }
++	}
++}

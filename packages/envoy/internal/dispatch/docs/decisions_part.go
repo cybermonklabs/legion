@@ -31,15 +31,7 @@ func headingLevel(node *pmdoc.Node) int {
 	if node.Type != "heading" {
 		return 0
 	}
-	switch level := node.Attrs["level"].(type) {
-	case int:
-		return level
-	case int64:
-		return int(level)
-	case float64:
-		return int(level)
-	}
-	return 1
+	return pmdoc.HeadingLevel(node)
 }
 
 // decisionsPart is where tree's `## Decisions` part stands among its top-level children: the
@@ -124,8 +116,8 @@ func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, dec
 	if len(added) == 0 {
 		return tree, false
 	}
-	return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		id := node.ID()
 		taken := added[id]
 		if len(taken) == 0 || !decided[id] {
 			return node, false
@@ -150,24 +142,13 @@ func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, dec
 // kept for one release: decisions-step
 const shapedAttribute = "shaped"
 
-// shapedPointersOf is the pointers node's `shaped` attribute holds, in their order, as a parse
-// leaves them (a list of strings) or as a write sets them (a []string).
+// shapedPointersOf is the pointers node's `shaped` attribute holds, in their order, a list of its
+// own (pmdoc.AskView.Shaped).
 //
 // kept for one release: decisions-step
 func shapedPointersOf(node *pmdoc.Node) []string {
-	switch held := node.Attrs[shapedAttribute].(type) {
-	case []string:
-		return slices.Clone(held)
-	case []any:
-		pointers := make([]string, 0, len(held))
-		for _, value := range held {
-			if pointer, isString := value.(string); isString {
-				pointers = append(pointers, pointer)
-			}
-		}
-		return pointers
-	}
-	return nil
+	held, _ := pmdoc.AskOf(node).Shaped()
+	return slices.Clone(held)
 }
 
 // withShapedPointers is a copy of node, an ask block, holding pointers as its `shaped` value, and
@@ -176,11 +157,12 @@ func shapedPointersOf(node *pmdoc.Node) []string {
 // kept for one release: decisions-step
 func withShapedPointers(node *pmdoc.Node, pointers []string) *pmdoc.Node {
 	shown := *node
-	shown.Attrs = maps.Clone(node.Attrs)
+	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+	view := pmdoc.AskOf(&shown)
 	if len(pointers) == 0 {
-		delete(shown.Attrs, shapedAttribute)
+		view.ClearShaped()
 	} else {
-		shown.Attrs[shapedAttribute] = pointers
+		view.SetShaped(pointers)
 	}
 	return &shown
 }
@@ -281,8 +263,8 @@ func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, s
 	before, _ := askNodes(approved)
 	restored := map[string]bool{}
 	for _, child := range version.Children[start+1 : end] {
-		id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-		if child.Type != "ask" || !written[id] {
+		id := child.ID()
+		if !pmdoc.TypeWaitsOnPerson(child.Type) || !written[id] {
 			continue
 		}
 		if held, approvedHeld := before[id]; approvedHeld && !sameAskBytes(shaped[id].approvedBlock(held), shaped[id].writtenBlock(child)) {
@@ -307,7 +289,7 @@ func sameAskBytes(a, b *pmdoc.Node) bool {
 }
 
 // askBytes is node, an ask block, as a document holding it alone renders it, without what other
-// cases weigh: the server-owned attributes (askServerAttributeNames, attributeRemovalCase's) and
+// cases weigh: the server-owned attributes (pmdoc.ServerAttributes, attributeRemovalCase's) and
 // the readings it closes with (readingCase's). What is left is what the person approved of it -
 // its question and options, each link, code span and sub-list among them, urgency, multiple and
 // its `shaped` pointers - under its id; the pointers the restore's own write changed are taken
@@ -315,9 +297,10 @@ func sameAskBytes(a, b *pmdoc.Node) bool {
 //
 // kept for one release: decisions-step
 func askBytes(node *pmdoc.Node) (string, error) {
-	attrs := maps.Clone(node.Attrs)
-	for _, name := range askServerAttributeNames {
-		delete(attrs, name)
+	attrs := node.Attrs
+	attrs.Block = maps.Clone(node.Attrs.Block)
+	for _, name := range pmdoc.ServerAttributes(node.Type) {
+		delete(attrs.Block, name)
 	}
 	content, _ := pmdoc.TypedContent(node)
 	return blockMarkdown(&pmdoc.Node{Type: node.Type, Attrs: attrs, Children: content})

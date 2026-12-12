@@ -1,10 +1,17 @@
 # The CPU time of each test binary
 
-Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
-The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
+The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
-`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+Bazel events carry each test's own `Elapsed` and the package terminal's `Elapsed` from that result's BEP `testAttemptDurationMillis` divided by 1000.
+They carry no `Time`, so `bazel_window` still uses the binary's CPU rows for invocation windows.
+`InvocationRow.wall_s` for a Bazel invocation is that result's BEP test time.
+Bazel cache hits do not start the wrapper and contribute no execution events or CPU rows.
+Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
+The reader accepts zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused.
+It reports those results as reused, not as binaries that ran with zero CPU.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
@@ -16,9 +23,9 @@ A row is in one class, tested in this order:
 
 - `nested`: it has a `parent`; its CPU is already in its parent's;
 
-- `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
+- `outside`: its `cwd` is outside the workspace;
 
-- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+- `list`: its arguments hold `-test.list`;
 
 - `run`: its binary does not end in `.test`: a program that `go run` started;
 
@@ -36,8 +43,9 @@ python3 .github/scripts/go_cpu_record.py cpu --run <run id>
 python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 ```
 
-`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
+`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row without complete all-reused Bazel evidence.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
+Missing or partial Bazel evidence, a missing execution-events file for an executed Go result, and native jobs with no events or rows remain failures.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
 `python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
 The docstring in [`.github/scripts/go_cpu_record.py`](../../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.

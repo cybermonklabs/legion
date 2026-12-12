@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate))
+}
 
 // day is the fixture corpus's first moment, and `after` a whole number of hours past it.
 var day = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)

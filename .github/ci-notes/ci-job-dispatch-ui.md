@@ -56,9 +56,10 @@ three attempts of run 46036413948 and run 46045442090), every reading:
 Each lane's own wall after the split is web 171/149/148/184 s and harness 130/162/144/146 s,
 against 135.7 to 177.4 s and 112.7 to 154.7 s over 9 jobs before it.
 
-dispatch://INFRA-7728 added one step to dispatch-ui-harness, right after "Typecheck dispatch
-dashboard": "Check every TypeScript file is a root of exactly one program", the census
-(`bun run check:programs`) that holds every tracked TypeScript file of packages/dispatch and
-packages/proof-editor to exactly one of the programs CI typechecks. It reads TypeScript's parse
-of each project file and compiles nothing: 0.36 s wall in an issue pod, against the 48 to 63 s
-the typecheck took in the readings above, so it leaves the balance above as it was.
+dispatch://INFRA-7728 added one check to dispatch-ui-harness, beside the dashboard's typecheck:
+"Check every TypeScript file is a root of exactly one program", the census
+(`bun run check:programs`, the unit's target //packages/dispatch:check_programs) that holds
+every tracked TypeScript file of packages/dispatch and packages/proof-editor to exactly one of
+the programs CI typechecks. It reads TypeScript's parse of each project file and compiles
+nothing: 0.36 s wall in an issue pod, against the 48 to 63 s the typecheck took in the readings
+above, so it leaves the balance above as it was.

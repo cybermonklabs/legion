@@ -1,0 +1,12 @@
+{
+	"ImportPath": "example.com/fix/other",
+	"GoFiles": [
+		"o.go"
+	]
+}
+{
+	"ImportPath": "example.com/fix/allowed",
+	"GoFiles": [
+		"a.go"
+	]
+}

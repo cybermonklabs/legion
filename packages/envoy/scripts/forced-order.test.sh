@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: nine cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -69,6 +69,9 @@ refused drop-not-a-point 'forced-order.sh: -drop stream: no hook of nats-server 
 # -server with an empty value is no version, not the default.
 refused server-empty "forced-order.sh: -server '' names no version" \
   '^=== RUN' -server '' ./internal/testnats/hooktest/
+# -timeout with an empty value is no duration, not go test's 10 minutes.
+refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
+  '^=== RUN' -timeout '' ./internal/testnats/hooktest/
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
@@ -84,6 +87,18 @@ printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nat
   >"$out/replacing-module/go.mod"
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
+
+# A workspace whose go.work replaces a module with a directory: the script's copy of go.work is in
+# another directory, where the relative path would name something else, so it refuses it. A
+# replace with a module version, as the root go.work's gorilla/websocket hold is, is copied: every
+# other case here runs under that go.work.
+mkdir -p "$out/replacing-workspace/fork"
+printf 'module example.com/fork\n\ngo 1.21\n' >"$out/replacing-workspace/fork/go.mod"
+printf 'module example.com/inworkspace\n\ngo 1.21\n' >"$out/replacing-workspace/go.mod"
+printf 'go 1.21\n\nuse .\n\nreplace example.com/fork => ./fork\n' >"$out/replacing-workspace/go.work"
+GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
+  'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
+  '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
 
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
@@ -232,5 +247,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 9"
+echo "forced-order.test.sh: $failed failed of 11"
 [ "$failed" -eq 0 ]

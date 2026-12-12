@@ -203,7 +203,7 @@ func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 			defer cancel()
 			client := *flow.http
 			if c.leave {
-				client.Transport = leaveAfterAnswer{base: http.DefaultTransport, leave: cancel}
+				client.Transport = leaveAfterAnswer{base: client.Transport, leave: cancel}
 			} else {
 				client.Timeout = 200 * time.Millisecond
 			}

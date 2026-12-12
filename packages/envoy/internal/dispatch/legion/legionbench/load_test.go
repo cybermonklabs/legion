@@ -18,7 +18,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
+// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
 // 20261204124950_issue_sessions.up.sql: a database migrated through the version before it is one
 // `main`'s tip migrated, with no issue_sessions.
 const firstIssueSessionsMigration = 20261204124950

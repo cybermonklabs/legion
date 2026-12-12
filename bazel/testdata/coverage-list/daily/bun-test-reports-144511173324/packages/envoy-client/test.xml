@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="4290" assertions="16419" failures="0" skipped="81" time="294.84723377">
+  <testsuite name="test/relay-socket-stand-in.test.ts" file="test/relay-socket-stand-in.test.ts" tests="1" assertions="6" failures="0" skipped="0" time="0.19565965" hostname="runnervm8zzg9">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/47174138196" />
+      <property name="commit" value="27e1d7d46385609815ad105be1fdf5466c481393" />
+    </properties>
+    <testsuite name="a relay socket" file="test/relay-socket-stand-in.test.ts" line="13" tests="1" assertions="6" failures="0" skipped="0" time="0.033" hostname="runnervm8zzg9">
+      <testcase name="the stand-in asks a test&apos;s own routes first, and the trade and 404 take what they leave" classname="a relay socket" time="0.033084" file="test/relay-socket-stand-in.test.ts" line="14" assertions="6" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="src/__tests__/dispatch-command-surface.test.ts" file="src/__tests__/dispatch-command-surface.test.ts" tests="3" assertions="107" failures="0" skipped="0" time="0.119709636" hostname="runnervm8zzg9">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/47174138196" />
+      <property name="commit" value="27e1d7d46385609815ad105be1fdf5466c481393" />
+    </properties>
+    <testsuite name="the Dispatch command surface" file="src/__tests__/dispatch-command-surface.test.ts" line="634" tests="3" assertions="107" failures="0" skipped="0" time="0.099" hostname="runnervm8zzg9">
+      <testcase name="records every spec command and every refusal it can give" classname="the Dispatch command surface" time="0.099232" file="src/__tests__/dispatch-command-surface.test.ts" line="635" assertions="1" />
+      <testcase name="drives every command the contract names" classname="the Dispatch command surface" time="0.000617" file="src/__tests__/dispatch-command-surface.test.ts" line="657" assertions="2" />
+      <testcase name="holds one refusal run for each refusal a command can give" classname="the Dispatch command surface" time="0.000455" file="src/__tests__/dispatch-command-surface.test.ts" line="670" assertions="104" />
+    </testsuite>
+  </testsuite>
+</testsuites>

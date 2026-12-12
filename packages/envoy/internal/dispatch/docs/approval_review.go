@@ -34,8 +34,11 @@ const (
 	ReviewKindPlanReview = "plan_review"
 )
 
+// ReviewKinds are the kinds that may be recorded on an artifact review.
+var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview}
+
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
-const ReviewColumns = `id::text, artifact_id::text, version, state, kind, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
+const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
@@ -57,7 +60,7 @@ const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_review
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source); err != nil {
+	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -72,7 +75,8 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // ReviewKindPlanReview). askID is the approval ask the review answers, nil
 // when it was given from the document header with no request open. The review row keeps the
 // event's sequence on that owner (event_seq), which places a read of the review among the owner's
-// events.
+// events. It records no carry: the review's carries_version is null, which only a carry's own
+// write sets (writeCarriedReview, queueReview).
 //
 // Every caller already holds the owner's lock before it queues this, and its statements go on one
 // write phase's batch: the row is inserted before the event is appended and its sequence written
@@ -92,19 +96,27 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
 }
 
 // queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
-// the insert's callback, as the batch runs, rather than as the review is queued.
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
+// the insert's callback, as the batch runs, rather than as the review is queued, and with
+// carriesVersion, the version of the approval a carry stands for (approvalOrigin), which
+// writeCarriedReview alone passes, and nil for every other review.
+//
+// The insert names carries_version every time, null included: the column's default, 0, is for the
+// release before this one, whose insert names no carries_version, and its insert trigger
+// (migration 20261130181700) gives such a row its carry by the rule that reads that release's
+// carries. A review of this release is a carry only where its own carry says so, whatever its
+// reason's words, so its insert never takes the default.
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -117,9 +129,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	var review model.ArtifactReview
 	var event model.Event
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, actorJSON, reason, askID).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)
@@ -134,13 +146,14 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	if err := broker.QueueAppend(b, documentAskEvent(
 		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
 		model.ArtifactReviewEventPayload{
-			ArtifactID: artifact.ID,
-			Name:       artifact.Name,
-			Version:    version,
-			Kind:       kind,
-			Actor:      actor,
-			Reason:     reason,
-			AskID:      askID,
+			ArtifactID:     artifact.ID,
+			Name:           artifact.Name,
+			Version:        version,
+			Kind:           kind,
+			CarriesVersion: carriesVersion,
+			Actor:          actor,
+			Reason:         reason,
+			AskID:          askID,
 			// content_sha256 and content_sha256_source are not set here: the insert's trigger
 			// derives them, and the statement after this append writes them into this payload.
 		},
@@ -190,7 +203,7 @@ type ReviewHashFill struct{ Filled, Unhashable int }
 
 // FillReviewContentHashes pins old reviews in bounded batches. The update trigger
 // derives the true hash and marks its provenance backfill; an existing pin never moves.
-func FillReviewContentHashes(ctx context.Context, q Queryer) (ReviewHashFill, error) {
+func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
 	var result ReviewHashFill
 	for {
 		rows, err := q.Query(ctx, `
@@ -219,9 +232,9 @@ func FillReviewContentHashes(ctx context.Context, q Queryer) (ReviewHashFill, er
 	return result, nil
 }
 
-// latestApprovedReviewQuery selects the newest approval of the document $1 names. Like
-// latestReviewByQuery it reads one row from artifact_reviews_by_artifact_event_seq (migration
-// 0120), the index in ReviewOrder's own order, rather than sorting every review of the document.
+// latestApprovedReviewQuery selects the newest approval of the document $1 names. It reads one
+// row from artifact_reviews_by_artifact_event_seq (migration 0120), the index in ReviewOrder's own
+// order, rather than sorting every review of the document.
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
@@ -230,18 +243,8 @@ const latestApprovedReviewQuery = `
 	limit 1
 `
 
-// latestReviewByQuery selects the newest review of the document $1 names given by the person
-// whose canonical login $2 names.
-const latestReviewByQuery = `
-	select ` + ReviewColumns + `
-	from artifact_reviews
-	where artifact_id = $1 and actor->>'kind' = 'user' and lower(trim(actor->>'id')) = $2
-	order by ` + ReviewOrder + `
-	limit 1
-`
-
 // newestReviewQuery selects the newest review of the document $1 names, in any state. Like the
-// two above it reads one row from artifact_reviews_by_artifact_event_seq (migration 0120), the
+// one above it reads one row from artifact_reviews_by_artifact_event_seq (migration 0120), the
 // index in ReviewOrder's own order, rather than sorting every review of the document.
 const newestReviewQuery = `
 	select ` + ReviewColumns + `
@@ -253,7 +256,7 @@ const newestReviewQuery = `
 
 // LatestApprovedReview is the newest approval of artifactID, whoever gave it, or nil when nobody
 // has approved the document at any version.
-func LatestApprovedReview(ctx context.Context, q Queryer, artifactID string) (*model.ArtifactReview, error) {
+func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
 
@@ -263,7 +266,7 @@ func LatestApprovedReview(ctx context.Context, q Queryer, artifactID string) (*m
 // and its id is random, so a review that committed later can carry the earlier pair - an approval
 // a version write carries forward (carryApproval) against an approval committed while that write
 // was open, among others.
-func NewestReview(ctx context.Context, q Queryer, artifactID string) (*model.ArtifactReview, error) {
+func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
 
@@ -279,14 +282,14 @@ func NewestReview(ctx context.Context, q Queryer, artifactID string) (*model.Art
 // the version the request names. The newest approval alone cannot see a later request for
 // changes, so a request a person answered "Request changes" on would otherwise read as settled
 // and the person never be asked again about the document they rejected.
-func NamedDocumentsApproved(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
+func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
 
 // namedDocumentsApproved is NamedDocumentsApproved with the reviews ledger has queued and not yet
 // written (Ledger.PendingReview) read in place of the stored newest review of the documents they
 // review: a queued review is newer than every stored one. A nil ledger queues none.
-func namedDocumentsApproved(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
+func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
 	for _, document := range documents {
 		if document.ArtifactID == known {
 			if !knownApproved {
@@ -311,17 +314,11 @@ func namedDocumentsApproved(ctx context.Context, q Queryer, documents []model.As
 	return true, nil
 }
 
-// latestReviewBy is the newest review of artifactID a person gave, in any state, by his canonical
-// login (model.CanonicalLogin), or nil when he has reviewed the document at no version.
-func latestReviewBy(ctx context.Context, q Queryer, artifactID, login string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, fmt.Sprintf("latest review by %q", login), latestReviewByQuery, artifactID, login)
-}
-
 // changesRequestedSince reports whether anyone requested changes on review's document after
 // review was given, in the order the two events committed: by their sequences when both carry one,
 // else a sequenced request after one that carries none, and by time and id when neither does
 // (ReviewOrder's rule, read one row at a time).
-func changesRequestedSince(ctx context.Context, q Queryer, review model.ArtifactReview) (bool, error) {
+func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
 	var requested bool
 	if err := q.QueryRow(ctx, `
 		select exists(
@@ -344,7 +341,7 @@ func changesRequestedSince(ctx context.Context, q Queryer, review model.Artifact
 // issue ("" for a project document and for an issue that holds none), read in the same statement:
 // the question map document of an approval request of the issue, which the ask.answered of a
 // carry that answers the request names (answerApprovalAsk, refs.AskScopeOf).
-func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, string, error) {
+func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, string, error) {
 	artifact := model.Artifact{ID: artifactID}
 	var spec *string
 	if err := q.QueryRow(ctx, `select a.name, a.issue_key, `+refs.IssueSpec(`a.issue_key`)+` from artifacts a where a.id = $1`, artifactID).
@@ -356,7 +353,7 @@ func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.
 
 // newestReview runs a query selecting ReviewColumns of at most one row and returns that review,
 // nil when the query selects none; what names the read in the error any other failure wraps.
-func newestReview(ctx context.Context, q Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
+func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {
 		return &review, nil

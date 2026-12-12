@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"bytes"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -30,8 +29,8 @@ var rereadBudgets = []struct {
 }
 
 // newRereadRate is a rate on budget, with the buffer its log lines are written to.
-func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *bytes.Buffer) {
-	var logged bytes.Buffer
+func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *markedLog) {
+	var logged markedLog
 	return api.NewRereadRate(budget, slog.New(slog.NewTextHandler(&logged, nil))), &logged
 }
 
@@ -250,7 +249,7 @@ func TestSetReplicasLogsEachRateOnceAndWarnsAboveFour(t *testing.T) {
 
 // lines takes every log line written so far and empties the buffer, and records them, so a run
 // with -v quotes the broker's own rendering of each.
-func lines(t *testing.T, logged *bytes.Buffer) []string {
+func lines(t *testing.T, logged *markedLog) []string {
 	t.Helper()
 	written := strings.TrimSuffix(logged.String(), "\n")
 	logged.Reset()

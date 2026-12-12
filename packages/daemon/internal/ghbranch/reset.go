@@ -38,9 +38,10 @@ type Result struct {
 	Tip     string
 }
 
-// Reset moves branch on repo, whose REST API github calls, to the head of base, the branch its
-// issue's last pull request merged into, for the next change of that issue; mergedHead is the head
-// that pull request merged. It reads the branch's ref, and moves it only where its tip is
+// Reset moves branch on repo, whose REST API github calls, to the head of base, for the next
+// change of its issue: base is the branch the merge that change starts from went into (the newest
+// merge of the run in the issue's own repository), and mergedHead is the final head of that
+// merge's pull request. It reads the branch's ref, and moves it only where its tip is
 // mergedHead, with force, since a squash merge leaves the base on a commit that does not descend
 // from the merged head. A branch GitHub does not have is created at the base's head (Made). A
 // branch that already stands at the base's head, or at a commit that holds it (GitHub's compare of
@@ -136,7 +137,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		result.Outcome = Stands
 		return result, nil
 	}
-	held, err := holds(ctx, github, repo, tip, head)
+	held, err := Holds(ctx, github, repo, tip, head)
 	if err != nil {
 		return Result{}, err
 	}
@@ -240,10 +241,10 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 	return read.Object.SHA, true, nil
 }
 
-// holds says whether tip holds head: GitHub's compare of head with tip answers `ahead` (tip
+// Holds says whether tip holds head: GitHub's compare of head with tip answers `ahead` (tip
 // descends from head) or `identical`. One commit to a page keeps the answer small, and its status
 // still reads the whole comparison.
-func holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, tip, head string) (bool, error) {
+func Holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, tip, head string) (bool, error) {
 	var compared struct {
 		Status string `json:"status"`
 	}

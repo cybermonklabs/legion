@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "expected_sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "include_children": {
+      "type": "boolean"
+    },
+    "include_parent": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string"
+    },
+    "unlink_children": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "type": "object"
+}

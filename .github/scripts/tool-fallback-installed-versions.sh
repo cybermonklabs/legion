@@ -36,6 +36,13 @@ wrong=""
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
+# bazelisk answers its own version only through `bazel version`, which starts a Bazel server
+# behind it, so its reading is the digest of the binary on PATH, by the one digest reader of this
+# repository, as the jj binary's is in the arm64 job. `bazel --version` is the Bazel binary's own
+# answer, which bazelisk gives from the binary setup-bazel seeded its cache with.
+ci_tools_verify bazelisk "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk"
+"$proof" version-answers bazel "$(bazel --version)" || wrong="$wrong bazel"
+"$proof" version-answers bazel-diff "$(bazel-diff --version)" || wrong="$wrong bazel-diff"
 # The docker provider plugin prints no version of its own: nothing is installed, and
 # what the action hands back is the tarball the live tests are given. Its reading is
 # therefore the row's own digest, read by the one digest reader of this repository.
