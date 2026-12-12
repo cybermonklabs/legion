@@ -25,6 +25,13 @@
 // connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
 // by retiring every context at once (EndSession) or suspends it with every context registered.
 //
+// A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
+// under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
+// with package publish's answers for each acknowledgement. An agent's send is reserved with the
+// catch-up service's sender budget first and settled by its answer; one whose reservation goes
+// unanswered publishes nothing, and a send with no body or one past the source admission limit is
+// refused before anything is sent.
+//
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's
 // module, which Go's internal rule keeps out of this module's internal packages, can import it.

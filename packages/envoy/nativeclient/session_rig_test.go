@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/publish"
 )
 
 // The session rig starts a Session of session s1's context of scope "scope-o" (the machine rig's
@@ -202,6 +203,52 @@ func (l *fakeLink) Publish(msg *nats.Msg) error {
 	return nil
 }
 
+// serviceCall is one request the session made through a link's request mux (Link.Request): its
+// subject and body, and where the test answers it.
+type serviceCall struct {
+	link    *fakeLink
+	subject string
+	data    []byte
+	answer  chan []byte
+}
+
+func (l *fakeLink) Request(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	call := &serviceCall{link: l, subject: subject, data: data, answer: make(chan []byte, 1)}
+	l.rig.requests.add(call)
+	select {
+	case answer := <-call.answer:
+		return &nats.Msg{Subject: "reply", Data: answer}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-l.closed:
+		return nil, nats.ErrConnectionClosed
+	}
+}
+
+// storeCall is one send the session stored (Link.Store).
+type storeCall struct {
+	subject, msgID string
+	body           []byte
+}
+
+// Store records the send and answers as the rig's storeAnswer says, ResultStored at the store's
+// count where it is nil.
+func (l *fakeLink) Store(_ context.Context, subject, msgID string, body []byte) (publish.Stored, error) {
+	call := storeCall{subject: subject, msgID: msgID, body: body}
+	l.rig.stores.add(call)
+	l.rig.mu.Lock()
+	answer := l.rig.storeAnswer
+	l.rig.mu.Unlock()
+	if answer != nil {
+		return answer(call)
+	}
+	return publish.Stored{Result: publish.ResultStored, Sequence: uint64(len(l.rig.stores.all()))}, nil
+}
+
+func (l *fakeLink) MaxPayload() int64 {
+	return rigMaxPayload
+}
+
 func (l *fakeLink) ReadPosition(context.Context) (nativeclient.PositionRead, error) {
 	return l.rig.bucket.read(), nil
 }
@@ -269,6 +316,9 @@ func (h *fakeHost) AgentStream(_ context.Context, c nativeclient.AgentStreamCont
 	return h.answer, nil
 }
 
+// rigMaxPayload is the largest message the rig's server takes from a connection.
+const rigMaxPayload = 4096
+
 // sessionRig is one session on fake connections.
 type sessionRig struct {
 	t         *testing.T
@@ -279,7 +329,13 @@ type sessionRig struct {
 	published *recorded[published]
 	presence  *recorded[native.Presence]
 	links     *recorded[*fakeLink]
+	requests  *recorded[*serviceCall]
+	stores    *recorded[storeCall]
 	s         *nativeclient.Session
+
+	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil.
+	mu          sync.Mutex
+	storeAnswer func(storeCall) (publish.Stored, error)
 
 	ctx, mailbox, live, replyPrefix string
 }
@@ -300,6 +356,8 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 		published: &recorded[published]{},
 		presence:  &recorded[native.Presence]{},
 		links:     &recorded[*fakeLink]{},
+		requests:  &recorded[*serviceCall]{},
+		stores:    &recorded[storeCall]{},
 	}
 	if position != nil {
 		r.bucket.put(t, *position)

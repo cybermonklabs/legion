@@ -61,9 +61,11 @@ type CatchupClusterConfig struct {
 
 // NativeSession is a session of a catch-up cluster whose user may also write its own presence
 // key and each of its contexts' position keys, read each of those position keys by its exact-key
-// direct get, send each context's role receipts and lease reads, and subscribe to the session's
-// agent-stream control subject. The store account exports what these reach as services
-// (nativeServices), which the session account imports, each as a same-name wildcard import.
+// direct get, send each context's role receipts and lease reads, subscribe to the session's
+// agent-stream control subject, and publish its sends into ENVOY_NOTIFICATIONS. The store account
+// exports what these reach as services (nativeServices, and each send subject), which the session
+// account imports, each as a same-name import. It stands in for the grant the session credentials
+// render.
 type NativeSession struct {
 	SessionID string
 	// Contexts are the session's contexts the grant names.
@@ -71,6 +73,9 @@ type NativeSession struct {
 	// ClientInstanceID is the client instance whose presence key the grant names, "" for the
 	// missing-instance key.
 	ClientInstanceID string
+	// Sends are the subjects the session may publish into ENVOY_NOTIFICATIONS, each one subject
+	// with no wildcard; none where nil.
+	Sends []string
 }
 
 // nativeDirectGet is the positions stream's direct get, which a native session's grant reaches
@@ -112,7 +117,7 @@ func (n NativeSession) grant(t testing.TB) (publish, subscribe []string) {
 			publish = append(publish, subject)
 		}
 	}
-	return publish, []string{contracts.AgentStreamControlSubject(n.SessionID)}
+	return append(publish, n.Sends...), []string{contracts.AgentStreamControlSubject(n.SessionID)}
 }
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
@@ -345,6 +350,16 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		for _, service := range nativeServices() {
 			exports = append(exports, fmt.Sprintf("{ service: %q }", service))
 			imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, service, service))
+		}
+	}
+	sends := map[string]bool{}
+	for _, n := range config.NativeSessions {
+		for _, subject := range n.Sends {
+			if !sends[subject] {
+				sends[subject] = true
+				exports = append(exports, fmt.Sprintf("{ service: %q }", subject))
+				imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, subject, subject))
+			}
 		}
 	}
 	var sessions []string

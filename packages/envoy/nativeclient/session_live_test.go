@@ -67,9 +67,10 @@ type liveRig struct {
 	registration uint64
 }
 
-// newLiveRig starts the cluster and its stores, and the real catch-up service unless service is
-// false.
-func newLiveRig(t *testing.T, service bool) *liveRig {
+// newLiveRig starts the cluster and its stores, and the real catch-up service, with settings
+// added to its own, unless service is false. The session may send on its own agent subject
+// (liveSendSubject), and on no other.
+func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 	t.Helper()
 	ctx, err := liveToken.ContextID(liveSession)
 	if err != nil {
@@ -83,7 +84,7 @@ func newLiveRig(t *testing.T, service bool) *liveRig {
 		ResponseThreshold: time.Minute,
 		SessionIDs:        []string{liveSession, peerSession},
 		NativeSessions: []testnats.NativeSession{
-			{SessionID: liveSession, Contexts: []string{ctx}, ClientInstanceID: liveInstance},
+			{SessionID: liveSession, Contexts: []string{ctx}, ClientInstanceID: liveInstance, Sends: []string{liveSendSubject}},
 			{SessionID: peerSession, Contexts: []string{peerCtx}},
 		},
 	})
@@ -107,7 +108,7 @@ func newLiveRig(t *testing.T, service bool) *liveRig {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
 	if service {
-		catchuptest.Start(t, cluster)
+		catchuptest.Start(t, cluster, settings...)
 	}
 	mailbox, err := native.SessionMailboxSubject(liveSession, ctx)
 	if err != nil {
@@ -221,8 +222,14 @@ func (r *liveRig) storedHeader(identity string, src uint64) map[string][]string 
 // start starts a session of the context on servers, its connections named name.
 func (r *liveRig) start(servers []string, name string) *nativeclient.Session {
 	r.t.Helper()
+	return r.startWith(servers, name, nil)
+}
+
+// startWith is start with configure's changes, when it is not nil, to the session's config.
+func (r *liveRig) startWith(servers []string, name string, configure func(*nativeclient.SessionConfig)) *nativeclient.Session {
+	r.t.Helper()
 	user := r.cluster.Session(r.t, liveSession, r.ctx)
-	s, err := nativeclient.Start(testwait.Context(r.t), nativeclient.SessionConfig{
+	cfg := nativeclient.SessionConfig{
 		Session:         liveSession,
 		Token:           liveToken,
 		Topics:          []string{"notifications.agent.INFRA." + liveSession},
@@ -237,7 +244,11 @@ func (r *liveRig) start(servers []string, name string) *nativeclient.Session {
 		PresencePeriod:  time.Hour,
 		ReconnectPeriod: 5 * time.Second,
 		OnCount:         r.counts.add,
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	s, err := nativeclient.Start(testwait.Context(r.t), cfg)
 	if err != nil {
 		r.t.Fatalf("start the session: %v", err)
 	}

@@ -2,8 +2,10 @@ package nativeclient
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +86,9 @@ const (
 	// CountNATSError: an asynchronous error the connection reported, a permissions violation or a
 	// slow consumer's drop among them. Detail is the error.
 	CountNATSError = "nats_error"
+	// CountSettleFailed: a settle of a send's reservation that got no answer it takes, or a
+	// refusal; the reservation's charge stays spent. Detail names the publication and why.
+	CountSettleFailed = "settle_failed"
 )
 
 // ErrClosed is the error of a call on a session that has closed.
@@ -166,9 +171,16 @@ type SessionConfig struct {
 	// before the next pass. Zero is DefaultReconnectPeriod.
 	ReconnectPeriod time.Duration
 	// StoreAnswer bounds each wait of the session's own on its connection: the flush that confirms
-	// its subscriptions, each position read and write and each presence write. Zero is
-	// DefaultStoreAnswer.
+	// its subscriptions, each position read and write, each presence write, and each send's
+	// reservation, publish acknowledgement and settle. Zero is DefaultStoreAnswer.
 	StoreAnswer time.Duration
+
+	// SourceLimit is the source admission limit, the max_msg_size of ENVOY_NOTIFICATIONS: a send
+	// whose body is larger is refused before anything is sent (Send). Zero is the largest message
+	// the server takes from the connection, the limit of a stream that sets none.
+	SourceLimit int64
+	// Random is the source of each send's publication id (NewPublicationID). nil is crypto/rand.
+	Random io.Reader
 
 	// Retention, BufferFrames and BufferBytes are the machine's (Config).
 	Retention    RetentionRule
@@ -195,10 +207,13 @@ type Session struct {
 	clock    Clock
 	presence native.Presence
 	onCount  func(Count)
-	// presencePeriod, reconnectPeriod and storeAnswer are the config's, with their defaults.
+	// presencePeriod, reconnectPeriod and storeAnswer are the config's, with their defaults, and
+	// sourceLimit and random its own.
 	presencePeriod  time.Duration
 	reconnectPeriod time.Duration
 	storeAnswer     time.Duration
+	sourceLimit     int64
+	random          io.Reader
 	dial            dialFunc
 	// controlSubject is the session's agent-stream control subject.
 	controlSubject string
@@ -328,6 +343,12 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 {
 		return nil, errors.New("nativeclient: a period is negative")
 	}
+	if cfg.SourceLimit < 0 {
+		return nil, fmt.Errorf("nativeclient: the source limit is %d bytes; it must not be negative", cfg.SourceLimit)
+	}
+	if cfg.Random == nil {
+		cfg.Random = rand.Reader
+	}
 	switch cfg.Presence.SessionID {
 	case "":
 		cfg.Presence.SessionID = cfg.Session
@@ -356,6 +377,8 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		presencePeriod:  orDefault(cfg.PresencePeriod, DefaultPresencePeriod),
 		reconnectPeriod: orDefault(cfg.ReconnectPeriod, DefaultReconnectPeriod),
 		storeAnswer:     orDefault(cfg.StoreAnswer, DefaultStoreAnswer),
+		sourceLimit:     cfg.SourceLimit,
+		random:          cfg.Random,
 		dial:            dial,
 		controlSubject:  contracts.AgentStreamControlSubject(cfg.Session),
 		ctx:             ctx,
@@ -603,7 +626,7 @@ func (s *Session) Suspend(ctx context.Context) error {
 	taken := make(chan error, 1)
 	if !s.post(func() {
 		if s.ending {
-			taken <- errors.New("nativeclient: the session is ending")
+			taken <- errEnding
 			return
 		}
 		taken <- nil

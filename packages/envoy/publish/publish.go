@@ -4,7 +4,8 @@
 // agent-input family (native.AgentInputSubject). It is the operation the daemon calls in place of
 // the listener's publish route for those messages. Like natsdial, it is a public package, so the
 // daemon's module, which Go's internal rule keeps out of this module's internal packages, can call
-// it.
+// it. A native session's own sends go through the same publish and the same answers
+// (SessionSender), which package nativeclient makes on each connection of a session.
 //
 // # One publication, one id
 //
@@ -45,7 +46,9 @@
 //     ReasonNoAcknowledgement.
 //
 // A retry of an *Outage keeps the publication id and the body, so the stream's duplicate window
-// keeps one copy. Stored reserves no sender budget: the daemon's own messages are uncounted.
+// keeps one copy. Stored reserves no sender budget: the daemon's own messages are uncounted. A
+// SessionSender reserves none either: package nativeclient reserves a session's counted send with
+// the catch-up service before it sends, and settles the reservation by the answer.
 package publish
 
 import (
@@ -163,7 +166,8 @@ const (
 	// ResultStored is a publication the stream stored under this publish.
 	ResultStored Result = "stored"
 	// ResultDuplicate is a publication the stream already held under its id: the row's own earlier
-	// publish, since no session can learn the id before that publish stores it.
+	// publish, or a session send's own, since no other session can learn the id before that
+	// publish stores it.
 	ResultDuplicate Result = "duplicate"
 )
 
@@ -279,10 +283,46 @@ func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID
 	if _, _, err := id.Split(subject); err != nil {
 		return Stored{}, &Refused{Reason: ReasonPublicationID, Subject: subject, Err: err}
 	}
-	body, err := envelopeBody(subject, env)
+	body, err := EnvelopeBody(subject, env)
 	if err != nil {
 		return Stored{}, &Refused{Reason: ReasonEnvelope, Subject: subject, Err: err}
 	}
+	return p.publish(ctx, subject, string(id), body)
+}
+
+// SessionSender stores a native session's own sends in ENVOY_NOTIFICATIONS over the session's
+// own connection, which package nativeclient dials, with Stored's answers and acknowledgement
+// wait (Send): a session's send and the daemon's publish name each acknowledgement the same way.
+// It is safe for concurrent use.
+type SessionSender struct {
+	p *Publisher
+}
+
+// NewSessionSender is a SessionSender on nc, made as New makes a Publisher, the error handler New
+// installs on nc included.
+func NewSessionSender(nc *nats.Conn, opts Options) (*SessionSender, error) {
+	p, err := New(nc, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &SessionSender{p: p}, nil
+}
+
+// Send publishes body to subject under msgID as its Nats-Msg-Id and Nats-Expected-Stream set to
+// the stream, and answers the stream's acknowledgement as Stored does once its checks pass (the
+// package's doc names every answer). It checks no subject and no id beyond refusing an empty one:
+// the session's grant decides what it may publish, and the library draws each send's id from 128
+// random bits, so a duplicate answer under it is the send's own earlier publish.
+func (s *SessionSender) Send(ctx context.Context, subject, msgID string, body []byte) (Stored, error) {
+	if msgID == "" {
+		return Stored{}, &Refused{Reason: ReasonPublicationID, Subject: subject, Err: errors.New("the message id is empty")}
+	}
+	return s.p.publish(ctx, subject, msgID, body)
+}
+
+// publish publishes body to subject under msgID and answers the stream's acknowledgement, within
+// ctx and the Publisher's acknowledgement wait, armed on its clock.
+func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []byte) (Stored, error) {
 	// nats.go bounds a JetStream call whose context reports no deadline by a wait of its own on the
 	// wall clock, and a fake clock's context reports none, so the wait is shown one
 	// (clock.WithShownTimeout) and still ends only where the Publisher's clock ends it.
@@ -295,7 +335,7 @@ func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID
 	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
 	// the stream's configuration decides what the answer means (noResponders).
 	ack, err := p.js.PublishMsg(sent, &nats.Msg{Subject: subject, Data: body},
-		jetstream.WithMsgID(string(id)), jetstream.WithExpectStream(p.stream), jetstream.WithRetryAttempts(0))
+		jetstream.WithMsgID(msgID), jetstream.WithExpectStream(p.stream), jetstream.WithRetryAttempts(0))
 	violation := p.endWait(subject, wait)
 	switch {
 	case err == nil && ack.Duplicate:
@@ -308,9 +348,10 @@ func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID
 	return Stored{}, p.failure(waited, subject, err)
 }
 
-// envelopeBody is env as Stored publishes it, its JSON, once it validates and names subject as
-// its topic: a reader of the stream takes a message's topic from the envelope it holds.
-func envelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
+// EnvelopeBody is env as a stored publish to subject carries it, its JSON, once it validates and
+// names subject as its topic: a reader of the stream takes a message's topic from the envelope it
+// holds. Stored refuses a body it cannot make, ReasonEnvelope.
+func EnvelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
 	if err := env.Validate(); err != nil {
 		return nil, fmt.Errorf("the envelope does not validate: %w", err)
 	}

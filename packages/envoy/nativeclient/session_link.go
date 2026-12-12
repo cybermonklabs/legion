@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/natsdial"
 	"github.com/sjawhar/envoy/positions"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/publish"
 )
 
 // A Session reaches NATS through one link for each context: the context's own connection, whose
@@ -39,6 +40,15 @@ type link interface {
 	Forward(deliver func(*nats.Msg) bool)
 	// Publish sends msg.
 	Publish(msg *nats.Msg) error
+	// Request sends a request of data on subject and returns its one reply, which comes under the
+	// context's reply prefix through nats.go's request mux, within ctx.
+	Request(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+	// Store publishes body to subject under msgID as its Nats-Msg-Id, into ENVOY_NOTIFICATIONS,
+	// and answers the stream's acknowledgement as package publish names it
+	// (publish.SessionSender).
+	Store(ctx context.Context, subject, msgID string, body []byte) (publish.Stored, error)
+	// MaxPayload is the largest message the server takes from the connection.
+	MaxPayload() int64
 	// ReadPosition reads the context's position (readPosition).
 	ReadPosition(ctx context.Context) (positionRead, error)
 	// WritePosition writes the context's position p by a compare-and-set on revision
@@ -65,20 +75,24 @@ type dialFunc func(ctx context.Context, cid string, events linkEvents) (link, er
 type natsLink struct {
 	conn     *nats.Conn
 	sid, cid string
+	// sender stores the session's sends on the connection, and reads the server's refusal of
+	// each under the connection's grant from its asynchronous errors.
+	sender *publish.SessionSender
 	// msgs is where every subscription of the link puts its messages, so they keep the one order
 	// the connection took them in; stop ends Forward.
 	msgs chan *nats.Msg
 	stop chan struct{}
 	once sync.Once
 	// muxFamily is the subject prefix of nats.go's own request replies on this connection, which
-	// its request mux takes: the replies of each position and presence write and of each position
-	// read, under the context's reply prefix.
+	// its request mux takes: the replies of each position and presence write, of each position
+	// read and of each send's reservation and settle, under the context's reply prefix.
 	muxFamily string
 }
 
 // dialNATS is the dial of cfg's servers through natsdial, under cfg.Plan on clk: the caller's
 // options, then the context's reply prefix as the connection's inbox prefix. The connection does
-// not reconnect by itself (natsdial); the session recovers on its own period.
+// not reconnect by itself (natsdial); the session recovers on its own period. Each send's
+// acknowledgement waits StoreAnswer on clk.
 func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 	return func(ctx context.Context, cid string, events linkEvents) (link, error) {
 		prefix, err := native.SessionReplyPrefix(cfg.Session, cid)
@@ -95,7 +109,12 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 		if err != nil {
 			return nil, err
 		}
-		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
+		sender, err := publish.NewSessionSender(conn, publish.Options{AcknowledgementWait: orDefault(cfg.StoreAnswer, DefaultStoreAnswer), Clock: clk})
+		if err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("nativeclient: %w", err)
+		}
+		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, sender: sender, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
 		inbox := conn.NewRespInbox()
 		l.muxFamily = inbox[:strings.LastIndexByte(inbox, '.')+1]
 		var lostOnce sync.Once
@@ -153,6 +172,18 @@ func (l *natsLink) Forward(deliver func(*nats.Msg) bool) {
 
 func (l *natsLink) Publish(msg *nats.Msg) error {
 	return l.conn.PublishMsg(msg)
+}
+
+func (l *natsLink) Request(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return l.conn.RequestWithContext(ctx, subject, data)
+}
+
+func (l *natsLink) Store(ctx context.Context, subject, msgID string, body []byte) (publish.Stored, error) {
+	return l.sender.Send(ctx, subject, msgID, body)
+}
+
+func (l *natsLink) MaxPayload() int64 {
+	return l.conn.MaxPayload()
 }
 
 func (l *natsLink) ReadPosition(ctx context.Context) (positionRead, error) {
