@@ -62,6 +62,12 @@ type intakeRig struct {
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
 	stateOptions []Option
+	// acceptBound and transferBound are the snapshot bounds each intake the rig starts takes
+	// (Intake.acceptBound, Intake.transferBound), which a test sets before it starts one.
+	// newIntakeRig sets acceptBound to rigAcceptBound, since no daemon answers a snapshot request
+	// unless the test starts the rig's responder (answerSnapshots); a transferBound of 0 leaves
+	// production's.
+	acceptBound, transferBound time.Duration
 	// run is the daemon run the rig's messages name unless a test names another.
 	run string
 	// published numbers the rig's messages, so each has an id and a dedupe key of its own.
@@ -440,9 +446,15 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	return &intakeRig{
 		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
-		backs: map[*parkedHandBack]struct{}{},
+		acceptBound: rigAcceptBound, backs: map[*parkedHandBack]struct{}{},
 	}
 }
+
+// rigAcceptBound is the accept bound of the rig's intakes (intakeRig.acceptBound) unless a test
+// sets another: a whole read asks for a snapshot first, and where no daemon answers, as none does
+// unless the test starts the rig's responder, it reads the address once this has passed, a few
+// milliseconds rather than production's ten seconds.
+const rigAcceptBound = 20 * time.Millisecond
 
 // start runs an intake on a NATS client of its own until the test ends or stop is called, and
 // returns once its take-over has bound the durable on a deliver subject of its own, the body of
@@ -515,10 +527,11 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // begin runs an intake on a NATS client of its own, with source as its clock (Intake.clock), until
 // the test ends or stop is called, and returns once its take-over has bound the durable on a deliver
 // subject of its own (runIntake). The intake tells the rig of each wake it handles (handledWake),
-// and runs its durable with the rig's stop budget where a test set one. Where set is not nil, set
-// runs on the intake before its Run starts and may replace any of its hooks: the run parks the
-// intake's hand-backs on the rig's clock (park) unless set gives it a hand-back of its own
-// (Intake.handBackAfter), and wraps the take-over hook set leaves.
+// takes the rig's snapshot bounds (acceptBound, transferBound), and runs its durable with the rig's
+// stop budget where a test set one. Where set is not nil, set runs on the intake before its Run
+// starts and may replace any of its hooks: the run parks the intake's hand-backs on the rig's clock
+// (park) unless set gives it a hand-back of its own (Intake.handBackAfter), and wraps the take-over
+// hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
@@ -532,6 +545,10 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	intake.handBackAfter = nil
 	intake.wakeHandled = r.handledWake
 	intake.log, intake.stateOptions = r.logger, r.stateOptions
+	intake.acceptBound = r.acceptBound
+	if r.transferBound != 0 {
+		intake.transferBound = r.transferBound
+	}
 	if r.firstRetry != 0 {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
@@ -976,16 +993,14 @@ func (l signalledLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// settled waits for the intake to have acknowledged every message the stream holds: it
-// acknowledges a message once its batch has committed, or once it was skipped or dropped.
+// settled waits for the intake to have acknowledged every message of the rig's the stream holds
+// (lastStreamSeq): it acknowledges a message once its batch has committed, or once it was skipped
+// or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		r.t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
+	last := r.lastStreamSeq()
 	var info *natsgo.ConsumerInfo
+	var err error
 	r.waitFor(20*time.Second, func() bool {
 		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
@@ -994,18 +1009,15 @@ func (r *intakeRig) settled() {
 	})
 }
 
-// settledHolding waits for the intake to have answered every message the stream holds, held of
-// them by sending it back to the stream unacknowledged, each holding its project's owed whole read
-// (heldLine), and every other one by acknowledging it. The held messages are the consumer's only
-// messages waiting for an ack, and each has logged that it went back.
+// settledHolding waits for the intake to have answered every message of the rig's the stream holds
+// (lastStreamSeq), held of them by sending it back to the stream unacknowledged, each holding its
+// project's owed whole read (heldLine), and every other one by acknowledging it. The held messages
+// are the consumer's only messages waiting for an ack, and each has logged that it went back.
 func (r *intakeRig) settledHolding(held int) {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		r.t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
+	last := r.lastStreamSeq()
 	var info *natsgo.ConsumerInfo
+	var err error
 	r.waitFor(20*time.Second, func() bool {
 		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
 		return err == nil && info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == held &&
@@ -1063,14 +1075,25 @@ func (r *intakeRig) storedSeq() uint64 {
 	return r.stored
 }
 
-// lastStreamSeq is the stream sequence of the message published last.
+// lastStreamSeq is the stream sequence of the rig's message published last (storedSeq). It is not
+// the stream's own last sequence: each whole read of a rig's intake publishes its snapshot request
+// on the stream too, on Dispatch's lane, which the durable does not take.
 func (r *intakeRig) lastStreamSeq() uint64 {
+	return r.storedSeq()
+}
+
+// nextStreamSeq is the stream sequence the rig's next message is stored at, where nothing else is
+// published before it: one past the stream's own last sequence, which counts the snapshot requests
+// the rig's intakes publish on Dispatch's lane too, so it is not lastStreamSeq's plus one where a
+// whole read was made since the rig's last message. A test reads it where no whole read begins
+// before its next publish.
+func (r *intakeRig) nextStreamSeq() uint64 {
 	r.t.Helper()
 	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
-	return stream.State.LastSeq
+	return stream.State.LastSeq + 1
 }
 
 // consumerInfo is the state of the intake's durable.
@@ -2159,7 +2182,7 @@ func TestAFailedWholeReadIsTriedAgainAtTheNextMessageAndNoSooner(t *testing.T) {
 			// clock, so the move of the clock past the minute below does not bring the message
 			// back, and the next message is the one that finds the read due. Its due time on the
 			// intake's clock is the end of the failed read's minute.
-			first := rig.withholdOf(rig.lastStreamSeq() + 1)
+			first := rig.withholdOf(rig.nextStreamSeq())
 			rig.publish("INFRA", change(5, "INFRA-1", moved("phase", "implementing")))
 			rig.settledHolding(1)
 			if _, due := first.await(); due.Before(lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)) {
@@ -3301,7 +3324,7 @@ func TestAFailedReadKeepsTheHeldPartsAndTheirTransactionIsAppliedWhole(t *testin
 	// armed on no clock, so the move of the clock past the minute below does not bring the gap back,
 	// and the stop below drops it.
 	daemon.refuses(http.StatusServiceUnavailable)
-	gap := rig.withholdOf(rig.lastStreamSeq() + 1)
+	gap := rig.withholdOf(rig.nextStreamSeq())
 	rig.publish("INFRA", change(15, "INFRA-1", moved("phase", "merging")))
 	rig.settledHolding(1)
 	gap.await()
@@ -3832,13 +3855,16 @@ func TestAHeldReadThatFailsTwiceIsMadeByItsThirdRedelivery(t *testing.T) {
 }
 
 // TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder: while a message holds its
-// project's owed read, the durable's ack floor stays just below it, and a take-over creates the
-// durable again at that floor (delivery's takeOverStart). So the next intake is delivered the
-// holder again and the messages after it, LINUX's two that the first intake had applied and
-// acknowledged, and none of the messages before it. Those it replays write nothing and make no
-// read: each is at or below its project's cursor. stateMaxHolds bounds the replay, since it bounds
-// how long one message holds the floor: the holder's delivery count starts again at 1 with the new
-// durable, and the cursor's count of its hand-backs goes on from 1 to 2.
+// project's owed read, the durable's ack floor stays at the message of the lane before it, and a
+// take-over creates the durable again just past that floor (delivery's takeOverStart). So the next
+// intake is delivered the holder again and the messages after it, LINUX's two that the first
+// intake had applied and acknowledged, and none of the messages before it. Those it replays write
+// nothing and make no read: each is at or below its project's cursor. stateMaxHolds bounds the
+// replay, since it bounds how long one message holds the floor: the holder's delivery count starts
+// again at 1 with the new durable, and the cursor's count of its hand-backs goes on from 1 to 2.
+// The floor is not the holder's stream sequence less one: the gap read at 12 published its
+// snapshot request on the stream between the two, on Dispatch's lane, which the durable does not
+// take.
 func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -3857,6 +3883,7 @@ func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) 
 	infra.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
+	before := rig.lastStreamSeq()
 
 	// The holder, a second gap inside the minute, and after it LINUX's 22 and 23, which are applied
 	// and acknowledged while it waits.
@@ -3867,8 +3894,8 @@ func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) 
 	rig.settledHolding(1)
 	requireLastSeq(t, rig.database, "LINUX", 23)
 	last := rig.lastStreamSeq()
-	if floor := rig.consumerInfo().AckFloor.Stream; floor != holder-1 {
-		t.Fatalf("the durable's ack floor is %d while the message at %d holds INFRA's read, want %d", floor, holder, holder-1)
+	if floor := rig.consumerInfo().AckFloor.Stream; floor != before {
+		t.Fatalf("the durable's ack floor is %d while the message at %d holds INFRA's read, want %d, the lane's message before it", floor, holder, before)
 	}
 
 	rig.stop()
@@ -3880,9 +3907,9 @@ func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) 
 	}, func() string {
 		return fmt.Sprintf("the next intake has not answered through stream sequence %d with the holder sent back again: %+v", last, info)
 	})
-	if info.Config.OptStartSeq != holder || info.Delivered.Consumer != last-holder+1 {
-		t.Errorf("the take-over's durable starts at %d and delivered %d messages, want the holder's %d and the %d from it on",
-			info.Config.OptStartSeq, info.Delivered.Consumer, holder, last-holder+1)
+	if info.Config.OptStartSeq != before+1 || info.Delivered.Consumer != last-holder+1 {
+		t.Errorf("the take-over's durable starts at %d and delivered %d messages, want it just past the floor, at %d, and the %d from the holder's %d on",
+			info.Config.OptStartSeq, info.Delivered.Consumer, before+1, last-holder+1, holder)
 	}
 	if got := rig.heldValues(holder, "delivery"); !slices.Equal(got, []any{float64(1), float64(1)}) {
 		t.Errorf("the holder went back at its deliveries %v, want its first to each intake's durable", got)

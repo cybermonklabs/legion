@@ -781,7 +781,7 @@ func (m *readRuleModel) burstStep() {
 		// daemon, or once the call has ended with no read.
 		s := m.setting.store
 		m.commit(s, 1)
-		holder := m.rig.lastStreamSeq() + 1
+		holder := m.rig.nextStreamSeq()
 		withheld := m.rig.withholdOf(holder)
 		m.publish(s, false, m.commit(s, 1)...)
 		testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
@@ -1038,7 +1038,7 @@ func (m *readRuleModel) heldStart(then string, withhold bool) *withheldHandBack 
 	m.idleAfterWake()
 	var withheld *withheldHandBack
 	if withhold {
-		withheld = m.rig.withholdOf(m.rig.lastStreamSeq() + 1)
+		withheld = m.rig.withholdOf(m.rig.nextStreamSeq())
 	}
 	m.publish(s, false, m.commit(s, 1)...)
 	m.settle()

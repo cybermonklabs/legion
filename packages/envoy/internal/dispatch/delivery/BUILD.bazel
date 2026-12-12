@@ -166,6 +166,7 @@ go_test(
         "intake_reconnect_test.go",
         "intake_route_test.go",
         "intake_settings_first_read_test.go",
+        "intake_snapshot_subjects_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
         "intake_takeover_cutoff_test.go",
@@ -291,6 +292,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 

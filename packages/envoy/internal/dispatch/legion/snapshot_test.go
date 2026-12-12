@@ -1,0 +1,671 @@
+package legion
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// snapshotRequestSeen is one snapshot request the rig's responder took (answerSnapshots): its
+// project, its id and its requestedAt as its payload names them, its envelope, and the message id
+// the stream stored it under (Nats-Msg-Id).
+type snapshotRequestSeen struct {
+	project, id, requestedAt string
+	envelope                 contracts.Envelope
+	msgID                    string
+}
+
+// answerSnapshots starts the rig's snapshot responder, which stands in for the daemon of every
+// project whose release answers snapshot requests: a subscription on the rig's publisher to every
+// project's request subject (contracts.LegionStateRequestedSubject), which takes each request the
+// rig's intakes publish, records it, and publishes on the project's state lane, through the
+// listener's publish route as the daemon does (publishSnapshot), the messages answer gives for it,
+// in order; answer gives none to answer nothing. It answers a reading of the requests taken, in the
+// order taken. Start it before the intake whose reads it answers. It runs until the test ends, and
+// its cleanup waits for an answer it is publishing. A request or an answer it cannot handle fails
+// the test, unless the test has ended.
+func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[string]any) func() []snapshotRequestSeen {
+	r.t.Helper()
+	var mu sync.Mutex
+	var taken []snapshotRequestSeen
+	var answering sync.WaitGroup
+	sub, err := r.publisher.Connection().Subscribe(contracts.LegionStateRequestedSubject("*"), func(msg *natsgo.Msg) {
+		answering.Add(1)
+		defer answering.Done()
+		seen := snapshotRequestSeen{msgID: msg.Header.Get(natsgo.MsgIdHdr)}
+		var request snapshotRequest
+		if err := json.Unmarshal(msg.Data, &seen.envelope); err != nil {
+			r.t.Errorf("the responder took a snapshot request whose envelope does not decode: %v", err)
+			return
+		}
+		if err := json.Unmarshal([]byte(seen.envelope.Payload), &request); err != nil {
+			r.t.Errorf("the responder took a snapshot request whose payload does not decode: %v", err)
+			return
+		}
+		seen.project, seen.id, seen.requestedAt = request.Project, request.RequestID, request.RequestedAt
+		mu.Lock()
+		taken = append(taken, seen)
+		mu.Unlock()
+		r.changes.signal()
+		if err := r.publishSnapshot(seen.project, answer(seen)...); err != nil && r.t.Context().Err() == nil {
+			r.t.Errorf("the responder could not answer %s's snapshot request %s: %v", seen.project, seen.id, err)
+		}
+	})
+	if err != nil {
+		r.t.Fatalf("subscribe the snapshot responder: %v", err)
+	}
+	r.t.Cleanup(func() {
+		_ = sub.Unsubscribe()
+		answering.Wait()
+	})
+	if err := r.publisher.Connection().Flush(); err != nil {
+		r.t.Fatalf("flush the snapshot responder's subscription: %v", err)
+	}
+	return func() []snapshotRequestSeen {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(taken)
+	}
+}
+
+// awaitRequests waits for the responder to have taken want requests at the least (taken, which
+// answerSnapshots answered), and answers every one taken by then.
+func (r *intakeRig) awaitRequests(taken func() []snapshotRequestSeen, want int) []snapshotRequestSeen {
+	r.t.Helper()
+	var seen []snapshotRequestSeen
+	r.waitFor(20*time.Second, func() bool {
+		seen = taken()
+		return len(seen) >= want
+	}, func() string { return fmt.Sprintf("the responder took %d snapshot requests, want %d", len(seen), want) })
+	return seen
+}
+
+// publishSnapshot publishes messages, the payloads of a daemon's snapshot answer, on project's
+// state lane, as the daemon's listener publishes them (publishEnvelope), each with an id and a
+// dedupe key of its own. It touches no field of the rig a test goroutine writes, so the responder
+// calls it from its subscription.
+func (r *intakeRig) publishSnapshot(project string, messages ...map[string]any) error {
+	for _, message := range messages {
+		payload, err := json.Marshal(message)
+		if err != nil {
+			return fmt.Errorf("encode the snapshot message: %w", err)
+		}
+		id := uuid.NewString()
+		if err := r.publishEnvelope(contracts.Envelope{
+			EventID: id, Source: "agent", SourceEventID: id,
+			Topic:          contracts.LegionStateSubject(strings.ToLower(project)),
+			DedupeKey:      "legion-state-snapshot:" + id,
+			IssuedAt:       time.Now().UnixMilli(),
+			PayloadSummary: project + " state snapshot",
+			Payload:        string(payload),
+			TraceID:        id,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mustPublishSnapshot is publishSnapshot for the test's own goroutine, which fails the test where a
+// publish fails.
+func (r *intakeRig) mustPublishSnapshot(project string, messages ...map[string]any) {
+	r.t.Helper()
+	if err := r.publishSnapshot(project, messages...); err != nil {
+		r.t.Fatalf("publish %s's snapshot messages: %v", project, err)
+	}
+}
+
+// otherRun is a daemon run other than the rig's, whose answer to a request is a second answer.
+const otherRun = "8d1e5b2a-6c3f-4a97-b0e4-2f7c9a1d5e63"
+
+// snapshotOf is a message of an answer to request by run, of the rig's store, written now,
+// carrying snapshot.
+func snapshotOf(request snapshotRequestSeen, run string, snapshot map[string]any) map[string]any {
+	return map[string]any{"project": request.project, "run": run, "stateId": rigStateID,
+		"at": time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), "snapshot": snapshot}
+}
+
+// partZero is part 0 of run's answer to request, which accepts it.
+func partZero(request snapshotRequestSeen, run string) map[string]any {
+	return snapshotOf(request, run, map[string]any{"requestId": request.id, "part": 0})
+}
+
+// errorAnswer is run's answer to request that is the error word.
+func errorAnswer(request snapshotRequestSeen, run, word string) map[string]any {
+	return snapshotOf(request, run, map[string]any{"requestId": request.id, "error": word})
+}
+
+// gzipPieces is the standard base64 of the gzip of what body reads, cut at multiples of 4
+// characters into parts pieces, each of which decodes on its own, as the daemon cuts its answer.
+func gzipPieces(t *testing.T, body io.Reader, parts int) []string {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := io.Copy(writer, body); err != nil {
+		t.Fatalf("gzip the snapshot's body: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("gzip the snapshot's body: %v", err)
+	}
+	text := base64.StdEncoding.EncodeToString(compressed.Bytes())
+	size := (len(text)/4 + parts - 1) / parts * 4
+	var pieces []string
+	for start := 0; start < len(text); start += size {
+		pieces = append(pieces, text[start:min(start+size, len(text))])
+	}
+	if len(pieces) != parts {
+		t.Fatalf("the snapshot's %d characters of base64 cut into %d pieces, want %d", len(text), len(pieces), parts)
+	}
+	return pieces
+}
+
+// bodyMessages are run's body parts of an answer to request, one for each of pieces, of a body of
+// size bytes at state sequence seq, all written at one moment, as the daemon writes them.
+func bodyMessages(request snapshotRequestSeen, run string, pieces []string, size, seq int) []map[string]any {
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	messages := make([]map[string]any, 0, len(pieces))
+	for index, piece := range pieces {
+		message := snapshotOf(request, run, map[string]any{"requestId": request.id, "part": index + 1, "parts": len(pieces),
+			"bytes": size, "seq": seq, "gzip": piece})
+		message["at"] = at
+		messages = append(messages, message)
+	}
+	return messages
+}
+
+// spaces reads n spaces, a body that compresses to little, without holding it.
+func spaces(n int64) io.Reader {
+	return io.LimitReader(repeatedByte(' '), n)
+}
+
+type repeatedByte byte
+
+func (b repeatedByte) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(b)
+	}
+	return len(p), nil
+}
+
+// TestTheSnapshotWireTable is the snapshot's wire, row by row, each against the in-process NATS
+// server's own answers: a whole read of each row's project (fetchWhole) publishes its request on
+// Dispatch's lane, the rig's responder answers as the row's daemon, and the parts reach the read
+// through the intake's durable. A read takes the state from a whole answer in one part or in
+// several; a body past ResponseLimit, by its length or by what it decompresses to, a missing part,
+// parts out of their order, parts of a second answer, an error (busy, budget, or a reason) and a
+// snapshot of another project are each a failed read that names why, and none reads the address;
+// with no part 0 within the accept bound the read reads the address where the project names one,
+// in one HTTP read after that bound, and fails naming that no daemon accepted otherwise; part 0 and
+// then no last part within the transfer bound is a failed read naming the part due, with no
+// address read; and a part that comes once its read has ended is acknowledged and logged once for
+// its project. Each request is an Envoy envelope of source dispatch whose event id and message id
+// are the request's id. Every part is acknowledged by the end.
+func TestTheSnapshotWireTable(t *testing.T) {
+	t.Parallel()
+	const long, short = 20 * time.Second, 300 * time.Millisecond
+	rig := newIntakeRig(t)
+	var mu sync.Mutex
+	answers := map[string]func(snapshotRequestSeen) []map[string]any{}
+	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		mu.Lock()
+		answer := answers[request.project]
+		mu.Unlock()
+		if answer == nil {
+			return nil
+		}
+		return answer(request)
+	})
+	rig.start()
+
+	state := func(project string) string { return daemonState(project, 30, planning(project)) }
+	// whole is a daemon's whole answer of project's state at 30 in parts parts.
+	whole := func(project string, parts int) func(snapshotRequestSeen) []map[string]any {
+		body := state(project)
+		pieces := gzipPieces(t, strings.NewReader(body), parts)
+		return func(request snapshotRequestSeen) []map[string]any {
+			return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, len(body), 30)...)
+		}
+	}
+	// some is part 0 and then the parts of project's state at 30, cut in parts pieces, numbered as
+	// order gives them, of a body as long as size gives (the state's own length for 0).
+	some := func(project string, parts int, size int, order ...int) func(snapshotRequestSeen) []map[string]any {
+		body := state(project)
+		if size == 0 {
+			size = len(body)
+		}
+		pieces := gzipPieces(t, strings.NewReader(body), parts)
+		return func(request snapshotRequestSeen) []map[string]any {
+			all := bodyMessages(request, rigRun, pieces, size, 30)
+			messages := []map[string]any{partZero(request, rigRun)}
+			for _, number := range order {
+				messages = append(messages, all[number-1])
+			}
+			return messages
+		}
+	}
+	// The pieces each row's answer carries are cut here, on the test's goroutine, which may fail the
+	// test; the answers are given on the responder's.
+	compressedPastTheCap := gzipPieces(t, spaces(ResponseLimit+1), 1)
+	twiceBody := state("WIRETWICE")
+	twicePieces := gzipPieces(t, strings.NewReader(twiceBody), 2)
+	anotherBody := daemonState("ANOTHER", 30, planning("ANOTHER"))
+	anotherPieces := gzipPieces(t, strings.NewReader(anotherBody), 1)
+	type row struct {
+		name, project string
+		address       bool
+		// accept and transfer are the read's bounds, long for 0.
+		accept, transfer time.Duration
+		answer           func(snapshotRequestSeen) []map[string]any
+		// fails is each failure the read wraps, none for a good read; transport is the one it names;
+		// served is how many reads the project's address served.
+		fails     []error
+		transport string
+		served    int
+		check     func(t *testing.T, read *wholeRead)
+	}
+	rows := []row{
+		{name: "one part", project: "WIREONE", address: true, answer: whole("WIREONE", 1), transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if read.stateSeq == nil || *read.stateSeq != 30 || read.bytes != int64(len(state("WIREONE"))) || !read.observed {
+					t.Errorf("one part: the read is at %s with %d bytes (observed %t), want the snapshot's 30 and its %d bytes",
+						orNone(read.stateSeq), read.bytes, read.observed, len(state("WIREONE")))
+				}
+			}},
+		{name: "many parts", project: "WIREMANY", answer: whole("WIREMANY", 5), transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if read.stateSeq == nil || *read.stateSeq != 30 {
+					t.Errorf("many parts: the read is at %s, want the snapshot's 30", orNone(read.stateSeq))
+				}
+			}},
+		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: some("WIRELARGE", 2, ResponseLimit+1, 1, 2),
+			fails: []error{ErrUnavailable, ErrResponseTooLarge}, transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if read.bytes != ResponseLimit+1 {
+					t.Errorf("bytes past ResponseLimit: the read records %d bytes, want the %d the parts name", read.bytes, ResponseLimit+1)
+				}
+			}},
+		{name: "a body that decompresses past ResponseLimit", project: "WIREBOMB", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, compressedPastTheCap, ResponseLimit, 30)...)
+			},
+			fails: []error{ErrUnavailable, ErrResponseTooLarge}, transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if read.bytes != ResponseLimit+1 {
+					t.Errorf("a body that decompresses past ResponseLimit: the read records %d bytes, want the %d its decompression stopped at", read.bytes, ResponseLimit+1)
+				}
+			}},
+		{name: "a missing part", project: "WIREMISSING", address: true, answer: some("WIREMISSING", 3, 0, 1, 3),
+			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
+		{name: "parts out of order", project: "WIREORDER", address: true, answer: some("WIREORDER", 2, 0, 2, 1),
+			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
+		{name: "parts of two answers to one request", project: "WIRETWICE", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				first, second := bodyMessages(request, rigRun, twicePieces, len(twiceBody), 30), bodyMessages(request, otherRun, twicePieces, len(twiceBody), 30)
+				return []map[string]any{partZero(request, rigRun), partZero(request, otherRun), first[0], second[0], first[1], second[1]}
+			},
+			fails: []error{ErrUnavailable, ErrSnapshotSecondAnswer}, transport: transportSnapshot},
+		{name: "an error", project: "WIREERROR", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, "the state route answered 500 Internal Server Error")}
+			},
+			fails: []error{ErrUnavailable, ErrSnapshotAnswerError}, transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if errors.Is(read.failure, ErrSnapshotBusy) || errors.Is(read.failure, ErrSnapshotBudget) {
+					t.Errorf("an error: the read failed with %v, want the daemon's reason, neither busy nor budget", read.failure)
+				}
+			}},
+		{name: "busy", project: "WIREBUSY", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				return []map[string]any{errorAnswer(request, rigRun, contracts.LegionStateSnapshotBusy)}
+			},
+			fails: []error{ErrUnavailable, ErrSnapshotAnswerError, ErrSnapshotBusy}, transport: transportSnapshot},
+		{name: "budget, with an address", project: "WIREBUDGET", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, contracts.LegionStateSnapshotBudget)}
+			},
+			fails: []error{ErrUnavailable, ErrSnapshotAnswerError, ErrSnapshotBudget}, transport: transportSnapshot,
+			check: func(t *testing.T, read *wholeRead) {
+				if !slices.ContainsFunc(rig.logRecords(budgetLine), func(line map[string]any) bool {
+					return line["project"] == "WIREBUDGET" && line["level"] == "WARN" && line["request"] == read.request
+				}) {
+					t.Errorf("budget: no budget line names WIREBUDGET and its request %s: %v", read.request, rig.logRecords(budgetLine))
+				}
+			}},
+		{name: "a snapshot of another project", project: "WIREOTHER", address: true,
+			answer: func(request snapshotRequestSeen) []map[string]any {
+				return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, anotherPieces, len(anotherBody), 30)...)
+			},
+			fails: []error{ErrStateOfAnotherProject}, transport: transportSnapshot},
+		{name: "no part 0 within the accept bound, with an address", project: "WIRESILENT", address: true, accept: short,
+			transport: transportAddress, served: 1,
+			check: func(t *testing.T, read *wholeRead) {
+				if read.took < short || read.unaccepted == "" || read.stateSeq == nil || *read.stateSeq != 5 {
+					t.Errorf("no part 0 with an address: the read took %s, names %q as why it read the address and is at %s, want the address's 5 read after the accept bound of %s",
+						read.took, read.unaccepted, orNone(read.stateSeq), short)
+				}
+			}},
+		{name: "no part 0 within the accept bound, without an address", project: "WIRENOWHERE", accept: short,
+			fails: []error{ErrUnavailable, ErrSnapshotNotAccepted}, transport: transportSnapshot},
+		{name: "part 0 and then no last part within the transfer bound", project: "WIRESLOW", address: true, transfer: short,
+			answer: some("WIRESLOW", 2, 0, 1), fails: []error{ErrUnavailable, ErrSnapshotIncomplete}, transport: transportSnapshot},
+		{name: "a late part", project: "WIRELATE", address: true, accept: short, transport: transportAddress, served: 1,
+			check: func(t *testing.T, read *wholeRead) {
+				request := snapshotRequestSeen{project: "WIRELATE", id: read.request}
+				body := state("WIRELATE")
+				rig.mustPublishSnapshot("WIRELATE", append([]map[string]any{partZero(request, rigRun)},
+					bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 2), len(body), 30)...)...)
+				rig.settled()
+				late := slices.DeleteFunc(rig.logRecords(latePartLine), func(line map[string]any) bool { return line["project"] != "WIRELATE" })
+				if len(late) != 1 || late[0]["request"] != read.request {
+					t.Errorf("a late part: the late parts of WIRELATE logged %v, want one line naming its request %s", late, read.request)
+				}
+			}},
+	}
+	for _, row := range rows {
+		setting := Settings{Project: row.project}
+		var daemon *fakeDaemon
+		if row.address {
+			daemon = newFakeDaemon(t, daemonState(row.project, 5, planning(row.project)))
+			setting.StateURL = daemon.URL
+		}
+		mu.Lock()
+		answers[row.project] = row.answer
+		mu.Unlock()
+		rig.intake.acceptBound, rig.intake.transferBound = cmpOr(row.accept, long), cmpOr(row.transfer, long)
+		read := rig.intake.fetchWhole(t.Context(), setting, time.Now().UTC())
+		for _, want := range row.fails {
+			if !errors.Is(read.failure, want) {
+				t.Errorf("%s: the read failed with %v, want it to wrap %v", row.name, read.failure, want)
+			}
+		}
+		if row.fails == nil && read.failure != nil {
+			t.Errorf("%s: the read failed with %v, want a good read", row.name, read.failure)
+		}
+		if read.transport != row.transport {
+			t.Errorf("%s: the read names transport %q, want %q", row.name, read.transport, row.transport)
+		}
+		if daemon != nil && daemon.served() != row.served {
+			t.Errorf("%s: the project's address served %d reads, want %d", row.name, daemon.served(), row.served)
+		}
+		requests := slices.DeleteFunc(taken(), func(request snapshotRequestSeen) bool { return request.project != row.project })
+		if len(requests) != 1 || requests[0].id != read.request {
+			t.Errorf("%s: the responder took %v, want the read's one request %q", row.name, requests, read.request)
+		} else if request, envelope := requests[0], requests[0].envelope; envelope.Source != "dispatch" || envelope.EventID != request.id ||
+			envelope.SourceEventID != request.id || envelope.DedupeKey != request.id || envelope.TraceID != request.id ||
+			envelope.Topic != contracts.LegionStateRequestedSubject(row.project) || request.msgID != request.id || envelope.Validate() != nil {
+			t.Errorf("%s: the request's envelope is %+v under message id %q, want an Envoy envelope of source dispatch on %s whose ids are %s",
+				row.name, envelope, request.msgID, contracts.LegionStateRequestedSubject(row.project), request.id)
+		} else if _, err := time.Parse(time.RFC3339Nano, request.requestedAt); err != nil {
+			t.Errorf("%s: the request's requestedAt %q is no RFC 3339 time: %v", row.name, request.requestedAt, err)
+		}
+		if row.check != nil {
+			row.check(t, read)
+		}
+	}
+	rig.settled()
+}
+
+// cmpOr is value, or otherwise where value is 0.
+func cmpOr(value, otherwise time.Duration) time.Duration {
+	if value == 0 {
+		return otherwise
+	}
+	return value
+}
+
+// TestASnapshotPartIsKeyedApartFromItsProject: a snapshot read waits on its project's runner, and
+// the parts of its answer reach it while the project's state messages wait behind it. INFRA's
+// starting read asks for a snapshot, and its daemon accepts the request at once (part 0) and holds
+// the body back. INFRA then publishes three state messages, which wait on INFRA's runner behind
+// the read: three messages counted there and not acknowledged, part 0 acknowledged. The daemon then
+// publishes the body in three parts on the same lane, each keyed apart from INFRA's runner
+// (snapshotKey), so the read takes them and records a good snapshot read at 30; the three messages
+// then run on the cursor it left, at or below 30, and write nothing, and every message is
+// acknowledged. The address INFRA's setting names is never read.
+//
+// A part keyed to INFRA's runner would wait behind the three messages, which wait behind the read
+// that waits for it: the read would fail at its transfer bound with its parts never taken.
+func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.acceptBound, rig.transferBound = 20*time.Second, 20*time.Second
+	daemon := newFakeDaemon(t, daemonState("INFRA", 5, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		return []map[string]any{partZero(request, rigRun)}
+	})
+	rig.start()
+	request := rig.awaitRequests(taken, 1)[0]
+	for seq := 11; seq <= 13; seq++ {
+		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "testing")))
+	}
+	rig.waitFor(20*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && rig.waitingOn("INFRA") == 3 && info.NumAckPending == 3
+	}, func() string {
+		return fmt.Sprintf("INFRA's three messages do not wait on its runner behind the read with part 0 acknowledged: %d waiting, %+v",
+			rig.waitingOn("INFRA"), rig.consumerInfo())
+	})
+	if reads := readRecords(t, rig.database, "INFRA"); len(reads) != 0 {
+		t.Fatalf("INFRA's reads before the body's parts are %v, want none: the read waits for its parts", reads)
+	}
+
+	body := strings.Replace(daemonState("INFRA", 30, planning("INFRA")), `"planning"`, `"implementing"`, 1)
+	rig.mustPublishSnapshot("INFRA", bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 3), len(body), 30)...)
+	rig.awaitWholeReads(1)
+	reads := readRecords(t, rig.database, "INFRA")
+	if len(reads) != 1 {
+		t.Fatalf("INFRA's reads are %v, want the starting read alone", reads)
+	}
+	requireWholeRead(t, reads[0], ReadReasonStart, true)
+	if line := rig.awaitLogRecords(wholeReadLine, 1)[0]; line["transport"] != transportSnapshot || line["request"] != request.id {
+		t.Errorf("the starting read's line = %v, want transport %s and request %s", line, transportSnapshot, request.id)
+	}
+	rig.settled()
+	requireLastSeq(t, rig.database, "INFRA", 30)
+	if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"implementing"` {
+		t.Errorf("INFRA-1's phase is %s, want the snapshot's implementing, which the messages at or below 30 leave as it is", phase)
+	}
+	if served := daemon.served(); served != 0 {
+		t.Errorf("INFRA's address served %d reads, want none: its daemon accepted the request", served)
+	}
+}
+
+// TestABudgetAnswerReadsNoAddressAndLeavesTheReadOwed: a daemon whose snapshots took their stream
+// budget answers its request with the error budget, and Dispatch then logs the project and the
+// reason, reads no address and keeps the read owed: the daemon holds the budget, and a spent budget
+// is no reason to read an address. INFRA's setting names an address its daemon serves. The
+// take-over's starting read asks for a snapshot, which the daemon accepts and then answers budget.
+// The read is recorded as a failed read naming the budget, the budget line names INFRA and the
+// reason, the address is never read, and INFRA's cursor owes the read for retry.
+func TestABudgetAnswerReadsNoAddressAndLeavesTheReadOwed(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.acceptBound = 20 * time.Second
+	daemon := newFakeDaemon(t, daemonState("INFRA", 5, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, contracts.LegionStateSnapshotBudget)}
+	})
+	rig.start()
+	rig.awaitWholeReads(1)
+	reads := readRecords(t, rig.database, "INFRA")
+	if len(reads) != 1 {
+		t.Fatalf("INFRA's reads are %v, want the starting read alone", reads)
+	}
+	requireWholeRead(t, reads[0], ReadReasonStart, false)
+	if failure := reads[0].error; failure == nil || !strings.Contains(*failure, ErrSnapshotBudget.Error()) {
+		t.Errorf("the starting read is %s, want it failed naming the budget (%q)", reads[0], ErrSnapshotBudget)
+	}
+	lines := rig.awaitLogRecords(budgetLine, 1)
+	if line := lines[0]; line["level"] != "WARN" || line["project"] != "INFRA" || !strings.Contains(fmt.Sprint(line["error"]), ErrSnapshotBudget.Error()) {
+		t.Errorf("the budget line = %v, want WARN naming INFRA and the budget", line)
+	}
+	if line := rig.awaitLogRecords(wholeReadLine, 1)[0]; line["transport"] != transportSnapshot || line["ok"] != false {
+		t.Errorf("the starting read's line = %v, want a failed read of transport %s", line, transportSnapshot)
+	}
+	if served := daemon.served(); served != 0 {
+		t.Errorf("INFRA's address served %d reads, want none: a spent budget reads no address", served)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); !slices.Contains(c.readReasons, ReadReasonRetry) {
+		t.Errorf("INFRA's cursor after the budget answer is %s, want it owing the read for retry", c)
+	}
+}
+
+// TestReadsInFlightLeaveTheWindowRoomForTheirParts: a whole read that waits for its snapshot's
+// parts holds its project's runner, and the parts reach it through the same durable, behind every
+// message the stream holds before them, so the window must have room for them however many projects
+// call for a read at once (stateMaxReads). A project in a read holds stateMaxWaiting messages
+// waiting on its runner and one beside it that holds the read after (judgeCrowded), 17 of the
+// window's 256; at most stateMaxReads reads are in flight at once, and a read past them fails at
+// once and is owed, so its project holds one message, the one that holds that read.
+//
+// QUICK's starting read takes its snapshot. Then sixteen projects, twice stateMaxReads, call for
+// their starting reads at once: eight reads are in flight, each daemon accepting its request at
+// once and holding the parts back, and eight fail naming ErrReadsInFlight. Each of the sixteen
+// then publishes 17 messages, 272 in all, past the window: were all sixteen reads in flight, their
+// projects would hold 272 messages and NATS would deliver nothing more, the parts among them.
+// Every message is delivered, the sixteen projects hold no more than 8 × 17 + 8 messages of the
+// window, a message of QUICK is applied in its usual time, and once the daemons publish their
+// parts each read in flight records a good snapshot read. No address is read.
+func TestReadsInFlightLeaveTheWindowRoomForTheirParts(t *testing.T) {
+	t.Parallel()
+	const usual = 3 * time.Second
+	slow := 2 * stateMaxReads
+	held := stateMaxReads*(stateMaxWaiting+1) + (slow - stateMaxReads)
+	rig := newIntakeRig(t)
+	rig.acceptBound = 20 * time.Second
+	quickState := daemonState("QUICK", 10, planning("QUICK"))
+	quickPieces := gzipPieces(t, strings.NewReader(quickState), 1)
+	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		if request.project == "QUICK" {
+			return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, quickPieces, len(quickState), 10)...)
+		}
+		return []map[string]any{partZero(request, rigRun)}
+	})
+	quick := newFakeDaemon(t, quickState)
+	seedLegionProject(t, rig.database, "QUICK", quick.URL)
+	rig.start()
+	rig.awaitStartingRead("QUICK")
+
+	projects := make([]string, slow)
+	daemons := []*fakeDaemon{quick}
+	for i := range slow {
+		projects[i] = fmt.Sprintf("SLOW%02d", i+1)
+		daemon := newFakeDaemon(t, daemonState(projects[i], 5, planning(projects[i])))
+		daemons = append(daemons, daemon)
+		seedLegionProject(t, rig.database, projects[i], daemon.URL)
+	}
+	rig.wakeUp()
+	rig.awaitWakes()
+	refused := func() (refused []string) {
+		for _, project := range projects {
+			for _, read := range readRecords(t, rig.database, project) {
+				if read.error != nil && strings.Contains(*read.error, ErrReadsInFlight.Error()) {
+					refused = append(refused, project)
+				}
+			}
+		}
+		return refused
+	}
+	rig.waitFor(20*time.Second, func() bool { return len(taken()) == 1+stateMaxReads && len(refused()) == slow-stateMaxReads },
+		func() string {
+			return fmt.Sprintf("the responder took %d requests and %v were refused, want QUICK's and %d more, and %d refused",
+				len(taken()), refused(), stateMaxReads, slow-stateMaxReads)
+		})
+
+	for _, project := range projects {
+		for seq := 11; seq < 11+stateMaxWaiting+1; seq++ {
+			rig.publish(project, change(seq, project+"-1", moved("phase", "testing")))
+		}
+	}
+	rig.waitFor(30*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && info.NumAckPending <= held
+	}, func() string {
+		return fmt.Sprintf("the %d messages of the sixteen projects were not all delivered with %d of the window held at the most: %+v",
+			slow*(stateMaxWaiting+1), held, rig.consumerInfo())
+	})
+
+	published := time.Now()
+	rig.publish("QUICK", change(11, "QUICK-1", moved("phase", "implementing")))
+	if !testwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
+		t.Errorf("QUICK's message was not applied within %s of its publish while the reads in flight waited for their parts: %+v",
+			usual, rig.consumerInfo())
+	} else {
+		t.Logf("QUICK's message was applied %s after its publish", time.Since(published).Round(time.Millisecond))
+	}
+
+	waiting := slices.DeleteFunc(taken(), func(request snapshotRequestSeen) bool { return request.project == "QUICK" })
+	for _, request := range waiting {
+		body := daemonState(request.project, 30, planning(request.project))
+		rig.mustPublishSnapshot(request.project, bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 2), len(body), 30)...)
+	}
+	good := func() []string {
+		var good []string
+		for _, line := range rig.logRecords(wholeReadLine) {
+			if project, _ := line["project"].(string); project != "QUICK" && line["ok"] == true && line["transport"] == transportSnapshot {
+				good = append(good, project)
+			}
+		}
+		return good
+	}
+	rig.waitFor(30*time.Second, func() bool { return len(good()) == stateMaxReads }, func() string {
+		return fmt.Sprintf("the reads in flight recorded good snapshot reads of %v, want %d", good(), stateMaxReads)
+	})
+	for _, request := range waiting {
+		if !slices.Contains(good(), request.project) {
+			t.Errorf("%s's read in flight recorded no good snapshot read; the good ones are %v", request.project, good())
+		}
+	}
+	for _, daemon := range daemons {
+		if served := daemon.served(); served != 0 {
+			t.Errorf("an address served %d reads, want none: every read in flight took its snapshot and every other was refused", served)
+		}
+	}
+}
+
+// TestTheLegionDurableTakesTheStateLaneAndNotTheSnapshotRequest: of the snapshot path's two
+// subjects, the Legion intake's durable takes the state lane alone, by nats-server's subject rule:
+// its filter (consumerConfig) covers every project's state lane, where a daemon's answer comes,
+// and neither covers nor overlaps the request subject on Dispatch's lane, so the intake never takes
+// a request it publishes. The delivery intakes' durables take neither subject
+// (internal/dispatch/delivery, TestNoDeliveryDurableTakesTheSnapshotSubjects).
+func TestTheLegionDurableTakesTheStateLaneAndNotTheSnapshotRequest(t *testing.T) {
+	t.Parallel()
+	config := consumerConfig()
+	filters := slices.DeleteFunc(append([]string{config.FilterSubject}, config.FilterSubjects...), func(filter string) bool { return filter == "" })
+	if len(filters) == 0 {
+		t.Fatalf("the Legion durable's config %+v names no filter", config)
+	}
+	for _, token := range []string{"infra", "linux"} {
+		lane := contracts.LegionStateSubject(token)
+		if !slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(lane, filter) }) {
+			t.Errorf("the Legion durable's filters %v do not take %s, where the daemon of token %s answers", filters, lane, token)
+		}
+	}
+	for _, filter := range filters {
+		if request := contracts.LegionStateRequestedSubject("*"); server.SubjectsCollide(filter, request) {
+			t.Errorf("the Legion durable's filter %q overlaps the snapshot request subject %s", filter, request)
+		}
+		if request := contracts.LegionStateRequestedSubject("INFRA"); server.SubjectMatchesFilter(request, filter) {
+			t.Errorf("the Legion durable's filter %q takes INFRA's snapshot request %s", filter, request)
+		}
+	}
+}

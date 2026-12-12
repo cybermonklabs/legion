@@ -37,11 +37,12 @@ import (
 // owe. The message does not wait for it, never holds it, and is acknowledged unapplied at once;
 // the read rule starts the project's whole reads ReadRetryAfter apart. At most one such call waits
 // per project (waitingCounts.calling), until it has run, so the messages of such a store that the
-// runner judges meanwhile join it and queue none: a read the daemon never answers lasts
-// RequestTimeout, which is ReadRetryAfter, so each call queued behind it would find the read due
-// again and make one more, back to back on the project's runner. callRead marks the call in the
-// counts of the subscription it reads (Intake.waiting), and the call takes its mark out of those
-// counts as it ends, so the marks of a later subscription are left as they are.
+// runner judges meanwhile join it and queue none: a read the daemon never answers lasts the
+// accept bound and RequestTimeout (fetchSnapshot), longer than ReadRetryAfter, so each call queued
+// behind it would find the read due again and make one more, back to back on the project's
+// runner. callRead marks the call in the counts of the subscription it reads (Intake.waiting), and
+// the call takes its mark out of those counts as it ends, so the marks of a later subscription are
+// left as they are.
 func (in *Intake) callRead(project string, current cursor) {
 	if !current.readFor("", in.clock.Now(), 0, false, nil).read {
 		return

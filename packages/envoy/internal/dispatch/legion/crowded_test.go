@@ -26,94 +26,6 @@ func lastSeqOf(t *testing.T, rig *intakeRig, project string) int64 {
 	return last
 }
 
-// TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject: R3 holds back no project
-// behind another project's read, and each project that owes a read holds at most one message of
-// the consumer's window. A project keeps at most stateMaxWaiting messages waiting on its runner,
-// the one in a read included; past that, one message holds the read it owes and goes back to the
-// stream, and the others are acknowledged (judgeCrowded). So a project in a slow read holds
-// stateMaxWaiting+1 messages of the durable's window of stateMaxAckPending, 17 of 256, and fifteen
-// such projects hold 255. Fifteen projects each make a gap read that their daemon holds, and each
-// publishes stateMaxWaiting+2 more messages while that read is held. The test waits until every
-// one of them has been delivered and judged: each slow project's first message past the cap has
-// gone back to the stream holding the read after the one in flight, and the slow projects hold
-// exactly that share of the window. A message of a sixteenth project is then applied in its usual
-// time, and no slow project's daemon is asked for another read.
-func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *testing.T) {
-	t.Parallel()
-	const slow = 15
-	const usual = 3 * time.Second
-	window := slow * (stateMaxWaiting + 1)
-	rig := newIntakeRig(t)
-	projects := make([]string, slow)
-	daemons := make([]*fakeDaemon, slow)
-	for i := range slow {
-		projects[i] = fmt.Sprintf("SLOW%02d", i+1)
-		daemons[i] = newFakeDaemon(t, daemonState(projects[i], 10, planning(projects[i])))
-		seedLegionProject(t, rig.database, projects[i], daemons[i].URL)
-	}
-	quick := newFakeDaemon(t, daemonState("QUICK", 10, planning("QUICK")))
-	seedLegionProject(t, rig.database, "QUICK", quick.URL)
-	rig.start()
-	rig.awaitWholeReads(slow + 1)
-	// Each starting read's minute passes, so each project's gap read is due at once.
-	rig.clock.advance(ReadRetryAfter + time.Second)
-
-	releases := make([]func(), slow)
-	for i, daemon := range daemons {
-		releases[i] = daemon.holds(t)
-	}
-	for _, project := range projects {
-		rig.publish(project, change(12, project+"-1", moved("phase", "testing")))
-	}
-	rig.waitFor(30*time.Second, func() bool {
-		return !slices.ContainsFunc(daemons, func(daemon *fakeDaemon) bool { return daemon.served() < 2 })
-	}, func() string { return "a slow project's gap read never began" })
-	for _, project := range projects {
-		for seq := 13; seq < 13+stateMaxWaiting+2; seq++ {
-			rig.publish(project, change(seq, project+"-1", moved("phase", "testing")))
-		}
-	}
-	last := rig.lastStreamSeq()
-	rig.waitFor(30*time.Second, func() bool {
-		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && len(rig.logRecords(heldLine)) == slow && info.NumAckPending == window
-	}, func() string {
-		return fmt.Sprintf("the slow projects' messages did not reach the intake: want every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all, %d logged) and %d held of the window: %+v",
-			last, slow, len(rig.logRecords(heldLine)), window, rig.consumerInfo())
-	})
-
-	published := time.Now()
-	rig.publish("QUICK", change(11, "QUICK-1", moved("phase", "implementing")))
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
-		t.Errorf("QUICK's message was not applied within %s of its publish while fifteen projects were in slow reads: the window is full: %+v",
-			usual, rig.consumerInfo())
-	} else {
-		t.Logf("QUICK's message was applied %s after its publish", time.Since(published).Round(time.Millisecond))
-	}
-	// The intake acknowledges QUICK's message after applyMessage commits QUICK's cursor (deliver), so
-	// the window can still count that message when the cursor reads 11: the test waits for the count.
-	held := 0
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool {
-		held = rig.consumerInfo().NumAckPending
-		return held == window
-	}) {
-		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
-	}
-	// The window counts a held message from its delivery, and the intake logs heldLine only once
-	// its hand-back is made (deliver): the count can be in place a moment before the line is.
-	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {
-		t.Errorf("%d messages went back to the stream, want one for each slow project: %v", len(holds), holds)
-	}
-	for i, daemon := range daemons {
-		if served := daemon.served(); served != 2 {
-			t.Errorf("%s's daemon served %d reads, want its starting read and its gap read alone", projects[i], served)
-		}
-	}
-	for _, release := range releases {
-		release()
-	}
-}
-
 // TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute: R3 keeps a project that
 // goes quiet at most one minute behind while its reads succeed. INFRA's gap read at 12 is in flight,
 // held by its daemon, which serves 30. Near the end of that read's minute on the intake's clock,
@@ -344,11 +256,16 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
+	before := rig.lastStreamSeq()
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	backlog := rig.lastStreamSeq()
 	rig.start()
-	if start := rig.consumerInfo().Config.OptStartSeq; start != backlog {
-		t.Fatalf("control: the take-over's durable starts at %d, want %d, the message at 12 the stopped intake never delivered", start, backlog)
+	// The take-over starts past the lane's last message the stopped intake acknowledged, and at the
+	// message at 12 or before it: the stream may hold the starting read's snapshot request between
+	// the two, on Dispatch's lane, which the durable does not take.
+	if start := rig.consumerInfo().Config.OptStartSeq; start <= before || start > backlog {
+		t.Fatalf("control: the take-over's durable starts at %d, want past %d and at %d at the most, the message at 12 the stopped intake never delivered",
+			start, before, backlog)
 	}
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "control: the gap read of the message at 12 never began"

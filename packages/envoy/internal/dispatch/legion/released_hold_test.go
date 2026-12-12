@@ -280,7 +280,7 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	// rule sends a message that holds a read that is not due back until it is.
 	hold := func(name, run, store string) (uint64, *withheldHandBack) {
 		t.Helper()
-		out := rig.withholdOf(rig.lastStreamSeq() + 1)
+		out := rig.withholdOf(rig.nextStreamSeq())
 		rig.publishIn("INFRA", run, store, time.Now().UTC().Truncate(time.Microsecond), false, change(1, "INFRA-1", moved("phase", "merging")))
 		held := rig.lastStreamSeq()
 		rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {

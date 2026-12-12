@@ -3,7 +3,8 @@ package legion
 // whole_read.go holds the intake's whole read of a daemon's state (dispatch://INFRA-3931, the
 // plan's D9): the reasons a read is made, how soon the next one may be and why a read the daemon
 // answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
-// fetched and judged (wholeRead, fetchWhole); its record and its log line (finishWhole,
+// fetched and judged (wholeRead, Intake.fetchWhole, wholeRead.judge; the snapshot over the bus it
+// asks for first is in snapshot.go); its record and its log line (finishWhole,
 // recordWhole, wholeReadLine); and the read made on a project's runner (Intake.readWhole,
 // Intake.makeRead, Intake.reads) and made for a caller outside the intake (ReadWhole). What a
 // read's record leaves on the cursor is in cursor.go (cursor.afterRead, owedSince).
@@ -82,7 +83,9 @@ var (
 	ErrNoStateID = errors.New("the daemon serves no daemon.stateId, so its state messages cannot be matched to its store")
 )
 
-// wholeReadLine is the log line of each whole read the intake records, at INFO (finishWhole). A
+// wholeReadLine is the log line of each whole read the intake records, at INFO (finishWhole), which
+// names the transport the read took its state by (transport: snapshot or address), the project, the
+// stateId and the stateRun it read, and the snapshot request it made (request, none for none). A
 // read whose setting moved or went before its record logs another line there and records nothing,
 // and a read that a stop of the intake cuts short logs neither (readWhole).
 const wholeReadLine = "legion intake: whole read"
@@ -93,7 +96,9 @@ const wholeReadLine = "legion intake: whole read"
 // of its own (ownRead), and readGood where the read recorded was a good one. applyMessage and
 // readRefused call it.
 func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read owedRead) (outcome, error) {
-	// A read takes up to RequestTimeout: the message is still in hand.
+	// A read waits the accept bound and then the transfer bound, or RequestTimeout of the address
+	// read, at the most (fetchSnapshot), 70 s: the message is still in hand, and this restarts its
+	// stateAckWait of two minutes.
 	in.inProgress(attempt.msg)
 	recorded, err := in.readWhole(ctx, read, &attempt.pending)
 	if err != nil {
@@ -107,6 +112,7 @@ func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read ow
 
 // wholeRead is one whole read of a daemon's state as fetchWhole made it, held until it is recorded
 // (recordWhole), so a record the database refuses is made again without reading the daemon again.
+// stateURL is the setting's URL the read was made under, whichever transport took the state.
 type wholeRead struct {
 	stateURL string
 	// stateSeq is the daemon.stateSeq the state serves, stateID its daemon.stateId, stateRun its
@@ -117,7 +123,7 @@ type wholeRead struct {
 	schemaVersion *int64
 	// observations is what the state observes (State.Observations), recorded where observed is
 	// true: the daemon answered with the setting's project's state, failed read or not. bytes is
-	// the answer's size as the read knows it (Client.State).
+	// the body's size as the read knows it (Client.State, snapshotWait.state).
 	observations []Observation
 	observed     bool
 	bytes        int64
@@ -130,21 +136,52 @@ type wholeRead struct {
 	took    time.Duration
 	// failure is why the read is a failed one, nil for a good read.
 	failure error
+	// transport is how the read took its state (transportSnapshot, transportAddress), request the
+	// id of the snapshot request it made, "" for none, and unaccepted why a read that made one read
+	// the address in its place: no daemon accepted it (Intake.unaccepted).
+	transport, request, unaccepted string
 }
 
-// fetchWhole reads setting's daemon's state and judges it: a read the daemon did not answer, or
-// answered with another project's state, or with a state that cannot be a starting point
-// (ErrNoDispatchURL, ErrNoStateSeq, ErrStateSeqZero, ErrNoStateID, judged in that order), is a
-// failed read. A daemon that runs no workflow is judged by its settings first, whatever stateSeq it
-// serves: it commits no state event, so it serves stateSeq 0 too. The read's start is started, the
-// intake's clock before the call, and its time now's once the daemon has answered. A call presents
-// no credential: `GET /legion/v1/state` authenticates nobody. Every Client shares the default
-// transport, so a client per read still reuses the connection the last read left; options are the
-// Client's (Intake.stateOptions), none in a program.
-func fetchWhole(ctx context.Context, setting Settings, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+// fetchWhole reads setting's daemon's state and judges it (wholeRead.judge). It asks the daemon
+// for a snapshot over the bus first (fetchSnapshot) and reads the project's address over HTTP
+// only where no daemon accepts that request, so a daemon of a release that answers no request is
+// read at its address as before. An intake with no bus client, ReadWhole's, reads the address
+// alone (readAddress). The read's start is started, the intake's clock before the request, and its
+// time the intake's clock once the state has come. A call presents no credential: `GET
+// /legion/v1/state` authenticates nobody, and neither does the bus. Every Client shares the default
+// transport, so a client per read still reuses the connection the last read left; its options are
+// the intake's (Intake.stateOptions), none in a program.
+func (in *Intake) fetchWhole(ctx context.Context, setting Settings, started time.Time) *wholeRead {
 	call := time.Now()
-	state, bytes, err := New(setting.StateURL, options...).State(ctx)
-	read := &wholeRead{stateURL: setting.StateURL, bytes: bytes, started: started, at: now().UTC(), took: time.Since(call)}
+	read := &wholeRead{stateURL: setting.StateURL, started: started}
+	var state State
+	var err error
+	if in.requests == nil {
+		state, err = in.readAddress(ctx, setting, read)
+	} else {
+		state, err = in.fetchSnapshot(ctx, setting, started, read)
+	}
+	read.at, read.took = in.clock.Now().UTC(), time.Since(call)
+	read.judge(state, err, setting)
+	return read
+}
+
+// readAddress reads setting's daemon's state at the project's address over HTTP (Client.State),
+// and gives read the transport and the size.
+func (in *Intake) readAddress(ctx context.Context, setting Settings, read *wholeRead) (State, error) {
+	read.transport = transportAddress
+	state, bytes, err := New(setting.StateURL, in.stateOptions...).State(ctx)
+	read.bytes = bytes
+	return state, err
+}
+
+// judge gives read the state's daemon block and judges the state, err being why there is none: a
+// read the daemon did not answer, or answered with another project's state, or with a state that
+// cannot be a starting point (ErrNoDispatchURL, ErrNoStateSeq, ErrStateSeqZero, ErrNoStateID,
+// judged in that order), is a failed read, whichever transport took it. A daemon that runs no
+// workflow is judged by its settings first, whatever stateSeq it serves: it commits no state event,
+// so it serves stateSeq 0 too.
+func (read *wholeRead) judge(state State, err error, setting Settings) {
 	if state.Daemon != nil {
 		read.stateSeq, read.schemaVersion = state.Daemon.StateSeq, state.Daemon.SchemaVersion
 		if state.Daemon.StateID != "" {
@@ -157,14 +194,14 @@ func fetchWhole(ctx context.Context, setting Settings, started time.Time, now fu
 	switch {
 	case err != nil:
 		read.failure = err
-		return read
+		return
 	case state.Daemon == nil || state.Daemon.Project != setting.Project:
 		project := ""
 		if state.Daemon != nil {
 			project = state.Daemon.Project
 		}
 		read.failure = fmt.Errorf("%w: it serves %q, and the setting is %s's", ErrStateOfAnotherProject, project, setting.Project)
-		return read
+		return
 	}
 	read.observations, read.observed = state.Observations(), true
 	switch seq := read.stateSeq; {
@@ -177,7 +214,6 @@ func fetchWhole(ctx context.Context, setting Settings, started time.Time, now fu
 	case read.stateID == nil:
 		read.failure = ErrNoStateID
 	}
-	return read
 }
 
 // ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
@@ -185,9 +221,10 @@ func fetchWhole(ctx context.Context, setting Settings, started time.Time, now fu
 // seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
 // api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
 // through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable (newIntake). Its record clears every reason the project's
-// cursor owes as it begins, as the record of a read the read rule makes does (owedRead.clears). It
-// answers readWhole's error, or the error of the cursor it could not read (position).
+// with every map, but for the durable and the bus client (newIntake), so its read reads the address
+// alone (fetchWhole). Its record clears every reason the project's cursor owes as it begins, as the
+// record of a read the read rule makes does (owedRead.clears). It answers readWhole's error, or the
+// error of the cursor it could not read (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
 	in := newIntake(pool, nil)
 	_, current, _, err := in.position(ctx, setting.Project)
@@ -203,9 +240,10 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 
 // readWhole reads the daemon of owed's setting whole and records it (D9's whole read, made for a
 // reason and never on a timer), for owed's reasons, which name the one legion_reads records
-// (owedRead): the state through Client.State (fetchWhole), its observations at one moment, the
-// intake's now or just after the project's newest row (recordObservations), a legion_reads row of
-// kind `read` at the intake's now, and the project's cursor set to the daemon's own
+// (owedRead): the state through the daemon's snapshot or its address (fetchWhole), its
+// observations at one moment, the intake's now or just after the project's newest row
+// (recordObservations), a legion_reads row of kind `read` at the intake's now, and the project's
+// cursor set to the daemon's own
 // daemon.stateSeq, daemon.stateId and daemon.schemaVersion, which takes the cursor back too after a
 // database restore took the daemon's counter back, and to its daemon.stateRun where it serves one
 // (recordWhole). A read that fails, and one fetchWhole judges failed, records a failed legion_reads
@@ -234,7 +272,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		}
 		in.reads(owed.setting.Project, &started)
 		defer in.reads(owed.setting.Project, nil)
-		read = fetchWhole(ctx, owed.setting, started, in.clock.Now, in.stateOptions...)
+		read = in.fetchWhole(ctx, owed.setting, started)
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).
@@ -288,9 +326,17 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 		}
 		return nil, err
 	}
+	request := any("none")
+	if read.request != "" {
+		request = read.request
+	}
 	attributes := []any{"project", project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
+		"transport", read.transport, "request", request,
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),
 		"bytes", read.bytes, "duration", read.took, "started", read.started, "ok", read.failure == nil, "rows", written}
+	if read.unaccepted != "" {
+		attributes = append(attributes, "unaccepted", read.unaccepted)
+	}
 	if read.failure != nil {
 		attributes = append(attributes, "error", read.failure.Error())
 	}

@@ -16,11 +16,12 @@ import (
 // stateMaxWaiting is how many messages one project keeps waiting on its runner, the one running
 // included (Intake.waiting). A message that arrives while that many wait does not wait: it runs on
 // its project's crowded key (crowdedKey), where judgeCrowded finishes it or has it owe a read. A
-// read the daemon does not answer holds the runner for RequestTimeout, and every message that
-// waits holds one message of the durable's window (stateMaxAckPending) until it is acknowledged, a
-// message handed back with a delay included. So a project in such a read holds stateMaxWaiting
-// messages that wait and one that holds the owed read, 17 of the 256, and 15 projects can be in
-// such a read at once before the window is full.
+// whole read holds the runner while it waits for its snapshot or its address (fetchWhole), and
+// every message that waits holds one message of the durable's window (stateMaxAckPending) until it
+// is acknowledged, a message handed back with a delay included. So a project in a read holds
+// stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
+// stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
+// the parts those reads wait for.
 const stateMaxWaiting = 16
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so

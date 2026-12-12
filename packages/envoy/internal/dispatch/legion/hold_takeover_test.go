@@ -289,7 +289,7 @@ func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon 
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.clock.advance(due.Add(-left).Sub(rig.clock.Now()))
 	from = rig.clock.Now()
-	holder = rig.lastStreamSeq() + 1
+	holder = rig.nextStreamSeq()
 	first = rig.withholdOf(holder)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	held := rig.awaitLogRecords(heldLine, 1)[0]

@@ -6,17 +6,22 @@
 // intake (intake.go, apply.go) takes those events from the held durable
 // bus.DispatchLegionStateDurable and writes every value that moved in legion_observations, with one
 // legion_reads row for each transaction whose events it applies, which the transaction's last
-// message writes (applyBatch). It reads the daemon's `GET /legion/v1/state` whole
-// (Intake.readWhole, through this file's Client) only for the reasons the ReadReason constants
-// name (whole_read.go), and a project's reads start at least ReadRetryAfter apart. No recurring
-// timer reads a daemon. So the Legion board (api/legion_board.go) and the four metrics
-// (legion/metrics) read Dispatch's own tables rather than a daemon.
+// message writes (applyBatch). It reads the daemon's state whole (Intake.readWhole) only for the
+// reasons the ReadReason constants name (whole_read.go), and a project's reads start at least
+// ReadRetryAfter apart: as a snapshot the daemon publishes on its state lane when Dispatch asks for
+// one over the bus (snapshot.go), or, where no daemon accepts that request, from the daemon's
+// `GET /legion/v1/state` through this file's Client. No recurring timer reads a daemon. So the
+// Legion board (api/legion_board.go) and the four metrics (legion/metrics) read Dispatch's own
+// tables rather than a daemon.
 //
-// Two bounds hold a read (the plan's D14, the spec's contract 6): RequestTimeout on the call and
-// ResponseLimit, 64 MiB, on the body. The read asks for the route's observed view, which carries
-// only the members Dispatch decodes (Client.State). An answer over the cap is a failed read that
-// names the cap and what the read knows of the answer's size (readBounded) — the board's header
-// says so and the last good observations stand — never a parse of the first 64 MiB.
+// Three bounds hold a read (the plan's D14, the spec's contract 6): the accept bound
+// (contracts.LegionStateSnapshotAccept) on a snapshot request's answer to begin, RequestTimeout
+// on the rest of the answer or on the HTTP call made in its place, so a read takes 70 s at the
+// most, and ResponseLimit, 64 MiB, on the body, by either transport. The read asks for the route's
+// observed view, which carries only the members Dispatch decodes (Client.State), and the snapshot
+// carries the same body. An answer over the cap is a failed read that names the cap and what the
+// read knows of the answer's size (readBounded, snapshotWait.state) — the board's header says so
+// and the last good observations stand — never a parse of the first 64 MiB.
 package legion
 
 import (
@@ -37,11 +42,14 @@ import (
 const StatePath = "/legion/v1/state"
 
 // RequestTimeout bounds one call to a daemon — the request and reading its body — unless the
-// caller's own context ends sooner, which always wins. It is the daemon's own bound on the read it
-// serves, sixty seconds (stateReadBound, packages/daemon/internal/api/server.go:46-51, which
-// measured a healthy read of the production deployment at 8.34 s): a shorter window would give up
-// on a read the daemon is still allowed to finish, and a bound at all is what keeps a whole read
-// from holding its project's runner behind a daemon that accepts a connection and never answers.
+// caller's own context ends sooner, which always wins, and bounds a snapshot's transfer the same
+// way: from the answer's part 0 to its last part (Intake.fetchSnapshot). It is the daemon's own
+// bound on the read it serves, sixty seconds (stateReadBound,
+// packages/daemon/internal/api/server.go:46-51, which measured a healthy read of the production
+// deployment at 8.34 s): a shorter window would give up on a read the daemon is still allowed to
+// finish, and a bound at all is what keeps a whole read from holding its project's runner behind a
+// daemon that accepts a connection, or a request, and never answers. A read waits the accept bound
+// before it, so 70 s at the most in all.
 const RequestTimeout = 60 * time.Second
 
 // stateView is the view of StatePath a whole read asks for, `?view=observed`: the daemon's state

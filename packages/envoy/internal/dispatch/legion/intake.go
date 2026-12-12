@@ -11,16 +11,21 @@ package legion
 // Each project's messages run one at a time on that project's runner (messageKey), and so does
 // every whole read of the project (readWhole): a take-over's and a settings change's are queued on
 // the same runner (delivery.HeldDurable.Queue), so a read never interleaves with a message the
-// project applies, and its snapshot is never older than a message already applied. A message that
-// arrives while a read is in flight waits on the runner behind it, for one RequestTimeout at the
-// most, and is judged against the cursor that read leaves. A message of a store the project's
-// cursor drops runs on the runner too, and applies nothing (cursor.drops). A project keeps at most
-// stateMaxWaiting messages waiting on its runner: a message past that runs on a key of its own
-// beside the runner and makes no read (judgeCrowded), and what the read in flight then leaves
-// owed is cursor.afterRead's rule. A project has at most one whole read in flight, since its reads
-// run on its runner, and at most one owed (cursor.readReasons). One rule decides whether a call
-// for a read makes it now or owes it, and which message holds an owed read (cursor.readFor), and
-// a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
+// project applies, and its snapshot is never older than a message already applied. A whole read
+// asks the daemon for a snapshot over the bus and waits for its parts, which the same durable
+// delivers on the daemon's state lane and the intake keys apart from the project's runner
+// (snapshotKey, snapshot.go), or reads the project's address over HTTP where no daemon accepts the
+// request (fetchWhole). A message that arrives while a read is in flight waits on the runner
+// behind it, for the accept bound and then the transfer bound (or RequestTimeout of the address
+// read), 70 s, at the most, and is judged against the cursor that read leaves. A message of a
+// store the project's cursor drops runs on the runner too, and applies nothing (cursor.drops). A
+// project keeps at most stateMaxWaiting messages waiting on its runner: a message past that runs
+// on a key of its own beside the runner and makes no read (judgeCrowded), and what the read in
+// flight then leaves owed is cursor.afterRead's rule. A project has at most one whole read in
+// flight, since its reads run on its runner, and at most one owed (cursor.readReasons), and the
+// intake has at most stateMaxReads in flight, every project's together. One rule decides whether a
+// call for a read makes it now or owes it, and which message holds an owed read (cursor.readFor),
+// and a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
 // starting read included. legion_event_cursors says how far the project's observations have
 // followed its daemon (cursor), and legion_event_parts holds the messages of a transaction the
 // daemon split over several until the last one arrives (part).
@@ -62,18 +67,21 @@ const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionS
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
 // stateAckWait only redelivers a message the runner never reached in two minutes.
-// stateMaxAckPending is how many messages may wait for an acknowledgement at once. One project's
-// messages run one at a time, and INFRA's measured rate is about 53,000 messages a day, so 256
-// messages are about seven minutes of INFRA's traffic. A database that refuses a project's writes
-// holds its messages that long and fills the window, and NATS then delivers no message of any
-// project until those writes go through again. The messages wait in the stream meanwhile: none is
-// lost. A whole read holds its project's runner for one read at the most, since a message that
-// calls for a read inside ReadRetryAfter of the last one makes none (cursor.readFor). Meanwhile the
-// project keeps at most stateMaxWaiting messages waiting on its runner, and judges each message
-// past that beside the runner (judgeCrowded). So a burst of messages, forged or from a bug, or a
-// read the daemon does not answer, holds the part of the window that stateMaxWaiting states, and a
-// message that holds its project's owed read holds one message of the window for as long as
-// stateMaxHolds states.
+// stateMaxAckPending is how many messages may wait for an acknowledgement at once, the parts of
+// the snapshots whole reads wait for among them. One project's messages run one at a time, and
+// INFRA's measured rate is about 53,000 messages a day, so 256 messages are about seven minutes of
+// INFRA's traffic. A database that refuses a project's writes holds its messages that long and
+// fills the window, and NATS then delivers no message of any project until those writes go through
+// again. The messages wait in the stream meanwhile: none is lost. A whole read holds its project's
+// runner for one read at the most, since a message that calls for a read inside ReadRetryAfter of
+// the last one makes none (cursor.readFor). Meanwhile the project keeps at most stateMaxWaiting
+// messages waiting on its runner, and judges each message past that beside the runner
+// (judgeCrowded). So a burst of messages, forged or from a bug, or a read the daemon does not
+// answer, holds the part of the window that stateMaxWaiting states, and a message that holds its
+// project's owed read holds one message of the window for as long as stateMaxHolds states. A read
+// waits for its snapshot's parts through this same window, so at most stateMaxReads reads are in
+// flight at once, whatever the number of projects: they hold 136 messages of the window at the
+// most, and stateMaxReads says why the rest leaves room for their parts.
 const (
 	stateAckWait       = 2 * time.Minute
 	stateMaxAckPending = 256
@@ -206,7 +214,7 @@ const (
 
 // settingsKey is the runner key a take-over queues its settings read on (takenOver). No message
 // uses it: messageKey keys a message by its project, by its project's crowded key (crowdedKey) or
-// by its subject, and none of them is empty.
+// snapshot key (snapshotKey), or by its subject, and none of them is empty.
 const settingsKey = ""
 
 // Intake applies every Legion daemon's state events to legion_observations from the durable
@@ -216,6 +224,10 @@ const settingsKey = ""
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable
+	// requests is the bus client a whole read publishes its snapshot request on (fetchSnapshot):
+	// the client NewIntake delivers the durable on. nil in ReadWhole's intake, whose read reads the
+	// address alone (fetchWhole).
+	requests *bus.Client
 	// settingsWake is signalled on each write of a Legion setting (SettingsChannel); nil reads the
 	// settings only at each take-over.
 	settingsWake <-chan struct{}
@@ -242,6 +254,14 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
+	// acceptBound is how long a whole read waits, from its snapshot request's publish, for the
+	// daemon's answer to begin, before it reads the address in its place, and transferBound how
+	// long it then waits for the answer's end (fetchSnapshot): contracts.LegionStateSnapshotAccept
+	// and RequestTimeout, which newIntake sets. maxReads is how many whole reads may be in flight at
+	// once (takeRead), stateMaxReads. A test sets them on its own intake before its reads begin, as
+	// it shortens firstRetry, so no test waits out a production bound.
+	acceptBound, transferBound time.Duration
+	maxReads                   int
 	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
 	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
 	// outside tests: takenOver then runs its body itself.
@@ -267,6 +287,10 @@ type Intake struct {
 	waiting waitingCounts
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
+	// snapshots is each read that waits for the answer to its snapshot request, by the request's id
+	// (awaitSnapshot, deliverPart), and readsInFlight how many whole reads are in flight (takeRead).
+	snapshots     map[string]*snapshotWait
+	readsInFlight int
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -276,22 +300,27 @@ type reportKey struct {
 
 // NewIntake builds the intake on natsClient, a client opened for it alone (a bus.Client holds one
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
-// (ReserveLeases), and reading the settings again on each signal of settingsWake: in the server,
-// the shared listener's wake on SettingsChannel.
+// (ReserveLeases), publishing each whole read's snapshot request on it, and reading the settings
+// again on each signal of settingsWake: in the server, the shared listener's wake on
+// SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
+	in.requests = natsClient
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
-// every field NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and
-// every map. NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs
-// on no runner of a durable.
+// every field NewIntake makes but the durable and its bus client: the wall clock, the hand-back,
+// the retry waits, the snapshot's bounds and every map. NewIntake completes it with the durable and
+// the client, and ReadWhole uses it as it is: its read runs on no runner of a durable, and reads
+// the address alone.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
-		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
+		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads,
+		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
+		snapshots: map[string]*snapshotWait{}}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
@@ -502,18 +531,25 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). A message whose envelope or payload does not decode, or that names no
-// project, is keyed by its subject, and deliver reports it.
+// project (judgeCrowded). A message of a snapshot answer, one that carries a snapshot, is keyed by
+// its project's snapshot key (snapshotKey) and is not counted either: it goes to the read that
+// waits for it, which waits on the project's runner (deliverPart). A message whose envelope or
+// payload does not decode, or that names no project, is keyed by its subject, and deliver reports
+// it.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
 	var head struct {
-		Project string `json:"project"`
+		Project  string   `json:"project"`
+		Snapshot presence `json:"snapshot"`
 	}
 	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
 		return msg.Subject, &envelope, true
+	}
+	if head.Snapshot {
+		return snapshotKey(head.Project), &envelope, true
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -523,6 +559,16 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	in.waiting.projects[head.Project]++
 	in.waiting.keyed[msg] = head.Project
 	return head.Project, &envelope, true
+}
+
+// presence is whether a payload names a key at all, with a value other than null: messageKey
+// reads a message's snapshot by it, to tell an answer's message from a state message whatever the
+// value holds, and copies none of it.
+type presence bool
+
+func (p *presence) UnmarshalJSON(value []byte) error {
+	*p = string(value) != "null"
+	return nil
 }
 
 // outcome is what one attempt at a message, or at a project's starting point, came to.
@@ -580,8 +626,13 @@ const (
 // good is logged at WARN once it is acknowledged (refusedLine), and a message the intake
 // acknowledges unapplied is logged once per reason and project per dropLogEvery (reportEvery). As
 // it returns, deliver counts the message down among those that wait on its project's runner
-// (finished).
+// (finished). A message on its project's snapshot key is a message of a snapshot answer, which
+// goes to the read that waits for it and is acknowledged (deliverPart).
 func (in *Intake) deliver(m delivery.HeldMessage) {
+	if strings.HasPrefix(m.Key, snapshotKeyPrefix) {
+		in.deliverPart(m)
+		return
+	}
 	defer in.finished(m.Msg)
 	message, err := decodeStateMessage(m.Envelope, m.Msg.Data)
 	if err != nil {
