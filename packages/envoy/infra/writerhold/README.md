@@ -654,6 +654,10 @@ Use `--evidence <directory>` to choose a new or empty evidence directory.
 Without it, online mode creates a `writer-hold-proofs-*` directory under nonempty `$TMPDIR`, or under `/legion/scratch/tmp` otherwise.
 On other hosts, use `--evidence` to select a suitable storage path.
 
+Online proof requires the run's `configured-plan` artifact, which `ci.yaml` retains for seven days.
+Once that plan expires, Go-event artifacts alone cannot establish proof, even if they remain available.
+Retain the complete evidence directory before expiry for parser-only offline reads.
+
 The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
 It reads `configured-plan/configured-plan.json` and its digest-bound label files.
 The runner records each forced-order invocation in `go-test-events/writer-hold-forced-order.json`.
@@ -661,7 +665,7 @@ That manifest binds the head, run and attempt to the actual argv, child exit cod
 Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
 The reader checks each invocation against the common job step and every Go event against its invocation's time window.
 A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
-Exit 0 is the only pass.
+In online mode, exit 0 reports `state: "proven"` and `live_ci_proof: true`.
 Each command prints its verdict as one JSON object on standard output and a one-line summary on standard error.
 
 A job's success is insufficient when Bazel reaches only some required targets.
@@ -684,7 +688,9 @@ It adds no fixed target population and does not replace the owning packages' man
 Both forced-order modes require all three invocations of the common step.
 
 `--offline <directory>` judges retained evidence without a GitHub read.
-It expects the layout written by online mode:
+An offline exit 0 reports `mode: "parser-only"`, `state: "parser-passed"` and `live_ci_proof: false`.
+It does not establish live CI proof.
+Offline mode expects the layout written by online mode:
 
 - `run.json` and `job.json`;
 - `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;

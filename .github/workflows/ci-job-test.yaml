@@ -191,6 +191,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
       - name: Test stable proof declarations, native reports and provenance
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
+      - name: Test writer-hold proof coordinates and race policy
+        run: .github/scripts/harness-pool.sh start .github/scripts/writer-hold-proofs.test.sh .github/scripts/writer-hold-proofs.test.sh
       - name: Test ci-ok's verdict
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok.test.sh .github/scripts/ci-ok.test.sh
       - name: Test ci-ok's report and the check-run post (a stand-in gh)

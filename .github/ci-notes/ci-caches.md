@@ -107,8 +107,8 @@ envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envo
 go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
-the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
-build job of release-envoy-infra.yaml).
+the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build, envoy-infra-go and
+envoy-infra-hold, and the build job of release-envoy-infra.yaml).
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -754,7 +754,7 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
-own, as ci.yaml's envoy-infra-build and envoy-infra-go do. Unlike the other families, its key also
+own, as ci.yaml's envoy-infra-build, envoy-infra-go and envoy-infra-hold do. Unlike the other families, its key also
 carries the hash of the workspace and module files that choose the module versions it builds
 (the workspace's `go.work` and `go.work.sum`, and the `go.mod` and `go.sum` of all four modules). An
 entry keyed on the Go version alone would be refreshed only by a Go bump and go stale as those files
@@ -762,7 +762,7 @@ move, so the vets would compile again every module that moved under it. With the
 hash, a push to main that changes those files misses the lookup and fills a fresh entry; a pull
 request that changes none of them restores one built from the same module versions, and one that
 changes them restores the newest entry by prefix and builds what moved. One leg per runner:
-envoy-infra-build and envoy-infra-go run on ubuntu-24.04-arm, and release-envoy-infra.yaml's build,
+envoy-infra-build, envoy-infra-go and envoy-infra-hold run on ubuntu-24.04-arm, and release-envoy-infra.yaml's build,
 which restores the family too, on ubuntu-24.04. envoy-infra-superseded deletes the entry each leg's
 fill replaced.
 
@@ -776,12 +776,14 @@ What the envoy-infra job builds is what the host go of envoy-infra-build, envoy-
 release build builds: the vet with both live-test tags, for linux and for darwin, on both legs, and
 on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test ./...`, compiled and
 not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
-and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
+and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`.
+envoy-infra-hold's writer-hold and runtime-exclusion groups also use Bazel with `--config=race`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds. envoy-infra-build's three forced-order steps and its writer-hold unit's
-`run_2151_race.sh` (2.15.1) wrapper build with -race on the host go, against module files of their
-own, so the fill does not make those builds either. Of envoy-infra-build's other steps only its two vet targets,
-which run the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+cache this entry holds. The three forced-order profiles in envoy-infra-hold's common step and its
+writer-hold group's `run_2151_race.sh` (2.15.1) wrapper build with -race on the host go, against
+module files of their own, so the fill does not make those builds either. envoy-infra-build's two
+vet targets and quoted-path proof read the host-Go entry, as do the host-Go builds made by
+envoy-infra-go's live tests.
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 
