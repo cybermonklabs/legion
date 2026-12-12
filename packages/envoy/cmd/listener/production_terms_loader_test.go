@@ -42,12 +42,19 @@ type writerProgram struct {
 	fieldSets map[*types.Var][]writerValue
 	// callers are the production calls of each function of the three packages.
 	callers map[*types.Func][]writerCall
+	// heads are the function literals that reach kvchunk.Write's head argument: Write calls such a
+	// literal with the handle that Write call was handed, so resolveHandle reads a write through
+	// the literal's handle parameter at the Write call. A literal outside heads is called by
+	// whoever holds it, with a handle of that caller's choosing.
+	heads map[*ast.FuncLit]bool
 
 	sent       types.Type
 	counters   *types.Named
 	sentSeries *types.Func
-	// chunkHead is the type of kvchunk.Write's head, the write of a record's head it is handed.
-	chunkHead types.Type
+	// chunkWrite is kvchunk.Write, which writes a record's head through the head its caller hands
+	// it, and chunkHead the index of that head among Write's parameters.
+	chunkWrite *types.Func
+	chunkHead  int
 }
 
 // writerFunction is one declared function or method of the three packages.
@@ -253,16 +260,17 @@ func loadWriterProgram() (*writerProgram, error) {
 	if program.sentSeries, ok = listener.Scope().Lookup("sentSeries").(*types.Func); !ok {
 		return nil, errors.New("sentSeries, which binds a label to a counter as a series, is gone: point the inventory at its replacement")
 	}
-	write, ok := chunkPackage.Scope().Lookup("Write").(*types.Func)
-	if !ok {
+	if program.chunkWrite, ok = chunkPackage.Scope().Lookup("Write").(*types.Func); !ok {
 		return nil, errors.New("kvchunk.Write, which writes a record's head through the head its caller hands it, is gone: point the inventory at its replacement")
 	}
-	for param := range write.Signature().Params().Variables() {
-		if param.Name() == "head" {
-			program.chunkHead = param.Type()
+	program.chunkHead = -1
+	params := program.chunkWrite.Signature().Params()
+	for index := range params.Len() {
+		if params.At(index).Name() == "head" {
+			program.chunkHead = index
 		}
 	}
-	if program.chunkHead == nil {
+	if program.chunkHead < 0 {
 		return nil, errors.New("kvchunk.Write takes no head, the write of a record's head: point the inventory at what replaced it")
 	}
 	program.index()
@@ -301,7 +309,10 @@ func writerFieldName(selection *types.Selection) string {
 }
 
 // index records the three packages' functions, their parameters, what each variable and field is
-// set to, and every production call.
+// set to, and every production call, then the function literals that reach kvchunk.Write's head
+// argument (heads), from that argument of each production call of Write (reachHeads). heads
+// starts empty on each call, since index runs again when a file is added (plantSessionFile) and
+// the set must be the one the files now hold.
 func (p *writerProgram) index() {
 	for path, files := range p.files {
 		for _, file := range files {
@@ -343,6 +354,53 @@ func (p *writerProgram) index() {
 					}
 				}
 				p.indexNode(declared, in)
+			}
+		}
+	}
+	p.heads = map[*ast.FuncLit]bool{}
+	seen := map[ast.Expr]bool{}
+	for _, call := range p.callers[p.chunkWrite] {
+		if p.chunkHead < len(call.call.Args) {
+			p.reachHeads(call.call.Args[p.chunkHead], seen)
+		}
+	}
+}
+
+// reachHeads adds to heads each function literal expr carries: expr itself where it is one; for a
+// parameter of a declared function of the three packages, each argument a production call of that
+// function hands it; for a local variable, each value it is set to that answers one result. Any
+// other expression (a field, a call's result, a method value, a package-level variable) can be set
+// where the walk does not look, so it reaches nothing: a literal that flows to Write only through
+// one stays out of heads, and a write through its handle parameter fails the inventory. seen ends
+// a loop through variables and parameters that carry each other.
+func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
+	expr = ast.Unparen(expr)
+	if seen[expr] {
+		return
+	}
+	seen[expr] = true
+	switch e := expr.(type) {
+	case *ast.FuncLit:
+		p.heads[e] = true
+	case *ast.Ident:
+		variable, ok := p.info.Uses[e].(*types.Var)
+		if !ok {
+			return
+		}
+		if param, ok := p.params[variable]; ok {
+			for _, caller := range p.callers[param.in.object] {
+				if param.index < len(caller.call.Args) {
+					p.reachHeads(caller.call.Args[param.index], seen)
+				}
+			}
+			return
+		}
+		if variable.Parent() == nil || variable.Parent() == variable.Pkg().Scope() {
+			return
+		}
+		for _, value := range p.assigned[variable] {
+			if _, several := p.info.TypeOf(value.value).(*types.Tuple); !several {
+				p.reachHeads(value.value, seen)
 			}
 		}
 	}

@@ -92,9 +92,10 @@ type handleOrigin struct {
 
 // resolveHandle is where expr, a handle or the watcher that holds one in in's body, comes from:
 // result index of it where it answers several. A handle's copy that counts its sends
-// (bus.KeyValue.CountingSends) is of the handle's bucket. The handle parameter of a kvchunk.Write
-// head is the handle that Write call was handed, whose write the walk reads at the call, so it
-// comes from nowhere of its own.
+// (bus.KeyValue.CountingSends) is of the handle's bucket. The handle parameter of a function
+// literal that reaches kvchunk.Write's head argument (heads) is the handle that Write call was
+// handed, whose write the walk reads at the call, so it comes from nowhere of its own. A parameter
+// of any other function literal is unknown: whoever calls that literal chooses its handle.
 func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index int, seen map[ast.Expr]bool) []handleOrigin {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -126,9 +127,9 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 			return unknown("a parameter of " + param.in.name + ",")
 		}
 		if lit := p.literalParams[variable]; lit != nil {
-			// A head is a function literal of the type of kvchunk.Write's head, and Write calls it
-			// with the handle Write was handed (writeHandle reads it as call.Args[1]).
-			if types.Identical(p.info.TypeOf(lit), p.chunkHead) {
+			// kvchunk.Write calls a head with the handle Write was handed (writeHandle reads it as
+			// call.Args[1]); a literal no Write is handed may be called with any handle.
+			if p.heads[lit] {
 				return nil
 			}
 			return unknown("a parameter of a function literal,")
