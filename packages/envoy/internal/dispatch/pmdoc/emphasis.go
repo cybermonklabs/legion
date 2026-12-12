@@ -19,6 +19,13 @@ import (
 // after an uppercase letter. tildeParser is added at the priority goldmark's strikethrough
 // extension gives its own (500), and every delimiter run is read by rules.
 func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
+	return classifiedInlineParsers(rules, goldmarkClasses)
+}
+
+// classifiedInlineParsers is inlineParsers with its emphasis parser judging a run's flanking by
+// classes: Goldmark's for every reader of Parse's, micromark's only for the writer's read-back of
+// the alternate attention markers (browserAttentionMarkdown).
+func classifiedInlineParsers(rules delimiterRules, classes attentionClasses) []util.PrioritizedValue {
 	parsers := parser.DefaultInlineParsers()
 	emphasisType := reflect.TypeOf(parser.NewEmphasisParser())
 	linkType := reflect.TypeOf(parser.NewLinkParser())
@@ -26,7 +33,7 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 	for index, prioritized := range parsers {
 		switch reflect.TypeOf(prioritized.Value) {
 		case emphasisType:
-			parsers[index].Value = emphasisParser{rules: rules}
+			parsers[index].Value = emphasisParser{rules: rules, classes: classes}
 		case linkType:
 			parsers[index].Value = imageNesting{prioritized.Value.(goldmarkLinkParser)}
 		case rawHTMLType:
@@ -85,8 +92,14 @@ const (
 // pair under storedRules (no `~` widening, even under editorRules) differs from its pair under
 // flankingRules, so the renderer reads a run back under flankingMarkdown only where that read can
 // differ (parseInlineWithDefinitions).
+//
+// classes is whose character classes judge a run's flanking: Goldmark's, by the whole code point,
+// for every reader of Parse's, or micromark's, by one UTF-16 unit (micromarkClass), for the
+// writer's read-back of the alternate attention markers alone (browserAttentionMarkdown). Only the
+// classes change; the widening, the underscore rule and the pairing are rules'.
 type emphasisParser struct {
-	rules delimiterRules
+	rules   delimiterRules
+	classes attentionClasses
 }
 
 var flankingDivergenceKey = parser.NewContextKey()
@@ -111,8 +124,15 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	if length < len(line) {
 		after = util.ToRune(line, length)
 	}
-	beforeIsNeutral, afterIsNeutral := flankingNeutral(before), flankingNeutral(after)
-	canOpen, canClose := flanks(before, after)
+	var beforeIsNeutral, afterIsNeutral, canOpen, canClose bool
+	if p.classes == micromarkClasses {
+		beforeClass, afterClass := micromarkClass(before), micromarkClass(after)
+		beforeIsNeutral, afterIsNeutral = beforeClass != attentionLetter, afterClass != attentionLetter
+		canOpen, canClose = flanksByClass(beforeClass, afterClass)
+	} else {
+		beforeIsNeutral, afterIsNeutral = flankingNeutral(before), flankingNeutral(after)
+		canOpen, canClose = flanks(before, after)
+	}
 	if p.rules != flankingRules {
 		flankingOpen, flankingClose := underscoreRule(char, canOpen, canClose, beforeIsNeutral, afterIsNeutral)
 		canOpen = canOpen || after == '*' || after == '_'

@@ -10,6 +10,7 @@ WEB_FIXTURE = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "attention_markers.go",
         "attribute_json.go",
         "attrs.go",
         "authored.go",

@@ -15283,6 +15283,851 @@
       "browser_written": "**a***&#xFEFF;*&#xFDD0; and *&#101;***$x$**\n"
     }
   ],
+  "attention_markers": [
+    {
+      "name": "strong written with underscores separates both fused runs",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n*a*﷐*w*__x__*😀*\n"
+    },
+    {
+      "name": "strong written with underscores after a tilde text in the spelling that escapes tildes",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "~q~"
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n&#126;q&#126;*a*﷐*w*__x__*😀*\n",
+      "browser_written": "$x$\n\n\\~q\\~*a*﷐*w*__x__*😀*\n"
+    },
+    {
+      "name": "emphasis written with underscores where strong's would stand between letters to micromark",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n**a**﷐**w**_x_**😀**\n"
+    },
+    {
+      "name": "a formula's reference stays beside a component written with underscores",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ],
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "e",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " and "
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "**$x$***&#101;* and *a*﷐*w*__x__*😀*\n"
+    },
+    {
+      "name": "a strong span shared by two texts is written with underscores at both its ends",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "y",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n*a*﷐*w*__x*y*__*😀*\n"
+    },
+    {
+      "name": "an underscore run that closes before a letter takes the letter's reference",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "y"
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﷐*w*__😀__&#121;\n"
+    },
+    {
+      "name": "a formula beside the underscore run keeps its syntax",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ],
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "*a*﷐*w*__x__*$x$*\n"
+    },
+    {
+      "name": "a longer text's other end keeps the closure by both readers' letters",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "ww",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n*a*﷐*w&#119;***&#120;***&#128512;*\n"
+    }
+  ],
+  "attention_unmarked": [
+    {
+      "name": "an unverified Goldmark reference does not outlive a failed read-back",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " and "
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ and **a******.**\n"
+    },
+    {
+      "name": "a component no marker holds keeps its neighbour's references",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " and "
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ and **&#97;***.*****\n"
+    }
+  ],
+  "attention_marker_refusals": [
+    {
+      "name": "a text's own underscore beside an underscore run keeps the writer's markers",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "_y"
+              }
+            ]
+          }
+        ]
+      },
+      "browser_written": "$x$\n\n﷐*w***😀**\\_y\n"
+    }
+  ],
   "named_texts": [
     {
       "paragraph": "Before ${\\verb!a\\!\\verb!|b!}$ after.\n",

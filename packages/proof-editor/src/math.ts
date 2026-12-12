@@ -1495,8 +1495,9 @@ function holdsWrittenMath(node: MathWriteNode): boolean {
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
  * (`writeMathBoundaries`), each digit that opens a text right after a formula is given its
  * reference (`writeDigitsAfterFormulas`), and attention runs in a document holding a formula
- * are flanked both where marks fuse and at a mark's outer edge (`flankFusedRuns`), with link
- * and image handlers that add the alt, url and title escapes the boundaries need
+ * are flanked both where marks fuse and at a mark's outer edge (`flankFusedRuns`), whose
+ * strong and emphasis handlers write a span the alternate markers spell with its own marker,
+ * with link and image handlers that add the alt, url and title escapes the boundaries need
  * (`withEscapedSafeBraces`). A writer's options replace an extension's handler of the same type,
  * and both entry points give their writer a `root` handler (`hardBreakHandlers` in
  * ./hard-break-before-html.ts), which composes this one around its own.

@@ -49,6 +49,10 @@ type inlineContext struct {
 	// mathFlanks is each node's edges, in nodes' order, that a document holding a formula writes
 	// as references beside its attention runs (mathAttentionFlanks).
 	mathFlanks []mathEdges
+	// mathMarkers is each node's strong and emphasis marks, in nodes' order, that a document
+	// holding a formula writes with `_`, their whole written spans (mathAttentionFlanks); nil where
+	// every one is written with `*`. Only a spelling that opens marks as written writes them so.
+	mathMarkers []mathMarkers
 }
 
 // setextInline writes a setext heading's inline nodes on a markdown line of their own, each line
@@ -122,15 +126,17 @@ type markRun struct {
 
 // recordMarkRuns records the delimiter runs that the marks written from from to the markdown's end,
 // their closers ending at closed, wrote beside a text: the run they begin with and the run they end
-// with, where each is a run of `*` or `~`. A run between two of their links' or code spans' syntax
-// has punctuation on both sides, which lets it open and close alike.
+// with, where each is a run of `*`, `_` or `~`. A run between two of their links' or code spans'
+// syntax has punctuation on both sides, which lets it open and close alike. A mark writes `_` only
+// where a document holding a formula spells it so (mathMarkers), and no other syntax a mark writes
+// begins or ends with one.
 func (r *renderer) recordMarkRuns(from, closed int) {
 	if from == r.b.Len() {
 		return
 	}
 	written := r.b.Bytes()
 	to := len(written)
-	if char := written[from]; char == '*' || char == '~' {
+	if char := written[from]; markRunByte(char) {
 		end := from
 		for end < to && written[end] == char {
 			end++
@@ -140,7 +146,7 @@ func (r *renderer) recordMarkRuns(from, closed int) {
 			return
 		}
 	}
-	if char := written[to-1]; char == '*' || char == '~' {
+	if char := written[to-1]; markRunByte(char) {
 		start := to - 1
 		for start > from && written[start-1] == char {
 			start--
@@ -173,13 +179,26 @@ func (r *renderer) misflanked(from int) bool {
 	return false
 }
 
+// markRunByte reports whether char is a delimiter a mark writes: `*`, `_` or `~`.
+func markRunByte(char byte) bool {
+	return char == '*' || char == '_' || char == '~'
+}
+
 // closesAfterPunctuation reports whether the markdown written so far ends in a delimiter run with
-// whitespace or punctuation before it, or nothing: a run that closes only before one of them.
+// whitespace or punctuation before it, or nothing: a run that closes only before one of them. A
+// run of `_`, which only a mark written with `_` (mathMarkers) ends the markdown in here, is a run
+// of that character alone.
 func (r *renderer) closesAfterPunctuation() bool {
 	written := r.b.Bytes()
 	start := len(written)
-	for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
-		start--
+	if start > 0 && written[start-1] == '_' {
+		for start > 0 && written[start-1] == '_' {
+			start--
+		}
+	} else {
+		for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
+			start--
+		}
 	}
 	if start == len(written) {
 		return false
@@ -252,26 +271,32 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // reference already written never change, and a longer text's two ends are apart, so none of them
 // joins two components.
 //
-// Each component is one transaction. It keeps the references of the first of three closures over
-// all of its boundaries that selects only references naming their characters
-// (numericReferenceCharacter): by both readers' letters, then by preferred's alone, then by the
-// other's alone. The default prefers micromark, as the browser's flankFusedRuns does. Only a failed
-// Go read-back tries a Goldmark-preferred vector (inlineWithEscapes). Where all three fail it
-// keeps none, and its characters stay raw: a reference that reads back as U+FFFD loses its
-// character. A closure stages each reference it makes and clears every one of them where it fails,
-// so a component never keeps part of a closure, whose other references could break a run the raw
+// Each component is one transaction. It keeps the references of the first closure over all of its
+// boundaries that selects only references naming their characters (numericReferenceCharacter):
+// by both readers' letters; then, where retry asks for the alternate markers, the first palette
+// of them that holds (mathAttentionClosure.retryMarkers), its markers and references together;
+// then by preferred's letters alone; then, where retry asks for it, by the other's alone. The
+// default prefers micromark, as the browser's flankFusedRuns does, and tries the alternate
+// markers before micromark's closure, as that one does; the other reader's closure, which no
+// browser writes, is the plan's fallback, which only a read-back keeps (inlineWithEscapes). Only a
+// failed Go read-back tries a Goldmark-preferred vector. Where every closure fails it keeps none,
+// and its characters stay raw: a reference that reads back as U+FFFD loses its character. A
+// closure stages each reference it makes and clears every one of them where it fails, so a
+// component never keeps part of a closure, whose other references could break a run the raw
 // writing reads. A component by both readers' letters is a union of whole components by either
 // reader's letters, so one closure by a reader's letters over it is that reader's closure over
 // each of those parts, and it fails where any part fails. A closure references only an edge that
 // shows one of its readers a letter, and such an edge joins every boundary at which it shows one,
 // so no closure sets or clears a reference another component kept, and each component's choice is
-// the same in whatever order the walk meets them.
+// the same in whatever order the walk meets them; a palette changes only spans whose ends are the
+// component's own boundaries or the run's edges.
 //
-// Each edge changes at most once in a closure, and each component runs at most three closures;
-// backtracking one boundary per change keeps the walk linear.
-func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders) []mathEdges {
+// Each edge changes at most once in a closure, and each component runs at most five closures;
+// backtracking one boundary per change keeps the walk linear, and a palette meets each junction a
+// bounded number of times.
+func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders, retry mathRetry) mathAttentionPlan {
 	if len(nodes) < 2 {
-		return nil
+		return mathAttentionPlan{}
 	}
 	attention := false
 	for _, node := range nodes {
@@ -281,7 +306,7 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders)
 		}
 	}
 	if !attention {
-		return nil
+		return mathAttentionPlan{}
 	}
 	marks := make([][]Mark, len(nodes))
 	for index, node := range nodes {
@@ -289,23 +314,33 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders)
 			marks[index] = writtenMarks(node, escapePipes, true)
 		}
 	}
-	closure := mathAttentionClosure{nodes: nodes, boundaries: make([]mathBoundary, len(nodes))}
+	closure := mathAttentionClosure{nodes: nodes, marks: marks, boundaries: make([]mathBoundary, len(nodes))}
 	for index := 1; index < len(nodes); index++ {
 		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index)
 	}
 	both := mathGoldmarkLetter | mathMicromarkLetter
+	var plan mathAttentionPlan
 	kept := false
 	for lo := 1; lo < len(nodes); {
 		hi := closure.extent(lo)
-		if closure.run(lo, hi, both) || closure.run(lo, hi, preferred) || closure.run(lo, hi, both&^preferred) {
+		switch {
+		case closure.run(lo, hi, both),
+			retry&mathRetryMarkers != 0 && closure.retryMarkers(lo, hi),
+			closure.run(lo, hi, preferred):
 			kept = kept || len(closure.staged) > 0
+		case retry&mathRetryOther != 0 && closure.run(lo, hi, both&^preferred):
+			kept = kept || len(closure.staged) > 0
+			plan.fallback = plan.fallback || len(closure.staged) > 0
 		}
 		lo = hi + 1
 	}
-	if !kept {
-		return nil
+	if kept {
+		plan.references = closure.references
 	}
-	return closure.references
+	if closure.markersKept {
+		plan.markers = closure.markers
+	}
+	return plan
 }
 
 // mathBoundary is the attention boundary between two nodes of a run as mathAttentionFlanks reads
@@ -336,14 +371,23 @@ func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int) mathBoundary {
 	return mathBoundary{}
 }
 
-// mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each boundary,
-// the references kept so far, and the edges the closure running now has referenced, staged until
-// it ends.
+// mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each node's
+// written marks and each boundary, the references and markers kept so far, the edges the closure
+// running now has referenced, staged until it ends, and a palette's working state (tryPalette):
+// the spans it writes with `_`, the junctions it still meets, each span's ends, made at the run's
+// first palette, and one junction's syntax.
 type mathAttentionClosure struct {
-	nodes      []*Node
-	boundaries []mathBoundary
-	references []mathEdges
-	staged     []mathStagedEdge
+	nodes       []*Node
+	marks       [][]Mark
+	boundaries  []mathBoundary
+	references  []mathEdges
+	staged      []mathStagedEdge
+	markers     []mathMarkers
+	markersKept bool
+	switched    [][2]int
+	queue       []int
+	spans       *mathSpans
+	tokens      []mathToken
 }
 
 // mathStagedEdge is the side of nodes[index] that a component's closure referenced.
@@ -849,6 +893,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var flankFirst bool
 			for {
 				next, following = r.orderMarks(active, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				if spelling.order == marksAsWritten && context.mathMarkers != nil {
+					// Both lists are the writer's own copies (spelledMarks), and every later
+					// analysis of the run's delimiters reads them, so each written span's opener,
+					// closer and the escapes beside them all see its marker.
+					next = withAttentionMarkers(next, context.mathMarkers[index])
+					if index+1 < len(nodes) {
+						following = withAttentionMarkers(following, context.mathMarkers[index+1])
+					}
+				}
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
@@ -868,7 +921,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
 				r.recordMarkRuns(marksFrom, closed)
-				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
+				wroteRun := r.b.Len() > marksFrom && markRunByte(r.b.Bytes()[r.b.Len()-1])
 				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
 				if first.order == marksAsWritten && context.mathFlanks != nil {
 					flankFirst = flankFirst || context.mathFlanks[index]&mathReferenceFirst != 0

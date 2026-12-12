@@ -746,14 +746,15 @@ func sourceStart(block ast.Node) int {
 
 // inlineParserOptions is how inline markdown is read: a paragraph is the only block, so a leading
 // list marker, heading marker, fence, or directive is text, and the inline syntax is Parse's, its
-// delimiter runs read by rules, `~` runs among them (tildeParser).
-func inlineParserOptions(rules delimiterRules) []parser.Option {
+// delimiter runs read by rules, `~` runs among them (tildeParser), and judged by classes
+// (emphasisParser).
+func inlineParserOptions(rules delimiterRules, classes attentionClasses) []parser.Option {
 	return []parser.Option{
 		parser.WithBlockParsers(
 			util.Prioritized(elementBlockCounter{}, -1),
 			util.Prioritized(lineRecordingParagraph{parser.NewParagraphParser()}, 1000),
 		),
-		parser.WithInlineParsers(inlineParsers(rules)...),
+		parser.WithInlineParsers(classifiedInlineParsers(rules, classes)...),
 		parser.WithInlineParsers(
 			util.Prioritized(elementInlineCounter{}, -1),
 		),
@@ -768,10 +769,10 @@ type inlineReader struct {
 	run, withDefinitions parser.Parser
 }
 
-func newInlineReader(rules delimiterRules) inlineReader {
+func newInlineReader(rules delimiterRules, classes attentionClasses) inlineReader {
 	return inlineReader{
-		run:             parser.NewParser(inlineParserOptions(rules)...),
-		withDefinitions: parser.NewParser(append(inlineParserOptions(rules), footnoteParserOptions()...)...),
+		run:             parser.NewParser(inlineParserOptions(rules, classes)...),
+		withDefinitions: parser.NewParser(append(inlineParserOptions(rules, classes), footnoteParserOptions()...)...),
 	}
 }
 
@@ -779,7 +780,13 @@ func newInlineReader(rules delimiterRules) inlineReader {
 // flankingMarkdown read it with its delimiter runs read as Parse read them before (storedRules and
 // flankingRules), the rules most stored markdown was written under, which the renderer keeps
 // writing a run's bytes to read back under where it can (inlineWithEscapes, altReadsBack).
-var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules), newInlineReader(storedRules), newInlineReader(flankingRules)
+var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules, goldmarkClasses), newInlineReader(storedRules, goldmarkClasses), newInlineReader(flankingRules, goldmarkClasses)
+
+// browserAttentionMarkdown reads inline markdown as inlineMarkdown does but judges each `*` and
+// `_` run's flanking by micromark's character classes, as the browser editor's reader does. The
+// writer reads a run it writes with the alternate attention markers (mathMarkers) back under it
+// too (readsBackWithAttention), and no other reader uses it.
+var browserAttentionMarkdown = newInlineReader(editorRules, micromarkClasses)
 
 // parseInlineWithDefinitions reads one textblock's inline markdown with reader as ParseInline
 // does, after a definition for each of labels, the footnote labels it refers to. It is the

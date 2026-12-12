@@ -89,30 +89,70 @@ import (
 // references (mathAttentionFlanks), the search runs again with that preference: the first
 // spelling, then those of runSpellings, lastResorts and finalResorts that open marks as written,
 // the only ones that write those references, each list ranked as above and every writing read
-// whole. A writing kept reads back under inlineMarkdown; otherwise the first writing is restored.
+// whole. A writing kept reads back under inlineMarkdown; otherwise the first writing is restored,
+// unless it holds a component's closure by Goldmark's letters alone, which no reader has shown to
+// hold and the browser never writes (mathAttentionPlan.fallback): the run is written then as the
+// browser writes it, that component's characters raw.
+//
+// A document holding a formula first plans its attention boundaries with the alternate markers
+// (mathMarkers), which a component whose closure by both readers' letters fails tries before any
+// reader's own closure. Where the plan writes a span with `_`, the run is searched with that plan
+// first, with each writing read back whole, always, under inlineMarkdown and the browser's
+// attention classes (readsBackWithAttention), and a writing that does not order its marks as
+// written spells them with `*`. Where no writing of that search reads back, the markers and their
+// references are taken back together and the run is searched again with the plan without them.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
-	if r.holdsFormula {
-		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter)
+	if !r.holdsFormula {
+		r.spellRun(nodes, prefix, context, false)
+		return
 	}
+	from := r.b.Len()
+	plan := mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, mathRetryMarkers|mathRetryOther)
+	if plan.markers != nil {
+		context.mathFlanks, context.mathMarkers = plan.references, plan.markers
+		if r.spellRun(nodes, prefix, context, false) || r.err != nil {
+			return
+		}
+		r.b.Truncate(from)
+		plan = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, mathRetryOther)
+	}
+	context.mathFlanks, context.mathMarkers = plan.references, nil
+	r.spellRun(nodes, prefix, context, plan.fallback)
+}
+
+// spellRun writes nodes in their first spelling and searches the others as inlineWithEscapes
+// says, and reports whether the writing it keeps reads back under inlineMarkdown, or needs no
+// read. fallback is whether context's references hold a component's closure by the reader the
+// plan did not prefer (mathAttentionPlan.fallback), so the first writing is read back even where
+// its text calls for no read. A run written with the alternate markers (context.mathMarkers) is
+// always read back, whole, and under the browser's attention classes as well
+// (readsBackWithAttention), and tries no Goldmark-preferred vector: inlineWithEscapes searches it
+// again without them instead.
+func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, fallback bool) bool {
+	markers := context.mathMarkers != nil
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
-	if r.err != nil || needs == (runNeeds{}) {
-		return
+	if r.err != nil || needs == (runNeeds{}) && !markers && !fallback {
+		return true
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
+	readsBack := func(written []byte) int {
+		return readsBackWithAttention(written, prefix, labels, signature, r.math, markers)
+	}
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.math)
+	firstReads := readsBack(r.b.Bytes()[from:])
 	if firstReads == readBackReaderCount {
-		return
+		return true
 	}
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
-	// (spellBySegment), and only its search reads groups of segments.
+	// (spellBySegment), and only its search reads groups of segments. A run written with the
+	// alternate markers is read whole.
 	var segments *runSegments
-	if firstReads == 0 {
+	if firstReads == 0 && !markers {
 		segments = newRunSegments(nodes, prefix, r.math)
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
@@ -147,7 +187,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.math)
+					count = readsBack(r.b.Bytes()[from:])
 				}
 				if count == readBackReaderCount {
 					return true
@@ -169,19 +209,19 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	spellings := runSpellings(needs)
 	if keepsDeeper(spellings) {
-		return
+		return true
 	}
 	if firstReads == 0 {
 		last := lastResorts(needs, spellings)
 		if keepsDeeper(last) {
-			return
+			return true
 		}
 		final := finalResorts(needs, nestsMarks(nodes))
 		if keepsDeeper(final) || segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-			return
+			return true
 		}
-		if r.holdsFormula && r.err == nil {
-			if flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathGoldmarkLetter); !slices.Equal(flanks, context.mathFlanks) {
+		if r.holdsFormula && r.err == nil && !markers {
+			if flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathGoldmarkLetter, mathRetryOther).references; !slices.Equal(flanks, context.mathFlanks) {
 				// A spelling that orders marks otherwise writes no mathFlanks reference
 				// (writeInlineNodes), so it would write bytes the search above read already. The
 				// lists are read no more after this, so they are filtered in place.
@@ -189,13 +229,19 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				context.mathFlanks, segments = flanks, nil
 				first := slices.Insert(slices.DeleteFunc(spellings, reordered), 0, runSpelling{})
 				if keepsDeeper(first) || keepsDeeper(slices.DeleteFunc(last, reordered)) || keepsDeeper(slices.DeleteFunc(final, reordered)) {
-					return
+					return true
 				}
 			}
 		}
 	}
 	r.b.Truncate(from)
+	if firstReads == 0 && fallback && r.err == nil {
+		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, 0).references
+		r.writeInlineRun(nodes, prefix, context, runSpelling{})
+		return false
+	}
 	r.b.WriteString(written)
+	return firstReads > 0
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -688,6 +734,14 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 // otherwise under flankingRules (parseInlineWithDefinitions). A label's `~` is the source's own:
 // the run writes every label it refers to as `[^label]`, and escapeFootnoteLabel escapes no `~`.
 func readsBackUnder(written []byte, prefix string, labels, signature []string, math bool) int {
+	return readsBackWithAttention(written, prefix, labels, signature, math, false)
+}
+
+// readsBackWithAttention is readsBackUnder with an extra read under browserAttentionMarkdown
+// where markers holds, right after inlineMarkdown. A run written with alternate attention
+// markers (mathMarkers) must read back under both character classifications: the three readers
+// judge `*` and `_` runs by Goldmark's, while browserAttentionMarkdown uses micromark's.
+func readsBackWithAttention(written []byte, prefix string, labels, signature []string, math, markers bool) int {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -706,6 +760,11 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string, m
 	reads, diverged := readsBack(inlineMarkdown)
 	if !reads {
 		return 0
+	}
+	if markers {
+		if browser, _ := readsBack(browserAttentionMarkdown); !browser {
+			return 0
+		}
 	}
 	if strings.Contains(source, "~") {
 		if reads, diverged = readsBack(storedMarkdown); !reads {

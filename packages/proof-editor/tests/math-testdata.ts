@@ -26,6 +26,17 @@ export interface MathWrittenTree {
   reads: DocumentJSON;
 }
 
+/**
+ * A tree holding a formula, Go's exact text of it (written) and the browser editor's own text of
+ * it where that differs (browser_written); a refusal row holds the browser's text alone.
+ */
+export interface MathAttentionMarkerRow {
+  name: string;
+  tree: DocumentJSON;
+  written: string;
+  browser_written?: string;
+}
+
 type MathSourcePart = string | [number, number] | { each: [number, number]; before: string };
 
 export interface MathCanonicalData {
@@ -61,6 +72,11 @@ export interface MathCanonicalData {
     written: string;
     browser_written?: string;
   }[];
+  attention_markers: MathAttentionMarkerRow[];
+  attention_unmarked: MathAttentionMarkerRow[];
+  attention_marker_refusals: (Omit<MathAttentionMarkerRow, "written"> & {
+    browser_written: string;
+  })[];
   named_texts: {
     paragraph: string;
     markdown: string;

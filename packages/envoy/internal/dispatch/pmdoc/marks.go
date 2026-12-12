@@ -824,9 +824,15 @@ func adjacentDelimiter(marks []Mark) byte {
 	return markDelimiter(marks[len(marks)-1])
 }
 
+// markDelimiter is the delimiter mark is written with: `*` for strong and emphasis, or `_` where
+// a document holding a formula spells its span so (withAttentionMarkers), `~` for strikethrough,
+// and 0 for any other mark.
 func markDelimiter(mark Mark) byte {
 	switch mark.Type {
 	case "strong", "emphasis":
+		if writtenWithUnderscore(mark) {
+			return '_'
+		}
 		return '*'
 	case "strike_through":
 		return '~'
@@ -898,13 +904,22 @@ func renderMarkRank(markType string) int {
 	}
 }
 
+// openMark is the syntax that opens mark, and, for any mark but a link and a code span, closes it
+// too (closeInlineMark): a strong or emphasis mark the writer spells with `_`
+// (withAttentionMarkers) opens and closes with that character.
 func openMark(mark Mark) string {
 	switch mark.Type {
 	case "link":
 		return "["
 	case "strong":
+		if writtenWithUnderscore(mark) {
+			return "__"
+		}
 		return "**"
 	case "emphasis":
+		if writtenWithUnderscore(mark) {
+			return "_"
+		}
 		return "*"
 	case "strike_through":
 		return "~~"

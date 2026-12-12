@@ -448,12 +448,75 @@ test("attention that Go reads back keeps each writer's own bytes", async () => {
   const reader = await creatingEngine();
   const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
   const all = mathCanonicalData.attention_without_lossless_reference;
-  const rows = all.filter((row) => row.browser_written !== undefined);
+  const rows = all.filter(
+    (row): row is (typeof all)[number] & { browser_written: string } =>
+      row.browser_written !== undefined
+  );
   expect(rows.length).toBeGreaterThan(0);
   for (const engine of engines) {
     for (const row of rows) {
       const written = engine.serializeMarkdown(documentFromJSON(engine.schema, row.tree));
       expect([row.name, written]).toEqual([row.name, row.browser_written]);
+    }
+  }
+});
+
+// Go's shared attention marker rows: a component no closure of references holds in both readers
+// takes the first palette of alternate markers that does, strong or emphasis written with `_`
+// over whole spans, its references with it. Each writer here writes the browser's text of the row
+// (browser_written, or Go's own where they agree), which the reader reads back as the tree, and a
+// second save writes the same bytes; the live tree stays as it was. The reader reads Go's own text
+// as the tree too, and Go reads the browser's.
+test("attention markers keep every mark in both readers", async () => {
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+  const rows = mathCanonicalData.attention_markers;
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    const { name, tree } = row;
+    const goWritten = row.written;
+    const written = row.browser_written ?? goWritten;
+    for (const engine of engines) {
+      const original = documentFromJSON(engine.schema, tree);
+      const before = original.toJSON();
+      expect([name, engine.serializeMarkdown(original)]).toEqual([name, written]);
+      expect(original.toJSON()).toEqual(before);
+      expectWrittenTreeReadsBack(engine, { name, tree, written, reads: tree }, reader);
+    }
+    const want = withoutIds(documentFromJSON(reader.schema, tree).toJSON());
+    const read = withoutIds(reader.parseMarkdown(goWritten).toJSON());
+    expect([name, goWritten, read]).toEqual([name, goWritten, want]);
+  }
+});
+
+// Go's shared textblocks no palette holds in: U+0085, whitespace to Goldmark, stands just inside an
+// emphasis. Each writer here writes Go's bytes, written: the component keeps no reference that
+// Goldmark's closure alone would take, and a neighbouring component keeps its own.
+test("attention no marker holds in keeps the base writer's spelling", async () => {
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+  const rows = mathCanonicalData.attention_unmarked;
+  expect(rows.length).toBeGreaterThan(0);
+  for (const engine of engines) {
+    for (const { name, tree, written } of rows) {
+      const actual = engine.serializeMarkdown(documentFromJSON(engine.schema, tree));
+      expect([name, actual]).toEqual([name, written]);
+    }
+  }
+});
+
+// Go's shared textblocks whose palettes would put a `_` run beside a text's own `_`: each keeps
+// the writer's markers and the closure by micromark's letters, whose text, browser_written, each
+// writer here writes and the reader reads back as the tree, with a second save the same.
+test("a palette beside a text's own underscore keeps the writer's markers", async () => {
+  const reader = await creatingEngine();
+  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+  const rows = mathCanonicalData.attention_marker_refusals;
+  expect(rows.length).toBeGreaterThan(0);
+  for (const engine of engines) {
+    for (const { name, tree, browser_written } of rows) {
+      const row = { name, tree, written: browser_written, reads: tree };
+      expectWrittenTreeReadsBack(engine, row, reader);
     }
   }
 });

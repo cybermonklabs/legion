@@ -1086,6 +1086,9 @@ type mathCanonicalSourceFile struct {
 	TrailingBackslashes               []mathWrittenTree                `json:"trailing_backslashes"`
 	FusedDelimiterRuns                []mathWrittenTree                `json:"fused_delimiter_runs"`
 	AttentionWithoutLosslessReference []mathBaseAttention              `json:"attention_without_lossless_reference"`
+	AttentionMarkers                  []mathAttentionMarker            `json:"attention_markers"`
+	AttentionUnmarked                 []mathAttentionMarker            `json:"attention_unmarked"`
+	AttentionMarkerRefusals           []mathAttentionMarker            `json:"attention_marker_refusals"`
 	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
@@ -1125,6 +1128,17 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	}
 	for _, row := range mathAttentionReadByGoRows() {
 		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{row.name, row.tree.toJSON(), row.written, row.browserWritten})
+	}
+	for _, row := range mathAttentionMarkerRows() {
+		file.AttentionMarkers = append(file.AttentionMarkers, mathAttentionMarker{row.name, row.tree.toJSON(), row.written, row.browserWritten})
+	}
+	for _, row := range mathAttentionUnmarkedRows() {
+		file.AttentionUnmarked = append(file.AttentionUnmarked, mathAttentionMarker{Name: row.name, Tree: row.tree.toJSON(), Written: row.written})
+	}
+	for _, row := range mathAttentionMarkerRefusalRows() {
+		if row.browserWritten != "" {
+			file.AttentionMarkerRefusals = append(file.AttentionMarkerRefusals, mathAttentionMarker{Name: row.name, Tree: row.tree.toJSON(), BrowserWritten: row.browserWritten})
+		}
 	}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
@@ -1655,9 +1669,10 @@ type mathBaseAttentionRow struct {
 	written string
 }
 
-// mathGoAttentionRow is a tree with such a component whose micromark closure fails too, so Go keeps
-// the whole of Goldmark's closure where that one names every character it references, and its raw
-// characters otherwise; Go's exact text of it (written), which Go's reader reads back as the tree
+// mathGoAttentionRow is a tree with such a component whose palettes of alternate markers and
+// micromark closure fail too, so Go keeps the whole of Goldmark's closure where that one names
+// every character it references and Go's reader reads the writing back, and its raw characters
+// otherwise; Go's exact text of it (written), which Go's reader reads back as the tree
 // and the browser reader does not; and the browser editor's own text of it (browserWritten). The
 // browser editor tries no Goldmark closure, so that component keeps the base browser writer's
 // bytes: mdast-util-to-markdown (encodeInfo) spells a character that micromark reads as whitespace
@@ -1834,47 +1849,210 @@ func TestMathAttentionReadByGoKeepsAWholeClosure(t *testing.T) {
 	}
 }
 
-// A component whose micromark closure needs no reference, though Go's reader then loses its last
-// emphasis, and whose closure by both readers' letters would reference U+0085, which no numeric
-// reference names. Where no writing of the search reads back under Go's reader, Go writes the run
-// again with Goldmark's whole closure, which references w and x, in each spelling of the search
-// that opens marks as written: the first spelling alone, and with a tilde text before the
-// component, which the first spelling writes as strikethrough syntax, the spelling that escapes
-// every tilde. On both builds Go writes each row's text, reads it back as the tree, and writes the
-// same text again.
-func TestMathAttentionFailedReadBackTriesGoldmark(t *testing.T) {
-	text := mathAttentionText
-	afterFormula := func(content ...*Node) *Node {
+// mathAttentionMarkerRow is a tree holding a formula whose attention boundaries both writers spell
+// alike, its exact text as Go writes it (written), and the browser editor's own text of it where
+// that differs (browserWritten): both texts read back as the tree in both readers.
+type mathAttentionMarkerRow struct {
+	name                    string
+	tree                    *Node
+	written, browserWritten string
+}
+
+// mathAttentionMarker is a mathAttentionMarkerRow as the shared file holds it.
+type mathAttentionMarker struct {
+	Name           string    `json:"name"`
+	Tree           *jsonNode `json:"tree"`
+	Written        string    `json:"written,omitempty"`
+	BrowserWritten string    `json:"browser_written,omitempty"`
+}
+
+// mathAttentionMarkerTrees is the paragraph after a formula, and a paragraph of its own, that the
+// marker rows use.
+func mathAttentionMarkerTrees() (afterFormula, block func(...*Node) *Node) {
+	afterFormula = func(content ...*Node) *Node {
 		return &Node{Type: "doc", Children: []*Node{
 			{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
 			{Type: "paragraph", Children: content},
 		}}
 	}
+	block = func(content ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: content}}}
+	}
+	return afterFormula, block
+}
+
+// mathAttentionMarkerRows holds components whose closure of references by both readers' letters
+// would reference U+0085, which no numeric reference names, where the closure by micromark's
+// letters alone leaves a run Goldmark misreads. Each takes the first palette of alternate markers
+// that holds in both readers: strong written with `_`, or else emphasis written with `_` where a
+// `__` would stand between letters to micromark, U+0085 being whitespace to Goldmark and a letter
+// to micromark; each palette changes whole written spans, a span of strong shared by two texts
+// and holding an emphasis among them; a `_` that closes before a letter takes that letter's
+// reference; a formula's `$` beside the alternate run stays as it is; a neighbouring component
+// keeps its own references; and a tilde text before the component is written in the spelling
+// that escapes every tilde, which the browser escapes otherwise. A longer text's two ends are
+// apart, so the same marks with one there keep the closure by both readers' letters and their
+// markers.
+func mathAttentionMarkerRows() []mathAttentionMarkerRow {
+	text := mathAttentionText
+	afterFormula, block := mathAttentionMarkerTrees()
 	component := func() []*Node {
 		return []*Node{text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis")}
 	}
-	rows := []mathWrittenTreeRow{
+	formula := func(kind string) *Node {
+		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{mathAttentionMark(kind)}}
+	}
+	return []mathAttentionMarkerRow{
 		{
-			name:    "a failed Go read-back tries Goldmark's closure in the first spelling",
+			name:    "strong written with underscores separates both fused runs",
 			tree:    afterFormula(component()...),
-			written: "$x$\n\n*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
+			written: "$x$\n\n*a*\uFDD0\u0085*w*__x__*😀*\n",
 		},
 		{
-			name:    "a failed Go read-back tries Goldmark's closure in the spelling that escapes tildes",
-			tree:    afterFormula(append([]*Node{text("~q~")}, component()...)...),
-			written: "$x$\n\n&#126;q&#126;*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
+			name:           "strong written with underscores after a tilde text in the spelling that escapes tildes",
+			tree:           afterFormula(append([]*Node{text("~q~")}, component()...)...),
+			written:        "$x$\n\n&#126;q&#126;*a*\uFDD0\u0085*w*__x__*😀*\n",
+			browserWritten: "$x$\n\n\\~q\\~*a*\uFDD0\u0085*w*__x__*😀*\n",
+		},
+		{
+			name:    "emphasis written with underscores where strong's would stand between letters to micromark",
+			tree:    afterFormula(text("a", "strong"), text("\uFDD0\u0085"), text("w", "strong"), text("x", "emphasis"), text("😀", "strong")),
+			written: "$x$\n\n**a**\uFDD0\u0085**w**_x_**😀**\n",
+		},
+		{
+			name: "a formula's reference stays beside a component written with underscores",
+			tree: block(formula("strong"), text("e", "emphasis"), text(" and "),
+				text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
+			written: "**$x$***&#101;* and *a*\uFDD0\u0085*w*__x__*😀*\n",
+		},
+		{
+			name:    "a strong span shared by two texts is written with underscores at both its ends",
+			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("y", "strong", "emphasis"), text("😀", "emphasis")),
+			written: "$x$\n\n*a*\uFDD0\u0085*w*__x*y*__*😀*\n",
+		},
+		{
+			name:    "an underscore run that closes before a letter takes the letter's reference",
+			tree:    afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("y")),
+			written: "$x$\n\n\uFDD0\u0085*w*__😀__&#121;\n",
+		},
+		{
+			name:    "a formula beside the underscore run keeps its syntax",
+			tree:    block(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), formula("emphasis")),
+			written: "*a*\uFDD0\u0085*w*__x__*$x$*\n",
+		},
+		{
+			name:    "a longer text's other end keeps the closure by both readers' letters",
+			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("ww", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
+			written: "$x$\n\n*a*\uFDD0\u0085*w&#119;***&#120;***&#128512;*\n",
 		},
 	}
+}
+
+// A component no closure of references holds in both readers takes the alternate markers. On both
+// builds Go writes each row's text, reads it back as the tree, and writes the same text again,
+// and reads the browser editor's own text of the row as the tree too. The browser editor holds
+// both its writers to its text of each row and its reader to both texts
+// (testdata/math-canonical-source.json).
+func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			if build.creating {
 				defer CreateStagedForTest()()
 			}
-			for _, row := range rows {
-				row.reads = row.tree
-				requireWrittenTreeReadsBack(t, row)
+			for _, row := range mathAttentionMarkerRows() {
+				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{name: row.name, tree: row.tree, reads: row.tree, written: row.written})
+				if row.browserWritten == "" {
+					continue
+				}
+				if back, err := ParseRendered(row.browserWritten, true); err != nil || !back.Equal(row.tree) {
+					t.Errorf("%s: the browser's %q reads back as %v, %v; want the tree", row.name, row.browserWritten, back, err)
+				}
 			}
 		})
+	}
+}
+
+// mathAttentionUnmarkedRows holds components no palette of alternate markers holds in: U+0085
+// stands just inside an emphasis, where Goldmark reads whitespace, so no marker of that emphasis
+// or of the strong beside it can open there. The first keeps no reference: the closure by
+// Goldmark's letters alone would reference the letter before the run, which Go's reader does not
+// read back either, so Go writes the browser's bytes. The second keeps the reference its other
+// component's closure by both readers' letters takes. Both writers write each row's text.
+func mathAttentionUnmarkedRows() []mathAttentionMarkerRow {
+	text := mathAttentionText
+	apart := func(content ...*Node) *Node {
+		children := append([]*Node{{Type: "math_inline", Children: mathText("x")}, text(" and ")}, content...)
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+	}
+	return []mathAttentionMarkerRow{
+		{
+			name:    "an unverified Goldmark reference does not outlive a failed read-back",
+			tree:    apart(text("a", "strong"), text("\u0085", "emphasis"), text(".", "strong")),
+			written: "$x$ and **a***\u0085***.**\n",
+		},
+		{
+			name:    "a component no marker holds keeps its neighbour's references",
+			tree:    apart(text("a", "strong"), text(".", "emphasis"), text("\u0085", "strong")),
+			written: "$x$ and **&#97;***.***\u0085**\n",
+		},
+	}
+}
+
+// On both builds Go writes each row's text, as the browser editor's writers do
+// (testdata/math-canonical-source.json).
+func TestMathAttentionWithoutAMarkerKeepsTheBrowsersWriting(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionUnmarkedRows() {
+				if written, err := Render(row.tree); err != nil || written != row.written {
+					t.Errorf("%s: Render = %q, %v; want %q", row.name, written, err, row.written)
+				}
+			}
+		})
+	}
+}
+
+// mathAttentionMarkerRefusalRows holds components whose palettes all fail where a looser one would
+// hold: a `_` run there would touch a text's own `_`, which Go's escapes would leave beside it, or
+// the strong span's other end is another component's boundary, so the component may not change
+// it. Each paragraph after the formula keeps the writer's own markers (mathAttentionFlanks). Where
+// the closure by micromark's letters holds, the browser editor writes its text (browserWritten),
+// which its reader reads back as the tree.
+func mathAttentionMarkerRefusalRows() []mathAttentionMarkerRow {
+	text := mathAttentionText
+	afterFormula, _ := mathAttentionMarkerTrees()
+	return []mathAttentionMarkerRow{
+		{
+			name:           "a text's own underscore beside an underscore run keeps the writer's markers",
+			tree:           afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("_y")),
+			browserWritten: "$x$\n\n\uFDD0\u0085*w***😀**\\_y\n",
+		},
+		{
+			name: "a strong span closing at another component's boundary keeps the writer's markers",
+			tree: afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("😀y", "strong"), text("😀", "emphasis")),
+		},
+	}
+}
+
+// Each palette writes whole spans whose two ends its component owns, and a `_` run there touches
+// no text's own `_`: no row's paragraph after the formula takes an alternate marker, though the
+// same marks with a letter in place of that `_` do (mathAttentionMarkerRows).
+func TestMathAttentionMarkersStayInTheirComponent(t *testing.T) {
+	for _, row := range mathAttentionMarkerRefusalRows() {
+		nodes := row.tree.Children[1].Children
+		if plan := mathAttentionFlanks(nodes, false, mathMicromarkLetter, mathRetryMarkers|mathRetryOther); plan.markers != nil {
+			t.Errorf("%s: writes markers %v; want the writer's own", row.name, plan.markers)
+		}
+	}
+	afterFormula, _ := mathAttentionMarkerTrees()
+	text := mathAttentionText
+	nodes := afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("y")).Children[1].Children
+	plan := mathAttentionFlanks(nodes, false, mathMicromarkLetter, mathRetryMarkers|mathRetryOther)
+	if want := []mathMarkers{0, 0, mathStrongUnderscore, 0}; !slices.Equal(plan.markers, want) {
+		t.Errorf("a letter in place of the underscore writes markers %v; want %v", plan.markers, want)
 	}
 }
 
