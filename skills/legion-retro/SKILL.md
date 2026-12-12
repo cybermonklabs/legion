@@ -33,12 +33,14 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Steps
 
-1. **Read the evidence**: the issue, its check results (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
-   Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
-   Read the GitHub review of the last worker step's head where it has a reviewer step.
-   A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
+1. **Read the evidence**: the issue, `dispatch results --issue <issue>`, the PR, and every `plan.md` task thread.
+   Retain `<head>` as the full 40-character commit id of the head the last worker step passed, not the merge commit.
+   Never refresh `<head>`, even from the PR.
+   With a tester step, read `dispatch handoff-read --issue <issue> --phase test`.
+   With a reviewer step, read the GitHub review at `<head>`.
+   Every `before_merge` check needs a pass at `<head>` and an entry in the body's `Checks` block.
 
-   - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
+   - A `ci_check` check needs CI's derived pass (`skill://legion-worker/references/ci-checks.md`).
      A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
      A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
      Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on; when CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
@@ -90,7 +92,8 @@ send the command and its output to the architect's topic on your `Legion address
    EOF
    ```
 
-   A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
+   A Dispatch comment or message never carries the `<!-- legion: … -->` footer.
+   Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
 
 6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
    In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):
@@ -100,7 +103,7 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Before you complete
 
-- `jj -R "$LEGION_WORKSPACE" diff --from "legion/${LEGION_ISSUE:?}@origin" --to @ --name-only` lists nothing.
+- `jj -R "$LEGION_WORKSPACE" diff --from <head> --to @ --name-only` must succeed and list no paths.
 
 - Each body line you added or changed that says work was done names work this pull request did.
 
