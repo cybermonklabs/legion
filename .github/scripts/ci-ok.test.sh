@@ -615,7 +615,7 @@ check "keeps it a failure" \
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
 # A stable proof job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers) is
-# the one other job such a file may hold an `if:` on: it declares no configured group, its steps
+# one other job such a file may hold an `if:` on: it declares no configured group, its steps
 # are the checkout and the evaluation of .github/actions/ci-unit-result alone, and its `if:` is
 # `!cancelled()` and a producing job of the file planning its proof, an output that job writes from
 # a ci-unit-result step in plan mode. That plan step names the evaluation's own proof (or unit) and
@@ -628,13 +628,20 @@ check "keeps it a failure" \
 # plan left a required target unselected, the producer did not run, or the plan step refused the
 # plan and so failed the producer and the caller with it. With no configured group the job has
 # nothing to run then; a job with one is held to the whole rule.
+# The memory-guard case-proof consumer is the other: its plan step also skips a failed `changes`,
+# so the general rule does not admit it, and it is recognized by its own evaluator, proof,
+# dependency and plan condition (case_proof_consumer below). It waits for its producer, but reads
+# its artifacts through the shared evaluator rather than running tests again or only forwarding a
+# result.
+# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 # gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
 # ci.yaml and the file the caller calls: whether ci-ok needs the caller, the file, the job ids of
 # the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
 # CONFIGURED_GROUP or CONFIGURED_GROUP_<n> of the job's env:) beside, at most, the caller's
-# fail-open term and its validated placement guard or projection, stable proof jobs apart, whether
-# the removed job is still in it, and the check runs of the legs job's first two legs. A workflows
-# directory given is a scratch checkout's, which holds no placement policy, so no job of it is held.
+# fail-open term and its validated placement guard or projection, stable proof jobs and the
+# memory-guard consumer apart, whether the removed job is still in it, and the check runs of the
+# legs job's first two legs. A workflows directory given is a scratch checkout's, which holds no
+# placement policy, so no job of it is held.
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "${4:-$script_dir/../workflows}" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
@@ -699,11 +706,23 @@ def stable_proof(job):
     needs = job.get("needs") or []
     return (bool(read) and read[1] in ([needs] if isinstance(needs, str) else needs)
             and plans(read[1], read[2], evaluation))
+def case_proof_consumer(job, condition):
+    if (caller != "daemon-go" or units(job) or job.get("needs") != "daemon-go-legs"
+            or condition != "!cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned'"):
+        return False
+    steps = job.get("steps") or []
+    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
+    return (len(readers) == 1 and readers[0].get("with") == {
+        "proof": "memory-guard-kill-retry",
+        "changes": "${{ inputs.ci-ok-changes }}",
+        "result": "${{ needs.daemon-go-legs.result }}",
+    } and all(step.get("uses") == "./.github/actions/ci-unit-result"
+              or str(step.get("uses", "")).startswith("actions/checkout@") for step in steps))
 def own_if(job_id, job):
     if stable_proof(job):
         return False
     condition = condition_text(job.get("if", ""))
-    if not condition:
+    if not condition or case_proof_consumer(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
@@ -793,7 +812,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate but a stable proof job's preserves its source units or the exact validated placement guard/projection" \
+  check "every gate but a stable proof job's or the memory-guard evidence consumer's preserves its source units or the exact validated placement guard/projection" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

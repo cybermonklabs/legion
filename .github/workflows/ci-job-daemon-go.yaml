@@ -2,17 +2,18 @@ name: CI job daemon-go
 
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
-# own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the
-# stamped shape gate's step reads its own unit's (merge-order) the same way. Each of them carries
-# the caller's fail-open term too, a `changes` whose result is not success, which admits every
-# sub-job on all its legs: the legs matrices then list every leg, and `.github/actions/bazel-test`
-# runs each leg's configured plan labels, or fails when `changes` wrote no plan
-# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# The one job with no unit, unit-admit-fixed-trace, is the stable fixed-trace proof: its `if:`
-# reads daemon-go-legs' plan of that proof, and it is skipped where the plan is absent
-# (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
+# whole `if:` that decides whether these steps run. Each producer's own `if:` reads its units'
+# presence in `bazel_units`, which skips a unit the tool reached no target of
+# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the stamped shape
+# gate's step reads its own unit's (merge-order) the same way. Each producer carries the caller's
+# fail-open term too, a `changes` whose result is not success, which admits every sub-job on all
+# its legs: the legs matrices then list every leg, and `.github/actions/bazel-test` runs each leg's
+# configured plan labels, or fails when `changes` wrote no plan.
+# The memory-guard plan step skips failed changes, leaving the stable proof skipped too.
+# why: .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken
+# The two jobs with no unit, unit-admit-fixed-trace and unit-memory-guard-kill-retry, are stable
+# case proofs: each `if:` reads daemon-go-legs' plan of its proof, and each is skipped where that
+# plan is absent (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -32,10 +33,10 @@ name: CI job daemon-go
 # shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
 # across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
 # A new test lands in its package's last group without an edit. No two of the job's four
-# units share a target, so nothing orders the test jobs. ci-ok reads them through the caller's
+# units share a target, so nothing orders the producers. ci-ok reads them through the caller's
 # result, which GitHub makes out of every job of this file: a leg that failed or was cancelled
-# fails it, so no job here waits for the legs only to pass their result on. unit-admit-fixed-trace
-# waits for daemon-go-legs to read the legs' evidence, which a job that runs beside them cannot.
+# fails it. Only the two stable case proofs wait for daemon-go-legs, to judge their evidence,
+# which a job that runs beside the legs cannot.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -71,7 +72,7 @@ name: CI job daemon-go
 # (//:bun_install_inputs): a change to one skill runs the plugin-pack tests and no test of this
 # job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
 #
-# Each job's last step reports ci-ok for the caller: when that job's own result decides a
+# Each producer job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once
 # (.github/actions/ci-ok-report, which says when it posts nothing), as every job of ci.yaml ends,
 # so a failure of one leg does not wait for the others to end.
@@ -89,8 +90,8 @@ on:
     inputs:
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: each producer ends with ci-ok's
+          report (.github/actions/ci-ok-report); the stable proof reads the same selector plan.
         type: string
         required: true
 
@@ -130,10 +131,12 @@ jobs:
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
     timeout-minutes: 88
-    # Whether this run selected admit_test, for the job `unit-admit-fixed-trace` below. Every leg
-    # reads the same plan and writes the same state.
+    # Whether this run selected each stable case proof's tests, for the jobs
+    # `unit-admit-fixed-trace` and `unit-memory-guard-kill-retry` below. Every matrix leg reads the
+    # same complete unit plan, so each writes the same state.
     outputs:
       admit_fixed_trace: ${{ steps.admit-fixed-trace-plan.outputs.state }}
+      memory_guard_kill_retry: ${{ steps.memory-guard-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -278,6 +281,16 @@ jobs:
           proof: admit-fixed-trace
           changes: ${{ inputs.ci-ok-changes }}
           mode: plan
+      # Failed changes leave the producers running on all their legs, with no proof plan.
+      # Under successful changes, planner_failed or an invalid plan still fails the producer.
+      - id: memory-guard-plan
+        name: Read whether this run selected the memory-guard kill retry tests
+        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: memory-guard-kill-retry
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -316,6 +329,29 @@ jobs:
       - uses: ./.github/actions/ci-unit-result
         with:
           proof: admit-fixed-trace
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.daemon-go-legs.result }}
+
+  # A native check over the producer's artifacts, not another test run or a share-membership claim.
+  # Like unit-component-inputs, it reports no ci-ok itself: the called workflow's result includes it.
+  unit-memory-guard-kill-retry:
+    name: unit daemon-go/memory-guard-kill-retry
+    needs: daemon-go-legs
+    if: ${{ !cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: memory-guard-kill-retry
           changes: ${{ inputs.ci-ok-changes }}
           result: ${{ needs.daemon-go-legs.result }}
 

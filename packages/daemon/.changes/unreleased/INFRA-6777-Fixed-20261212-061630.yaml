@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A recorded pull request that closed while the daemon was down is settled from GitHub's answer
+  during the start read or its retry, as a close event would settle it. GitHub's close time decides
+  only whether the close came before the issue's run and whether it repeats a close already applied.
+time: 2026-12-12T06:16:30Z
+custom:
+    Issue: INFRA-6777
