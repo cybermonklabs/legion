@@ -28,8 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The pace these tests hold the daemon to: the shipped eight wakes a minute in bursts of one
-// (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one wake costs.
+// The pace these tests hold the daemon to: eight wakes a minute in bursts of one, the rate these
+// tests chose (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one
+// wake costs.
 const (
 	testWakeRate     = 8
 	testWakeBurst    = 1
@@ -40,15 +41,15 @@ const (
 // offset from it and no test needs a wall clock.
 var wakeOrigin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-// pacedWakes is the daemon's own wake limiter at the shipped pace, with the jitter the daemon
-// spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule reads
-// the production one, gaps and all.
+// pacedWakes is the daemon's own wake limiter at the pace these tests chose, with the jitter the
+// daemon spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule
+// reads the production one, gaps and all.
 func pacedWakes() *wakepace.Limiter {
 	return wakepace.New(testWakeRate, testWakeBurst, rand.N[time.Duration])
 }
 
-// wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the shipped
-// pace: a pacer over that one limiter on the machines' clock, and its Interval, as run and
+// wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the pace these
+// tests chose: a pacer over that one limiter on the machines' clock, and its Interval, as run and
 // openSupervision build them.
 func wakePaceOf(limiter *wakepace.Limiter, clock supervise.Clock) supervise.WakePace {
 	pacer := supervise.NewPacer(limiter, clock)

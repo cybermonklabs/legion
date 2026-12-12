@@ -636,12 +636,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	// One limiter and one pacer for the whole daemon, built before either lane that waits in it:
 	// every wake the daemon causes — the role processes supervision launches, the stale-plugin
-	// lane's relaunches among them, and the catch-up the workflow engine writes in place of a
-	// launch — is let out at the same rate, because what the organization's cap counts is the
-	// uncached input of the minute after the wake, whichever lane caused it. The limiter's jitter
-	// is a draw from [0, interval), its own interval: without one, two daemons restarted together
-	// would let their wakes out on the same instants, and the organization they share would see
-	// both bursts in one minute.
+	// relaunches among them, and the catch-up the workflow engine writes in place of a launch — is
+	// let out at the same rate, because the rate bounds the wakes the daemon causes a minute,
+	// whichever lane caused them. The limiter's jitter is a draw from [0, interval), its own
+	// interval: without one, two daemons restarted together would let their wakes out on the same
+	// instants.
 	//
 	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
 	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
@@ -3260,8 +3259,9 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
 // launch_uncertain until the bounded retry succeeds. The relaunches run after hellos are
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
-// any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
-// stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
+// any (relaunchUnfinished): every re-adopted claim on another plugin contract that the lane
+// relaunches without a task (refreshStalePlugins) is posted its boot stale-plugin relaunch before
+// any claim is relaunched, but for one whose
 // record says its end is decided (recordedDeaths), which is relaunched for that end in the
 // unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt
 // leaves stale is retried at the orphan sweep's own cadence
@@ -3647,8 +3647,8 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the claims the daemon has not retired, once it has idled past the grace, re-posts StalePlugin
-// for every live claim whose contract still differs — the retry a relaunch the boot pass
-// (refreshStalePlugins) could not complete needs — carries every update round a step
+// to every stale claim the lane relaunches without a task (refreshStalePlugins) — the retry a
+// relaunch the boot pass could not complete needs — carries every update round a step
 // (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
 // (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
 // (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that

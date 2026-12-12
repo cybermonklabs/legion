@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	// rate is the operator's eight wakes a minute, the pace the plan's worked example uses.
+	// rate is eight wakes a minute, the rate these tests chose.
 	rate = 8
 	// interval is what one wake costs at that rate.
 	interval = time.Minute / rate
@@ -154,7 +154,7 @@ func TestBurstLetsItsFirstWakesGoAtOnce(t *testing.T) {
 }
 
 // A jittered burst of two keeps the spacing promise the operator's documentation makes (the
-// deployment docs and legion.yaml.example): once the burst is spent, every gap is at least one
+// deployment docs): once the burst is spent, every gap is at least one
 // interval and less than two, so a wave sustains about two thirds of the rate rather than all of
 // it. A paced release is burst-1 intervals before the arrival time it charges, so the limiter
 // pushes that time out by the jitter the release drew (Reserve); without the push the next base

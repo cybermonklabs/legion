@@ -1,8 +1,8 @@
 package supervise
 
-// The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
-// plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
+// The wake unit: the pacing that holds back the wakes this package causes, so that where an
+// operator sets a rate a restart starts a project's claims at that rate rather than all at once.
+// One wake takes a place in one of the pacing's two queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
 // A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
@@ -33,17 +33,16 @@ import (
 // wake writes says it was (wakeRan, WakeRanFields). The first three below are every lane the
 // daemon has named — `launch`, `plugin-refresh` and `catch-up` — and each of them draws from the
 // one limiter the daemon builds (internal/wakepace, openSupervision in internal/daemon), because
-// what an Anthropic organization's per-minute uncached-input cap counts is the context a woken
-// session reads, not whether the daemon started a process for it. The fourth, `launch-held`, is a
-// launch held out of that limiter for its claim's failed launches, which the claim's view names so
-// a reader sees that launch wait, and which the state's wakes waiting do not list (WakeLaunchHeld).
+// the rate bounds every wake the daemon causes, whether or not it starts a process for the session
+// it wakes. The fourth, `launch-held`, is a launch held out of that limiter for its claim's failed
+// launches, which the claim's view names so a reader sees that launch wait, and which the state's
+// wakes waiting do not list (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
-// other decision of this package raises, and the relaunch the stale-plugin refresh lane raises,
-// which is a launch in every step it takes and is told apart so that a reader of the daemon's
-// state can tell the refresh of a fleet from the work that refresh is holding up
-// (dispatch://INFRA-2712 R4). That is why no decision about starting a process reads a kind: one
-// that means "this wake starts a process" asks StartsProcess, which both answer. A kind is written
+// other decision of this package raises, and the stale-plugin lane's turn-end and controller
+// relaunch. An idle stale claim's next task raises a relaunch under launch, not plugin-refresh.
+// The kinds let a reader distinguish those launches, not decide whether they start a process:
+// that question asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
 // (WakeWaiting, wakeRan), and no decision reads one: a stale-plugin relaunch's wake re-reads its
 // claim before it relaunches it by the relaunch it carries (runWake, refreshOverturned). The
@@ -67,14 +66,12 @@ const (
 	// claim's own launch, answering the registration or the task in front of it, rather than the
 	// lane's work through a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
 	WakeLaunch WakeKind = "launch"
-	// WakePluginRefresh is the relaunch the stale-plugin refresh lane raises: a process found
-	// speaking a plugin contract this daemon does not, replaced onto this daemon's plugin at one
-	// paced wake (refreshPlugin, relaunchStale). It starts a process exactly as a launch does —
-	// it is a launch, reserved at the same gate, and every decision that asks whether a wake
-	// starts a process answers the same of both (StartsProcess) — and it is a kind of its own
-	// for one reader: an operator reading `GET /legion/v1/state` through a plugin wave tells the
-	// lane's wakes from the launches that start a tree's work by it, which no reading of the
-	// wave of 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
+	// WakePluginRefresh is the stale-plugin lane's relaunch onto this daemon's plugin
+	// (refreshPlugin, relaunchStale): the daemon-managed controller at once, or a claim at the
+	// end of a turn the lane held a relaunch for. An idle stale claim moves with its next task
+	// under WakeLaunch instead. Each relaunch takes one wake, paced only where a rate is set;
+	// the controller is exempt. It starts a process as WakeLaunch does (StartsProcess), and its
+	// distinct kind lets an operator reading GET /legion/v1/state identify the lane's work.
 	WakePluginRefresh WakeKind = "plugin-refresh"
 	// WakeCatchUp is the notice a start row writes to an architect already running in place of a
 	// launch, which waits on its own durable row rather than in a machine and is run by the
@@ -119,12 +116,12 @@ func StartsProcess(kind WakeKind) bool {
 }
 
 // WakePace is the pace the daemon lets the wakes it causes out at — in this package, every role
-// process a launch starts (reserveWake). A restart or a plugin wave wakes every claim at once,
-// and the sessions those wakes start read their context in the minute that follows, which is what
-// pushes an Anthropic organization over its per-minute uncached-input cap. The parts travel
-// together because they are read together: the pacer decides when a launch runs, the interval
-// how long after its let-out a place its caller took may reach the gate and still run at once,
-// and the rate and the burst are what the line that launch writes says it was held to (wakeRan).
+// process a launch starts (reserveWake). A restart can wake every claim at once, and where a
+// deployment sets a rate the pacer lets those wakes out at it rather than all at once. The parts
+// travel together because they are read together: the pacer decides when a launch runs, the
+// interval how long after its let-out a place its caller took may reach the gate and still run at
+// once, and the rate and the burst are what the line that launch writes says it was held to
+// (wakeRan).
 type WakePace struct {
 	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
@@ -1319,7 +1316,8 @@ func operatorDelivery(ev Event) bool {
 // resume, retry and fresh session (api's resumeAgent, retryAgent, claimFreshSession) are launches
 // an agent raises, as many at once as it asks for — a controller lifting its own holds after a
 // deploy asks one for every agent it held — and let through, they would start them all at once,
-// past `worker_wakes_per_minute`, the bound that keeps a wave under the provider's per-minute cap.
+// past `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a
+// minute.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
 // carries no launch of its own, and revive reads the exemption from the delivery itself
 // (deliverResuming).

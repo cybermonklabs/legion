@@ -3,10 +3,9 @@ package supervise
 // The wake kind the stale-plugin refresh lane parks under (WakePluginRefresh), and what every
 // decision that reads a waiting wake makes of it. The lane's relaunch is a launch in everything
 // it does — it waits at the same gate, it replaces the claim's process at its turn, it marks the
-// claim where it starts the replacement — and the kind exists for one reader, outside the
-// daemon: an operator reading `GET /legion/v1/state` through a plugin wave tells the lane's
-// wakes from the launches that start a tree's work by it, which no reading of the wave of
-// 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
+// claim where it starts the replacement — and the kind lets an operator reading
+// GET /legion/v1/state distinguish the lane's turn-end relaunches from the launches that start
+// a tree's work.
 //
 // So these tests come in two halves. The first two say which lane parks which kind: the lane's
 // turn-end relaunch parks the lane's own, and the relaunch a stale registration raises keeps the
@@ -51,10 +50,10 @@ const (
 	refreshContract = PodUpdateContract + 1
 )
 
-// refreshParked is the window a plugin wave leaves most of a fleet in: a live claim whose plugin
-// this daemon does not speak, with the lane's relaunch reserved and waiting its paced turn over
-// the process the claim still runs (refreshPlugin, relaunchStale, waitOnMachine). It answers the
-// harness and the wake that waits.
+// refreshParked is a live stale claim whose turn-end relaunch waits for a paced turn over the
+// process the claim still runs (refreshPlugin, relaunchStale, waitOnMachine). An idle stale
+// claim is not put here merely by a new contract: its next task raises its relaunch under
+// WakeLaunch instead. It answers the harness and the wake that waits.
 //
 // The walk to the state asked for spends the limiter's burst, so the relaunch raised after it
 // is one the pacing holds rather than one that runs where it is raised, which is the whole of
@@ -67,8 +66,8 @@ const (
 //
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
-// takes the shipped rate but one, which needs its turn to fall inside another bound of the
-// claim's (refreshWakeRate).
+// takes the rate these tests chose (wakeRate) but one, which needs its turn to fall inside another
+// bound of the claim's (refreshWakeRate).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
@@ -82,8 +81,8 @@ func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	return refreshParkedAt(t, wakeRate, StateIdle)
 }
 
-// refreshWakeRate is twice the shipped rate, which puts the turn of a second wake 7.5s out
-// rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
+// refreshWakeRate is twice the rate these tests chose, which puts the turn of a second wake 7.5s
+// out rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
 // holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
 // deadline that would otherwise have run first.
 const refreshWakeRate = 2 * wakeRate

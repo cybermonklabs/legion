@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
+	// wakeRate is eight wakes a minute, the rate these tests chose, and wakeInterval what one
+	// costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
 	// wakePart is the jitter every paced release of these tests draws: half an interval, so a
@@ -212,8 +213,7 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 }
 
 // The second claim of the same moment waits one interval and the part the jitter drew, and then
-// launches: that wait is the whole of what keeps a restart's launches inside the organization's
-// per-minute cap.
+// launches: that wait is the whole of what holds a restart's launches to the rate.
 func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))

@@ -2036,8 +2036,9 @@ const legionPaused = z.object({
  * the keys it does not name, where the shapes around it drop theirs; `consumers` is the lag
  * of the daemon's durable consumers, never null, empty for a daemon with no workflow (contract 43);
  * `wakesWaiting` is every wake the daemon's pacing is holding until its turn, in claim order, never
- * null, empty at every moment outside a restart or a refresh wave (contract 53). A launch held out
- * of the pacing for its failed launches is not among them (entry 20261206051627). It is optional
+ * null, empty while no wake waits its turn, and always where no rate is set (contract 53). A
+ * launch held out of the pacing for its failed launches is not among them (entry
+ * 20261206051627). It is optional
  * here only because a daemon at this contract leaves it off one body: a reader before 53 refuses
  * the key outright, empty as surely as naming a wake, so the route strips it for a caller below
  * 53: the contract its plugin states, else the highest its pod's claims record (`api.stateFor`,
