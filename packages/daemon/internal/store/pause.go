@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -155,7 +154,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
@@ -187,6 +186,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		}
 		return nil
 	})
+
 	if err != nil {
 		return Pause{}, nil, fmt.Errorf("pause %s: %w", req.Project, err)
 	}

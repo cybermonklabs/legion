@@ -180,7 +180,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
 	if setting == rankBoard {

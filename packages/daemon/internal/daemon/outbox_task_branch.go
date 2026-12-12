@@ -94,8 +94,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 // the GitHub calls of the join, which hold no transaction, so a fact can land while they run: the
 // owner's stop of the task and a later version that changes it, or admission's re-admission of the
 // issue, which carries its run to a new generation. The write therefore runs in a transaction of
-// its own that first takes the lock every fact applies under (serializedTx), and judges there the
-// issue's generation and the task at it, by its branch, its version and its needs:
+// its own that first takes the lock every fact applies under (store.TransactScoped), and judges
+// there the issue's generation and the task at it, by its branch, its version and its needs:
 //   - The task as joined: the conflicts are written onto it. At the row's own generation that is
 //     the task the row read. At a later one it is the task of the run admission carried there
 //     (record.Store.CarryPlan, carried), in the same branch at the same version: the run goes on
@@ -110,7 +110,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, joined record.PlanTask, conflicts []string) error {
 	var generation uint64
 	var written bool
-	if err := serializedTx(ctx, r.pool, "write a task's join conflicts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "write a task's join conflicts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, joined.Issue)
 		if err != nil {
 			return err

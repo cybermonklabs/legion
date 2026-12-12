@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -579,7 +578,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
@@ -616,42 +615,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
 			return nil
 		}
-		// A role started or resumed since the mark, a wake of a role this release did not record,
-		// or a start of a role of the pod queued outside the release's own rows, is the pod being
-		// used again: the teardown would take a pod with a live role in it, and the stop that would
-		// have caught it has already run. A start above the rows was queued once the mark stood.
-		// One below them is a start that has come due since an earlier read: for an idle release,
-		// a worker start that waited for an admission slot its issue did not hold when the boundary
-		// read it, whose slot has come since, or one a transaction in flight at the mark committed
-		// after that read. The release of a pod no claim owns makes no boundary read (the daemon's
-		// releaseUnownedPods), so for it this is the one read of the starts on both sides of its
-		// rows. The start rows read here are those that wait for a role of the pod, the one rule
-		// the idle hold and the boundary read too (idleWaitingRow), so neither a start queued for
-		// news alone nor a worker start that still waits for an admission slot its issue does not
-		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
-		// any start wakes one, and the role comes back with its news or its task in the pod that
-		// replaces this one. Nor does a start that waits for the pod, built before its role or unable
-		// to adopt its task's branch: it starts in that pod. The release reads every other queued
-		// start row where
-		// IssueSuspension reads only a production check's look and the retro after a close's
-		// starts, and needs no other narrowing: the read above has already returned a cancel for an
-		// issue that is not pods.InWorkflowNotLingering, so this predicate runs only for an issue
-		// still in the workflow under a live tree, where the outbox's start fence declines nothing
-		// and a queued start row really is a start, or for a pod a retro after a close holds, where
-		// the starts queued are the retro's own and its wakes, which the outbox runs. The cause is
-		// the one a role stop reads for it.
-		//
-		// The one start passed over is a wake's own: a start that names no phase, waits for no
-		// slot and carries the wake's kind (wakeStartRow), of a claim in the mark's suspended set
-		// that has a wake recorded since the mark (workflow's wakeRow, which names the claim). A
-		// wake's start an earlier daemon queued names no claim, and it is read by its role, as it
-		// reached the claim of that role (startNamesClaimIn, startNamesClaim). That wake came
-		// after this release recorded the claim (releaseOvertaken), and its start waits for this
-		// row (record's outboxInOrder), so it starts the claim in the pod that comes back. A
-		// phase's start of the same claim names its phase, and it still cancels the release. So do
-		// a root architect's entry start and a production check's look of that claim: they name no
-		// phase either, but they are work the pod was given, not a wake's start, and they carry no
-		// wake's kind.
+
 		overtaken, err := releaseOvertaken(ctx, tx, project, release.Issue, mark)
 		if err != nil {
 			return err
@@ -678,10 +642,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if !may {
 			return nil
 		}
-		// The controller's postRequestedPodUpdate can open a round over an unused
-		// post-pause pod through openPodUpdateUnderLimits. Its disk hold remains
-		// durable until replacement, so cancel a marked release whose read lost
-		// that race rather than taking the new round's pod.
+
 		if decision.SuspendsNoRole {
 			var updating bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from claims c
@@ -694,11 +655,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 				return nil
 			}
 		}
-		// The release's own check is its workspace-check row inside the mark's range, the range
-		// holds reads; a check below it is an earlier release's and holds no pod of this one. The
-		// row's kind keeps the name of the save it replaced (record.OutboxKindIssueBundle
-		// says why). The teardown never runs ahead of the check: a pod whose workspace nobody read
-		// could hold work that no branch on origin has, and the teardown deletes its disk.
+
 		var checking bool
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from outbox where issue = $1 and kind = 'issue_bundle' and id >= $2 and id <= $3)`,
@@ -719,6 +676,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Committed = true
 		return nil
 	})
+
 	if err != nil {
 		return ReleaseDecision{}, fmt.Errorf("authorize issue release: %w", err)
 	}

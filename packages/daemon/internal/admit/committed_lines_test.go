@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -152,7 +153,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 			admission := handlers[len(handlers)-1].(*Admission)
 
 			rolledBack := cutBeforeCommit(t, pool, func(faulted *pgxpool.Pool) error {
-				_, err := intake.ApplyFact(context.Background(), countedFixturePool(faulted), source, "committed-line", fact, handlers...)
+				_, err := intake.ApplyFact(context.Background(), testpg.ForProject(faulted), source, "committed-line", fact, handlers...)
 				return err
 			})
 			if rolledBack == nil {
