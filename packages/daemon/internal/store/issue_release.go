@@ -415,6 +415,9 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 			return err
 		}
 		if !overtaken && row == mark.boundary {
+			// A start queued for news alone, and a start that waits because the pod was built
+			// before its role, are no work the pod was given (idleWaitingRow): the idle rule's
+			// Waiting leaves them out too.
 			if err := tx.QueryRow(ctx, `select exists (
 				select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+` and (id < $3 or id > $4))`,
 				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {

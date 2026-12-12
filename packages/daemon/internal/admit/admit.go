@@ -376,8 +376,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). These facts run
-// the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
+// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
 // record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
@@ -677,6 +678,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			_, returned, err := a.promote(ctx, tx)
 			return returned, nil, err
 		}
+		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
+			// The supervisor stored the confirmation before this transaction, so it owes a
+			// pass even when this fact writes no record.
+			a.fact.owes = true
+			return nil, nil, nil
+		}
 		a.oweWritten(ctx)
 		return nil, nil, nil
 	}
@@ -876,15 +883,13 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 // whatever its transaction wrote: each stands for a change made outside any fact, or is itself a
 // pass. The resume of a pause (intake.ProjectResumed) is the pass the pause held back; the end of
 // a root's boot catch-up (intake.CatchUpApplied) is the pass that decides it; the boot
-// (intake.DaemonBooted) is a pass of the boot; a role's agent taking its task
-// (intake.TaskConfirmed) stands for the confirmation the supervisor wrote outside the fact, which
-// decides whether a root whose architect owed that task now waits on a person (workflow's
-// ReconcileAwaiting). Project updates, rank answers and expiries also run the pass. A foreign
+// (intake.DaemonBooted) is a pass of the boot. A task confirmation instead owes a pass
+// (applyFact). Project updates, rank answers and expiries also run the pass. A foreign
 // issue (intake.ForeignIssue) is not among them: one that invalidates the decision writes the rank
 // state, which owes the pass by the rule (oweWritten), and one that changes nothing needs none.
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
-	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed,
+	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted,
 		intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired:
 		return true
 	}
@@ -4511,7 +4516,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
-// engine's one read of an issue's claims).
+// engine's one read of an issue's claims), so the claim of a role the deployment defines that has
+// run on the member comes back as a claim of Legion's roles does.
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -5387,13 +5393,14 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 
 // finishFencedStarts is the repair of a held start row that has outlived the fences the outbox
 // would have run it under: its issue has left the workflow, its tree lingers or has left, or the
-// issue has moved past the phase or the generation the row names. The outbox applies those
-// fences when it runs a row, but a row waiting for a slot may never be run at all, and one that
-// could never act would keep its issue in the waiting line for ever and take a slot from work
-// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same phase and generation fence where a waiting start silences a
-// backstop (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no
-// worker back: a change to this fence changes that one too.
+// issue has moved past the generation the row names, or past its phase or, at the phase step, its
+// step (record.Issue.HoldsQueued, the outbox's own rule). The outbox applies those fences when it
+// runs a row, but a row waiting for a slot may never be run at all, and one that could never act
+// would keep its issue in the waiting line for ever and take a slot from work that could use it.
+// Finishing the row deletes it, exactly as the outbox's own fence would. The workflow asks the same
+// question of the same rows where a waiting start silences a backstop (workflow's podBackstopDue,
+// over the starts store.PodRecords.SlotWaitingStarts reads), since a row this repair will finish
+// brings no worker back; HoldsQueued is the one statement of it both read.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5437,7 +5444,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
+			owed.Generation == issue.Generation && issue.HoldsQueued(owed.Role, owed.Phase) {
 			// The fences keep this row, so it stands for the stop rule below.
 			kept = append(kept, owedRow{owed: owed})
 			continue
