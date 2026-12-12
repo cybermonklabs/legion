@@ -24,7 +24,8 @@
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
 // one open pull request of the branch that completes rounds here at the head its implementer last
-// pushed, answers A7's pull request, whose base the reviewer's launch reads, and nothing else).
+// pushed, answers A7's pull request, whose base the reviewer's launch reads, answers the read of
+// the repository's role file each launch makes as one with no role file, and nothing else).
 // The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
 // listener is the package's noticeListener, and no agent runs: each claim is launched by the
 // package's fake runtime, which provisions its workspace
@@ -1321,7 +1322,10 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 // it moves its issue on. The pull request reviewed (GET /pulls/{number}) answers at its head, on
 // its base tip, mergeable and clean: the reviewer's launch reads that base (readReviewBase), and
 // the daemon's own read of that pull request (readIssuePullRequest) finds the head the record
-// holds. Every other route is a 404: nothing else of GitHub is read here.
+// holds. Each launch of one of Legion's roles reads its repository's role file before it starts
+// (repositoryRoles.fetch), which the stand-in answers after its own answers as answerRoleFileRead
+// does: the commit main stands at, and no role file at that commit. Every other route is a 404:
+// nothing else of GitHub is read here.
 func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -1336,6 +1340,9 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 		case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" && parts[3] == strconv.Itoa(reviewed.number):
 			writeOpenPull(w, parts[0]+"/"+parts[1], reviewed.number, reviewed.branch, reviewed.head, reviewed.base)
 		default:
+			if r.Method == http.MethodGet && answerRoleFileRead(w, r.URL.Path) {
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}

@@ -378,8 +378,11 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // it moves its issue on. The pull request itself (GET /pulls/{number}) answers at that head too,
 // on a base tip of its own, mergeable and clean: a reviewer's launch reads its base from it, at
 // the head the record holds (readReviewBase), and the daemon's own read of the pull request
-// (readIssuePullRequest) finds the head the envelopes left. Every other route is a 404, as in
-// handoffRecordsDaemonGitHub, so that read's read of the reviews fails and is logged.
+// (readIssuePullRequest) finds the head the envelopes left. Each launch of one of Legion's roles
+// reads its repository's role file before it starts (repositoryRoles.fetch), which the stand-in
+// answers after its own answers as answerRoleFileRead does: the commit main stands at, and no role
+// file at that commit. Every other route is a 404, as in handoffRecordsDaemonGitHub, so that read's
+// read of the reviews fails and is logged.
 type reviewRangeGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -445,6 +448,9 @@ func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	default:
+		if r.Method == http.MethodGet && answerRoleFileRead(w, r.URL.Path) {
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}
