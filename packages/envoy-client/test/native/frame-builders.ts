@@ -202,10 +202,16 @@ export function catchupFrame(
   );
 }
 
-/** A replay frame of the operator's request: a catch-up frame with `Envoy-Replay`. */
-export function replayFrame(stored: NativeHeaders, seq: bigint, last: bigint): NativeHeaders {
+/** A replay frame of the operator's request: a catch-up frame with `Envoy-Replay`, of the own
+ *  mailbox unless given another. */
+export function replayFrame(
+  stored: NativeHeaders,
+  seq: bigint,
+  last: bigint,
+  options: { readonly mailbox?: string } = {}
+): NativeHeaders {
   return [
-    ...catchupFrame(stored, seq, last, { requestId: OPERATOR_REQUEST }),
+    ...catchupFrame(stored, seq, last, { ...options, requestId: OPERATOR_REQUEST }),
     [CATCHUP_REPLAY_HEADER, "operator-1"],
   ];
 }

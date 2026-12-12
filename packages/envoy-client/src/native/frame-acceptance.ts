@@ -31,9 +31,10 @@ import { checkSequence } from "./sequence";
  * A message is a frame only when it arrives on the context's live subject with no reply subject
  * and `decodeFrame` takes its headers: `Nats-Stream` exactly ENVOY_MAILBOXES, every header its kind
  * requires and none its kind forbids (`Nats-TTL` on a republished frame alone). Its `Nats-Subject`
- * must be a mailbox the context may read: one of its own session's, a predecessor's mailbox the
- * session listed, or the mailbox of a role it holds (`heldRole`). Anything else is dropped and
- * counted.
+ * must be a mailbox the context may read: one of its own session's, the mailbox of a role it holds
+ * (`heldRole`), or a predecessor's mailbox the session listed, and that one only in a catch-up
+ * frame of the pending attempt, since no live frame carries predecessor mail. Anything else is
+ * dropped and counted.
  *
  * A frame then waits in a bounded buffer until the context holds the mailbox stream's identity
  * from a tail answer to a request sent after the subscription was confirmed. Until then no frame is
@@ -460,11 +461,11 @@ export class FrameAcceptance {
     const decoded = decodeFrame(headers);
     if (!decoded.ok) return [this.dropRefused(decoded.refusal)];
     const frame = decoded.value;
-    if (!this.readable(frame.subject)) {
-      return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
-    }
     const replay =
       frame.kind === "catchup" && headers.some(([name]) => name === CATCHUP_REPLAY_HEADER);
+    if (!this.readable(frame, replay)) {
+      return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
+    }
     if (frame.kind === "catchup" && !replay && frame.catchup_request_id !== this.attempt?.id) {
       return [this.drop("stale_catchup", FRAME_REQUEST_HEADER)];
     }
@@ -509,11 +510,18 @@ export class FrameAcceptance {
     return this.drop(wrongStream ? "wrong_stream" : reason, header);
   }
 
-  private readable(mailbox: string): boolean {
+  /** Whether the context may read `frame`'s mailbox: one of its own session's or a held role's in
+   *  any frame, a listed predecessor's only in a catch-up frame of the pending attempt. */
+  private readable(frame: NativeFrame, replay: boolean): boolean {
+    const mailbox = frame.subject;
+    if (parseSessionMailboxSubject(mailbox)?.sid === this.session || this.heldRole(mailbox)) {
+      return true;
+    }
     return (
-      parseSessionMailboxSubject(mailbox)?.sid === this.session ||
-      this.predecessors.has(mailbox) ||
-      this.heldRole(mailbox)
+      this.predecessors.has(mailbox) &&
+      frame.kind === "catchup" &&
+      !replay &&
+      frame.catchup_request_id === this.attempt?.id
     );
   }
 
@@ -561,7 +569,7 @@ export class FrameAcceptance {
   /** Decides one buffered frame: true when it was delivered or dropped, false when it waits. */
   private step(buffered: Buffered, chainWaits: boolean, out: FrameDecision[]): boolean {
     const { frame } = buffered;
-    if (!this.readable(frame.subject)) {
+    if (!this.readable(frame, buffered.replay)) {
       out.push(this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER));
       return true;
     }

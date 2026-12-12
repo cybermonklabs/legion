@@ -49,10 +49,19 @@ import { wireText } from "./wire-text";
  *   event did not have: an event that names no outcome (`eventOutcome`), a new identity or an
  *   event that moves nothing, is held and goes with the next write that has one.
  *
- * Every write is a compare-and-set on the revision last read or written (the first write of the
- * key on last sequence 0), so a write that rests on an older copy of the record is refused at the
- * stream's leader; the keeper then reads the record again and applies the events not yet written
- * to what that read returns, under the same rule, and writes again.
+ * The keeper acts on no position until the stream's leader confirms it, since a direct get may be
+ * answered by a replica behind the leader: after the read at the start it writes the record it
+ * read again, the same value, by a compare-and-set on the revision it read, and on a refusal it
+ * reads again. A key that holds no position needs no such write: the context's first write is a
+ * compare-and-set on the revision read (0 for a key that holds nothing), which the leader refuses
+ * as well while a newer revision stands.
+ *
+ * After that every write is a compare-and-set on the revision last read or written, so a write
+ * that rests on an older copy of the record is refused at the leader; the keeper then reads the
+ * record again and applies the events not yet written to what that read returns, under the same
+ * rule, and writes again. A write whose answer never came may have landed: the keeper sends the
+ * same record again on the same revision, and a refusal of it reads again, where a record that is
+ * the one it sent is that write, which landed, and no further write is made for it.
  *
  * A context that has handled no session copy has no source yet: its record names the source as
  * `source_stream_id` "" with `source_seq` 0, the two together. The record is written from the
@@ -364,6 +373,18 @@ export class PositionReadFailed extends Error {
   }
 }
 
+/** The write that confirms a position read at the start failed other than by a refusal: the store
+ *  did not answer it, or refused it for another cause. The read is made again. */
+export class PositionUnconfirmed extends Error {
+  constructor(cause: unknown) {
+    super(
+      `the position read could not be confirmed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause }
+    );
+    this.name = "PositionUnconfirmed";
+  }
+}
+
 /** The position record's I/O. */
 export interface NativePositionStore {
   /** The stored record, or undefined for a key that holds none; throws PositionReadFailed when
@@ -376,9 +397,10 @@ export interface NativePositionStore {
 
 /**
  * The direct get of a context's position key: the key in the subject, so the session's grant
- * names its own keys alone. A follower may answer it, and a follower is never ahead of the
- * stream's leader: an older position only hands the host copies its durable record answers
- * `already-applied`, and a write that rests on it is refused at the leader.
+ * names its own keys alone. A follower may answer it with an older record than the leader holds,
+ * and an older record is not always a lower position (a registration again sets `read_seq` to 0,
+ * a replaced stream lowers `mailbox_seq`), so the keeper acts on what it returns only once the
+ * leader confirmed it (`PositionKeeper.load`), and a write that rests on it is refused there.
  */
 function positionReadSubject(sid: string, ctx: string): string {
   return `$JS.API.DIRECT.GET.KV_${ENVOY_POSITIONS_BUCKET}.${nativePositionKeySubject(sid, ctx)}`;
@@ -410,8 +432,9 @@ export function natsPositionStore(
           ? { revision: read.revision, position }
           : { revision: read.revision };
       } catch {
-        // A record no decoder reads (a deleted entry's empty value, bytes that are no UTF-8) is no
-        // position: the context starts from 0, and the next write replaces it at its revision.
+        // A record no decoder reads (a deleted entry's empty value, bytes that are no UTF-8, a
+        // source pair the decoder refuses) is no position: the context starts from 0, with no
+        // confirming write, and its first write replaces the record at its revision.
         return { revision: read.revision };
       }
     },
@@ -441,12 +464,23 @@ export interface PositionKeeperOptions {
   readonly onWriteError?: (error: unknown) => void;
 }
 
+/** One write the keeper sends: the record, the revision it rests on, the position it holds once
+ *  durable, and how many pending events it holds of how many were ever applied. */
+interface PositionWrite {
+  readonly record: EnvoyNativePosition;
+  readonly revision: number;
+  readonly next: PositionDraft;
+  readonly count: number;
+  readonly upTo: number;
+}
+
 /**
- * Holds one context's position and writes it. `apply` takes an event and schedules the write;
- * `commit` takes one and resolves once the record that holds it is durable (at once while no
- * record can be written yet, or while no pending event carries an outcome). Writes go one at a
- * time, each a compare-and-set; a write that fails other than by a conflict is tried again after
- * `unavailableRetryMs` of the injected clock.
+ * Holds one context's position and writes it. `load` reads the position and has the stream's
+ * leader confirm it; `apply` takes an event and schedules the write; `commit` takes one and
+ * resolves once the record that holds it is durable (at once while no record can be written yet,
+ * or while no pending event carries an outcome). Writes go one at a time, each a compare-and-set;
+ * a write that fails other than by a conflict is sent again as itself, on the same revision, after
+ * `unavailableRetryMs` of the injected clock, or at once when another event is applied.
  */
 export class PositionKeeper {
   private readonly store: NativePositionStore;
@@ -468,6 +502,9 @@ export class PositionKeeper {
   private writing = false;
   private closed = false;
   private cancelRetry: (() => void) | undefined;
+  /** The write whose answer never came, which may have landed: it is sent again as itself until
+   *  an answer, or a read after a refusal, settles it. */
+  private unsettled: PositionWrite | undefined;
   /** When the keeper last moved the watermark, on the injected clock. */
   private watermarkMovedAt: number | undefined;
 
@@ -479,10 +516,31 @@ export class PositionKeeper {
     this.onWriteError = options.onWriteError ?? (() => {});
   }
 
-  /** Reads the authoritative position, the context's start. */
+  /**
+   * Reads the authoritative position, the context's start, and returns it once the stream's
+   * leader confirmed it: a record the read found is written again, the same value, by a
+   * compare-and-set on the revision read, and a refusal there reads again. A key that holds no
+   * position takes no such write. Throws PositionReadFailed when a read is not answered, and
+   * PositionUnconfirmed when the confirming write fails other than by a refusal.
+   */
   async load(): Promise<PositionDraft> {
-    await this.readStored();
-    return this.durable;
+    for (;;) {
+      const stored = await this.store.read();
+      if (stored?.position === undefined) {
+        this.take(stored);
+        return this.durable;
+      }
+      const { position } = stored;
+      let revision: number;
+      try {
+        revision = await this.store.write(position, stored.revision);
+      } catch (error) {
+        if (error instanceof PositionConflict) continue;
+        throw new PositionUnconfirmed(error);
+      }
+      this.take({ revision, position });
+      return this.durable;
+    }
   }
 
   /** The position with every event applied, written or not. */
@@ -606,47 +664,93 @@ export class PositionKeeper {
   private async writeLoop(): Promise<void> {
     try {
       while (!this.closed && this.pending.length > 0) {
-        const count = this.pending.length;
-        const upTo = this.applied;
-        const { next, record } = this.owed();
-        if (record === undefined) {
+        const attempt = this.unsettled ?? this.nextWrite();
+        if (attempt === undefined) {
           this.settleWaiters();
           return;
         }
+        const appliedBefore = this.applied;
+        let revision: number;
         try {
-          this.revision = await this.store.write(record, this.revision ?? 0);
-          this.durable = next;
-          this.pending.splice(0, count);
-          this.written = upTo;
-          this.settleWaiters();
+          revision = await this.store.write(attempt.record, attempt.revision);
         } catch (error) {
-          if (error instanceof PositionConflict && (await this.reread())) continue;
+          if (error instanceof PositionConflict) {
+            if (await this.reread()) continue;
+          } else {
+            // The write may have landed with only its answer lost: it goes again as itself.
+            this.unsettled = attempt;
+          }
           this.onWriteError(error);
-          // Events applied while the write was out are written now, not at the retry.
-          if (this.applied > upTo) continue;
+          // An event applied while the write was out has the next write sent now, not at the retry.
+          if (this.applied > appliedBefore) continue;
           this.retryLater();
           return;
         }
+        this.unsettled = undefined;
+        this.took(attempt, revision);
       }
     } finally {
       this.writing = false;
     }
   }
 
-  /** After a conflict: the events not yet written rest on the record the read returns, at its
-   *  revision. False when the read failed, which the keeper tries again later. */
+  /** The write the pending events owe, on the revision last read or written; undefined while they
+   *  owe none (`owed`). */
+  private nextWrite(): PositionWrite | undefined {
+    const { next, record } = this.owed();
+    if (record === undefined) return undefined;
+    return {
+      record,
+      revision: this.revision ?? 0,
+      next,
+      count: this.pending.length,
+      upTo: this.applied,
+    };
+  }
+
+  /** `write` is durable at `revision`. */
+  private took(write: PositionWrite, revision: number): void {
+    this.revision = revision;
+    this.durable = write.next;
+    this.pending.splice(0, write.count);
+    this.written = write.upTo;
+    this.settleWaiters();
+  }
+
+  /**
+   * After a refusal, reads the record again. While a write is unsettled the read decides it: a
+   * record that is the one it sent is that write, which landed; a read no newer than the revision
+   * it rested on came from a replica behind the leader that refused it, and the write goes again;
+   * a newer record of another value says it never landed, since the keeper is the key's one writer.
+   * The events not yet written then rest on the record the read returns, at its revision. False
+   * when the read failed, which the keeper tries again later.
+   */
   private async reread(): Promise<boolean> {
+    let stored: StoredPosition | undefined;
     try {
-      await this.readStored();
-      return true;
+      stored = await this.store.read();
     } catch {
       return false;
     }
+    const unsettled = this.unsettled;
+    if (unsettled !== undefined) {
+      if ((stored?.revision ?? 0) <= unsettled.revision) return true;
+      this.unsettled = undefined;
+      // The same bytes as the contracts' codec writes them: the record it sent.
+      if (
+        stored?.position !== undefined &&
+        encodeEnvoyNativePosition(stored.position) === encodeEnvoyNativePosition(unsettled.record)
+      ) {
+        this.took(unsettled, stored.revision);
+        return true;
+      }
+    }
+    this.take(stored);
+    return true;
   }
 
-  /** Reads the stored record and takes it, and its revision, as the durable position. */
-  private async readStored(): Promise<void> {
-    const stored = await this.store.read();
+  /** Takes `stored`, as a read returned it, as the durable record and its revision. */
+  private take(stored: StoredPosition | undefined): void {
     this.revision = stored?.revision;
     this.durable = stored?.position === undefined ? EMPTY_POSITION : positionDraft(stored.position);
   }

@@ -66,6 +66,7 @@ import {
   type PositionEvent,
   PositionKeeper,
   PositionReadFailed,
+  PositionUnconfirmed,
 } from "./positions";
 import {
   type NativePresenceMetadata,
@@ -106,9 +107,10 @@ import { wireText } from "./wire-text";
  *
  * 1. Dial with the package's bounded dial (`connectNats`), the context inbox
  *    (`sessionReplyPrefix`) as the connection's inbox prefix, on the injected clock.
- * 2. Read the context's authoritative position; a read the store does not answer (no stream
- *    answered it, or no answer within its wait) is an outage, and the read is sent again after
- *    `unavailableRetryMs` of the injected clock until it is answered or the connection closes.
+ * 2. Read the context's authoritative position and have the stream's leader confirm it
+ *    (`PositionKeeper.load`); a read, or a confirming write, the store does not answer (no stream
+ *    answered it, or no answer within its wait) is an outage, and the read is made again after
+ *    `unavailableRetryMs` of the injected clock until it is confirmed or the connection closes.
  * 3. Subscribe the context's live subject, the session's agent-stream control subject and the
  *    context inbox, and nothing else, and confirm the three with a flush.
  * 4. Register the context with the topics its host follows; a `transfer_pending` (or another
@@ -210,8 +212,8 @@ export interface NativeSessionCounters {
   /** Position writes that failed other than by a conflict; the keeper writes again after the
    *  unavailable interval, or at once with the next event. */
   readonly positionWriteFailures: number;
-  /** Reads of the position at the start that the store did not answer, each read again after the
-   *  unavailable interval. */
+  /** Reads of the position at the start that the store did not answer, or whose confirming write
+   *  it did not answer, each made again after the unavailable interval. */
   readonly positionReadFailures: number;
 }
 
@@ -590,15 +592,16 @@ class Session implements NativeSession {
     void this.registerAndRun();
   }
 
-  /** Step 2: the context's position, read again after each read the store does not answer, until
-   *  one is answered or the connection closes. */
+  /** Step 2: the context's position, read and confirmed again after each read or confirming write
+   *  the store does not answer, until one is confirmed or the connection closes. */
   private async loadPosition(connection: NatsConnection): Promise<PositionDraft> {
     const keeper = this.keeper as PositionKeeper;
     for (;;) {
       try {
         return await keeper.load();
       } catch (error) {
-        if (!(error instanceof PositionReadFailed) || connection.isClosed()) throw error;
+        const outage = error instanceof PositionReadFailed || error instanceof PositionUnconfirmed;
+        if (!outage || connection.isClosed()) throw error;
         this.positionReadFailures += 1;
         await this.sleep(this.periods.unavailableRetryMs);
         if (this.stopped || connection.isClosed()) throw error;

@@ -7,26 +7,29 @@ import {
   formatNatsTimeStamp,
   sessionMailboxSubject,
 } from "@legion/contracts";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { drivenClock } from "../../test/native/driven-clock";
 import { nativePeriods } from "../native/clock";
 import {
   applyPositionEvent,
   EMPTY_POSITION,
   eventOutcome,
-  type NativePositionStore,
   PositionConflict,
   type PositionDraft,
   type PositionEvent,
   PositionKeeper,
+  positionDraft,
+  positionRecord,
+  type StoredPosition,
 } from "../native/positions";
 
 // The native position's rule and its keeper with no NATS: the outcome each event writes, by the
 // rule a write that handles nothing follows (outcome `accounted`), and the keeper's writes of it
-// on a store in memory and a driven clock. The watermark cases the rule alone decides are here;
+// on a store in memory and a driven clock: the confirmation of the position read at the start,
+// and a write whose acknowledgement is lost. The watermark cases the rule alone decides are here;
 // the rows that read them through a session on real NATS are in native-merged-view-scope.test.ts,
 // native-session-positions.test.ts and native-session-clocks.test.ts. Run it alone:
-// `bun test src/__tests__/native-position-rule.test.ts`.
+// `bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-position-rule.test.ts`.
 
 const SID = "sess-position-rule";
 const SUBJECT = sessionMailboxSubject(SID, contextId(SID, "session", false, []));
@@ -65,28 +68,67 @@ function after(...events: PositionEvent[]): PositionDraft {
   return events.reduce(applyPositionEvent, EMPTY_POSITION);
 }
 
+/** The record the position after `events` writes. */
+function recordAfter(...events: PositionEvent[]): EnvoyNativePosition {
+  const record = positionRecord(after(...events), SUBJECT);
+  if (record === undefined) throw new Error("the events write no record");
+  return record;
+}
+
 function watermark(accountedSeq: number, ms: number, mailboxStreamId = MAILBOX): PositionEvent {
   return { type: "watermark", mailboxStreamId, accountedSeq, accountedAt: at(ms) };
 }
 
-/** A store in memory: each write through the contracts' codec, so a record no reader reads is
- *  refused as the bucket's writer refuses it, and each write that lands kept in order. */
-function memoryStore(): NativePositionStore & { readonly writes: EnvoyNativePosition[] } {
-  let revision = 0;
-  let stored: string | undefined;
+/** One write the store was sent: its record and the revision it rested on, none for a write with
+ *  no condition. */
+interface SentWrite {
+  readonly position: EnvoyNativePosition;
+  readonly revision: number | undefined;
+}
+
+/**
+ * A store in memory, standing in for the bucket's leader and a replica behind it. Each write goes
+ * through the contracts' codec, so a record no reader reads is refused as the bucket's writer
+ * refuses it, as a compare-and-set on the revision it rests on; a write given no revision, which
+ * the library never sends, lands with no condition, as a KV put with no expected last subject
+ * sequence does. It keeps each record that landed (`writes`, the one at index i is revision i + 1)
+ * and each write it was sent (`sent`). A test puts a record as another writer would (`put`), loses
+ * the next write's answer after the write landed or before (`loseNextAnswer`), and has the next
+ * read answered by a replica that holds the key only through an earlier revision (`lagNextRead`).
+ */
+function memoryStore() {
   const writes: EnvoyNativePosition[] = [];
+  const sent: SentWrite[] = [];
+  let lost: { readonly landed: boolean } | undefined;
+  let lag: number | undefined;
+  const land = (position: EnvoyNativePosition): number => {
+    writes.push(decodeEnvoyNativePosition(encodeEnvoyNativePosition(position)));
+    return writes.length;
+  };
   return {
     writes,
-    async read() {
-      return stored === undefined
-        ? undefined
-        : { revision, position: decodeEnvoyNativePosition(stored) };
+    sent,
+    put: land,
+    loseNextAnswer(landed: boolean): void {
+      lost = { landed };
     },
-    async write(position, expected) {
-      if (expected !== revision) throw new PositionConflict();
-      stored = encodeEnvoyNativePosition(position);
-      writes.push(decodeEnvoyNativePosition(stored));
-      revision += 1;
+    lagNextRead(revision: number): void {
+      lag = revision;
+    },
+    async read(): Promise<StoredPosition | undefined> {
+      const revision = lag ?? writes.length;
+      lag = undefined;
+      const position = writes[revision - 1];
+      return position === undefined ? undefined : { revision, position };
+    },
+    async write(position: EnvoyNativePosition, expected: number | undefined): Promise<number> {
+      sent.push({ position, revision: expected });
+      const answer = lost;
+      lost = undefined;
+      if (answer?.landed === false) throw new Error("no acknowledgement within the wait");
+      if (expected !== undefined && expected !== writes.length) throw new PositionConflict();
+      const revision = land(position);
+      if (answer?.landed === true) throw new Error("no acknowledgement within the wait");
       return revision;
     },
   };
@@ -193,19 +235,21 @@ describe("a write that handles nothing", () => {
   });
 });
 
-describe("the position keeper", () => {
-  async function registered() {
-    const clock = drivenClock(START_MS);
-    const periods = nativePeriods();
-    const store = memoryStore();
-    const keeper = new PositionKeeper({ store, mailboxSubject: SUBJECT, clock, periods });
-    await keeper.load();
-    keeper.apply(identity);
-    await settled("the registration's write", keeper.commit(registration));
-    await settled("the copy's write", keeper.commit(own));
-    return { clock, periods, store, keeper };
-  }
+/** A keeper on a store in memory that read the key empty and wrote the registration and a copy of
+ *  the own mailbox, revisions 1 and 2. */
+async function registered() {
+  const clock = drivenClock(START_MS);
+  const periods = nativePeriods();
+  const store = memoryStore();
+  const keeper = new PositionKeeper({ store, mailboxSubject: SUBJECT, clock, periods });
+  await keeper.load();
+  keeper.apply(identity);
+  await settled("the registration's write", keeper.commit(registration));
+  await settled("the copy's write", keeper.commit(own));
+  return { clock, periods, store, keeper };
+}
 
+describe("the position keeper", () => {
   // Two fully accounted reads within an hour write the watermark once.
   test("writes a watermark by itself as accounted, at most once in watermarkMinIntervalMs of the injected clock", async () => {
     const { clock, periods, store, keeper } = await registered();
@@ -285,5 +329,104 @@ describe("the position keeper", () => {
       outcome: "gap",
     });
     keeper.close();
+  });
+
+  // A direct get may be answered by a replica behind the stream's leader, and an older record is
+  // not always a lower position: here the leader's newer record is a registration again, which
+  // set read_seq back to 0. The keeper acts on what a read returns only once the leader confirmed
+  // it, by taking the same value again on the revision read.
+  test("acts on no position before the leader confirms it: after a lagging replica's older record the confirming compare-and-set is refused, the keeper reads again and starts from the record the leader confirmed", async () => {
+    const store = memoryStore();
+    const older = recordAfter(identity, registration, own);
+    const newer = recordAfter(identity, registration, own, { ...registration, registrationSeq: 4 });
+    expect(newer.read_seq).toBeLessThan(older.read_seq);
+    store.put(older);
+    store.put(newer);
+    store.lagNextRead(1);
+    const keeper = new PositionKeeper({
+      store,
+      mailboxSubject: SUBJECT,
+      clock: drivenClock(START_MS),
+      periods: nativePeriods(),
+    });
+    const start = await settled("the start's read", keeper.load());
+    expect(start).toEqual(positionDraft(newer));
+    expect(keeper.current()).toEqual(positionDraft(newer));
+    // The older record on the replica's revision, refused at the leader; then the leader's record
+    // on its own revision, the same value written again.
+    expect(store.sent).toEqual([
+      { position: older, revision: 1 },
+      { position: newer, revision: 2 },
+    ]);
+    expect(store.writes).toEqual([older, newer, newer]);
+    // Every later write is a compare-and-set on the revision the confirmation holds.
+    await settled("the next write", keeper.commit(duplicate));
+    expect(store.sent.at(-1)).toEqual({ position: { ...newer, repeats: 1 }, revision: 3 });
+    keeper.close();
+  });
+
+  test("takes no confirming write for a key that holds no position: its first write rests on revision 0", async () => {
+    const { store, keeper } = await registered();
+    expect(store.sent[0]?.revision).toBe(0);
+    expect(store.sent[0]?.position.outcome).toBe("registered");
+    keeper.close();
+  });
+});
+
+// A write whose acknowledgement is lost may have landed. The keeper sends the same record again
+// on the revision the first attempt rested on, and a refusal reads again, where a record that is
+// the one it sent is that write: one position stands in each run. The confirmation of a position
+// read at the start is a step of its own (above).
+describe("a position write whose acknowledgement is lost", () => {
+  const next: PositionEvent = {
+    type: "copy",
+    outcome: "handled",
+    place: { mailboxStreamId: MAILBOX, seq: 9, own: true },
+    source: { streamId: SOURCE, seq: 42 },
+  };
+
+  /** Commits `next` on a registered keeper whose write of it loses its answer, after the write
+   *  landed or before, with the next read answered by a replica behind the leader when `lagging`;
+   *  then checks that every attempt was that record on the first attempt's revision and that one
+   *  position stands. */
+  async function loseAnswer(landed: boolean, lagging: boolean): Promise<void> {
+    const { clock, periods, store, keeper } = await registered();
+    const base = store.writes.length;
+    const expected = recordAfter(identity, registration, own, next);
+    store.loseNextAnswer(landed);
+    if (lagging) store.lagNextRead(base);
+    const sentBefore = store.sent.length;
+    const committed = keeper.commit(next);
+    await until("the lost write's retry armed", () =>
+      clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
+    );
+    clock.advance(periods.unavailableRetryMs);
+    await settled("the write", committed);
+    // One position stands: one revision more than before the loss, holding the record sent.
+    expect(store.writes).toHaveLength(base + 1);
+    expect(store.writes.at(-1)).toEqual(expected);
+    // Every attempt was that record on the revision the first attempt rested on.
+    const attempts = store.sent.slice(sentBefore);
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    for (const attempt of attempts) expect(attempt).toEqual({ position: expected, revision: base });
+    // The keeper holds the revision of the one write that stands, and applied the copy once.
+    await settled("the next write", keeper.commit(duplicate));
+    expect(store.sent.at(-1)).toEqual({
+      position: { ...expected, repeats: expected.repeats + 1 },
+      revision: base + 1,
+    });
+    keeper.close();
+  }
+
+  test("where the write landed while a replica has not applied it: the write goes again on the first attempt's revision and is refused, the read again finds the record it sent, and one position stands", async () => {
+    await loseAnswer(true, true);
+  });
+
+  test("where the write had not landed while a replica has not applied it: the write again on the first attempt's revision lands, and one position stands", async () => {
+    await loseAnswer(false, true);
+  });
+
+  test("where the write landed and the direct get after the loss returns its new revision: the write again on the first attempt's revision is refused, and no further position revision is written", async () => {
+    await loseAnswer(true, false);
   });
 });

@@ -567,6 +567,8 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     const o = run();
     const old = await begin(O7, o);
     await until("O's first read", () => catchup.requestsOf("catchup", O7.user).length > 0);
+    // O's read answered first, so the hold below takes N's read's answer and not O's.
+    await requestsAnswered(o.clock, periods);
     const given = {
       accounted_seq: 1,
       accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS - HOUR_MS) * 1_000_000n),

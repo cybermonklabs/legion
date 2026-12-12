@@ -73,7 +73,7 @@ import {
  *   the registration's `accounted_seq`; when it does return one, the gap stays owed, since its
  *   place is that copy's frame and the contracts' frame decoder refuses gap headers on a copy;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
- *   retry until the first is answered or its answer is dropped;
+ *   retry until the first is answered, its answer is dropped or its answer is delayed;
  * - a retry of a registration (its request id again) gets the answer the first got; it stores
  *   each new registration's marker in the context's mailbox before it answers, as fan-out applies
  *   the registration, unless made with `markRegistrations: false` or told `leaveUnmarked` for the
@@ -216,6 +216,10 @@ export interface CatchupStandIn {
   /** Holds the next `times` answers of `verb` until {@link release}; a held read stays the
    *  context's outstanding one. */
   hold(verb: ServedVerb, times?: number): void;
+  /** Holds the next `times` answers of `verb` until {@link release}, as {@link hold} does, but a
+   *  delayed read is not the context's outstanding one: its next read is served meanwhile, as when
+   *  an answer is slow on its way and a later attempt reaches the service. */
+  delay(verb: ServedVerb, times?: number): void;
   /** Sends every held answer of `verb` (of every verb when none is given), in the order they were
    *  held, and returns how many it sent. */
   release(verb?: ServedVerb): number;
@@ -289,6 +293,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const refusals = new Countdown<CatchupRefusal>();
   const holds = new Countdown<true>();
   const drops = new Countdown<true>();
+  const delays = new Countdown<true>();
   const held: Answer[] = [];
   /** The contexts whose read is outstanding. */
   const reading = new Set<string>();
@@ -338,6 +343,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     if (drops.take(answer.verb) !== undefined) {
       if (answer.verb === "catchup") reading.delete(answer.context);
     } else if (holds.take(answer.verb) !== undefined) {
+      held.push(answer);
+    } else if (delays.take(answer.verb) !== undefined) {
+      if (answer.verb === "catchup") reading.delete(answer.context);
       held.push(answer);
     } else {
       send(answer);
@@ -714,6 +722,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         .map((reservation) => ({ ...reservation, settles: [...reservation.settles] })),
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     hold: (verb, times = 1) => holds.add(verb, true, times),
+    delay: (verb, times = 1) => delays.add(verb, true, times),
     release(verb) {
       const due = held.filter((entry) => verb === undefined || entry.verb === verb);
       for (const entry of due) {

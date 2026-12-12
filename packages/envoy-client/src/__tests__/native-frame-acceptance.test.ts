@@ -237,6 +237,33 @@ describe("a live message that is no frame of a readable mailbox", () => {
     expect(said(m.receive(role))).toEqual(["role role 14"]);
     expect(counted(m)).toEqual({ unreadable_mailbox: 2 });
   });
+
+  // No live frame carries predecessor mail: a listed predecessor's mailbox is read only through a
+  // catch-up frame of the context's pending request.
+  test("a listed predecessor's mailbox is taken only in a catch-up frame of the pending attempt: its republished frame, its catch-up frame of no pending attempt or of another, and its replay frame are dropped and counted", () => {
+    const m = holding();
+    m.setPredecessorMailboxes([{ session: OTHER_SID, context: OTHER_CTX }]);
+    const stored = (seq: bigint) => sessionCopyHeaders(seq, { mailbox: OTHER_MAILBOX });
+    const fromP = (seq: bigint, requestId: string) =>
+      live(catchupFrame(stored(seq), seq, seq - 1n, { mailbox: OTHER_MAILBOX, requestId }));
+    const unreadable = ["drop unreadable_mailbox Nats-Subject"];
+    // The same copy as a live frame on the context's live subject.
+    expect(
+      said(m.receive(live(republished(stored(13n), 13n, 12n, { mailbox: OTHER_MAILBOX }))))
+    ).toEqual(unreadable);
+    // A catch-up frame from P's mailbox outside a pending request, and one of a request that is
+    // not the pending one.
+    expect(m.pendingCatchup()).toBeUndefined();
+    expect(said(m.receive(fromP(13n, REQUEST_A)))).toEqual(unreadable);
+    m.catchupSent(REQUEST_B, 12n);
+    expect(said(m.receive(fromP(13n, REQUEST_A)))).toEqual(unreadable);
+    // The operator's replay frame is a catch-up frame of no request of the context's.
+    expect(
+      said(m.receive(live(replayFrame(stored(13n), 13n, 12n, { mailbox: OTHER_MAILBOX }))))
+    ).toEqual(unreadable);
+    expect(counted(m)).toEqual({ unreadable_mailbox: 4 });
+    expect(said(m.receive(fromP(13n, REQUEST_B)))).toEqual(["deliver catchup 13"]);
+  });
 });
 
 describe("the mailbox stream's identity", () => {

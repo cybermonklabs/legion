@@ -37,6 +37,7 @@ import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import {
   clusterHooks,
   copyHeaders,
+  fence,
   PROJECT,
   readPosition,
   requestsAnswered,
@@ -49,15 +50,15 @@ import {
 import { nativePeriods } from "../native/clock";
 import type { NativeCopy, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
-import type { AgentStreamControl, NativeSession } from "../native/session";
+import { type AgentStreamControl, headerEntries, type NativeSession } from "../native/session";
 
 // The native session's protocol on the three-server cluster, with the catch-up stand-in and a
 // host whose durable record is a file: republished frames reach the host once each in stored
 // order, the position moving after each; a frame of another stream, a forbidden header, an
-// injected PubAck and an answer of another type or request id are dropped and counted; the
-// agent-stream controls; the heartbeat's repair of a lost republish; agent-input copies, refused
-// before the position passes them; and the tail check answered retired or unknown and the
-// registration answered transfer_pending. Run it alone:
+// injected PubAck and an answer of another type or request id are dropped and counted, and so is
+// a frame from another session's mailbox; the agent-stream controls; the heartbeat's repair of a
+// lost republish; agent-input copies, refused before the position passes them; and the tail check
+// answered retired or unknown and the registration answered transfer_pending. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-protocol.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -73,6 +74,9 @@ const ROLE_INPUT = sessionUser("sess-protocol-role-input");
 const RETIRED = sessionUser("sess-protocol-retired");
 const UNKNOWN = sessionUser("sess-protocol-unknown");
 const PENDING = sessionUser("sess-protocol-pending");
+const FOREIGN = sessionUser("sess-protocol-foreign");
+/** Another session, whose mailbox holds a copy that no frame to FOREIGN may carry. */
+const STRANGER = sessionUser("sess-protocol-stranger");
 const ROLE = "reviewer";
 
 /** The gaps the host showed for `sid`, by their record keys. */
@@ -115,6 +119,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       RETIRED,
       UNKNOWN,
       PENDING,
+      FOREIGN,
     ],
   });
   const periods = nativePeriods();
@@ -261,6 +266,35 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     await until("the genuine republish handled", () => shown(host, STREAMS.sid).length === 2);
     expect(shown(host, STREAMS.sid)).toEqual([before.digest, after.digest]);
     expect(session.counters().frames).toMatchObject({ wrong_stream: 1, forbidden_header: 1 });
+  });
+
+  test("an otherwise valid frame from another session's mailbox on the context's live subject is dropped and counted: it reaches no host, is not dead-lettered and moves no position", async () => {
+    const controls: AgentStreamControl[] = [];
+    const { clock, host, session } = await begin(FOREIGN, { controls });
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", FOREIGN).length > 0
+    );
+    await requestsAnswered(clock, periods);
+    const position = await readPosition(harness, FOREIGN);
+    const events = host.events().length;
+    // A copy fan-out stored in the other session's mailbox, as NATS republishes it, sent to this
+    // context's live subject.
+    const copy = await storeCopy(cluster, harness, STRANGER, { label: "stranger" });
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const stored = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: copy.seq });
+    harness.publish(sessionLiveSubject(FOREIGN.sid, FOREIGN.ctx), copy.envelope, {
+      headers: msgHeaders(
+        republished(headerEntries(stored?.header), BigInt(copy.seq), BigInt(copy.previous), {
+          mailbox: sessionMailboxSubject(STRANGER.sid, STRANGER.ctx),
+        })
+      ),
+    });
+    await fence(harness, FOREIGN.sid, controls);
+    expect(session.counters().frames.unreadable_mailbox).toBe(1);
+    expect(host.events()).toHaveLength(events);
+    expect(catchup.requestsOf("deadletter", FOREIGN)).toEqual([]);
+    expect(await readPosition(harness, FOREIGN)).toEqual(position);
   });
 
   test("headerless PubAcks aimed at the live subject, an inbox token and the agent-stream control subject are dropped and counted, as are answers of another type or request id", async () => {

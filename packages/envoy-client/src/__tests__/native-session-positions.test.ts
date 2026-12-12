@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   contextId,
+  decodeEnvoyNativePosition,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITION_PROTOCOL,
   ENVOY_POSITIONS_BUCKET,
@@ -48,16 +49,22 @@ import {
 import { nativePeriods } from "../native/clock";
 import { cryptoRandomBytes, randomId128 } from "../native/ids";
 import { ContextInbox } from "../native/inbox";
-import { natsPositionStore, PositionKeeper } from "../native/positions";
+import {
+  EMPTY_POSITION,
+  natsPositionStore,
+  PositionKeeper,
+  positionDraft,
+} from "../native/positions";
 import { headerEntries, type NativeSession } from "../native/session";
 
 // The native position record on the three-server cluster: the session account's grant of its
-// position key (its write and its direct get, and no other key), the compare-and-set write, and
-// the record's rules as the session writes it, from the registration's write on: a context that
-// has handled no copy yet names no source (`source_stream_id` "" with `source_seq` 0), and a
-// write that handles nothing is the write's outcome `accounted`. A read's accounted writes follow
-// the copies it hands over, so a row that asserts a copy's own write reads it from a watch of
-// the key (`watchPosition`).
+// position key (its write and its direct get, and no other key), the compare-and-set write, the
+// confirmation of the position read at the start, and the record's rules as the session writes
+// it, from the registration's write on: a context that has handled no copy yet names no source
+// (`source_stream_id` "" with `source_seq` 0), a stored record with either invalid source pair is
+// refused at the read and never written, and a write that handles nothing is the write's outcome
+// `accounted`. A read's accounted writes follow the copies it hands over, so a row that asserts a
+// copy's own write reads it from a watch of the key (`watchPosition`).
 // Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-positions.test.ts`.
 
@@ -75,6 +82,8 @@ const FRESH = sessionUser("sess-positions-fresh");
 const RETRY = sessionUser("sess-positions-retry");
 const READ_AGAIN = sessionUser("sess-positions-read-again");
 const HELD = sessionUser("sess-positions-held");
+const CONFIRM = sessionUser("sess-positions-confirm");
+const PAIRS = sessionUser("sess-positions-pairs");
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -90,6 +99,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       RETRY,
       READ_AGAIN,
       HELD,
+      CONFIRM,
+      PAIRS,
     ],
   });
   const periods = nativePeriods();
@@ -136,6 +147,120 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     })();
     return { connection, refusals };
   }
+
+  /** A keeper of `user`'s position on a session account connection of its own and a driven clock,
+   *  and the store it writes through. */
+  async function keeperOf(user: NativeSessionUser) {
+    const { connection } = await sessionConnection(user);
+    const clock = drivenClock(START_MS);
+    const inbox = new ContextInbox({
+      connection,
+      session: user.sid,
+      context: user.ctx,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    inboxes.push(inbox);
+    const store = natsPositionStore(inbox, user.sid, user.ctx, periods);
+    const errors: unknown[] = [];
+    const keeper = new PositionKeeper({
+      store,
+      mailboxSubject: sessionMailboxSubject(user.sid, user.ctx),
+      clock,
+      periods,
+      onWriteError: (error) => errors.push(error),
+    });
+    return { store, keeper, errors };
+  }
+
+  /** A position record of `user`'s context as a session writes it. */
+  async function recordOf(user: NativeSessionUser): Promise<EnvoyNativePosition> {
+    return {
+      protocol: ENVOY_POSITION_PROTOCOL,
+      mailbox_stream_id: await cluster.mailboxStreamId(),
+      mailbox_subject: sessionMailboxSubject(user.sid, user.ctx),
+      mailbox_seq: 9,
+      registration_seq: 2,
+      read_seq: 9,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: 3,
+      accounted_seq: 0,
+      outcome: "handled",
+      repeats: 4,
+    };
+  }
+
+  test("the position read at the start is confirmed at the leader: the record read is written again, the same value, on the revision read, before the keeper starts from it", async () => {
+    const record = await recordOf(CONFIRM);
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+    const revision = await kv.put(
+      envoyNativePositionKey(CONFIRM.sid, CONFIRM.ctx),
+      encodeEnvoyNativePosition(record)
+    );
+    const { keeper, errors } = await keeperOf(CONFIRM);
+    const start = await settled("the start's read", keeper.load());
+    expect(start).toEqual(positionDraft(record));
+    // One more revision of the same value, written by the keeper's compare-and-set.
+    expect(await readPosition(harness, CONFIRM)).toEqual({
+      position: record,
+      revision: revision + 1,
+    });
+    // Every later write rests on the revision the confirmation holds.
+    await settled("the next write", keeper.commit({ type: "duplicate" }));
+    expect(await readPosition(harness, CONFIRM)).toEqual({
+      position: { ...record, repeats: record.repeats + 1 },
+      revision: revision + 2,
+    });
+    expect(errors).toEqual([]);
+    keeper.close();
+  });
+
+  test("a stored record with an empty source_stream_id and a nonzero source_seq, or a nonempty one with source_seq 0, is refused at the library's read and never written: the keeper starts from 0 at its revision with no confirming write, and its first write replaces it", async () => {
+    const record = await recordOf(PAIRS);
+    const key = envoyNativePositionKey(PAIRS.sid, PAIRS.ctx);
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+    const revisionOf = async () => (await kv.get(key))?.revision;
+    for (const pair of [
+      { source_stream_id: "", source_seq: 3 },
+      { source_stream_id: SOURCE_STREAM, source_seq: 0 },
+    ]) {
+      const invalid = { ...record, ...pair };
+      const text = JSON.stringify(invalid);
+      expect(() => decodeEnvoyNativePosition(text)).toThrow("source_stream_id is empty exactly");
+      const revision = await kv.put(key, text);
+      const { store, keeper, errors } = await keeperOf(PAIRS);
+      // The library's direct get finds the record and refuses it: a revision and no position.
+      expect(await store.read()).toEqual({ revision });
+      expect(await settled("the start's read", keeper.load())).toEqual(EMPTY_POSITION);
+      expect(await revisionOf()).toBe(revision);
+      // The codec refuses the pair before a write of it is sent.
+      await expect(store.write(invalid, revision)).rejects.toThrow(
+        "source_stream_id is empty exactly"
+      );
+      expect(await revisionOf()).toBe(revision);
+      // The keeper's first write, the registration's, replaces the record at its revision.
+      keeper.apply({ type: "identity", mailboxStreamId: record.mailbox_stream_id });
+      await settled(
+        "the registration's write",
+        keeper.commit({
+          type: "registration",
+          mailboxStreamId: record.mailbox_stream_id,
+          registrationSeq: 5,
+          accountedSeq: 0,
+        })
+      );
+      expect(await readPosition(harness, PAIRS)).toEqual({
+        position: expect.objectContaining({
+          outcome: "registered",
+          source_stream_id: "",
+          source_seq: 0,
+        }),
+        revision: revision + 1,
+      });
+      expect(errors).toEqual([]);
+      keeper.close();
+    }
+  });
 
   test("the server refuses a session user's position write to another session's key", async () => {
     const { connection, refusals } = await sessionConnection(GRANT);

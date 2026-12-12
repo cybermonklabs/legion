@@ -482,15 +482,16 @@ Its driver and candidate checkouts are pinned separately.
 `@legion/envoy-client/native` runs one context of a session on NATS itself, on a connection in the
 session account, with no listener relay. `startNativeSession(options)` dials (`connectNats`, with
 the context inbox `sessionReplyPrefix(sid, ctx)` as the connection's inbox prefix), reads the
-context's position, subscribes its live subject, the session's agent-stream control subject and
-its inbox, and resolves; the rest runs on from there. It registers the context with the topics its
-host follows through catch-up's session verbs (`CatchupClient`), decides each live frame's
-acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever the
-stream's tail passed what the context accounted for, hands each accepted copy and gap to its host
-in delivery order, writes the context's position and presence keys (`PositionKeeper`,
-`putPresence`), and checks the tail on each heartbeat. A role the context holds (`holdRole`) has
-its frames released by the role's committed position, and each copy's receipt sent to the role
-service (`RoleReceipts`). `prepareSend(subject, body)` reads a send's body once and draws its
+context's position and has the stream's leader confirm it, subscribes its live subject, the
+session's agent-stream control subject and its inbox, and resolves; the rest runs on from there.
+It registers the context with the topics its host follows through catch-up's session verbs
+(`CatchupClient`), decides each live frame's acceptance (`FrameAcceptance`), reads through
+catch-up from the durable cursor whenever the stream's tail passed what the context accounted
+for, hands each accepted copy and gap to its host in delivery order, writes the context's
+position and presence keys (`PositionKeeper`, `putPresence`), and checks the tail on each
+heartbeat. A role the context holds (`holdRole`) has its frames released by the role's committed
+position, and each copy's receipt sent to the role service (`RoleReceipts`).
+`prepareSend(subject, body)` reads a send's body once and draws its
 publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
 reserving through the sender budget first where the deployment sets a rate. `endNativeSession`
 is the one operation that ends a session: it retires every context it is given and closes each
