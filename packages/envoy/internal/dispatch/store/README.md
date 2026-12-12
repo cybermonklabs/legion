@@ -74,9 +74,9 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
 **CI runs each forward migration that a change adds on its merge base's schema while sessions hold the newest release's locks.**
-The CI router's job `dispatch-migration-locks` runs on the pull request and in the merge group wherever Bazel selects its inputs, every migration under `internal/dispatch/store/migrations` among them, and `ci-ok` passes only when it passes.
-It runs the steps of `.github/workflows/ci-job-dispatch-multiprocess.yaml` with `job: dispatch-migration-locks` and needs no lane label.
-Its Bazel unit holds `//packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test` and `//.github/ci/jobs:dispatch-migration-locks_steps`, which declare the check's source closure, embedded migrations and step inputs.
+The CI router's job `dispatch-migration-locks` runs on a pull request wherever the configured plan reaches its targets, every migration under `internal/dispatch/store/migrations` among them, and in every merge group, which requests each configured population whole; `ci-ok` passes only when it passes.
+It runs the steps of `.github/workflows/ci-job-dispatch-multiprocess.yaml` with `job: dispatch-migration-locks`, and `.github/ci/pull-request-held-back.json` holds no part of it back on a pull request.
+Its configuration in `.github/ci/configurations.json` holds `//packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test` and `//.github/ci/jobs:dispatch-migration-locks_steps`, which declare the check's source closure, embedded migrations and step inputs.
 The job builds and runs the native check, then runs its reached test targets through `.github/actions/bazel-test`, including after a failed check.
 Its base is `git merge-base HEAD origin/main`, on a pull request and in a merge group alike, never `merge_group.base_sha`.
 It judges each `.up.sql` file that the change adds under `internal/dispatch/store/migrations` since that base.
