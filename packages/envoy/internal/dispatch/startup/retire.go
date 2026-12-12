@@ -35,9 +35,8 @@ type Retirement struct {
 	// reads them, and none writes a row that only they answer. They are the kinds that release
 	// moved into the store, which every build of it and after it announces (refs.TupleKinds). That
 	// is the release that kept the objects where its own build needs them no more, and a later one
-	// where a build of it still does, as the decisions document's (decisionsDocumentRetirement) and
-	// the issue tree's arms of graph_edges (IssueTreeArmsRetirement). It is one of the lists below,
-	// one per release.
+	// where a build of it still does. Each entry's own file declares its list, as StoresMovedKinds
+	// does for StoresMovedRetirement.
 	Kinds []string
 	// Stands reports whether the objects still stand. An entry whose objects are gone does nothing
 	// more, so a boot after the one that deleted them reads one probe and changes nothing.
