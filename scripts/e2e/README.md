@@ -161,6 +161,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Independent continuation comparisons](docs/admission-continuation.md#independent-continuation-comparisons)
 
+### [Finite-capacity progress](docs/admission-continuation.md#finite-capacity-progress)
+
 ### [Two-build rollout](docs/admission-continuation.md#two-build-rollout)
 
 ### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)

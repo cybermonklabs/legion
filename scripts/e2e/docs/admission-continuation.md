@@ -114,6 +114,32 @@ Without those inputs it builds each program once, outside the restarted process.
 For a timed proof, prebuild them as the rollout instructions below show.
 `LEGION_E2E_ADMISSION_EVIDENCE_DIR` keeps the reference inputs, committed-transition readings, same-pass returns and runtime evidence.
 
+## Finite-capacity progress
+
+`TestAdmissionReferenceCompletesAcyclicWorkAtFiniteCapacity` compares two completed directed instances against the unchanged simulator.
+Each has three P2 runs, capacity one, hourly reference ticks and prescribed finite external completions.
+Neither is an exhaustive or inductive result.
+
+- The six-hour parent/child reference has root R, child C and grandchild G.
+  Its physical slots are R `[0,1),[4,5)`, C `[1,2),[3,4)` and G `[2,3)`.
+  Real parent edits and releases move work down the chain.
+  Each ancestor returns in the transaction that processes its last child's completion.
+- The four-hour cross-dependency reference has front waiting on middle, and middle waiting on end.
+  Their physical slots are end `[0,1)`, middle `[1,2)` and front `[2,3)`.
+  Actual cycle and self-link writes are refused, and each refusal leaves the stored graph unchanged.
+
+Both references complete before their daemons start.
+The native comparison reads physical rows once after each scripted producer, before an expected phase or task wait.
+An ordinary start requires an accepted rank request begun after the producer fence, strict todo-sequence coverage and coherent holder scope.
+The rank read set is not a completion ledger: a completed prerequisite can be absent, but a present stale sequence is refused.
+Every started run finishes and returns its slot and permit.
+
+With the same prebuilt driver and server inputs:
+
+```sh
+"$TMPDIR/admission.test" -test.run '^TestAdmissionReferenceCompletesAcyclicWorkAtFiniteCapacity$' -test.count=1 -test.timeout=150s -test.v
+```
+
 ## Two-build rollout
 
 `TestAnOldAndANewDaemonOverOneDispatch` is untagged.
@@ -199,7 +225,7 @@ The admission package's lower-level named tests remain part of the check; the re
 | Offer A to signals | In `restoreContinuations`, read `a.gateFor(ctx, tx, signals.PassEvent)` and skip a run when `gate.bySignals` and `facts.Rule.SignalsLet(signals.PassEvent, gate.snapshot, 0, a.cap) != signals.Starts`; in `capHold`'s `record.Continues` branch, return `record.PassedSignal` under the same `SignalsLet(gate.kind, gate.snapshot, 0, a.cap)` test, using holder count 0 to isolate signal eligibility from capacity. | With Idle binding, A's actual ask answer leaves it `awaiting_person`; `waitPhaseOf(A, admitted)` fails. |
 | Admit B at a full ceiling | In `capHold`, set `capped := 0` in place of `facts.Rule.CapCounted(held)`, so a new run ignores counted holders while signals are still read. | The first holder snapshot, `A fills the ceiling`, reports all three roots active at ceiling 1. |
 | Admit B under a binding signal | In `capHold`, skip the `gate.bySignals` switch (`if false && gate.bySignals`), keeping the counted-holder cap check. | B takes the row A released for its person wait while Idle binds; the `a person wait reserves nothing` snapshot fails. |
-| Count a waiting parent | In `record/slot_rule.go:HoldersOf`, add each `phase.AwaitingChildren` issue to `held.Count` without retaining a physical row. | At capacity 1 the child stays queued with no active row; the `child takes its parent's released capacity` snapshot fails. |
+| Count a waiting parent | Apply `packages/daemon/internal/daemon/testdata/admission/parent-holds-child-capacity.patch` to production only. It counts an `AwaitingChildren` parent without a physical row in `record.HoldersOf`. | After the complete two-family baseline passes, the rebuilt parent-only comparison fails immediately at state 1, `release-first-child`. `holder-transition` expects `took one of the cap's slots` and observes `neither took a slot nor gave one back`. A timeout or expected-phase wait is not detection. |
 | Release acceptance, retro or merging capacity | Remove that phase from `record/slot_rule.go:MainRule.KeepsSlotIn`. | The scenario's exact active-set snapshot for that phase fails: the still-runnable run must count once. |
 | Keep a permit on backlog or a new generation | Restore the old permit in `record.Postgres.PutIssue` where the workflow-leave/generation write clears its columns. | `TestEndsOfARunEndItsPermit`; the script's done-run assertion also rejects a live permit after a run ends. |
 | P0 outside-capacity start | Add a P0-only no-hold return in `capHold`, before the ordinary count/signal check. | The new daemon's ordinary P0 edit produces a forbidden start in the untagged rollout test. |
