@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v2` and `envoy-dispatch routes --version 2` name `skill://using-dispatch` in their `docs`
+  member, the name the agent-facing Dispatch skill ships under since the role rebuild, where they
+  named `skill://dispatch`, which no plugin ships any longer.
+time: 2026-12-12T05:29:50Z
+custom:
+    Issue: v2-docs-using-dispatch
