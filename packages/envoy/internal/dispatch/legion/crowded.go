@@ -22,12 +22,13 @@ import (
 // is acknowledged, a message handed back with a delay included. So a project in a read holds
 // stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
 // stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
-// the parts those reads wait for. A whole read made where no sequence gap stands is cut short once
-// stateKeepWaiting of its project's messages are keyed to its runner and unfinished, the message
-// that made the read among them (Intake.cutCrowded), so a message of its project past the cap
-// comes only where more than stateKeepWaiting more arrive between the cut and the moment the
-// runner has drained below the cap: from stateKeepWaiting at the cut, stateKeepWaiting more fill
-// the runner to the cap, and the next one reaches the crowded key.
+// the parts those reads wait for. A message past the cap is not lost to the record: the stream
+// still holds it, and the fill it queues on the runner takes it in its order once the runner gets
+// there (Intake.fill), so no whole read records its snapshot over it while the stream holds it.
+// A whole read made where no sequence gap stands is cut short once stateKeepWaiting of its
+// project's messages are keyed to its runner and unfinished, the message that made the read among
+// them (Intake.cutCrowded), so the messages behind such a read are applied as they arrive rather
+// than waiting behind it.
 const stateMaxWaiting = 16
 
 // stateKeepWaiting is how many of a project's messages cut short a whole read made where no
@@ -35,13 +36,14 @@ const stateMaxWaiting = 16
 // its runner and unfinished, the message that made the read among them: as the read registers,
 // where they are there already, and as each message is keyed (Intake.cutCrowded,
 // readInFlight.cut). Such a read keeps the cursor where it stands so that each move the stream
-// holds past it is recorded as its own change, and a message past stateMaxWaiting would instead be
-// acknowledged unapplied beside the runner and leave a gap read owed that records its snapshot
-// over those moves (judgeCrowded, cursor.afterRead). The read cut short is owed again, its answer
-// is still taken and recorded once it comes (Intake.awaitLate), and the messages behind it run in
-// their order. The message the read was cut for is keyed to the runner as any, and the crowded key
-// still takes a message only at stateMaxWaiting, so a project still holds at most 17 messages of
-// the window and the arithmetic of stateMaxWaiting and stateMaxReads is unchanged.
+// holds past it is recorded as its own change, and the cut lets the messages behind it run in
+// their order while it would wait for its daemon; a message that passes stateMaxWaiting all the
+// same is acknowledged unapplied beside the runner and taken from the stream in its order by the
+// fill it queues (judgeCrowded, Intake.fill). The read cut short is owed again, its answer is still
+// taken and recorded once it comes (Intake.awaitLate), and the messages behind it run in their
+// order. The message the read was cut for is keyed to the runner as any, and the crowded key still
+// takes a message only at stateMaxWaiting, so a project still holds at most 17 messages of the
+// window and the arithmetic of stateMaxWaiting and stateMaxReads is unchanged.
 const stateKeepWaiting = stateMaxWaiting / 2
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
@@ -58,27 +60,32 @@ func crowdedKey(project string) string {
 
 // waitingCounts is, for one subscription of the durable, how many messages of each project are
 // keyed to the project's runner and not yet finished (projects), the project of each such message
-// (keyed), and each project for which a message of a store its cursor drops has queued a call for
-// the owed read on the project's runner, until that call has run (calling), so a burst of such
-// messages queues one call (Intake.callRead). messageKey counts a message up as it keys it to its
-// project's runner, and deliver counts it down as it returns for it (finished). A message the stop
-// of a subscription hands back never reaches deliver, and a call that still waited at the stop is
-// dropped and never runs (delivery.HeldDurable.Queue), so each subscription starts new counts at 0,
-// with no call, in one assignment, before the server can deliver it a message (subscribing). A
-// message keyed under the counts before is counted down in none, and a call queued under them
-// takes its mark out of their calling alone (callRead). A connection the bus client replaces binds
-// the same subscription again with no new subscribe, so the counts and the calls go on: every
-// message and call of it still waits on its runner.
+// (keyed), each project for which a message of a store its cursor drops has queued a call for the
+// owed read on the project's runner, until that call has run (calling), so a burst of such messages
+// queues one call (Intake.callRead), and each project for which a message past stateMaxWaiting has
+// queued a fill of its cursor from the stream on the project's runner, until that fill starts
+// (filling), so a burst past the cap queues one fill and a message skipped while it runs queues
+// another (Intake.queueFill). messageKey counts a message up as it keys it to its project's runner,
+// and deliver counts it down as it returns for it (finished). A message the stop of a subscription
+// hands back never reaches deliver, and a call that still waited at the stop is dropped and never
+// runs (delivery.HeldDurable.Queue), so each subscription starts new counts at 0, with no call and
+// no fill, in one assignment, before the server can deliver it a message (subscribing). A message
+// keyed under the counts before is counted down in none, and a call or a fill queued under them
+// takes its mark out of their calling or filling alone (callRead, queueFill). A connection the bus
+// client replaces binds the same subscription again with no new subscribe, so the counts, the calls
+// and the fills go on: every message, call and fill of it still waits on its runner.
 type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
 	calling  map[string]bool
+	filling  map[string]bool
 }
 
-// newWaitingCounts is a subscription's counts before any of its messages is keyed or any call is
-// queued.
+// newWaitingCounts is a subscription's counts before any of its messages is keyed or any call or
+// fill is queued.
 func newWaitingCounts() waitingCounts {
-	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{}}
+	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{},
+		filling: map[string]bool{}}
 }
 
 // finished counts msg down among the messages that wait on its project's runner, where messageKey
@@ -108,21 +115,31 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // project is in flight (readsNow). A read in flight can find that store behind the source (the
 // same store behind a new URL, a marked store a redeploy started there), and the cursor it leaves
 // then applies that store's later events, so a message of it past the cap is judged as any other:
-// its events may be past that read's snapshot. Every other message owes a read: ReadReasonStore
-// for a message of another store than the one a read verified behind the source, as judge answers
-// it, unless the cursor drops it (cursor.drops); otherwise the one its position calls for against
-// the cursor as it stands (stateMessage.unfollowed: a boot that does not follow calls for
-// ReadReasonBoot), and ReadReasonGap where it calls for none, since its
-// events may be past the snapshot of the read in flight. The read rule decides the rest as for a
-// delivery that has made its read already, with the read in flight that inFlight answers
-// (cursor.readFor), so it never makes the read now: which message holds the read and goes back to
-// the stream, and which is acknowledged unapplied (outcomeCrowded). A message that goes back is
-// keyed to the runner at its redelivery once fewer messages wait there, and makes the read there
-// once it is due. A message the rule does not send back leaves its sequence as the highest the
-// cursor skipped in its store (cursor.skips, writeSkipped), for the read in flight to judge
-// (cursor.afterRead). A project with no cursor yet, whose starting read is queued and has not
-// begun, is given one that follows no daemon (lockCursor), so the read it owes is recorded; a read
-// gives its project a cursor before it calls the daemon (Intake.readWhole).
+// its events may be past that read's snapshot. A message of the cursor's store at or below the
+// cursor that follows it, which holds no read, while no whole read of the project is in flight,
+// is no gap: it is finished with nothing owed and nothing written (outcomeDone), the batch that
+// moved the cursor past it having taken its events.
+//
+// Every other message owes a read: ReadReasonStore for a message of another store than the one a
+// read verified behind the source, as judge answers it, unless the cursor drops it (cursor.drops);
+// ReadReasonBoot for a boot at or below the position under another run, a daemon whose counter
+// went back (stateMessage.unfollowed); and ReadReasonGap for every other one, a boot above the
+// position that is not the next sequence among them, since the stream still holds what lies
+// between and the fill takes it in its order, and since its events may be past the snapshot of the
+// read in flight. The read rule decides the rest as for a delivery that has made its read already,
+// with the read in flight that inFlight answers (cursor.readFor), so it never makes the read now:
+// which message holds the read and goes back to the stream, and which is acknowledged unapplied
+// (outcomeCrowded). A message that goes back is keyed to the runner at its redelivery once fewer
+// messages wait there, and makes the read there once it is due, the fill made first (fillFirst). A
+// message the rule does not send back leaves its sequence as the highest the cursor skipped in its
+// store (cursor.skips, writeSkipped), for the read in flight to judge (cursor.afterRead), and once
+// that transaction has committed, so the record of what it owes outlives a stop of the process, it
+// queues a fill of the cursor from the stream on the project's runner (queueFill): the fill takes
+// it in its order with every message the stream holds past the cursor, and takes the gap read out
+// of what is owed, so no whole read records its snapshot over it while the stream holds it. A
+// project with no cursor yet, whose starting read is queued and has not begun, is given one that
+// follows no daemon (lockCursor), so the read it owes is recorded; a read gives its project a
+// cursor before it calls the daemon (Intake.readWhole).
 func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	message := attempt.message
 	project := message.Project
@@ -145,12 +162,18 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 	case finishes && !in.readsNow(project):
 		return outcomeForgotten, nil
 	}
+	unfollowed := message.unfollowed(current, nil)
+	ours := current.follows(identity) && current.holdsStore(message.StateID) && !dropped
+	if ours && unfollowed == "" && current.lastSeq != nil && message.Seq <= *current.lastSeq &&
+		!current.heldBy(attempt.seq) && !in.readsNow(project) {
+		return outcomeDone, nil
+	}
 	reason := ReadReasonGap
-	switch unfollowed := message.unfollowed(current, nil); {
+	switch {
 	case current.follows(identity) && current.stateID != nil && !current.holdsStore(message.StateID) &&
 		!dropped:
 		reason = ReadReasonStore
-	case unfollowed != "":
+	case unfollowed != "" && !message.bootsAbove(current, nil):
 		reason = unfollowed
 	}
 	attempt.reason = reason
@@ -170,6 +193,9 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 		return outcomeDone, fmt.Errorf("commit the Legion state events of %s: %w", project, err)
 	}
 	attempt.answered(answer)
+	if answer.back == 0 {
+		in.queueFill(project, attempt.msg.Subject)
+	}
 	return outcomeCrowded, nil
 }
 
