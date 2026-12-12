@@ -237,6 +237,7 @@ go_test(
         "window_checks_copy_lock_test.go",
         "window_checks_record_race_test.go",
         "window_checks_record_test.go",
+        "window_checks_skipped_test.go",
         "window_facts_test.go",
         "window_head_repair_test.go",
         "window_link_issue_test.go",
