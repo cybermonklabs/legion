@@ -4,4 +4,4 @@ body: >-
   the deduplication of unclassified-issue log lines when operations overlap.
 time: 2026-12-12T06:46:14Z
 custom:
-    Issue: INFRA-8390
+    Issue: pr9196
