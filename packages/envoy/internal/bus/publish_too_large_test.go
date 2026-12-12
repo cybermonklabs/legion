@@ -169,6 +169,11 @@ func frameText(size int, subject string, maxPayload int) string {
 // encoding is what counts, not the payload's length: a payload of '<', which the encoding writes
 // as six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. A
 // client that knows no max payload is TestAClientThatHasNotConnectedRefusesNoMessageForItsSize's.
+//
+// The bound is the limit the client reads (payloadLimit), so two subtests hold that read: a client
+// that has not connected knows no max payload and refuses nothing, and a last reported limit left
+// below the server's, as a reconnect or an INFO update can leave it, refuses nothing by itself
+// while the connection answers its own, and a refusal names the connection's limit, not that one.
 func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -240,6 +245,43 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		err := rig.client.TooLargeToPublish(pastBound)
 		if says := sizeText(encodedSize(t, pastBound)+header, rig.maxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 			t.Fatalf("a message one byte past the max payload with its message id header: %v, want ErrTooLarge saying %q", err, says)
+		}
+	})
+
+	t.Run("a client that has not connected", func(t *testing.T) {
+		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+		if err != nil {
+			t.Fatalf("connect in the background: %v", err)
+		}
+		t.Cleanup(unconnected.Close)
+		if err := unconnected.TooLargeToPublish(pastBound); err != nil {
+			t.Fatalf("a client that knows no max payload refused an envelope of %d bytes: %v", encodedSize(t, pastBound), err)
+		}
+	})
+
+	// The cached limit lags a reconnect or an INFO update, so a limit left at half the server's
+	// stands for one the client missed. connFlagMu is held through the row, so no connection
+	// callback moves the cache back while the row reads it.
+	t.Run("a cached limit below the server's", func(t *testing.T) {
+		rig.client.connFlagMu.Lock()
+		defer rig.client.connFlagMu.Unlock()
+		cached := rig.client.maxPayload.Load()
+		if cached != int64(rig.maxPayload) {
+			t.Fatalf("UNKNOWN: the cached limit is %d before the row, want the server's, %d", cached, rig.maxPayload)
+		}
+		stale := cached / 2
+		rig.client.maxPayload.Store(stale)
+		defer rig.client.maxPayload.Store(cached)
+		sentBefore := rig.client.Conn.Stats().OutMsgs
+		if err := rig.client.TooLargeToPublish(atBound); err != nil {
+			t.Fatalf("a message within the server's max payload of %d, past a cached limit of %d, was refused: %v", rig.maxPayload, stale, err)
+		}
+		says := frameText(encodedSize(t, pastBound), topic, rig.maxPayload)
+		if err := rig.client.TooLargeToPublish(pastBound); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(fmt.Sprint(err), says) {
+			t.Fatalf("a message one byte past the server's bound, with a cached limit of %d: %v, want an ErrRefused naming ErrTooLarge saying %q", stale, err, says)
+		}
+		if sent := rig.client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+			t.Fatalf("the size checks sent %d messages, want none", sent)
 		}
 	})
 }

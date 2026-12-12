@@ -28,6 +28,24 @@ type ReviewOrigin struct {
 
 func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
 
+// Trusting is o with origin's CA pair (GitOrigin.CAPair) added to the environment of each
+// credential o makes, so its fetch trusts the bundle for origin's base alone: o itself where origin
+// names no bundle, and the zero ReviewOrigin, which fetches nothing, stays zero.
+func (o ReviewOrigin) Trusting(origin GitOrigin) ReviewOrigin {
+	if _, ok := origin.CAPair(); !ok || o.IsZero() {
+		return o
+	}
+	credential := o.credential
+	return ReviewOrigin{URL: o.URL, credential: func() (remote, error) {
+		made, err := credential()
+		if err != nil {
+			return remote{}, err
+		}
+		made.env = origin.trust(made.env)
+		return made, nil
+	}}
+}
+
 // OriginWithToken obtains a read lease only when a fetch needs it.
 func OriginWithToken(url string, token func() (string, error), credentialDir string) ReviewOrigin {
 	return ReviewOrigin{URL: url, credential: func() (remote, error) {
@@ -72,14 +90,29 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 
 // PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
 // workspace layout, never a URL from the workspace config. Every Git command it starts runs through
-// run.
-func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head string) error {
+// run. gitBase is the git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for
+// GitHub: under a base the fetch reaches the repository there (GitOrigin.URL) and trusts the copy
+// of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
+// ParseGitBaseURL refuses is refused, naming the variable.
+func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
+	var origin GitOrigin
+	if gitBase != "" {
+		var err error
+		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
+			return fmt.Errorf("%s %w", GitBaseURLVariable, err)
+		}
+		workspace, err := layoutWorkspace(dir)
+		if err != nil {
+			return err
+		}
+		origin.CAFile, _ = keptOriginCA(workspace.Clone)
+	}
 	store, err := openReviewObjectStore(ctx, run, dir)
 	if err != nil {
 		return err
 	}
 	defer store.close()
-	return store.prepare(ctx, base, head, OriginWithHelper(GitHubURL(store.repo)))
+	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {

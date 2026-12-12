@@ -924,16 +924,20 @@ const senderStampReadTimeout = 1 * time.Second
 // (bus.Client.TooLargeToPublish). It reports whether it answered.
 // The answer is the bus refusal's own (refuseBusUnavailable: 413 naming the size and the
 // bound, no Retry-After, recorded too_large), since NATS takes a message only whole and the same
-// message is refused however often it is sent. The bus refuses such a message at its own publish
-// too, before that reads the route's deadline (bus.Client.checkSend); this check guards what the
-// route does before the publish. Both routes ask it once the request's own fields are checked
-// (after Validate, and on the publish route ReachesNoSession's and roleLaneProjectError's 400s) and
-// before the sender limit's take, so such a message costs no read of a session, no connection
-// probe, no wake report, no role resolution, forward or keep, and nothing of its sender's count:
-// it is the 413 before the 429 a sender at its limit gets and before the 404 an unknown target
-// gets. A message that passes the bound only with what is added after this - the sender stamp, or
-// a role forward's own dedupe key and header - is refused by the bus at that send instead, before
-// it reads the route's deadline (bus.Client.checkSend).
+// message is refused however often it is sent. The bound is the one every send of the bus client
+// is held to (bus.Client.PayloadLimit): the connection's own max payload, read within
+// bus.ConnLockWait whatever is left of the route's deadline, or the last one that connection
+// reported where the read does not answer; only a client that knows no max payload yet refuses
+// nothing here. The bus refuses such a message at its own publish too, before that reads the
+// route's deadline (bus.Client.checkSend); this check guards what the route does before the
+// publish. Both routes ask it once the request's own fields are checked (after Validate, and on
+// the publish route roleLaneProjectError's 400) and before any bus request and the sender limit's
+// take, so such a message costs no read of a session or of the deployed stream's subjects, no
+// connection probe, no wake report, no role resolution, forward or keep, and nothing of its
+// sender's count: it is the 413 before the 429 a sender at its limit gets and before the 404 an
+// unknown target gets. A message that passes the bound only with what is added after this - the
+// sender stamp, or a role forward's own dedupe key and header - is refused by the bus at that
+// send instead, before it reads the route's deadline (bus.Client.checkSend).
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
 	err := d.client.TooLargeToPublish(item)
 	if err == nil {
@@ -1636,15 +1640,15 @@ func publisherSourceRefusal(source string) string {
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
 // Retry-After: 1 under storedCopyUnreadablePrefix.
 //
-// After the refusal of a topic no stream subject captures, a message whose envelope is past the
-// server's max payload is the 413 refuseTooLargeToPublish writes, and then a message of an agent
-// session whose count under the operator's sender limit is empty is the 429
-// refuseSenderRateLimited writes, each with no holder resolved, nothing kept, no wake reported and
-// nothing stored (senderLimit.admit). The stream's answer to the publish of a counted message to a
-// topic the stream captures marks what it costs its sender, by the rule the send route shares
+// After local validation, a message whose envelope is past the server's max payload is the 413
+// refuseTooLargeToPublish writes, before any bus request or sender charge. For a message within
+// that bound, the refusal of a topic no stream subject captures comes before a sending agent
+// session whose count under the operator's sender limit is empty gets the 429
+// refuseSenderRateLimited writes, with no holder resolved, nothing kept, no wake reported and
+// nothing stored (senderLimit.admit). The stream's answer to the publish of a counted message to
+// a topic the stream captures marks what it costs its sender, by the rule the send route shares
 // (senderCharge.published): a copy the stream stored or may have stored costs one, and a copy it
-// already held, or a publish that sent nothing, costs nothing. A role send marks its own
-// (roleSend).
+// already held, or a publish that sent nothing, costs nothing. A role send marks its own (roleSend).
 //
 // keep is this route's own request field, meaningful only for a role topic, and unset means true:
 // a role message the listener cannot deliver because no live session holds the role - no claim,
@@ -1817,6 +1821,28 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
+		// A Legion role named under a project it does not work for is refused as POST
+		// /v1/roles/set refuses its claim (roleLaneProjectError): its claim is keyed on the bare
+		// name, so the send would reach the holder of the role's own project. It comes before the
+		// sender limit's take, as every other refusal of the request's own fields does.
+		if isRole {
+			if err := roleLaneProjectError(lane); err != nil {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
+				return
+			}
+		}
+		// The judgement of the topic below, the transport's, the sender stamp's read and the
+		// publish take this deadline from the caller's own context, so this route too answers a
+		// bus it cannot reach rather than spend the caller's attempt; a role send takes its own.
+		// The size check takes none: its read of the connection's limit waits at most
+		// bus.ConnLockWait, whatever is left of this deadline (refuseTooLargeToPublish).
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
+		defer cancel()
+		if refuseTooLargeToPublish(w, d, record, item) {
+			return
+		}
 		// Every topic that would deliver to no session is refused by name: a session reads
 		// only what its own consumer holds, so such a publish would reach nobody, now or later;
 		// nothing retries into success, so it is the 400 the refusals above answer rather than a
@@ -1831,29 +1857,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// loses the message, and a publish of one it does not reaches nobody either way. A NATS
 		// user that may not read the stream refuses on the subjects it holds, which are all it
 		// will ever have. The refusal comes before the sender limit's take, so such a publish keeps
-		// its 400 at any count. That judgement, the transport's, the sender stamp's read and the
-		// publish take this deadline from the caller's own context, so this route too answers a bus
-		// it cannot reach rather than spend the caller's attempt; a role send takes its own.
-		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
-		defer cancelBudget()
-		ctx, cancel := clock.WithShownDeadline(budget)
-		defer cancel()
+		// its 400 at any count.
 		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
-			return
-		}
-		// A Legion role named under a project it does not work for is refused as POST
-		// /v1/roles/set refuses its claim (roleLaneProjectError): its claim is keyed on the bare
-		// name, so the send would reach the holder of the role's own project. It comes before the
-		// sender limit's take, as every other refusal of the request's own fields does.
-		if isRole {
-			if err := roleLaneProjectError(lane); err != nil {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
-				return
-			}
-		}
-		if refuseTooLargeToPublish(w, d, record, item) {
 			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
@@ -2745,6 +2752,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// the revision of the record the route decided on, which it reads again
 			// and decides again once where that record moved in between.
 			IfClaimRevision *uint64 `json:"if_claim_revision"`
+			// The conditional route accepts an unheld role, this session, or its named predecessor.
+			IfHolderSessionID json.RawMessage `json:"if_holder_session_id"`
 			// The client instance of the process making this claim: the id its plugin
 			// minted at its own start, the same one its registration carries
 			// (subscribeHandler's client_instance_id). The claim records it as the
@@ -2762,6 +2771,22 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.SessionID = strings.TrimSpace(body.SessionID)
 		body.Role = strings.TrimSpace(body.Role)
 		body.ClientInstanceID = strings.TrimSpace(body.ClientInstanceID)
+		conditional := r.URL.Path == "/v1/roles/set-if-holder"
+		if !conditional && len(body.IfHolderSessionID) != 0 {
+			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id requires the conditional role route", "if_holder_session_id")
+			return
+		}
+		if len(body.IfHolderSessionID) != 0 {
+			var holder string
+			if err := json.Unmarshal(body.IfHolderSessionID, &holder); err != nil || strings.TrimSpace(string(body.IfHolderSessionID)) == "null" || strings.TrimSpace(holder) != body.SessionID {
+				writeJSONError(w, http.StatusBadRequest, "if_holder_session_id must match session_id", "if_holder_session_id")
+				return
+			}
+		}
+		if conditional && body.IfClaimRevision != nil {
+			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id cannot be combined with if_claim_revision")
+			return
+		}
 		if body.SessionID == "" {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -2972,7 +2997,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// standing claim's call instead (roleOwnSessionVerdict, which reads no session record,
 		// since a session id names no process).
 		decideSoftClaim := func() (supersedable []string, claim store.RoleClaim, verdict roleSupersession, err error) {
-			claim, err = d.registry.RoleClaim(ctx, body.Role)
+			if conditional {
+				claim, err = d.registry.RoleClaimFromLeader(ctx, body.Role)
+			} else {
+				claim, err = d.registry.RoleClaim(ctx, body.Role)
+			}
 			if err != nil {
 				return nil, store.RoleClaim{}, roleUnclaimed, fmt.Errorf("read role holder: %w", err)
 			}
@@ -3036,6 +3065,38 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			var claim store.RoleClaim
 			verdict := roleUnclaimed
 			ifClaimRevision := body.IfClaimRevision
+			if conditional {
+				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
+				if readErr != nil {
+					if errors.Is(readErr, store.ErrMalformedRoleClaim) {
+						writeRoleClaimUnreadable(w, body.Role, readErr)
+					} else {
+						writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
+					}
+					return
+				}
+				// The predecessor is supplied by the caller, not authenticated here. A worker
+				// keeps the registration's predecessor fixed across retries. The condition
+				// prevents that worker from taking a third session's role by mistake; a caller
+				// can already make an unconditional set through the original route.
+				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
+					scope := edgeScopeOf(r, nil)
+					named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, standing.HolderSessionID)
+					if namedErr != nil {
+						writeBusUnavailable(w, namedErr)
+					} else if !named {
+						writeJSON(w, http.StatusConflict, roleHeldElsewhere(body.Role))
+					} else {
+						writeJSON(w, http.StatusConflict, map[string]any{
+							"error": "role held by another session", "role": body.Role,
+							"holder": standing.HolderSessionID, "code": "holder_condition_failed",
+						})
+					}
+					return
+				}
+				revision := standing.Revision
+				ifClaimRevision = &revision
+			}
 			if body.Soft {
 				var decideErr error
 				supersedable, claim, verdict, decideErr = decideSoftClaim()
@@ -3077,15 +3138,16 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
 			item, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:         body.SessionID,
-				MachineID:         machineID,
-				ClientInstanceID:  claimantInstanceID,
-				Role:              body.Role,
-				PreviousSessionID: previous,
-				Soft:              body.Soft,
-				IfClaimRevision:   ifClaimRevision,
-				Supersedable:      supersedable,
-				BeforeTry:         tries.beforeTry,
+				SessionID:           body.SessionID,
+				MachineID:           machineID,
+				ClientInstanceID:    claimantInstanceID,
+				Role:                body.Role,
+				PreviousSessionID:   previous,
+				Soft:                body.Soft,
+				IfClaimRevision:     ifClaimRevision,
+				ReadClaimFromLeader: conditional,
+				Supersedable:        supersedable,
+				BeforeTry:           tries.beforeTry,
 			})
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.
@@ -3098,11 +3160,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					}
 				}
 				w.Header().Set("Retry-After", "1")
-				writeJSONError(w, http.StatusServiceUnavailable, message)
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
 				return
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
 			mismatch := errors.As(err, &stale)
+			if mismatch && conditional && ctx.Err() == nil {
+				continue
+			}
 			if mismatch && attempt == 0 && body.Soft && body.IfClaimRevision == nil {
 				// The record this decision rested on was replaced between the read and the
 				// write. Decide again on the record that stands now, and with the decision
@@ -4561,6 +4626,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removed})
 	})
 	v1.HandleFunc("/v1/roles/set", roleSetHandler(d, machineID, logger))
+	v1.HandleFunc("/v1/roles/set-if-holder", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d))
