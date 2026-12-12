@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -153,12 +154,12 @@ func (s *Store) StartBaseline(ctx context.Context, at FrontierRead, baseline Bas
 }
 
 // commitFrontier writes next, with a fresh nonce and, for a new baseline, the wall clock's time,
-// at at's revision through the store's handle: a compare-and-set (bus.KeyValue.Update), never a
-// Create, which would write over a marker newer than at. A read of another bucket incarnation is
-// refused unsent, since its revision names a place in a stream the bucket no longer holds. A write
-// that landed is taken into the copy (put); one the bucket refused, or that found the bucket gone,
-// answers the leader's read; one whose answer was lost is read back by its nonce
-// (resolveFrontier).
+// at at's revision through the store's handle: a compare-and-set sent under ctx
+// (bus.KeyValue.UpdateWithin), so it ends with ctx, never a Create, which would write over a marker
+// newer than at. A read of another bucket incarnation is refused unsent, since its revision names a
+// place in a stream the bucket no longer holds. A write that landed is taken into the copy (put);
+// one the bucket refused, or that found the bucket gone, answers the leader's read; one whose
+// answer was lost is read back by its nonce (resolveFrontier).
 func (s *Store) commitFrontier(ctx context.Context, at FrontierRead, next Frontier, baseline bool) (FrontierCommit, error) {
 	w, kv, epoch, err := s.handle()
 	if err != nil {
@@ -178,7 +179,7 @@ func (s *Store) commitFrontier(ctx context.Context, at FrontierRead, next Fronti
 	if err != nil {
 		return FrontierCommit{}, err
 	}
-	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(FrontierKey, value, at.Revision) })
+	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, FrontierKey, value, at.Revision) })
 	switch {
 	case answered && err == nil:
 		s.put(w, epoch, FrontierKey, row{epoch: epoch, revision: revision, frontier: &next})
@@ -230,14 +231,15 @@ func (s *Store) ResolveFrontier(ctx context.Context, candidate Frontier) (Fronti
 	return FrontierCommit{Record: candidate, Current: current}, nil
 }
 
-// storedNothing reports whether err, a write's answered error, says the write stored nothing: a
-// refusal the server answered (a *nats.APIError), one the bus made before sending
-// (bus.ErrRefused), or no stream there to take it (nats.ErrNoStreamResponse, nats.ErrNoResponders),
-// which a write to a deleted bucket answers. Any other error may follow a write that landed.
+// storedNothing reports whether err, the answered error of a write sent through the bucket's
+// jetstream handle (bus.KeyValue.UpdateWithin), says the write stored nothing: a refusal the server
+// answered (a *nats.APIError, as the bus names the jetstream package's), one the bus made before
+// sending (bus.ErrRefused), or no stream there to take it (jetstream.ErrNoStreamResponse, the
+// jetstream package's name for a publish the server answered "no responders"), which a write to a
+// deleted bucket answers. Any other error may follow a write that landed.
 func storedNothing(err error) bool {
 	var refused *nats.APIError
-	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) ||
-		errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, nats.ErrNoResponders)
+	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }
 
 // foundGone reports, as a non-nil error, that err, a read's or a write's error through a handle of
