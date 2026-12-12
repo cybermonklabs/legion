@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-    The outbox decoder reads unknown noncritical fields and reports rows it cannot read. Payload rewrites keep unknown fields.
+    The outbox decoder reads unknown noncritical fields and reports rows it cannot read, including a row whose key differs from a field's name only in case. Payload rewrites keep unknown fields, and a coalescing write skips a row it cannot read.
 time: 2026-12-11T17:09:31Z
 custom:
     Issue: pr8992
