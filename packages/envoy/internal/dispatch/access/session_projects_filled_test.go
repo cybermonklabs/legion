@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -345,10 +346,19 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 
 // functionCalls runs sql with args on a connection of its own, with sequential scans off, on which
 // auto_explain sends the client, as a notice, the analyzed plan of every statement the connection
-// runs, those a function runs included, and answers the plan of each statement whose query text
-// names reads: each call of session_clause_visible for route_roster_session_projects, which only a
-// clause's function reads. A connection that sent no plan of sql itself fails the test, since its
-// silence about the calls would then say nothing.
+// runs, those a function runs included, and answers the plan of each statement other than sql
+// whose plan reads the relation reads anywhere in its tree, subplans and init plans included. A
+// function with a stored (SQL-standard) body gives auto_explain no query text for its statement,
+// since the executor hands it the function's prosrc, which is empty for such a body, so a call is
+// known by the relation its plan reads. Both rule functions read route_roster_session_projects,
+// and only session_clause_visible runs in the reads that pass it; session_content_visible alone
+// reads session_owners. The connection plans every statement generically (plan_cache_mode =
+// force_generic_plan), so each call is planned without its argument values, as PostgreSQL 16,
+// which production runs, plans these statements: PostgreSQL 18 would otherwise plan a call with
+// them substituted, and for an open viewer of a deployment with no private project
+// session_clause_visible's CASE would fold to a bare Result that scans no table, so a call would
+// read no relation the test can know it by. A connection that sent no plan of sql itself fails the
+// test, since its silence about the calls would then say nothing.
 func functionCalls(t *testing.T, database *store.Store, reads, sql string, args ...any) []json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -370,6 +380,7 @@ func functionCalls(t *testing.T, database *store.Store, reads, sql string, args 
 		`set auto_explain.log_level = notice`,
 		`set client_min_messages = notice`,
 		`set enable_seqscan = off`,
+		`set plan_cache_mode = force_generic_plan`,
 	} {
 		if _, err := connection.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -392,10 +403,11 @@ func functionCalls(t *testing.T, database *store.Store, reads, sql string, args 
 		if err := json.Unmarshal([]byte(message[start:]), &entry); err != nil {
 			t.Fatalf("read the plan auto_explain sent: %v\n%s", err, message)
 		}
-		switch {
-		case entry.Query == sql:
+		if entry.Query == sql {
 			ranItself = true
-		case strings.Contains(entry.Query, reads):
+			continue
+		}
+		if slices.ContainsFunc(explaintest.Scans(t, entry.Plan), func(scan explaintest.Scan) bool { return scan.Relation == reads }) {
 			calls = append(calls, entry.Plan)
 		}
 	}
