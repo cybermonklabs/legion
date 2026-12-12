@@ -3950,9 +3950,11 @@ const (
 //     and each role counts its entries apart, so a start of a step the key has left, a level
 //     resume that waited among them (record.SuperviseRequest.LevelResume), would otherwise pass
 //     the other fences on the run of the key's next step and re-role the claim back. A root
-//     architect is not held to it, and nor is a claim that runs no run at the generation: the send
-//     drops that start's task (workflowRuntime.stepStands), which holds a task to the claim's run
-//     by the same rule under the machine's lock.
+//     architect is not held to it, and nor is a start whose claim runs no run at the generation
+//     (the zero run, record.Run.Claim empty). Past the step fence that is only a retro's start,
+//     whose step fence reads the run's open retro rather than the claim's run (stepStandsIn). The
+//     send holds a task that carries an entry or a plan task to the claim's run by the same rule
+//     under the machine's lock (workflowRuntime.stepStands).
 //   - A start of a phase entry (stepStart) is of no entry below the one its role stands on: the
 //     entry its latest raise wrote on the run the start's claim works (record.Run.Entry,
 //     startEntry), the numbering being one count for each issue and role. A row below that number
@@ -3965,9 +3967,10 @@ const (
 //     task for it (supervise.Claim.GivenEntry).
 //
 // stands reads the step fence (stepStandsIn), and is called for a row that names a phase alone.
-// readEntry reads the entry the role stands on and the run that holds it (startEntry), and is
-// called for the entry fence alone, the one that reads it. The entry and run it read are answered
-// beside the fence, and 0 and the zero run where the fence did not read them.
+// readEntry reads the entry the role stands on and the run that holds it (startEntry). It is called
+// once, for a step start alone (stepStart), and its answer serves both the run fence and the entry
+// fence. The entry and run it read are answered beside the fence, and 0 and the zero run where the
+// fence did not read them.
 func startFenceOf(issue record.Issue, payload record.SuperviseRequest, stands func() (bool, error),
 	readEntry func() (int64, record.Run, error)) (startFence, int64, record.Run, error) {
 	if payload.Generation != issue.GenerationOf(payload.Op, payload.Role) {
@@ -4104,13 +4107,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
 	// row names — its look and the look's id (checkLookHolds) where every other row is fenced on the
-	// generation, the phase and the entry (startFenceOf), and logs the fence it failed. So are the
-	// two starts of the retro Legion runs after a close: the start of the retro's agent
+	// generation, the phase, the run and the entry (startFenceOf), and logs the fence it failed. So
+	// are the two starts of the retro Legion runs after a close: the start of the retro's agent
 	// (RetroRun), its task's or the wake of the agent the idle release released, is fenced on the
 	// run's open retro and its agent (retroHolds), and the wake of a tree root's architect for a
 	// finding that retro publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRun is the run of the start's claim, read once by startFenceOf's entry fence.
+	// roleRun is the run of the start's claim, read once by startFenceOf for its run and entry fences.
 	// The design gate's first-phase fence reads its move from the same run (firstPhaseStart).
 	// An architect start or a start that reads no entry keeps the zero run.
 	var roleRun record.Run
