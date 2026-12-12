@@ -297,7 +297,8 @@ function writeShared(dir: string, runInputs: unknown, resources: unknown): void 
 
 /**
  * writeBaseRun writes a base run's shared files and its analysis' cache pressure into dir: by
- * default a share of 0.6 and a valid pair of reads of the embedding commit.
+ * default a share of 0.6 and a valid pair of reads of the embedding commit, over its load span,
+ * which a head is compared with, and over its whole measured window alike.
  */
 function writeBaseRun(
   dir: string,
@@ -307,20 +308,21 @@ function writeBaseRun(
 ): void {
   mkdirSync(dir, { recursive: true });
   writeShared(dir, runInputs, resources);
+  const span = {
+    read_share: {
+      read_share: pressure.share === undefined ? 0.6 : pressure.share,
+      accesses: 1000,
+    },
+  };
+  const pair = { valid: pressure.validPair ?? true, ms_per_block_read: 1 };
   writeFileSync(
     join(dir, "analysis.json"),
     JSON.stringify({
       postgres_container: { counted: true },
       pressure: {
-        measured_window: {
-          read_share: {
-            read_share: pressure.share === undefined ? 0.6 : pressure.share,
-            accesses: 1000,
-          },
-        },
-        time_per_block_read: {
-          measured_window: { valid: pressure.validPair ?? true, ms_per_block_read: 1 },
-        },
+        load_span: span,
+        measured_window: span,
+        time_per_block_read: { load_span: pair, measured_window: pair },
       },
     })
   );
@@ -340,8 +342,28 @@ interface Case {
   transactions?: Tx[];
   /** The measured load's end in run.json, LOCK_END by default: it runs on through the lock-wait phase. */
   loadEndUs?: number;
-  /** The lock-wait phase's start in run.json, LOAD_END by default (inside the measured load). */
+  /** The lock-wait phase's start in run.json, LOAD_END by default: the load span's end. */
   lockStartUs?: number;
+  /**
+   * "none": a drive with no lock-wait phase (--lock-waits none), whose inputs say so, whose
+   * measured window ends with the load span (its load ends at LOAD_END by default) and which
+   * writes no lock-waits.json.
+   */
+  lockWaitPhase?: "none";
+  /**
+   * The reads at the load span's end: the moment they began in run.json (LOAD_END and 5 ms by
+   * default), pg_stat_statements' rows there (by default the measured load's end's), and
+   * embeddings_cosine's blocks read and found in the buffer cache from the measured window's start
+   * to there (by default indexAccesses).
+   */
+  loadSpanReadUs?: number;
+  loadSpanEndStatements?: StatementRow[];
+  loadSpanAccesses?: { read: number; hit: number };
+  /**
+   * The measured load's records (load/measured/requests.ndjson.gz); by default every request the
+   * inputs' rates schedule from LOAD_START until the load's end, each sent 2 ms after its slot.
+   */
+  requests?: Record<string, unknown>[];
   /** R3's reading of the measured window (r3.json). */
   r3?: R3Case;
   /** R3's reading of the cold phase (r3-cold.json). */
@@ -1032,6 +1054,15 @@ function writeRun(c: Case): string {
   const loadEnd = failover
     ? VALIDATION_END + extra
     : LOAD_END + (c.coldCase === undefined ? 0 : extra);
+  // A drive's inputs, which say whether it ran its lock-wait phase, and its measured load's end in
+  // run.json: the load runs on through the phase, or ends with the load span where there is none.
+  const noPhase = c.coldCase === undefined && c.lockWaitPhase === "none";
+  const runInputs = noPhase
+    ? { ...(c.inputs ?? inputs), lock_wait_phase: "none" }
+    : (c.inputs ?? inputs);
+  const runLoadEnd =
+    c.coldCase === undefined ? (c.loadEndUs ?? (noPhase ? LOAD_END : LOCK_END + extra)) : loadEnd;
+  const spanEnd = LOAD_START + Number(runInputs.duration_s) * S;
   const columns = [
     "pid",
     "backend_type",
@@ -1133,10 +1164,20 @@ function writeRun(c: Case): string {
       cold_load_start_us: COLD_LOAD_START,
       cold_load_end_us: COLD_LOAD_END,
       load_start_us: loadStart,
-      // A drive's measured load runs on until its lock-wait phase has ended inside it.
-      load_end_us: c.coldCase === undefined ? (c.loadEndUs ?? LOCK_END + extra) : loadEnd,
+      // A drive's measured load runs on until its lock-wait phase, after the load span, has ended
+      // inside it; a drive with no lock-wait phase ends its load with the load span.
+      load_end_us: runLoadEnd,
       ...(c.coldCase === undefined
-        ? { lock_waits_start_us: c.lockStartUs ?? LOAD_END, lock_waits_end_us: LOCK_END + extra }
+        ? {
+            load_span_end_us: spanEnd,
+            load_span_read_us: c.loadSpanReadUs ?? spanEnd + 0.005 * S,
+            ...(noPhase
+              ? {}
+              : {
+                  lock_waits_start_us: c.lockStartUs ?? LOAD_END,
+                  lock_waits_end_us: LOCK_END + extra,
+                }),
+          }
         : {
             cold_case: {
               case: c.coldCase.case,
@@ -1167,7 +1208,7 @@ function writeRun(c: Case): string {
           }),
       tail_s: 1,
       logs: { boot1: "logs/boot1.log", measured: "logs/measured.log", stub: "logs/stub.log" },
-      inputs: c.inputs ?? inputs,
+      inputs: runInputs,
     })
   );
   for (const [phase, from, to] of [
@@ -1182,6 +1223,35 @@ function writeRun(c: Case): string {
         load_end_us: to,
         kinds: { edit: { sent: 1, ok: 1, transport_errors: 0, statuses: { "200": 1 } } },
       })
+    );
+  }
+  // A drive's measured load's records: every request the rates schedule from LOAD_START until the
+  // load's end, each sent 2 ms after its slot.
+  if (c.coldCase === undefined) {
+    const rates = runInputs.rates as Record<string, number>;
+    const requests =
+      c.requests ??
+      Object.entries(rates)
+        .filter(([, rate]) => rate > 0)
+        .flatMap(([kind, rate]) => {
+          const records: Record<string, unknown>[] = [];
+          for (let index = 0; LOAD_START + (index * S) / rate < runLoadEnd; index++) {
+            const scheduled = LOAD_START + Math.round((index * S) / rate);
+            records.push({
+              kind,
+              index,
+              scheduled_us: scheduled,
+              sent_us: scheduled + 2000,
+              end_us: scheduled + 50_000,
+              status: 200,
+              bytes: 2,
+            });
+          }
+          return records;
+        });
+    writeFileSync(
+      join(dir, "load", "measured", "requests.ndjson.gz"),
+      gzipSync(requests.map((request) => `${JSON.stringify(request)}\n`).join(""))
     );
   }
   if (c.coldCase !== undefined) {
@@ -1263,11 +1333,23 @@ function writeRun(c: Case): string {
   }
   const indexBytes = c.indexBytes ?? 8192 * 3000;
   const accesses = c.indexAccesses ?? { read: 600, hit: 400 };
+  const spanAccesses = c.loadSpanAccesses ?? accesses;
   for (const [n, [label, at, read, hit]] of (
     [
       ["cold-start", WINDOW_START - 0.1 * S, 500, 700],
       ["measured-start", LOAD_START - 0.05 * S, 1000, 1000],
       ["measured-end", LOAD_END + 0.05 * S, 1000 + accesses.read, 1000 + accesses.hit],
+      // A drive's read at its load span's end.
+      ...(c.coldCase === undefined
+        ? ([
+            [
+              "load-span-end",
+              spanEnd + 0.01 * S,
+              1000 + spanAccesses.read,
+              1000 + spanAccesses.hit,
+            ],
+          ] as const)
+        : []),
     ] as const
   ).entries()) {
     writeFileSync(
@@ -1305,7 +1387,7 @@ function writeRun(c: Case): string {
     );
   }
   writePostgresRecords(dir);
-  writeShared(dir, c.inputs ?? inputs, RESOURCES);
+  writeShared(dir, runInputs, RESOURCES);
   if (c.settings !== undefined) {
     writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(c.settings));
   }
@@ -1346,6 +1428,14 @@ function writeRun(c: Case): string {
           ],
         ] as const)),
     ["statements-measured-end.json", c.measuredEndStatements ?? whole],
+    ...(c.coldCase === undefined
+      ? ([
+          [
+            "statements-load-span-end.json",
+            c.loadSpanEndStatements ?? c.measuredEndStatements ?? whole,
+          ],
+        ] as const)
+      : []),
   ] as const) {
     writeFileSync(join(dir, name), JSON.stringify(snapshot(rows)));
     const state = c.statementStates?.[name];
@@ -1383,46 +1473,48 @@ function writeRun(c: Case): string {
     writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...verdict, Pass: pass }));
     writeFileSync(join(dir, `${name}.status`), pass ? "0\n" : "1\n");
   }
-  writeFileSync(
-    join(dir, "lock-waits.json"),
-    JSON.stringify({
-      version: 3,
-      plan: (c.inputs ?? inputs).lock_waits,
-      database: "st_run",
-      started_us: LOAD_END,
-      ended_us: LOCK_END,
-      sessions: [
-        {
-          role: "holder",
-          pid: LOCK_HOLD.holder,
-          backend_start_us: BACKEND_START,
-          application_name: "short-transactions-holder",
-        },
-        {
-          role: "watch",
-          pid: LOCK_HOLD.watch,
-          backend_start_us: BACKEND_START,
-          application_name: "short-transactions-watch",
-        },
-        {
-          role: "stage",
-          pid: LOCK_HOLD.stage,
-          backend_start_us: BACKEND_START,
-          application_name: "short-transactions-staging",
-        },
-      ],
-      waits: c.waits ?? headWaits(),
-      failures: [],
-      capture: {
-        tables: 200,
-        missing: [],
-        installed_us: LOAD_END,
-        removed_us: LOCK_END,
-        overhead: { statements: 2000, plain_us: 10, unwatched_us: 30, watched_us: 1100 },
+  // A drive's lock-wait phase's record, which a drive with no lock-wait phase does not write.
+  if (!noPhase)
+    writeFileSync(
+      join(dir, "lock-waits.json"),
+      JSON.stringify({
+        version: 3,
+        plan: runInputs.lock_waits,
+        database: "st_run",
+        started_us: LOAD_END,
+        ended_us: LOCK_END,
+        sessions: [
+          {
+            role: "holder",
+            pid: LOCK_HOLD.holder,
+            backend_start_us: BACKEND_START,
+            application_name: "short-transactions-holder",
+          },
+          {
+            role: "watch",
+            pid: LOCK_HOLD.watch,
+            backend_start_us: BACKEND_START,
+            application_name: "short-transactions-watch",
+          },
+          {
+            role: "stage",
+            pid: LOCK_HOLD.stage,
+            backend_start_us: BACKEND_START,
+            application_name: "short-transactions-staging",
+          },
+        ],
+        waits: c.waits ?? headWaits(),
         failures: [],
-      },
-    })
-  );
+        capture: {
+          tables: 200,
+          missing: [],
+          installed_us: LOAD_END,
+          removed_us: LOCK_END,
+          overhead: { statements: 2000, plain_us: 10, unwatched_us: 30, watched_us: 1100 },
+          failures: [],
+        },
+      })
+    );
   if (c.clock !== null) {
     const outage = c.coldCase === undefined ? [] : [{ from: COLD_STOP, to: COLD_START + 0.05 * S }];
     const samples = pacedSamples(T0, WINDOW_END + extra + 2 * S, [
@@ -1511,6 +1603,25 @@ type Pair = Record<string, unknown> & {
   ms_per_block_read: number | null;
 };
 
+/** A share of embeddings_cosine's block accesses as analysis.json reports it (indexShare). */
+type Share = Record<string, unknown> & {
+  valid: boolean;
+  read_share: number | null;
+  accesses: number | null;
+  problems: string[];
+};
+
+/** The measured load's request schedule over one span, as analysis.json reports it (requestSpan). */
+interface RequestSpan {
+  from: string;
+  to: string;
+  length_s: number;
+  kinds: Record<
+    string,
+    { recipe_rate: number; planned: number; scheduled: number; sent: number; rate_per_s: number }
+  >;
+}
+
 /** What the cases read of analysis.json. */
 interface Analysis {
   exit: number | null;
@@ -1536,6 +1647,7 @@ interface Analysis {
       }
     > & { failover_window: unknown };
   };
+  inputs: Record<string, unknown>;
   lock_waits_not_driven: { id: string; reason: string }[];
   lock_waits: { id: string; contention: { verdict: string | null } | null }[];
   failures: string[];
@@ -1555,7 +1667,19 @@ interface Analysis {
     transactions: Record<string, unknown>[];
     unknown: Record<string, unknown> & { r3_coverage: unknown[]; r3_gaps: unknown[] };
   };
-  phases: { cold: Record<string, unknown> & { definition: Record<string, unknown> } };
+  phases: {
+    cold: Record<string, unknown> & { definition: Record<string, unknown> };
+    measured: Record<string, unknown> & {
+      load_span: { from: string; to: string; length_s: number; reads_at: string | null } | null;
+      lock_wait_phase: "drives" | "none" | null;
+      request_schedule: {
+        load_span?: RequestSpan;
+        drives?: RequestSpan | null;
+        through_last_drive?: RequestSpan;
+        problems: string[];
+      } | null;
+    };
+  };
   resources: Record<string, unknown>;
   transactions: Record<string, unknown>;
   pressure: {
@@ -1566,21 +1690,22 @@ interface Analysis {
     index_to_shared_buffers: number | null;
     cache_preparation: Record<string, unknown> | null;
     meaning_catalog_floor: Record<string, unknown>;
-    measured_window: {
-      read_share: {
-        valid: boolean;
-        read_share: number | null;
-        accesses: number | null;
-        problems: string[];
-      };
-    };
+    load_span: { read_share: Share } | null;
+    measured_window: { read_share: Share };
     time_per_block_read: {
+      load_span: Pair | null;
       measured_window: Pair;
       production: { pair: Pair; sha256: string; reads_at: string[] } | null;
       storage: string;
+      measured_window_storage: string;
     };
     hnsw_insert_cost: Record<string, unknown>;
-    compared_run: { dir: string; same: Record<string, boolean>; pressure: unknown } | null;
+    compared_run: {
+      dir: string;
+      same: Record<string, boolean>;
+      inputs_differ: string[] | null;
+      pressure: unknown;
+    } | null;
   };
   io_wait_alone_on_slower_storage: string[];
 }
@@ -3167,14 +3292,19 @@ test.each<[string, Case]>([
     { measuredEndStatements: wholeWith({ ...COMMIT_END, queryid: "other" }) },
   ],
 ])("a pair of reads rejects %s", (problem, given) => {
-  const noPair =
-    "the measured window has no valid pair of reads of the embedding commit's statement";
-  for (const expectation of ["head", "baseline"] as const) {
+  // The load span's end read follows the measured load's end read by default, so both of the
+  // head's pairs fail; the base's pair rule holds over its load span.
+  for (const [expectation, noPair] of [
+    ["head", "the measured window has no valid pair of reads of the embedding commit's statement"],
+    ["head", "the load span has no valid pair of reads of the embedding commit's statement"],
+    ["baseline", "the load span has no valid pair of reads of the embedding commit's statement"],
+  ] as const) {
     const result = analyze(writeRun(given), expectation);
     expect(result.exit).toBe(1);
     expect(result.failures).toContainEqual(expect.stringContaining(noPair));
     expect(result.failures).toContainEqual(expect.stringContaining(problem));
     expect(result.pressure.time_per_block_read.measured_window.ms_per_block_read).toBeNull();
+    expect(result.pressure.time_per_block_read.load_span?.ms_per_block_read).toBeNull();
   }
 });
 
@@ -3213,41 +3343,58 @@ test("a window whose first read holds the entry from before the window pairs it 
 
 const WINDOW_READS =
   "the measured window's start (statements-measured-start.json) and the measured load's end (statements-measured-end.json)";
+const SPAN_READS =
+  "the measured window's start (statements-measured-start.json) and the load span's end (statements-load-span-end.json)";
 
-test.each<[string, Partial<typeof STATEMENTS_STATE>, string]>([
+test.each<[string, Partial<typeof STATEMENTS_STATE>, (reads: string) => string]>([
   [
     "a dealloc count that rose",
     { dealloc: 3 },
-    `pg_stat_statements evicted entries between ${WINDOW_READS}: its dealloc count went from 0 to 3`,
+    (reads) =>
+      `pg_stat_statements evicted entries between ${reads}: its dealloc count went from 0 to 3`,
   ],
   [
     "a postmaster start that differs",
     { postmaster_start_us: T0 + 30 * S },
-    `PostgreSQL restarted between ${WINDOW_READS}: its postmaster start went from 2027-01-15T07:00:00.000Z (${T0 - 3600 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
+    (reads) =>
+      `PostgreSQL restarted between ${reads}: its postmaster start went from 2027-01-15T07:00:00.000Z (${T0 - 3600 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
   ],
   [
     "a stats_reset that differs",
     { stats_reset_us: T0 + 30 * S },
-    `pg_stat_statements was reset between ${WINDOW_READS}: its stats_reset went from 2027-01-15T06:00:00.000Z (${T0 - 7200 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
+    (reads) =>
+      `pg_stat_statements was reset between ${reads}: its stats_reset went from 2027-01-15T06:00:00.000Z (${T0 - 7200 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
   ],
 ])("a pair of reads with %s between them is no pair", (_, end, problem) => {
   // The entry and its counters pair as the default run's do; only the end read's record of
-  // pg_stat_statements' own state differs from the start read's.
-  for (const expectation of ["head", "baseline"] as const) {
-    const result = analyze(
-      writeRun({ statementStates: { "statements-measured-end.json": end } }),
-      expectation
-    );
+  // pg_stat_statements' own state differs from the start read's. The load span's pair is the base's
+  // and the head's; the whole measured window's is the head's too.
+  for (const [expectation, file, span, reads] of [
+    ["head", "statements-measured-end.json", "measured_window", WINDOW_READS],
+    ["head", "statements-load-span-end.json", "load_span", SPAN_READS],
+    ["baseline", "statements-load-span-end.json", "load_span", SPAN_READS],
+  ] as const) {
+    const result = analyze(writeRun({ statementStates: { [file]: end } }), expectation);
     expect(result.exit).toBe(1);
     expect(result.failures).toContain(
-      `the measured window has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${problem}`
+      `${span === "load_span" ? "the load span" : "the measured window"} has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${problem(reads)}`
     );
-    expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+    expect(result.pressure.time_per_block_read[span]).toMatchObject({
       valid: false,
-      problems: [problem],
+      problems: [problem(reads)],
       ms_per_block_read: null,
     });
   }
+  // A base's pair rule holds over its load span: its whole window's pair is reported, not failed.
+  const base = analyze(
+    writeRun({ statementStates: { "statements-measured-end.json": end } }),
+    "baseline"
+  );
+  expect(base.pressure.time_per_block_read.measured_window.valid).toBe(false);
+  expect(base.pressure.time_per_block_read.load_span?.valid).toBe(true);
+  expect(base.failures).not.toContainEqual(
+    expect.stringContaining("the measured window has no valid pair")
+  );
 });
 
 test("a read with no record of pg_stat_statements' own state is no part of a pair, in the analysis and the early summary", () => {
@@ -3613,8 +3760,9 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
     "baseline"
   );
   expect(under.exit).toBe(1);
+  // The floor holds over the load span, whose end read follows the window's accesses by default.
   expect(under.failures).toEqual([
-    `the measured window read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, ${floor}`,
+    `the load span read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, ${floor}`,
   ]);
   // The head, whose own fix may remove index accesses, records its share and is not held to it.
   const head = analyze(writeRun({ indexAccesses: { read: 400, hit: 600 } }), "head");
@@ -3691,6 +3839,413 @@ const RAN_GENERATION = {
   blocks_after: { blks_hit: 910, blks_read: 405, other_client_backends: 0, taken_us: T0 + 110_000 },
 };
 
+/** isoOf is a time of the cases as the analysis prints it. */
+function isoOf(micros: number): string {
+  return new Date(micros / 1000).toISOString();
+}
+
+/**
+ * noPhaseBaseRun is a base run with no lock-wait phase (--lock-waits none): its measured window
+ * ends with the load span, each R1 group has a transaction past 5 s that R3 confirms long, and no
+ * moved wait is driven, each wait's control being a drive of its own.
+ */
+function noPhaseBaseRun(extra: Case = {}): string {
+  const groups = baselineTransactions().slice(0, R1_STATEMENTS.length);
+  return writeRun({
+    lockWaitPhase: "none",
+    transactions: groups,
+    r3: { Transactions: groups.map((tx) => r3Of(tx, 7000)) },
+    ...extra,
+  });
+}
+
+/** editRequests are the measured load's records of edits begun at these times, in order. */
+function editRequests(times: number[]): Record<string, unknown>[] {
+  return times.map((t, index) => ({
+    kind: "edit",
+    index,
+    scheduled_us: t,
+    sent_us: t + 2000,
+    end_us: t + 50_000,
+    status: 200,
+    bytes: 2,
+  }));
+}
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both", () => {
+  // From the measured window's start to the load span's end: 300 blocks of embeddings_cosine read
+  // and 100 found, a share of 0.75, and the embedding commit's 15 blocks read in 15 ms, 1 ms a
+  // block. Over the whole window: 600 read and 400 found, 0.6, and 30 blocks in 25 ms, 0.833 ms.
+  const span: Case = {
+    loadSpanAccesses: { read: 300, hit: 100 },
+    loadSpanEndStatements: wholeWith(commitRow(2, 4, 25, 20)),
+  };
+  const head = analyze(writeRun(span), "head");
+  expect(head.failures).toEqual([]);
+  expectProtectedPathsPass(head);
+  expect(head.pressure.load_span?.read_share).toMatchObject({
+    valid: true,
+    read_share: 0.75,
+    accesses: 400,
+  });
+  expect(head.pressure.measured_window.read_share).toMatchObject({
+    valid: true,
+    read_share: 0.6,
+    accesses: 1000,
+  });
+  expect(head.pressure.time_per_block_read.load_span).toMatchObject({
+    valid: true,
+    shared_blks_read: 15,
+    ms_per_block_read: 1,
+  });
+  expect(head.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    ms_per_block_read: 25 / 30,
+  });
+  expect(head.phases.measured.load_span).toEqual({
+    from: isoOf(LOAD_START),
+    to: isoOf(LOAD_END),
+    length_s: 1,
+    reads_at: isoOf(LOAD_END + 0.005 * S),
+  });
+  // The base decides on its load span: the floor holds there, and not over its whole window.
+  const spanUnder = analyze(
+    noPhaseBaseRun({ loadSpanAccesses: { read: 400, hit: 600 } }),
+    "baseline"
+  );
+  expect(spanUnder.failures).toEqual([
+    "the load span read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, below the base's floor of 0.521, so it is no run under production's cache pressure",
+  ]);
+  const windowUnder = analyze(
+    noPhaseBaseRun({
+      indexAccesses: { read: 400, hit: 600 },
+      loadSpanAccesses: { read: 600, hit: 400 },
+    }),
+    "baseline"
+  );
+  expect(windowUnder.failures).toEqual([]);
+  expect(windowUnder.pressure.measured_window.read_share.read_share).toBe(0.4);
+  // 30 blocks read in 10 ms over the whole window, 0.333 ms a block: faster than production's.
+  const windowFaster: Case = {
+    measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)),
+    loadSpanEndStatements: wholeWith(COMMIT_END),
+  };
+  // A base's whole window is reported, its load span decides; at the head every rule holds over
+  // the whole window as well, storage no faster than production's among them.
+  expect(analyze(noPhaseBaseRun(windowFaster), "baseline").failures).toEqual([]);
+  const fast = analyze(writeRun(windowFaster), "head");
+  expect(fast.exit).toBe(1);
+  expect(fast.pressure.time_per_block_read.storage).toBe("slower");
+  expect(fast.pressure.time_per_block_read.measured_window_storage).toBe("faster");
+  expect(fast.failures).toEqual([
+    expect.stringMatching(
+      /^the drive's storage is faster per block read than production's \(0\.333.* ms against 0\.6869.* ms\), so its pass does not count: run it again on storage no faster than production's; it is faster over the whole measured window \(0\.333.* ms\)$/
+    ),
+  ]);
+  // Where the head may warm the cache, the floor holds over both spans.
+  const warmed = analyze(
+    writeRun({
+      catalogGeneration: RAN_GENERATION,
+      indexAccesses: { read: 400, hit: 600 },
+      loadSpanAccesses: { read: 600, hit: 400 },
+    }),
+    "head"
+  );
+  expect(warmed.failures).toEqual([
+    "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run, which can warm the cache its window reads, so the load span and the whole measured window each need the base's floor of 0.521; it read 0.600 of embeddings_cosine's block accesses from outside the buffer cache over the load span and 0.400 over the whole measured window",
+  ]);
+}, 60_000);
+
+test("load span: a head run with no lock-wait phase is refused, and a base run with none is accepted as the base", () => {
+  const head = analyze(writeRun({ lockWaitPhase: "none" }), "head");
+  expect(head.exit).toBe(1);
+  expect(head.phases.measured.lock_wait_phase).toBe("none");
+  expect(head.failures).toContainEqual(
+    "the head ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and a head window that ends before its last lock-wait drive ends does not count"
+  );
+  const base = analyze(noPhaseBaseRun(), "baseline");
+  expect(base.failures).toEqual([]);
+  expectProtectedPathsPass(base);
+  expect(base.inputs.lock_wait_phase).toBe("none");
+  expect(base.phases.measured.lock_wait_phase).toBe("none");
+  expect(base.lock_waits).toEqual([]);
+  expect(base.notes).toContainEqual(
+    expect.stringMatching(
+      /^the base ran no lock-wait phase \(--lock-waits none\): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database/
+    )
+  );
+  // The same base with the phase in its inputs is a drive that ran none: the phase's record is
+  // missing and no wait was driven.
+  const unrecorded = writeRun({ lockWaitPhase: "none" });
+  writeFileSync(join(unrecorded, "inputs.json"), JSON.stringify(inputs));
+  const runJson = JSON.parse(readFileSync(join(unrecorded, "run.json"), "utf8"));
+  writeFileSync(join(unrecorded, "run.json"), JSON.stringify({ ...runJson, inputs }));
+  expect(analyze(unrecorded, "baseline").failures).toContainEqual(
+    "lock-waits.json is missing: the run holds no lock-wait phase"
+  );
+});
+
+test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails", () => {
+  // The default load sends one edit a second, the recipe's rate, through the end of the last
+  // drive: one in the 1 s load span and 29 in the drives' 28.7 s after it.
+  const head = analyze(writeRun({}), "head");
+  expect(head.failures).toEqual([]);
+  expect(head.phases.measured.request_schedule).toMatchObject({
+    load_span: {
+      from: isoOf(LOAD_START),
+      to: isoOf(LOAD_END),
+      length_s: 1,
+      kinds: { edit: { recipe_rate: 1, planned: 1, scheduled: 1, sent: 1, rate_per_s: 1 } },
+    },
+    drives: {
+      from: isoOf(LOAD_END),
+      to: isoOf(LOCK_END),
+      kinds: { edit: { recipe_rate: 1, planned: 29, scheduled: 29, sent: 29 } },
+    },
+    through_last_drive: { kinds: { edit: { planned: 30, sent: 30 } } },
+    problems: [],
+  });
+  // A load that stopped 10 s in, while its process ran on to the last drive's end.
+  const stoppedAt = Array.from({ length: 10 }, (_, n) => LOAD_START + n * S);
+  const stopped = analyze(writeRun({ requests: editRequests(stoppedAt) }), "head");
+  expect(stopped.exit).toBe(1);
+  expect(stopped.phases.measured.request_schedule?.drives?.kinds.edit).toMatchObject({
+    planned: 29,
+    sent: 9,
+  });
+  expect(stopped.failures).toEqual([
+    `the measured load began to send 10 edit requests from the load span's start (${isoOf(LOAD_START)}) through the end of the last lock-wait drive (${isoOf(LOCK_END)}), where the recipe's 1/s puts 30, and its last edit request at ${isoOf(LOAD_START + 9 * S + 2000)}: it stopped or fell below the recipe's rate before then`,
+  ]);
+  // A load that fell to one edit every 2 s once the load span ended.
+  const slowAt = [LOAD_START, ...Array.from({ length: 15 }, (_, n) => LOAD_END + 2 * n * S)];
+  const slow = analyze(writeRun({ requests: editRequests(slowAt) }), "head");
+  expect(slow.exit).toBe(1);
+  expect(slow.failures).toEqual([
+    expect.stringMatching(/^the measured load began to send 16 edit requests .* puts 30, /),
+  ]);
+  // With no records of its requests, the head's rate is not shown.
+  const unread = writeRun({});
+  rmSync(join(unread, "load", "measured", "requests.ndjson.gz"));
+  expect(analyze(unread, "head").failures).toEqual([
+    "load/measured/requests.ndjson.gz is missing, so the load's rate from the load span's start through the last lock-wait drive is not shown",
+  ]);
+}, 60_000);
+
+test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match", () => {
+  // The base's window ends with its load span, 28.7 s before the head's, whose drives run on; the
+  // head names the lock-wait phase's binaries, which the base starts none of.
+  const headInputs = {
+    ...inputs,
+    natsd_sha256: "a".repeat(64),
+    listener_sha256: "b".repeat(64),
+    oidc_issuer_sha256: "c".repeat(64),
+  };
+  const base = noPhaseBaseRun();
+  expect(analyze(base, "baseline").failures).toEqual([]);
+  const flags = ["--production-io", PRODUCTION_IO, "--compared-run", base];
+  const headDir = writeRun({ inputs: headInputs });
+  const head = analyzeRaw(headDir, "head", flags);
+  expect(head.failures).toEqual([]);
+  expect(head.pressure.compared_run).toMatchObject({
+    same: { "inputs.json": true, "resources.json": true, "postgres-settings.json": true },
+    inputs_differ: [],
+  });
+  // --match-run's own comparison, as the drive runs it before its setup.
+  const match = (ours: string) =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "match-inputs",
+      "--inputs",
+      ours,
+      "--compared",
+      join(base, "inputs.json"),
+    ]);
+  const same = match(join(headDir, "inputs.json"));
+  expect(same.exitCode).toBe(0);
+  expect(same.stdout.toString()).toBe("");
+  // A head whose cold phase, load span, rate or concurrency is not the base's does not match.
+  for (const [change, key] of [
+    [{ cold_s: 11 }, "cold_s"],
+    [{ duration_s: 2 }, "duration_s"],
+    [{ rates: { ...(inputs.rates as Record<string, number>), edit: 2 } }, "rates"],
+    [{ concurrency: 8 }, "concurrency"],
+  ] as const) {
+    const path = join(work, `match-${runs++}.json`);
+    writeFileSync(path, JSON.stringify({ ...headInputs, ...change }));
+    const refused = match(path);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout.toString()).toStartWith(`${key}: `);
+  }
+  const otherCold = analyzeRaw(writeRun({ inputs: { ...headInputs, cold_s: 11 } }), "head", flags);
+  expect(otherCold.failures).toEqual([
+    `inputs.json is not the compared base run's (${base}): cold_s differ`,
+  ]);
+}, 60_000);
+
+test("load span: reads off the load span's end, a phase that starts inside the load span, or a missing read leave no load span", () => {
+  for (const readUs of [LOAD_END + 11 * S, LOAD_END - 0.1 * S]) {
+    const off = analyze(writeRun({ loadSpanReadUs: readUs }), "head");
+    expect(off.exit).toBe(1);
+    expect(off.failures).toEqual([
+      `the reads at the load span's end began at ${isoOf(readUs)}, not within 10 s after the load span's end (${isoOf(LOAD_END)})`,
+    ]);
+  }
+  const inside = analyze(writeRun({ lockStartUs: LOAD_END - 0.5 * S }), "head");
+  expect(inside.failures).toContainEqual(
+    `the lock-wait phase started at ${isoOf(LOAD_END - 0.5 * S)}, before the load span ended at ${isoOf(LOAD_END)}, so the load span held drives that a base run without them does not`
+  );
+  for (const file of ["statements-load-span-end.json", "cache-state-load-span-end.json"]) {
+    const dir = writeRun({});
+    rmSync(join(dir, file));
+    const missing = analyze(dir, "baseline");
+    expect(missing.exit).toBe(1);
+    expect(missing.failures).toContainEqual(expect.stringContaining(`${file} is missing`));
+  }
+}, 60_000);
+
+test("load span: inputs records whether the drive runs its lock-wait phase", () => {
+  const zero = "0".repeat(64);
+  const made = (...flags: string[]) =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "inputs",
+      "--fixture-fingerprint",
+      zero,
+      "--loadgen-sha256",
+      zero,
+      "--stub-port",
+      "18443",
+      "--query-vectors-sha256",
+      zero,
+      "--recipe-sha256",
+      zero,
+      ...flags,
+    ]);
+  expect(JSON.parse(made().stdout.toString()).lock_wait_phase).toBe("drives");
+  expect(JSON.parse(made("--lock-waits", "none").stdout.toString()).lock_wait_phase).toBe("none");
+  const refused = made("--lock-waits", "some");
+  expect(refused.exitCode).toBe(2);
+  expect(refused.stderr.toString()).toContain("--lock-waits must be drives or none");
+});
+
+test("load span: st_load_span_reads reads pg_stat_statements and shared_buffers at the load span's end while the load runs on", () => {
+  const stOut = join(work, `load-span-reads-${runs++}`);
+  mkdirSync(join(stOut, "logs"), { recursive: true });
+  // Each read records its arguments and its time; the load is a process that must outlast the span.
+  const reads = (load: string, after: number) =>
+    recipeShell(
+      ["st_load_span_reads", "st_now_us"],
+      `
+set -euo pipefail
+st_out=$1
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+st_statements() { printf 'statements %s %s %s %s\\n' "$1" "$2" "$3" "$(st_now_us)" >>"$st_out/reads.log"; }
+st_cache_state() { printf 'cache-state %s %s %s\\n' "$1" "$2" "$(st_now_us)" >>"$st_out/reads.log"; }
+sleep ${load} &
+load=$!
+trap 'kill "$load" 2>/dev/null || true' EXIT
+end_us=$(($(st_now_us) + ${after}))
+load_span_read_us=""
+st_load_span_reads "$end_us" stats admin st_run "$load"
+kill -0 "$load"
+printf 'end=%s read=%s\\n' "$end_us" "$load_span_read_us"`,
+      [stOut],
+      {}
+    );
+  const ran = reads("30", 1_500_000);
+  expect(ran.exitCode).toBe(0);
+  const [, end, read] = /end=(\d+) read=(\d+)/.exec(ran.stdout.toString()) ?? [];
+  expect(Number(read)).toBeGreaterThanOrEqual(Number(end));
+  const lines = readFileSync(join(stOut, "reads.log"), "utf8").trim().split("\n");
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toStartWith(`statements stats st_run ${stOut}/statements-load-span-end.json `);
+  expect(lines[1]).toStartWith("cache-state admin load-span-end ");
+  for (const line of lines)
+    expect(Number(line.split(" ").at(-1))).toBeGreaterThanOrEqual(Number(end));
+  // A load that exits before the span's end fails the drive, and nothing is read.
+  rmSync(join(stOut, "reads.log"));
+  const gone = reads("0.2", 3_000_000);
+  expect(gone.exitCode).toBe(1);
+  expect(gone.stderr.toString()).toContain(
+    "short-transactions.sh: the measured load exited before the load span ended"
+  );
+  expect(existsSync(join(stOut, "reads.log"))).toBe(false);
+}, 20_000);
+
+test("load span: drive --lock-waits none takes none of the lock-wait phase's binaries or its bound, and goes on without them", () => {
+  const root = join(work, `lock-waits-none-${runs++}`);
+  const stubs = join(root, "stubs");
+  mkdirSync(stubs, { recursive: true });
+  // The commands the drive requires, last on PATH, so a host's own run first; none runs before
+  // the refusals this reads.
+  for (const name of [
+    "bun",
+    "cmp",
+    "curl",
+    "diff",
+    "grep",
+    "openssl",
+    "psql",
+    "python3",
+    "sha256sum",
+    "timeout",
+  ]) {
+    writeFileSync(join(stubs, name), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(stubs, name), 0o755);
+  }
+  const drive = (...flags: string[]) =>
+    Bun.spawnSync(
+      [
+        "bash",
+        join(import.meta.dir, "short-transactions.sh"),
+        "drive",
+        "--admin-dsn-env",
+        "ST_LIMIT_ADMIN",
+        "--app-dsn-env",
+        "ST_LIMIT_APP",
+        "--fixture-dir",
+        root,
+        "--database",
+        "lock_waits_none_run",
+        "--server-commit",
+        "0".repeat(40),
+        "--loadgen-binary",
+        process.execPath,
+        "--out",
+        join(root, `out-${runs++}`),
+        ...flags,
+      ],
+      { env: { ...process.env, PATH: `${process.env.PATH}:${stubs}` } }
+    );
+  for (const flags of [
+    ["--lock-waits", "none", "--natsd-binary", process.execPath],
+    ["--lock-waits", "none", "--lock-wait-limit", "600"],
+  ]) {
+    const refused = drive(...flags);
+    expect(refused.stderr.toString()).toContain(
+      "short-transactions.sh: --lock-waits none runs no lock-wait phase and takes no --natsd-binary, --listener-binary, --oidc-issuer-binary or --lock-wait-limit"
+    );
+    expect(refused.exitCode).toBe(2);
+  }
+  const other = drive("--lock-waits", "some");
+  expect(other.stderr.toString()).toContain(
+    "short-transactions.sh: --lock-waits must be drives or none"
+  );
+  expect(other.exitCode).toBe(2);
+  // A drive with its phase, the default, needs the phase's binaries.
+  expect(drive().stderr.toString()).toContain(
+    "short-transactions.sh: drive needs --natsd-binary, --listener-binary and --oidc-issuer-binary"
+  );
+  // With none, the drive goes on to its next refusal: this directory holds no fixture.
+  const none = drive("--lock-waits", "none");
+  expect(none.stderr.toString()).toContain(
+    "short-transactions.sh: --fixture-dir holds no fixture.json"
+  );
+  expect(none.exitCode).toBe(2);
+});
+
 test("review finding 2 (v18 review): a head that ran a meaning catalog generator its base did not is held to the base's 0.521 floor", () => {
   const warmed = analyze(
     writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: RAN_GENERATION }),
@@ -3699,7 +4254,7 @@ test("review finding 2 (v18 review): a head that ran a meaning catalog generator
   expect(warmed.exit).toBe(1);
   expect(warmed.failures).toEqual([
     // The default compared base leaves no run.json, so its generation is unknown, not "did not run".
-    "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run, which can warm the cache its window reads, so the window needs the base's floor of 0.521; it read 0.400 of embeddings_cosine's block accesses from outside the buffer cache",
+    "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run, which can warm the cache its window reads, so the load span and the whole measured window each need the base's floor of 0.521; it read 0.400 of embeddings_cosine's block accesses from outside the buffer cache over the load span and 0.400 over the whole measured window",
   ]);
   expect(warmed.pressure.meaning_catalog_floor).toMatchObject({
     binds: true,

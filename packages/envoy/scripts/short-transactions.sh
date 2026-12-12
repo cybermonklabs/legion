@@ -25,9 +25,10 @@
 #                   empty directory, whose cluster postgres-start then starts for a drive
 #   drive           copy the fixture, start the named server on the copy through
 #                   packages/dispatch/e2e/acceptance/lib-baseline.sh, restart it at the window's
-#                   start, sample pg_stat_activity, drive the load, then hold each lock the head
-#                   moves out of its transaction while the request or pass that takes it waits,
-#                   and analyze the run
+#                   start, sample pg_stat_activity, drive the load, read pg_stat_statements and
+#                   shared_buffers at its load span's end, then (unless --lock-waits none) hold each
+#                   lock the head moves out of its transaction while the request or pass that takes
+#                   it waits, and analyze the run
 #   cold-case       a drive's preparation, first boot and cold phase, then the measured load, under
 #                   which PostgreSQL stops (cleanly for restart, with no shutdown checkpoint for
 #                   failover), every file of its data directory is dropped from the page cache, and
@@ -73,14 +74,16 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
        short-transactions.sh restore --archive FILE --sha256 HEX --dir DIR --port N
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
-                                   --loadgen-binary PATH --natsd-binary PATH
-                                   --listener-binary PATH --oidc-issuer-binary PATH --out DIR
+                                   --loadgen-binary PATH --out DIR
+                                   ([--lock-waits drives] --natsd-binary PATH
+                                    --listener-binary PATH --oidc-issuer-binary PATH
+                                    [--lock-wait-limit S] | --lock-waits none)
                                    [--rate kind=r,...] [--concurrency N] [--cold-s N]
                                    [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
                                    [--r3-reader PATH] [--expect baseline|head|none]
                                    [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
-                                   [--fill-limit S] [--lock-wait-limit S] [--keep-database]
+                                   [--fill-limit S] [--keep-database]
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
@@ -1702,6 +1705,7 @@ st_drive() {
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
+  local lock_waits=drives lock_wait_limit_given=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -1729,20 +1733,28 @@ st_drive() {
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
       --fill-limit) fill_limit=${2:-}; st_value "$1" "$fill_limit"; shift 2 ;;
-      --lock-wait-limit) lock_wait_limit=${2:-}; st_value "$1" "$lock_wait_limit"; shift 2 ;;
+      --lock-wait-limit) lock_wait_limit=${2:-}; st_value "$1" "$lock_wait_limit"; lock_wait_limit_given=1; shift 2 ;;
+      --lock-waits) lock_waits=${2:-}; st_value "$1" "$lock_waits"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
   done
   [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$out" ]] ||
     st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary and --out"
-  # A drive's lock-wait phase runs a NATS server, an Envoy listener and an identity issuer; a cold
-  # case runs no lock-wait phase and needs R3's reader, since its window is judged on R3's coverage.
-  if [[ -z "$st_case" ]]; then
+  # A drive runs its lock-wait phase after the load span (--lock-waits drives, the default), with a
+  # NATS server, an Envoy listener and an identity issuer, or none (--lock-waits none), as a base
+  # may: its measured window then ends with the load span. A cold case runs no lock-wait phase and
+  # needs R3's reader, since its window is judged on R3's coverage.
+  [[ "$lock_waits" == drives || "$lock_waits" == none ]] || st_refuse "--lock-waits must be drives or none"
+  if [[ -n "$st_case" ]]; then
+    [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
+    lock_waits=none
+  elif [[ "$lock_waits" == drives ]]; then
     [[ -n "$natsd" && -n "$listener" && -n "$oidc_issuer" ]] ||
       st_refuse "drive needs --natsd-binary, --listener-binary and --oidc-issuer-binary"
   else
-    [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
+    [[ -z "$natsd" && -z "$listener" && -z "$oidc_issuer" && -z "$lock_wait_limit_given" ]] ||
+      st_refuse "--lock-waits none runs no lock-wait phase and takes no --natsd-binary, --listener-binary, --oidc-issuer-binary or --lock-wait-limit"
   fi
   require_commands bun cmp curl diff grep openssl psql python3 sha256sum timeout
   st_database_name --database "$database"
@@ -1832,12 +1844,18 @@ st_drive() {
   [[ -z "$cold" ]] || inputs_args+=(--cold-s "$cold")
   [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
   [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
+  inputs_args+=(--lock-waits "$lock_waits")
   local inputs_status=0
   bun "$st_ts" inputs "${inputs_args[@]}" >"$st_out/inputs.json" || inputs_status=$?
   [[ "$inputs_status" -eq 0 ]] || exit "$inputs_status"
   if [[ -n "$match" ]]; then
-    cmp -s "$st_out/inputs.json" "$match/inputs.json" ||
-      st_refuse "the inputs differ from --match-run's: $(diff "$match/inputs.json" "$st_out/inputs.json" | tr '\n' ' ')"
+    # The compared run's inputs but the lock-wait phase's (short-transactions.ts inputsDiffer): a
+    # base whose window ends with the load span stands beside a head whose window goes on through
+    # its drives, on the same fixture, cache preparation, cold phase, load span, rates and
+    # concurrency.
+    local differ
+    differ="$(bun "$st_ts" match-inputs --inputs "$st_out/inputs.json" --compared "$match/inputs.json")" ||
+      st_refuse "the inputs differ from --match-run's: $(printf '%s' "$differ" | tr '\n' ' ')"
     # A compared run runs on the same processors, memory and PostgreSQL settings (shared_buffers
     # and track_io_timing among them) as the run it is compared with.
     local same
@@ -1918,8 +1936,9 @@ SQL
     "$server_binary_sha256"
   # A drive's write capture (short-transactions.ts installWriteCapture) is made now, with no
   # Dispatch process running: making a trigger while the load writes would queue that table's
-  # writers behind it, and the lock-wait phase runs inside the measured load. It is removed once
-  # the measured server has stopped (st_drive_window).
+  # writers behind it, and the lock-wait phase runs inside the measured load. A drive with no
+  # lock-wait phase makes it too, so the load span of either arm runs under the same triggers. It
+  # is removed once the measured server has stopped (st_drive_window).
   if [[ -z "$st_case" ]]; then
     ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture install --database-env ST_CAPTURE_DATABASE \
       --record "$st_out/capture.json" >"$st_out/logs/capture.log" 2>&1 ||
@@ -1969,7 +1988,7 @@ SQL
   # pg_stat_statements before it, so an entry the first boot made is still there, with its
   # stats_since, when the window reads it (st_statements).
   local window_start="" cold_load_start_us="" cold_load_end_us="" load_start_us="" load_end_us=""
-  local lock_start_us="" lock_end_us="" lock_status=0
+  local load_span_end_us="" load_span_read_us="" lock_start_us="" lock_end_us="" lock_status=0
   local stop_us="" stopped_us="" postmaster_start_us="" ready_us="" statements_start_us="" reconnected_us=""
   local embedder_paused_us="" embedder_resumed_us="" primed_calls=0
   local client_release_us="" setup_load_start_us="" setup_load_end_us=""
@@ -2037,10 +2056,16 @@ SQL
     fi
   else
     manifest+=(
-      "lock_waits_start_us:n=$lock_start_us"
-      "lock_waits_end_us:n=$lock_end_us"
-      "lock_waits_status:n=$lock_status"
+      "load_span_end_us:n=$load_span_end_us"
+      "load_span_read_us:n=$load_span_read_us"
     )
+    if [[ "$lock_waits" == drives ]]; then
+      manifest+=(
+        "lock_waits_start_us:n=$lock_start_us"
+        "lock_waits_end_us:n=$lock_end_us"
+        "lock_waits_status:n=$lock_status"
+      )
+    fi
   fi
   manifest+=(
     "meaning_catalog_generation:json=$st_out/meaning-catalog-generation.json"
@@ -2097,20 +2122,43 @@ st_lock_wait_phase() {
     "failure:s=$failure"
 }
 
+# st_load_span_reads END_US STATS_CONNINFO ADMIN_CONNINFO DATABASE [LOAD_PID]: the reads at the load
+# span's end, END_US (the measured load's start and the inputs' duration_s). It waits until then,
+# in steps of at most a second, while the load goes on, and fails the drive should LOAD_PID, a load
+# that must outlast the span, exit first. It then sets the caller's load_span_read_us to the moment
+# it begins and reads pg_stat_statements (statements-load-span-end.json, with its -info.json) and
+# shared_buffers' state with every index's block reads and hits (cache-state-load-span-end.json),
+# as at the measured window's start and end. It stops nothing: the load runs on through the reads.
+st_load_span_reads() {
+  local end_us=$1 stats=$2 admin=$3 database=$4 load_pid=${5:-} now_us left_us
+  while now_us="$(st_now_us)" && ((now_us < end_us)); do
+    [[ -z "$load_pid" ]] || kill -0 "$load_pid" 2>/dev/null ||
+      st_die "the measured load exited before the load span ended: $(tail -n 5 "$st_out/logs/load-measured.log" 2>/dev/null)"
+    left_us=$((end_us - now_us))
+    ((left_us <= 1000000)) || left_us=1000000
+    sleep "$((left_us / 1000000)).$(printf '%06d' "$((left_us % 1000000))")"
+  done
+  load_span_read_us=$now_us
+  st_statements "$stats" "$database" "$st_out/statements-load-span-end.json"
+  st_cache_state "$admin" load-span-end
+}
+
 # st_drive_window: a drive's window, inside st_drive, whose locals it reads and sets.
 st_drive_window() {
   # The window: the cold phase from the measured boot, then the measured window of the same load,
   # with no prewarm and no other cache preparation between them (inputs.json, cache_preparation).
-  # pg_stat_statements is read before the measured boot (statements-cold-start.json), at the
-  # measured window's start and end, and after the tail, and nothing resets it, so the embedding
-  # commit's entry the first boot or the cold phase made is in the read at the measured window's
-  # start: the window's statements are the difference of two readings of the same entries
-  # (short-transactions.ts statementPair), and the cold phase's the difference from the read before
-  # the measured boot to the one at the measured window's start. shared_buffers' state and the block
-  # reads and hits of every index of embeddings are read before the measured boot and at the
-  # measured window's start and end (cache-state-*.json). No step restarts PostgreSQL or drops a
-  # cache: the cold phase runs on what the copy and the first boot left in shared_buffers and in the
-  # page cache.
+  # The measured window's first ${duration_s} s are its load span, which the base and the head
+  # compare. pg_stat_statements is read before the measured boot (statements-cold-start.json), at
+  # the measured window's start, at the load span's end, at the measured window's end and after the
+  # tail, and nothing resets it, so the embedding commit's entry the first boot or the cold phase
+  # made is in the read at the measured window's start: a span's statements are the difference of
+  # two readings of the same entries (short-transactions.ts statementPair), and the cold phase's
+  # the difference from the read before the measured boot to the one at the measured window's
+  # start. shared_buffers' state and the block reads and hits of every index of embeddings are read
+  # before the measured boot, at the measured window's start, at the load span's end and at the
+  # measured window's end (cache-state-*.json). No step restarts PostgreSQL or drops a cache: the
+  # cold phase runs on what the copy and the first boot left in shared_buffers and in the page
+  # cache.
   st_cache_state "$admin_conninfo" cold-start
   st_statements "$stats_conninfo" "$database" "$st_out/statements-cold-start.json"
   window_start="$(st_now_us)"
@@ -2123,25 +2171,24 @@ st_drive_window() {
     st_die "the cold phase's load failed"
   st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
   st_cache_state "$admin_conninfo" measured-start
-  # The lock-wait phase runs inside the measured window, under its load: each lock wait the head
-  # moves out of its transaction that a request reaches (short-transactions.ts SITES) is held by a
-  # session of the recipe's own while the real request, the pass it arms or a second boot of the
-  # server, that takes it waits (short-transactions.ts lock-waits). The measured load runs its
-  # ${duration_s} s and then on until the phase has ended (load --until), so the load runs through
-  # every drive and the window is at least its length. A second boot runs the program
-  # st_write_boot_script writes, which boots this drive's binary through the harness with the
-  # ST_BOOT_* settings below and stops it once its site has ended; its log is kept as
-  # logs/boot-<site>.log. The phase writes lock-waits.json whatever it finds; a wait it could not
-  # drive whole fails the analysis rather than the drive, so the run's evidence is kept whole. The
-  # window and R3's span run to the tail after the load.
-  st_write_boot_script "$st_work/second-boot.sh"
-  st_log "the lock-wait phase's NATS server and Envoy listener start (logs/natsd.log, logs/listener.log)"
-  st_start_listener "$natsd" "$listener" "$oidc_issuer"
-  st_log "the measured window: the load runs for ${duration_s} s and on until the lock-wait phase ends (logs/load-measured.log)"
+  # The measured window: the load runs ${duration_s} s, the load span, at the inputs' rates and
+  # concurrency, from the start it writes to its --ready file. A drive with its lock-wait phase
+  # (--lock-waits drives) then runs the phase under the same load, which goes on at the same rates
+  # until the phase has ended (load --until): every drive runs under the load, and the load span
+  # holds none of them, as the load span of a base run without them holds none. A drive with no
+  # lock-wait phase (--lock-waits none) ends its measured window with the load span. The window and
+  # R3's span run to the tail after the load.
+  local load_until=()
+  if [[ "$lock_waits" == drives ]]; then
+    load_until=(--until "$st_work/lock-waits.done")
+    st_log "the measured window: the load span runs ${duration_s} s, and the load on until the lock-wait phase after it ends (logs/load-measured.log)"
+  else
+    st_log "the measured window: the load span runs ${duration_s} s, and the window ends with it (logs/load-measured.log)"
+  fi
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
     --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/measured" \
-    --until "$st_work/lock-waits.done" --ready "$st_work/load.ready" >"$st_out/logs/load-measured.log" 2>&1 &
+    "${load_until[@]}" --ready "$st_work/load.ready" >"$st_out/logs/load-measured.log" 2>&1 &
   st_load_pid=$!
   local load_waited=0
   until [[ -s "$st_work/load.ready" ]]; do
@@ -2150,23 +2197,47 @@ st_drive_window() {
     sleep 0.2
     load_waited=$((load_waited + 1))
   done
-  lock_start_us="$(st_now_us)"
-  # Each site's start and end line, with its time, goes to the Job's own output as well as the
-  # phase's log, and --lock-wait-limit bounds the whole phase (st_lock_wait_phase).
-  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
-  ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
-    ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
-    ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
-    ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
-    ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
-    ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
-    st_lock_wait_phase "$lock_wait_limit" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
-    --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
-    --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
-    --listener-token-file "$st_listener_identity" --phase-limit-s "$lock_wait_limit"
-  lock_end_us="$(st_now_us)"
-  : >"$st_work/lock-waits.done"
+  local load_ready_us
+  load_ready_us="$(<"$st_work/load.ready")"
+  [[ "$load_ready_us" =~ ^[0-9]+$ ]] || st_die "the measured load's ready file holds no start: '$load_ready_us'"
+  load_span_end_us=$((load_ready_us + duration_s * 1000000))
+  st_log "the load span ends at $(date -u -d "@$((load_span_end_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ), where pg_stat_statements and shared_buffers are read while the load goes on (statements-load-span-end.json, cache-state-load-span-end.json)"
+  if [[ "$lock_waits" == drives ]]; then
+    # The load runs on past the load span until the phase has ended, so it must outlast the span.
+    st_load_span_reads "$load_span_end_us" "$stats_conninfo" "$admin_conninfo" "$database" "$st_load_pid"
+    # The lock-wait phase runs inside the measured window after the load span, under its load:
+    # each lock wait the head moves out of its transaction that a request reaches
+    # (short-transactions.ts SITES) is held by a session of the recipe's own while the real
+    # request, the pass it arms or a second boot of the server, that takes it waits
+    # (short-transactions.ts lock-waits). Its NATS server, Envoy listener and identity issuer start
+    # here too, after the load span. A second boot runs the program st_write_boot_script writes,
+    # which boots this drive's binary through the harness with the ST_BOOT_* settings below and
+    # stops it once its site has ended; its log is kept as logs/boot-<site>.log. The phase writes
+    # lock-waits.json whatever it finds; a wait it could not drive whole fails the analysis rather
+    # than the drive, so the run's evidence is kept whole.
+    st_write_boot_script "$st_work/second-boot.sh"
+    st_log "the lock-wait phase's NATS server and Envoy listener start (logs/natsd.log, logs/listener.log)"
+    st_start_listener "$natsd" "$listener" "$oidc_issuer"
+    lock_start_us="$(st_now_us)"
+    # Each site's start and end line, with its time, goes to the Job's own output as well as the
+    # phase's log, and --lock-wait-limit bounds the whole phase (st_lock_wait_phase).
+    st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
+    ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+      ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
+      ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
+      ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
+      ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
+      ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
+      st_lock_wait_phase "$lock_wait_limit" bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+      --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
+      --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
+      --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
+      --listener-token-file "$st_listener_identity" --phase-limit-s "$lock_wait_limit"
+    lock_end_us="$(st_now_us)"
+    : >"$st_work/lock-waits.done"
+  else
+    st_load_span_reads "$load_span_end_us" "$stats_conninfo" "$admin_conninfo" "$database"
+  fi
   local load_status=0
   wait "$st_load_pid" || load_status=$?
   st_load_pid=""
@@ -2186,9 +2257,11 @@ st_drive_window() {
   load_keys="$(bun "$st_ts" get --file "$st_out/load/measured/summary.json" --keys load_start_us,load_end_us)" ||
     st_die "could not read the measured window's load summary"
   { read -r load_start_us; read -r load_end_us; } <<<"$load_keys"
-  [[ "$lock_status" -ne 2 ]] ||
-    st_die "the lock-wait phase refused its inputs: $(tail -n 5 "$st_out/logs/lock-waits.log")"
-  st_log "the lock-wait phase exited $lock_status (logs/lock-waits.log, lock-waits.json)"
+  if [[ "$lock_waits" == drives ]]; then
+    [[ "$lock_status" -ne 2 ]] ||
+      st_die "the lock-wait phase refused its inputs: $(tail -n 5 "$st_out/logs/lock-waits.log")"
+    st_log "the lock-wait phase exited $lock_status (logs/lock-waits.log, lock-waits.json)"
+  fi
   sleep "$st_tail_s"
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
   sleep "$st_settle_s"
@@ -2213,10 +2286,9 @@ st_drive_window() {
   # R3's reading program over both boots' logs, twice: r3-cold.json judges the measured boot from
   # its observer's start record (the window's start where it wrote none) to the measured window's
   # start, the cold phase; r3.json judges the measured window, from its load's start to the end of
-  # the tail after that load, which ran on until the lock-wait phase inside it had ended. The
-  # restart between the two boots is a stretch no process
-  # covers, which the reader never passes. Each writes its verdict as JSON and as text, and exits
-  # 0 only on a pass.
+  # the tail after that load, which ran on until a lock-wait phase after the load span had ended.
+  # The restart between the two boots is a stretch no process covers, which the reader never
+  # passes. Each writes its verdict as JSON and as text, and exits 0 only on a pass.
   local observed cold_from="" cold_to="" measured_from="" to=""
   if [[ -n "$r3" ]]; then
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
@@ -2508,7 +2580,7 @@ st_cold_case() {
       --dir) st_case_dir=${2:-}; st_value "$1" "$st_case_dir"; shift 2 ;;
       --event-at-s) st_event_at=${2:-}; st_value "$1" "$st_event_at"; shift 2 ;;
       --reconnect-limit) st_reconnect_limit=${2:-}; st_value "$1" "$st_reconnect_limit"; shift 2 ;;
-      --natsd-binary | --listener-binary | --oidc-issuer-binary)
+      --natsd-binary | --listener-binary | --oidc-issuer-binary | --lock-waits)
         st_refuse "cold-case runs no lock-wait phase and takes no $1" ;;
       *) args+=("$1"); shift ;;
     esac

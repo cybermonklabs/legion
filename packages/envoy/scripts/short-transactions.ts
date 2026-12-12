@@ -7,7 +7,9 @@
 // recipe's section of packages/envoy/loadtest/README.md, "The transaction recipe", is its manual.
 //
 //   inputs     writes the canonical load inputs (rates, concurrency, length, sampling, the lock-wait
-//              plan) that a baseline run and a head run must share byte for byte
+//              plan and whether the run drives it) that a baseline run and a head run must share
+//   match-inputs  names each input two runs' inputs.json files hold apart, leaving out the
+//              lock-wait phase's own (--match-run)
 //   query-vectors  writes the stub embedder's -query-vectors file: each search query of the
 //              fixture answered with one vector the seed wrote
 //   docs       creates the fixture's editable documents through Dispatch's API
@@ -76,10 +78,11 @@ const KINDS: Kind[] = [
 const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
 
   inputs    [--rate kind=r,...] [--concurrency N] [--cold-s N] [--duration-s N]
-            [--sample-interval-ms N]
+            [--sample-interval-ms N] [--lock-waits drives|none]
             --fixture-fingerprint SHA256 --loadgen-sha256 SHA256 --stub-port N
             --query-vectors-sha256 SHA256 --recipe-sha256 SHA256 [--r3-reader-sha256 SHA256]
             [--natsd-sha256 SHA256] [--listener-sha256 SHA256] [--oidc-issuer-sha256 SHA256]
+  match-inputs --inputs FILE --compared FILE
   query-vectors --queries FILE --vector FILE --out FILE
   docs      --url URL --token-env NAME --project KEY --count N --large-every N --out FILE
   preflight --url URL --token-env NAME --fixture FILE --commit SHA --out FILE [--server-log FILE]
@@ -126,6 +129,7 @@ function main(argv: string[]): Promise<number> {
   }
   const handlers: Record<string, (flags: Flags, items: string[]) => Promise<number>> = {
     inputs: runInputs,
+    "match-inputs": runMatchInputs,
     "query-vectors": runQueryVectors,
     docs: runDocs,
     preflight: runPreflight,
@@ -334,7 +338,10 @@ export function postgresScramVerifier(password: string, salt = randomBytes(16)):
 
 // --- inputs ---------------------------------------------------------------------------------------
 
-/** Inputs are what a baseline run and a head run must share: the shell compares their bytes. */
+/**
+ * Inputs are what a baseline run and a head run must share: every one but the lock-wait phase's
+ * own (LOCK_WAIT_INPUTS), which inputsDiffer leaves out.
+ */
 interface Inputs {
   rates: Record<Kind, number>;
   concurrency: number;
@@ -343,13 +350,23 @@ interface Inputs {
    * the first boot left.
    */
   cold_s: number;
-  /** The measured window's load, after the cold phase. */
+  /**
+   * The load span's length: the measured window's load, after the cold phase, at these rates and
+   * this concurrency. The arms compare their cache pressure and time per block read over it.
+   */
   duration_s: number;
   /** The cache state the window starts from and every step that warms it (CACHE_PREPARATION). */
   cache_preparation: typeof CACHE_PREPARATION;
   sample_interval_ms: number;
-  /** The lock-wait phase that follows the load (LockPlan). */
+  /** The lock-wait phase a drive runs inside the measured load, after the load span (LockPlan). */
   lock_waits: LockPlan;
+  /**
+   * Whether the drive runs that phase: "drives", where the load goes on past the load span until
+   * the last drive has ended, or "none", where the measured window ends with the load span, as a
+   * base's may, its moved waits' controls driven apart. A head runs "drives". Inputs that name
+   * neither are a run that drove the phase.
+   */
+  lock_wait_phase: LockWaitPhase;
   fixture_fingerprint: string;
   loadgen_sha256: string;
   stub_port: number;
@@ -390,10 +407,10 @@ const DEFAULT_RATES: Record<Kind, number> = {
 
 const DEFAULT_CONCURRENCY = 16;
 
-/** The measured window's load length when the caller names none. */
+/** The load span's length when the caller names none. */
 const DEFAULT_DURATION_S = 720;
 
-/** The shortest measured window the recipe runs: the verification asks for at least 10 minutes. */
+/** The shortest load span the recipe runs: the verification asks for at least 10 minutes. */
 const MIN_DURATION_S = 600;
 
 /**
@@ -471,6 +488,73 @@ function parseRates(text: string | undefined): Record<Kind, number> {
   return rates;
 }
 
+/** LockWaitPhase is whether a drive runs its lock-wait phase after the load span (Inputs). */
+type LockWaitPhase = "drives" | "none";
+
+/**
+ * The inputs only a drive's lock-wait phase reads: whether it runs, its plan and the binaries it
+ * starts. A base's measured window may end with the load span, its moved waits' controls each
+ * driven apart, while the head's goes on through the drives, so the two arms' inputs may differ
+ * in these alone (inputsDiffer).
+ */
+const LOCK_WAIT_INPUTS: Record<string, true> = {
+  lock_wait_phase: true,
+  lock_waits: true,
+  natsd_sha256: true,
+  listener_sha256: true,
+  oidc_issuer_sha256: true,
+};
+
+/**
+ * inputsDiffer names, in order, each input two runs' inputs hold apart, LOCK_WAIT_INPUTS left out:
+ * the fixture, the cache preparation, the cold phase's and the load span's lengths, the rates, the
+ * concurrency, the sampling interval and every digest but the lock-wait phase's must be the same.
+ * The whole window's length is no input: the head's goes on through its drives.
+ */
+function inputsDiffer(ours: unknown, theirs: unknown): string[] {
+  const record = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const mine = record(ours);
+  const other = record(theirs);
+  return [...new Set([...Object.keys(mine), ...Object.keys(other)])]
+    .filter((key) => LOCK_WAIT_INPUTS[key] !== true)
+    .filter((key) => canonical(mine[key] ?? null) !== canonical(other[key] ?? null))
+    .sort();
+}
+
+/**
+ * runMatchInputs is --match-run's comparison of a drive's inputs.json with the compared run's
+ * (inputsDiffer): each input they hold apart, a line each with both values, and exit 1 where any
+ * is, 0 where none is.
+ */
+async function runMatchInputs(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--inputs", "--compared"]);
+  const read = (flag: string): Record<string, unknown> => {
+    const path = required(flags, flag);
+    let value: unknown;
+    try {
+      value = JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      throw new InputError(`${flag} ${path} is no JSON file: ${messageOf(error)}`);
+    }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new InputError(`${flag} ${path} holds no JSON object`);
+    }
+    return value as Record<string, unknown>;
+  };
+  const ours = read("--inputs");
+  const theirs = read("--compared");
+  const differ = inputsDiffer(ours, theirs);
+  for (const key of differ) {
+    console.log(
+      `${key}: ${canonical(ours[key] ?? null)} here, ${canonical(theirs[key] ?? null)} in the compared run`
+    );
+  }
+  return differ.length === 0 ? 0 : 1;
+}
+
 async function runInputs(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
     "--rate",
@@ -478,6 +562,7 @@ async function runInputs(flags: Flags): Promise<number> {
     "--cold-s",
     "--duration-s",
     "--sample-interval-ms",
+    "--lock-waits",
     "--fixture-fingerprint",
     "--loadgen-sha256",
     "--stub-port",
@@ -494,6 +579,10 @@ async function runInputs(flags: Flags): Promise<number> {
   const cold = optional(flags, "--cold-s");
   const duration = optional(flags, "--duration-s");
   const interval = optional(flags, "--sample-interval-ms");
+  const lockWaits = optional(flags, "--lock-waits") ?? "drives";
+  if (lockWaits !== "drives" && lockWaits !== "none") {
+    throw new InputError("--lock-waits must be drives or none");
+  }
   const digest = (flag: string): string => {
     const value = optional(flags, flag);
     return value === undefined ? "" : hex(value, flag, 64);
@@ -515,6 +604,7 @@ async function runInputs(flags: Flags): Promise<number> {
         ? DEFAULT_SAMPLE_INTERVAL_MS
         : integer(interval, "--sample-interval-ms", 10, MAX_SAMPLE_INTERVAL_MS),
     lock_waits: LOCK_PLAN,
+    lock_wait_phase: lockWaits,
     fixture_fingerprint: hex(required(flags, "--fixture-fingerprint"), "--fixture-fingerprint", 64),
     loadgen_sha256: hex(required(flags, "--loadgen-sha256"), "--loadgen-sha256", 64),
     stub_port: integer(required(flags, "--stub-port"), "--stub-port", 1024, 65535),
@@ -3221,8 +3311,8 @@ interface KindTally {
 
 /**
  * LoadPhase is which of a drive's two loads runs: the cold phase, for inputs.cold_s from the
- * measured boot, or the measured window, for inputs.duration_s after it. The two send the same
- * kinds at the same rates and concurrency.
+ * measured boot, or the measured window, whose first inputs.duration_s are the load span. The two
+ * send the same kinds at the same rates and concurrency.
  */
 type LoadPhase = "cold" | "measured";
 
@@ -3250,9 +3340,10 @@ async function runLoad(flags: Flags): Promise<number> {
   }
   const phase: LoadPhase = phaseFlag;
   const lengthS = phase === "cold" ? inputs.cold_s : inputs.duration_s;
-  // A measured load given --until runs its length and then on, at the same rates, until that file
-  // exists: the lock-wait phase runs inside it and makes the file once its last site has ended, so
-  // every lock wait is driven under the load (short-transactions.sh st_drive_window).
+  // A measured load given --until runs its length, the load span, and then on, at the same rates,
+  // until that file exists: the lock-wait phase runs inside it after the load span and makes the
+  // file once its last site has ended, so every lock wait is driven under the load
+  // (short-transactions.sh st_drive_window).
   const until = optional(flags, "--until");
   if (until !== undefined && phase !== "measured")
     throw new InputError("--until is the measured load's");
@@ -7922,7 +8013,10 @@ function ownProjectKey(): string {
  */
 const UNDRIVEN_SITES: UndrivenSite[] = [];
 
-/** LockPlan is the lock-wait phase every run of a comparison runs, which inputs.json holds. */
+/**
+ * LockPlan is the lock-wait phase a drive runs after its load span, which inputs.json holds beside
+ * whether the drive runs it (Inputs.lock_wait_phase).
+ */
 interface LockPlan {
   /** The driven sites, each with the lock its holder takes, in the order the phase drives them. */
   sites: {
@@ -13901,12 +13995,12 @@ interface R3Verdict {
 
 /**
  * CacheState is one cache-state-<label>.json, the shell's read at a boundary of the window
- * (before the measured boot, at the measured window's start and at its end): the session that
- * read it, whose transactions are the recipe's own, PostgreSQL's start, shared_buffers' size,
- * what pg_buffercache shows (the buffers in use, the run database's buffers, the relations
- * holding most of them, and each HNSW index of embeddings with its size and buffers), and every
- * index of embeddings with its block reads and hits so far (pg_statio_user_indexes), beside the
- * database's statistics reset.
+ * (before the measured boot, at the measured window's start, at a drive's load span's end and at
+ * the measured window's end): the session that read it, whose transactions are the recipe's own,
+ * PostgreSQL's start, shared_buffers' size, what pg_buffercache shows (the buffers in use, the run
+ * database's buffers, the relations holding most of them, and each HNSW index of embeddings with
+ * its size and buffers), and every index of embeddings with its block reads and hits so far
+ * (pg_statio_user_indexes), beside the database's statistics reset.
  */
 interface CacheState {
   label: string;
@@ -13933,15 +14027,30 @@ interface CacheState {
     | null;
 }
 
-/** The boundaries of the window a drive reads the cache's state at (st_cache_state). */
+/** The boundaries of the window every run reads the cache's state at (st_cache_state). */
 const CACHE_STATE_LABELS = ["cold-start", "measured-start", "measured-end"] as const;
+
+/**
+ * The label of the reads a drive takes at its load span's end (short-transactions.sh
+ * st_load_span_reads): cache-state-load-span-end.json and statements-load-span-end.json. The arms
+ * compare their share of embeddings_cosine's block accesses read from outside the buffer cache
+ * and the embedding commit's time per block read from the measured window's start to them.
+ */
+const LOAD_SPAN_END = "load-span-end";
+
+/**
+ * How long after the load span's end its reads may begin: their connections and pg_buffercache's
+ * walk of shared_buffers under the load take far less, and a span of at least MIN_DURATION_S then
+ * differs between the arms by under 2 %.
+ */
+const LOAD_SPAN_READ_SLACK_US = 10_000_000;
 
 /**
  * The index whose block reads production's cache pressure is measured on, how much larger than
  * shared_buffers a fixture's copy of it must be (production's: 47,028,830,208 bytes against
  * 18,247,319,552), and the share of its block accesses that production read from outside the
- * buffer cache over INFRA's first interval of index reads, the floor of a base run's measured
- * window (dispatch://LINUX-2878/comment/e283bd88-2871-4d20-bdcc-4c45020da04e).
+ * buffer cache over INFRA's first interval of index reads, the floor of a base run's load span
+ * (dispatch://LINUX-2878/comment/e283bd88-2871-4d20-bdcc-4c45020da04e).
  */
 const PRESSURE_INDEX = "embeddings_cosine";
 const PRESSURE_INDEX_RATIO = 2.58;
@@ -14076,6 +14185,13 @@ interface Run {
   /** The measured window's load, after the cold phase: the start of the span the head decides on. */
   load_start_us: number;
   load_end_us: number;
+  /**
+   * A drive's load span: its end, load_start_us and the inputs' duration_s later, and when the
+   * reads there (statements-load-span-end.json, cache-state-load-span-end.json) began.
+   */
+  load_span_end_us?: number;
+  load_span_read_us?: number;
+  /** A drive's lock-wait phase, after its load span; absent where the drive runs none. */
   lock_waits_start_us?: number;
   lock_waits_end_us?: number;
   tail_s: number;
@@ -15498,6 +15614,8 @@ function productionReads(path: string): {
  * cache-state files at a span's start and end): its blocks read from outside the buffer cache,
  * its blocks found there, and the share read. The two reads count only for the same index
  * (indexrelid) under the same statistics reset, neither count falling and some access between.
+ * The span starts at the measured window's start and ends at the read endLabel names: the
+ * measured window's end, or a drive's load span's end.
  */
 interface IndexShare {
   valid: boolean;
@@ -15513,7 +15631,8 @@ interface IndexShare {
 function indexShare(
   start: CacheState | undefined,
   end: CacheState | undefined,
-  index: string
+  index: string,
+  endLabel: "measured-end" | typeof LOAD_SPAN_END
 ): IndexShare {
   const problems: string[] = [];
   const entryOf = (state: CacheState | undefined, label: string) => {
@@ -15537,7 +15656,7 @@ function indexShare(
     return entry;
   };
   const was = entryOf(start, "measured-start");
-  const now = entryOf(end, "measured-end");
+  const now = entryOf(end, endLabel);
   if (was !== undefined && now !== undefined) {
     if (was.indexrelid !== now.indexrelid)
       problems.push(`${index} is another index at the end (${was.indexrelid}, ${now.indexrelid})`);
@@ -15563,6 +15682,103 @@ function indexShare(
     read_share: valid ? read / (read + hit) : null,
     bytes: now?.bytes ?? null,
   };
+}
+
+/**
+ * The lane of the load each record of it belongs to: a resync is its edit's, an upload's read its
+ * upload's.
+ */
+const REQUEST_LANE: Partial<Record<RequestRecord["kind"], Kind>> = {
+  edit: "edit",
+  upload: "upload",
+  search: "search",
+  coverage: "coverage",
+  inbox: "inbox",
+  "inbox-read": "inbox-read",
+  "inbox-dismiss": "inbox-dismiss",
+  resync: "edit",
+  "upload-read": "upload",
+};
+
+/**
+ * RequestSlot is one request of the load's schedule as its records (requests.ndjson.gz) show it:
+ * its lane, when the schedule put it, and when the load began sending it, its first record's
+ * sent_us (an upload's read, or an edit's own request before any resync).
+ */
+interface RequestSlot {
+  lane: Kind;
+  scheduledUs: number;
+  sentUs: number;
+}
+
+/** readRequestSlots reads a load's records into its slots, by lane and index, or null where none is. */
+async function readRequestSlots(path: string): Promise<RequestSlot[] | null> {
+  if (!existsSync(path)) return null;
+  const slots = new Map<string, RequestSlot>();
+  for await (const line of gzipLines(path)) {
+    const record = parseJSON(line) as Partial<RequestRecord> | null;
+    const lane = record?.kind === undefined ? undefined : REQUEST_LANE[record.kind];
+    if (
+      record === null ||
+      lane === undefined ||
+      typeof record.index !== "number" ||
+      typeof record.scheduled_us !== "number" ||
+      typeof record.sent_us !== "number"
+    )
+      continue;
+    const key = `${lane}:${record.index}`;
+    const known = slots.get(key);
+    if (known === undefined || record.sent_us < known.sentUs)
+      slots.set(key, { lane, scheduledUs: record.scheduled_us, sentUs: record.sent_us });
+  }
+  return [...slots.values()];
+}
+
+/**
+ * RequestSpan is what the load's request schedule shows of one span of the measured window, for
+ * each kind with a rate: the requests the recipe's rate puts there from the load's start
+ * (planned), those the load's records schedule there (scheduled) and those it began to send there
+ * (sent), with the rate it sent at over the span's length beside the recipe's.
+ */
+interface RequestSpan {
+  from: string;
+  to: string;
+  length_s: number;
+  kinds: Record<
+    string,
+    { recipe_rate: number; planned: number; scheduled: number; sent: number; rate_per_s: number }
+  >;
+}
+
+/** requestSpan is RequestSpan over [fromUs, toUs) of a load that started at startUs. */
+function requestSpan(
+  slots: RequestSlot[],
+  rates: Record<Kind, number>,
+  startUs: number,
+  fromUs: number,
+  toUs: number
+): RequestSpan {
+  const lengthS = Math.max(0, toUs - fromUs) / 1e6;
+  const kinds: RequestSpan["kinds"] = {};
+  for (const kind of KINDS) {
+    const rate = rates[kind];
+    if (!(rate > 0)) continue;
+    // The load schedules a kind's index-th request index / rate s after its start (runLoad), so
+    // this many of them fall before a moment.
+    const intervalUs = 1e6 / rate;
+    const plannedBefore = (us: number) => Math.max(0, Math.ceil((us - startUs) / intervalUs));
+    const mine = slots.filter((slot) => slot.lane === kind);
+    const sent = mine.filter((slot) => slot.sentUs >= fromUs && slot.sentUs < toUs).length;
+    kinds[kind] = {
+      recipe_rate: rate,
+      planned: Math.max(0, plannedBefore(toUs) - plannedBefore(fromUs)),
+      scheduled: mine.filter((slot) => slot.scheduledUs >= fromUs && slot.scheduledUs < toUs)
+        .length,
+      sent,
+      rate_per_s: lengthS > 0 ? sent / lengthS : 0,
+    };
+  }
+  return { from: isoOf(fromUs), to: isoOf(toUs), length_s: lengthS, kinds };
 }
 
 /**
@@ -16070,9 +16286,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const production = productionPath === undefined ? null : productionReads(productionPath);
   const comparedDir = optional(flags, "--compared-run")?.replace(/\/+$/, "");
   const windowStart = run.window_start_us;
-  // The window holds the cold phase, the measured load with the lock-wait phase inside it, and the
-  // tail after both. The end is the later of the two, so a lock-wait phase that outlasted its load
-  // is still read whole, though the check below fails it.
+  // The window holds the cold phase, the measured load (the load span, then a drive's lock-wait
+  // phase under the same load), and the tail after both. The end is the later of the load's and
+  // the phase's, so a lock-wait phase that outlasted its load is still read whole, though the check
+  // below fails it.
   const windowEnd =
     Math.max(run.load_end_us, run.lock_waits_end_us ?? run.load_end_us) + run.tail_s * 1_000_000;
   // The measured window, the span the head is decided on, starts with the measured load; what
@@ -16085,6 +16302,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // (statements.json), as hnsw_insert_cost.tail does, so embedding commits that drain in the tail
   // count too. A drive and the restart case keep the measured load's end.
   const failoverPair = coldCase?.case === "failover";
+  // A drive runs its lock-wait phase after its load span unless its inputs name none: then its
+  // measured window ends with the load span, as a base's may (Inputs.lock_wait_phase).
+  const lockWaitPhase: LockWaitPhase = run.inputs.lock_wait_phase === "none" ? "none" : "drives";
+  const drivesRan = coldCase === null && lockWaitPhase === "drives";
+  // A drive's load span: from its measured load's start for the inputs' load length, at the
+  // recipe's rate and concurrency. The arms compare their cache pressure and time per block read
+  // over it, and a head's measured window goes on after it through the lock-wait drives.
+  const loadSpanEnd = run.load_start_us + run.inputs.duration_s * 1_000_000;
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
@@ -16113,9 +16338,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
     );
   }
   // A drive's lock-wait phase runs inside the measured load (st_drive_window, load --until): every
-  // moved wait is driven in the measured window, under the load.
+  // moved wait is driven in the measured window, under the load. It starts once the load span has
+  // ended, so the load span holds no drive that a base run without them does not.
   if (
-    coldCase === null &&
+    drivesRan &&
     (run.lock_waits_start_us === undefined ||
       run.lock_waits_end_us === undefined ||
       !(run.load_start_us <= run.lock_waits_start_us && run.lock_waits_end_us <= run.load_end_us))
@@ -16124,15 +16350,40 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `the lock-wait phase (${run.lock_waits_start_us === undefined ? "no start" : isoOf(run.lock_waits_start_us)} to ${run.lock_waits_end_us === undefined ? "no end" : isoOf(run.lock_waits_end_us)}) did not run inside the measured load (${isoOf(run.load_start_us)} to ${isoOf(run.load_end_us)}), so its waits were not driven under the load`
     );
   }
+  if (drivesRan && run.lock_waits_start_us !== undefined && run.lock_waits_start_us < loadSpanEnd) {
+    evidenceFailures.push(
+      `the lock-wait phase started at ${isoOf(run.lock_waits_start_us)}, before the load span ended at ${isoOf(loadSpanEnd)}, so the load span held drives that a base run without them does not`
+    );
+  }
+  // The reads at a drive's load span's end (st_load_span_reads) begin at that end, while the load
+  // goes on, and within LOAD_SPAN_READ_SLACK_US of it.
+  if (coldCase === null) {
+    const readUs = run.load_span_read_us;
+    if (run.load_span_end_us !== loadSpanEnd) {
+      evidenceFailures.push(
+        `run.json's load span ends at ${run.load_span_end_us === undefined ? "no time" : isoOf(run.load_span_end_us)}, not ${run.inputs.duration_s} s after the measured load's start (${isoOf(loadSpanEnd)})`
+      );
+    }
+    if (
+      readUs === undefined ||
+      !(readUs >= loadSpanEnd && readUs <= loadSpanEnd + LOAD_SPAN_READ_SLACK_US)
+    ) {
+      evidenceFailures.push(
+        `the reads at the load span's end began ${readUs === undefined ? "at no recorded time" : `at ${isoOf(readUs)}`}, not within ${LOAD_SPAN_READ_SLACK_US / 1_000_000} s after the load span's end (${isoOf(loadSpanEnd)})`
+      );
+    }
+  }
   if (run.inputs.cache_preparation === undefined) {
     evidenceFailures.push(
       "inputs.json states no cache preparation, so the run's cache state is not known"
     );
   }
-  // shared_buffers' state at each boundary of the window (st_cache_state), whose sessions are the
-  // recipe's own as well.
+  // shared_buffers' state at each boundary of the window (st_cache_state), a drive's load span's
+  // end among them, whose sessions are the recipe's own as well.
+  const cacheLabels: string[] =
+    coldCase === null ? [...CACHE_STATE_LABELS, LOAD_SPAN_END] : [...CACHE_STATE_LABELS];
   const cacheStates = new Map<string, CacheState>();
-  for (const label of CACHE_STATE_LABELS) {
+  for (const label of cacheLabels) {
     const text = readIfPresent(`${dir}/cache-state-${label}.json`);
     if (text === undefined) {
       evidenceFailures.push(
@@ -16141,6 +16392,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
     } else {
       cacheStates.set(label, JSON.parse(text) as CacheState);
     }
+  }
+  const spanEndTaken = cacheStates.get(LOAD_SPAN_END)?.taken_us;
+  if (
+    spanEndTaken !== undefined &&
+    !(spanEndTaken >= loadSpanEnd && spanEndTaken <= loadSpanEnd + LOAD_SPAN_READ_SLACK_US)
+  ) {
+    evidenceFailures.push(
+      `cache-state-load-span-end.json was read at ${isoOf(spanEndTaken)}, not within ${LOAD_SPAN_READ_SLACK_US / 1_000_000} s after the load span's end (${isoOf(loadSpanEnd)})`
+    );
   }
   // What the drive ran on (st_resources) and the PostgreSQL settings it read (st_check_postgres),
   // each as the drive recorded it; an empty value is one no file held, and stays unknown.
@@ -16178,16 +16438,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
     );
   }
   // The lock-wait phase: its sessions, whose transactions are the recipe's own, and each
-  // transaction it saw wait on its holder, which takes its wait's path.
-  // A cold case has no lock-wait phase: its moved waits are the drive's.
-  const lockWaits =
-    coldCase === null ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
+  // transaction it saw wait on its holder, which takes its wait's path. A cold case has none, its
+  // moved waits being the drive's, and nor has a drive whose inputs name none, a base's whose
+  // moved waits' controls are each driven apart.
+  const lockWaits = drivesRan ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
   // lock-waits-bound.json: the drive's process-group timeout, or a KILL, ended the phase from
   // outside (short-transactions.sh st_lock_wait_phase). Its failure says which; the site attempt
   // that lock-waits.json named in flight, which the marker copies where there was a record, is
   // said beside it.
   const phaseBound = parseJSON(readIfPresent(`${dir}/lock-waits-bound.json`) ?? "null");
-  if (coldCase === null && phaseBound !== null) {
+  if (drivesRan && phaseBound !== null) {
     const failure = member(phaseBound, "failure") ?? "the phase did not finish within its bound";
     const inFlight = member(phaseBound, "in_flight") as InFlight | null | undefined;
     evidenceFailures.push(
@@ -16669,6 +16929,46 @@ async function runAnalyze(flags: Flags): Promise<number> {
     load_end_us: run.load_end_us,
     kinds: {},
   };
+  // A drive's load from its request schedule (load/measured/requests.ndjson.gz): the rate it sent
+  // each kind at in the load span and in the lock-wait drives' part after it, and over both, from
+  // the load span's start through the end of the last drive. There each kind must have begun to
+  // send every request the recipe's rate puts in that span but at most one, scheduled just before
+  // the span's end and sent after it: a load that stopped, or fell below the recipe's rate, before
+  // the last drive ended sent fewer. That fails the head, and is noted for any other run.
+  const requestSlots =
+    coldCase === null ? await readRequestSlots(`${dir}/load/measured/requests.ndjson.gz`) : null;
+  const lastDriveEnd =
+    drivesRan && run.lock_waits_end_us !== undefined && run.lock_waits_end_us > loadSpanEnd
+      ? run.lock_waits_end_us
+      : null;
+  const scheduleThrough = lastDriveEnd ?? loadSpanEnd;
+  const scheduleOver = (slots: RequestSlot[], fromUs: number, toUs: number) =>
+    requestSpan(slots, run.inputs.rates, run.load_start_us, fromUs, toUs);
+  const requestSchedule =
+    requestSlots === null
+      ? null
+      : {
+          load_span: scheduleOver(requestSlots, run.load_start_us, loadSpanEnd),
+          drives:
+            lastDriveEnd === null ? null : scheduleOver(requestSlots, loadSpanEnd, lastDriveEnd),
+          through_last_drive: scheduleOver(requestSlots, run.load_start_us, scheduleThrough),
+        };
+  const scheduleProblems: string[] = [];
+  if (coldCase === null && requestSlots === null) {
+    scheduleProblems.push(
+      "load/measured/requests.ndjson.gz is missing, so the load's rate from the load span's start through the last lock-wait drive is not shown"
+    );
+  }
+  for (const [kind, span] of Object.entries(requestSchedule?.through_last_drive.kinds ?? {})) {
+    if (span.sent >= span.planned - 1) continue;
+    const last = Math.max(
+      ...(requestSlots ?? []).filter((slot) => slot.lane === kind).map((slot) => slot.sentUs)
+    );
+    scheduleProblems.push(
+      `the measured load began to send ${span.sent} ${kind} requests from the load span's start (${isoOf(run.load_start_us)}) through ${lastDriveEnd === null ? "its end" : "the end of the last lock-wait drive"} (${isoOf(scheduleThrough)}), where the recipe's ${span.recipe_rate}/s puts ${span.planned}, and its last ${kind} request at ${Number.isFinite(last) ? isoOf(last) : "no time"}: it stopped or fell below the recipe's rate before then`
+    );
+  }
+  if (expect !== "head") notes.push(...scheduleProblems);
 
   // The logs: the recount's and the block index's lines, and the stub's batches.
   const measured = readLines(`${dir}/${run.logs.measured}`);
@@ -16751,15 +17051,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
   }
 
   // pg_stat_statements, read before the measured boot (statements-cold-start.json), at the
-  // measured window's start, at the measured load's end and after the tail (statements.json),
-  // each with its record of the extension's own state beside it. Nothing resets it in a run, so
-  // each read holds every entry's counters since the entry started, the first boot's among them,
-  // and a span's statements are the difference of the reads at its ends: the cold phase's from the
-  // read before the measured boot to the one at the measured window's start, the measured window's
-  // from that one to the tail's end, and the whole window's from the read before the measured boot
-  // to the tail's end. The cold phase's and the whole window's are reported and decide no check.
+  // measured window's start, at a drive's load span's end, at the measured load's end and after
+  // the tail (statements.json), each with its record of the extension's own state beside it.
+  // Nothing resets it in a run, so each read holds every entry's counters since the entry started,
+  // the first boot's among them, and a span's statements are the difference of the reads at its
+  // ends: the cold phase's from the read before the measured boot to the one at the measured
+  // window's start, the measured window's from that one to the tail's end, and the whole window's
+  // from the read before the measured boot to the tail's end. The cold phase's and the whole
+  // window's are reported and decide no check.
   const coldStartRead = readStatementsRead(dir, "statements-cold-start.json");
   const measuredStartRead = readStatementsRead(dir, "statements-measured-start.json");
+  const loadSpanEndRead = readStatementsRead(dir, `statements-${LOAD_SPAN_END}.json`);
   const measuredEndRead = readStatementsRead(dir, "statements-measured-end.json");
   const wholeWindowRead = readStatementsRead(dir, "statements.json");
   const statementRows = wholeWindowRead.rows ?? [];
@@ -16775,6 +17077,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
         `${name} is missing: the phases' statement statistics cannot be told apart`
       );
     }
+  }
+  if (coldCase === null && loadSpanEndRead.rows === null) {
+    evidenceFailures.push(
+      `statements-${LOAD_SPAN_END}.json is missing: the run holds no read of pg_stat_statements at the load span's end`
+    );
   }
   const phaseStatements: Record<RunPhase, StatementRow[]> = {
     cold:
@@ -17292,8 +17599,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
     .sort((a, b) => b.lowerUs - a.lowerUs);
 
   // Each driven site of the plan as the lock-wait phase drove it, with every transaction the phase
-  // saw wait on its holder as the samples and R3 saw it.
-  const waits: WaitReport[] = (coldCase === null ? run.inputs.lock_waits.sites : []).map(
+  // saw wait on its holder as the samples and R3 saw it; none where the run drove no phase.
+  const waits: WaitReport[] = (drivesRan ? run.inputs.lock_waits.sites : []).map(
     ({ id, lock, base_bound, read_witness }) => {
       const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
       if (record !== null) {
@@ -17632,14 +17939,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
     page_cache:
       "not controlled: the drive runs unprivileged, drops no cache and reads no residency of the operating system's page cache",
     shared_buffers: Object.fromEntries(
-      CACHE_STATE_LABELS.map((label) => [label, cacheStates.get(label) ?? null])
+      cacheLabels.map((label) => [label, cacheStates.get(label) ?? null])
     ),
   };
 
   // The cache pressure the measured window ran under: embeddings_cosine at least 2.58 times
-  // shared_buffers with track_io_timing on, the window's share of that index's block accesses
-  // read from outside the buffer cache, and the embedding commit's time per block read over the
-  // window from a valid pair of reads, beside production's from its own pair.
+  // shared_buffers with track_io_timing on, the share of that index's block accesses read from
+  // outside the buffer cache, and the embedding commit's time per block read from a valid pair of
+  // reads, beside production's from its own pair. A drive's arms compare the share and the time
+  // per block read over the load span, from the measured window's start to the reads at its end,
+  // and the whole measured window's stand beside them. Every rule of them holds over the load span
+  // and over the whole window, but at a base (and a reverted control, driven as the base is),
+  // whose rules hold over its load span alone (wholeWindowRules). A cold case's span is its window.
   const pressureBytes =
     (coldStart?.index_statio ?? []).find((row) => row.index === PRESSURE_INDEX)?.bytes ?? null;
   const postgresContainer = postgresContainerReport(dir, pressureBytes, settings?.debug_io_direct);
@@ -17658,15 +17969,22 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `track_io_timing was ${JSON.stringify(settings?.track_io_timing ?? null)} for the run, not on, so no read's time is measured`
     );
   }
+  const wholeWindowRules = coldCase !== null || (expect !== "baseline" && expect !== "reverted");
   const measuredShares = (cacheStates.get("measured-end")?.index_statio ?? []).map((row) =>
-    indexShare(cacheStates.get("measured-start"), cacheStates.get("measured-end"), row.index)
+    indexShare(
+      cacheStates.get("measured-start"),
+      cacheStates.get("measured-end"),
+      row.index,
+      "measured-end"
+    )
   );
   const share = indexShare(
     cacheStates.get("measured-start"),
     cacheStates.get("measured-end"),
-    PRESSURE_INDEX
+    PRESSURE_INDEX,
+    "measured-end"
   );
-  if (!share.valid) {
+  if (!share.valid && wholeWindowRules) {
     evidenceFailures.push(
       `the measured window gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${share.problems.join("; ")}`
     );
@@ -17681,9 +17999,46 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : "the measured load's end (statements-measured-end.json)",
     }
   );
-  if (!windowPair.valid) {
+  if (!windowPair.valid && wholeWindowRules) {
     evidenceFailures.push(
       `the measured window has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${windowPair.problems.join("; ")}`
+    );
+  }
+  const spanShares =
+    coldCase !== null
+      ? measuredShares
+      : (cacheStates.get(LOAD_SPAN_END)?.index_statio ?? []).map((row) =>
+          indexShare(
+            cacheStates.get("measured-start"),
+            cacheStates.get(LOAD_SPAN_END),
+            row.index,
+            LOAD_SPAN_END
+          )
+        );
+  const spanShare =
+    coldCase !== null
+      ? share
+      : indexShare(
+          cacheStates.get("measured-start"),
+          cacheStates.get(LOAD_SPAN_END),
+          PRESSURE_INDEX,
+          LOAD_SPAN_END
+        );
+  if (coldCase === null && !spanShare.valid) {
+    evidenceFailures.push(
+      `the load span gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${spanShare.problems.join("; ")}`
+    );
+  }
+  const spanPair =
+    coldCase !== null
+      ? windowPair
+      : embeddingCommitPair(measuredStartRead, loadSpanEndRead, {
+          before: "the measured window's start (statements-measured-start.json)",
+          after: `the load span's end (statements-${LOAD_SPAN_END}.json)`,
+        });
+  if (coldCase === null && !spanPair.valid) {
+    evidenceFailures.push(
+      `the load span has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${spanPair.problems.join("; ")}`
     );
   }
   const productionPair =
@@ -17693,20 +18048,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
           before: `production's read at ${production.at[0]}`,
           after: `production's read at ${production.at[1]}`,
         });
-  const driveMs = windowPair.ms_per_block_read;
+  const spanMs = spanPair.ms_per_block_read;
+  const windowMs = windowPair.ms_per_block_read;
   const productionMs = productionPair?.ms_per_block_read ?? null;
-  // Whether the drive's storage is slower per block read than production's, the same, or faster.
-  const storage: "slower" | "same" | "faster" | "unknown" =
-    driveMs === null || productionMs === null
+  // Whether the drive's storage is slower per block read than production's, the same, or faster:
+  // over the load span, the span the arms compare (storage), and over the whole measured window.
+  const storageOf = (ms: number | null): "slower" | "same" | "faster" | "unknown" =>
+    ms === null || productionMs === null
       ? "unknown"
-      : driveMs > productionMs
+      : ms > productionMs
         ? "slower"
-        : driveMs === productionMs
+        : ms === productionMs
           ? "same"
           : "faster";
-  // The base run a head run is compared with: its inputs, processors, memory and PostgreSQL
-  // settings must be this run's, and its window's share and time per block read stand beside
-  // this one's.
+  const storage = storageOf(spanMs);
+  const windowStorage = storageOf(windowMs);
+  // The base run a head run is compared with: its inputs but the lock-wait phase's
+  // (inputsDiffer), processors, memory and PostgreSQL settings must be this run's, and its load
+  // span's share and time per block read (a cold case's: its window's) stand beside this one's.
   // A meaning catalog generator reads the run's database after the first boot and before the
   // measured boot, so it can warm what the cold phase and the measured window start from. Only a
   // head whose record says ran false is not held to the base's read-share floor for it; a missing
@@ -17718,13 +18077,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
   let compared: {
     dir: string;
     same: Record<string, boolean>;
+    inputs_differ: string[] | null;
     pressure: unknown;
     postgres_container: unknown;
     meaning_catalog_generation: ReturnType<typeof catalogGenerationOf>;
   } | null = null;
   if (comparedDir !== undefined) {
-    const same: Record<string, boolean> = {};
-    for (const name of ["inputs.json", "resources.json", "postgres-settings.json"]) {
+    const theirInputs = readIfPresent(`${comparedDir}/inputs.json`);
+    const inputsApart =
+      theirInputs === undefined
+        ? null
+        : inputsDiffer(
+            parseJSON(readIfPresent(`${dir}/inputs.json`) ?? "null"),
+            parseJSON(theirInputs)
+          );
+    const same: Record<string, boolean> = {
+      "inputs.json": inputsApart !== null && inputsApart.length === 0,
+    };
+    for (const name of ["resources.json", "postgres-settings.json"]) {
       const theirs = readIfPresent(`${comparedDir}/${name}`);
       const ours = readIfPresent(`${dir}/${name}`);
       same[name] = theirs !== undefined && theirs === ours;
@@ -17738,6 +18108,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     compared = {
       dir: comparedDir,
       same,
+      inputs_differ: inputsApart,
       postgres_container: member(theirs, "postgres_container"),
       pressure:
         theirs !== null && typeof theirs === "object" && "pressure" in theirs
@@ -17792,6 +18163,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
       head: generation,
       compared_base: comparedGeneration,
     },
+    load_span:
+      coldCase !== null
+        ? null
+        : {
+            from: isoOf(cacheStates.get("measured-start")?.taken_us ?? measuredStart),
+            to: isoOf(cacheStates.get(LOAD_SPAN_END)?.taken_us ?? loadSpanEnd),
+            read_share: spanShare,
+            base_floor: PRESSURE_READ_SHARE_FLOOR,
+            every_index: spanShares,
+          },
     measured_window: {
       from: isoOf(cacheStates.get("measured-start")?.taken_us ?? measuredStart),
       to: isoOf(cacheStates.get("measured-end")?.taken_us ?? run.load_end_us),
@@ -17802,6 +18183,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     time_per_block_read: {
       statement:
         "the embedding commit (embedqueue.commitEmbeddings, update embeddings e set embedding = v.embedding::vector ...)",
+      load_span: coldCase === null ? spanPair : null,
       measured_window: windowPair,
       production:
         production === null
@@ -17813,7 +18195,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
               reads_at: production.at,
               pair: productionPair,
             },
+      // The load span's against production's (a cold case's window's), and the whole window's.
       storage,
+      measured_window_storage: windowStorage,
     },
     hnsw_insert_cost: {
       production_reported: {
@@ -17822,6 +18206,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
         shared_blk_read_ms_per_row:
           (PRODUCTION_HNSW_INSERT.shared_blk_read_s * 1000) / PRODUCTION_HNSW_INSERT.rows,
       },
+      load_span:
+        coldCase !== null
+          ? null
+          : {
+              elapsed_ms_per_row: spanPair.elapsed_ms_per_row,
+              shared_blk_read_ms_per_row: spanPair.shared_blk_read_ms_per_row,
+              shared_blks_read_per_row: spanPair.shared_blks_read_per_row,
+              shared_blks_hit_per_row: spanPair.shared_blks_hit_per_row,
+              rows_per_call: spanPair.rows_per_call,
+            },
       measured_window: {
         elapsed_ms_per_row: windowPair.elapsed_ms_per_row,
         shared_blk_read_ms_per_row: windowPair.shared_blk_read_ms_per_row,
@@ -18195,11 +18589,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // is the base with that commit's change reverted. R3's observation must be complete in both.
     failures.push(...r3Cold.problems, ...r3Problems);
     // c-cause-named's step 2 counts a base run only under production's cache pressure: at least
-    // 0.521 of embeddings_cosine's block accesses in the measured window are reads from outside
-    // the buffer cache, as production's were.
-    if (share.read_share !== null && share.read_share < PRESSURE_READ_SHARE_FLOOR) {
+    // 0.521 of embeddings_cosine's block accesses over the load span are reads from outside the
+    // buffer cache, as production's were.
+    if (spanShare.read_share !== null && spanShare.read_share < PRESSURE_READ_SHARE_FLOOR) {
       failures.push(
-        `the measured window read ${share.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${share.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
+        `the load span read ${spanShare.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${spanShare.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
+      );
+    }
+    // A base whose inputs name no lock-wait phase ended its measured window with the load span:
+    // each moved wait's control is a drive of its own, of the base on a fresh database, under the
+    // same samplers and node-pause rule, not this run.
+    if (lockWaitPhase === "none") {
+      notes.push(
+        "the base ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database, under the same samplers and node-pause rule, which this run does not hold"
       );
     }
     for (const [index, def] of PATHS.entries()) {
@@ -18278,14 +18680,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // The failing control of an R1 group accepted through the commit that removed its cause
     // (--historical-fixes): the base with that commit's change reverted, driven the same way. Each
     // group named there must reproduce here, a transaction of it seen open past 5 s in the samples
-    // and confirmed long by R3, in either phase, with R3's observation complete and the measured
-    // window under production's cache pressure, as the base's own run must; the head, driven the
+    // and confirmed long by R3, in either phase, with R3's observation complete and the load span
+    // under production's cache pressure, as the base's own run must; the head, driven the
     // same way, then shows it no longer does. Groups it does not name and the moved waits are the
     // base run's to reproduce, not this one's.
     failures.push(...r3Cold.problems, ...r3Problems);
-    if (share.read_share !== null && share.read_share < PRESSURE_READ_SHARE_FLOOR) {
+    if (spanShare.read_share !== null && spanShare.read_share < PRESSURE_READ_SHARE_FLOOR) {
       failures.push(
-        `the measured window read ${share.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${share.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
+        `the load span read ${spanShare.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${spanShare.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
       );
     }
     for (const [index, def] of PATHS.entries()) {
@@ -18307,6 +18709,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   if (expect === "head") {
+    // A head's measured window goes on after the load span through its last lock-wait drive: a
+    // drive whose inputs name no lock-wait phase ended its window with the load span.
+    if (coldCase === null && lockWaitPhase === "none") {
+      failures.push(
+        "the head ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and a head window that ends before its last lock-wait drive ends does not count"
+      );
+    }
     if (coldCase?.case === "failover") {
       for (const judgement of judged) {
         if (judgement.phase !== "measured") continue;
@@ -18478,23 +18887,34 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     failures.push(...(coldCase === null ? serverErrorsOf(load) : caseServerErrors));
-    // A head run counts beside the base run it is compared with: the same inputs (fixture, cache
-    // preparation, phase lengths, rate and concurrency among them), processors, memory and
-    // PostgreSQL settings (shared_buffers and track_io_timing among them). Its own window's share
-    // of embeddings_cosine's block accesses read from outside the buffer cache is recorded beside
-    // the base's. The base's floor binds the head where the head may warm the cache in a way the
-    // base does not (generationFloorReason): a meaning catalog generator the head ran that the
-    // base did not run as the same complete, successful run, or a generation the head's run leaves
-    // unknown. The recipe runs no other warming step; warming in the head's code is no record
-    // here, and stays a matter of the comparison's review.
+    failures.push(...scheduleProblems);
+    // A head run counts beside the base run it is compared with: the same inputs but the
+    // lock-wait phase's (fixture, cache preparation, the cold phase's and the load span's lengths,
+    // rate and concurrency among them), processors, memory and PostgreSQL settings
+    // (shared_buffers and track_io_timing among them). Its own share of embeddings_cosine's block
+    // accesses read from outside the buffer cache is recorded beside the base's. The base's floor
+    // binds the head where the head may warm the cache in a way the base does not
+    // (generationFloorReason): a meaning catalog generator the head ran that the base did not run
+    // as the same complete, successful run, or a generation the head's run leaves unknown. It then
+    // holds over the load span and over the whole measured window. The recipe runs no other
+    // warming step; warming in the head's code is no record here, and stays a matter of the
+    // comparison's review.
+    const atFloor = (span: IndexShare) =>
+      span.read_share !== null && span.read_share >= PRESSURE_READ_SHARE_FLOOR;
+    const shareText = (span: IndexShare) =>
+      span.read_share === null ? "no share" : span.read_share.toFixed(3);
+    if (generationFloorReason !== null && coldCase !== null && !atFloor(share)) {
+      failures.push(
+        `${generationFloorReason}, which can warm the cache its window reads, so the window needs the base's floor of ${PRESSURE_READ_SHARE_FLOOR}; it read ${shareText(share)} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache`
+      );
+    }
     if (
       generationFloorReason !== null &&
-      !(share.read_share !== null && share.read_share >= PRESSURE_READ_SHARE_FLOOR)
+      coldCase === null &&
+      !(atFloor(spanShare) && atFloor(share))
     ) {
       failures.push(
-        `${generationFloorReason}, which can warm the cache its window reads, so the window needs the base's floor of ${PRESSURE_READ_SHARE_FLOOR}; it read ${
-          share.read_share === null ? "no share" : share.read_share.toFixed(3)
-        } of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache`
+        `${generationFloorReason}, which can warm the cache its window reads, so the load span and the whole measured window each need the base's floor of ${PRESSURE_READ_SHARE_FLOOR}; it read ${shareText(spanShare)} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache over the load span and ${shareText(share)} over the whole measured window`
       );
     }
     if (compared === null) {
@@ -18507,32 +18927,37 @@ async function runAnalyze(flags: Flags): Promise<number> {
           `the compared base run (${compared.dir}) has no counted two-container PostgreSQL evidence`
         );
       for (const [name, same] of Object.entries(compared.same)) {
-        if (!same) failures.push(`${name} is not the compared base run's (${compared.dir})`);
+        if (same) continue;
+        failures.push(
+          name === "inputs.json" && compared.inputs_differ !== null
+            ? `inputs.json is not the compared base run's (${compared.dir}): ${compared.inputs_differ.join(", ")} differ`
+            : `${name} is not the compared base run's (${compared.dir})`
+        );
       }
       if (compared.pressure === null) {
         failures.push(
           `the compared base run (${compared.dir}) holds no analysis.json with its window's cache pressure`
         );
       } else {
-        // The base the head stands beside must itself be a run under production's cache pressure:
-        // its share at the floor or above, and a valid pair of reads for its time per block read.
+        // The base the head stands beside must itself be a run under production's cache pressure
+        // over the span the arms compare, a drive's load span (a cold case's window): its share at
+        // the floor or above, and a valid pair of reads for its time per block read.
+        const baseSpan = coldCase === null ? "load_span" : "measured_window";
+        const overIts = coldCase === null ? "over its load span" : "over its window";
         const baseShare = member(
-          member(member(compared.pressure, "measured_window"), "read_share"),
+          member(member(compared.pressure, baseSpan), "read_share"),
           "read_share"
         );
         if (typeof baseShare !== "number" || !(baseShare >= PRESSURE_READ_SHARE_FLOOR)) {
           failures.push(
-            `the compared base run (${compared.dir}) read ${typeof baseShare === "number" ? baseShare.toFixed(3) : "no share"} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache, not at least ${PRESSURE_READ_SHARE_FLOOR}, so it is no base run under production's cache pressure`
+            `the compared base run (${compared.dir}) read ${typeof baseShare === "number" ? baseShare.toFixed(3) : "no share"} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache, not at least ${PRESSURE_READ_SHARE_FLOOR} ${overIts}, so it is no base run under production's cache pressure`
           );
         }
-        const baseWindow = member(
-          member(compared.pressure, "time_per_block_read"),
-          "measured_window"
-        );
+        const baseWindow = member(member(compared.pressure, "time_per_block_read"), baseSpan);
         const basePair = member(baseWindow, "valid");
         if (basePair !== true) {
           failures.push(
-            `the compared base run (${compared.dir}) has no valid pair of reads of the embedding commit, so its time per block read stands beside nothing`
+            `the compared base run (${compared.dir}) has no valid pair of reads of the embedding commit ${overIts}, so its time per block read stands beside nothing`
           );
         }
         const baseMs = member(baseWindow, "ms_per_block_read");
@@ -18542,7 +18967,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
           (typeof baseMs !== "number" || baseMs < productionMs)
         )
           failures.push(
-            `the compared base run (${compared.dir}) does not show embedding-commit storage no faster than production's`
+            `the compared base run (${compared.dir}) does not show embedding-commit storage no faster than production's ${overIts}`
           );
       }
     }
@@ -18555,10 +18980,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
       failures.push(
         `production's two reads are no valid pair: ${productionPair.problems.join("; ")}`
       );
-    } else if (storage === "faster" && failures.length === 0 && ioWaitLines.length === 0) {
-      failures.push(
-        `the drive's storage is faster per block read than production's (${driveMs} ms against ${productionMs} ms), so its pass does not count: run it again on storage no faster than production's`
-      );
+    } else if (failures.length === 0 && ioWaitLines.length === 0) {
+      // At a drive's head both the load span and the whole measured window must be on storage no
+      // faster per block read than production's.
+      const fasterOver = [
+        ...(storage === "faster" ? [{ span: "the load span", ms: spanMs }] : []),
+        ...(coldCase === null && windowStorage === "faster"
+          ? [{ span: "the whole measured window", ms: windowMs }]
+          : []),
+      ];
+      const first = fasterOver[0];
+      if (first !== undefined) {
+        failures.push(
+          `the drive's storage is faster per block read than production's (${first.ms} ms against ${productionMs} ms), so its pass does not count: run it again on storage no faster than production's${
+            coldCase === null
+              ? `; it is faster over ${fasterOver.map(({ span, ms }) => `${span} (${ms} ms)`).join(" and ")}`
+              : ""
+          }`
+        );
+      }
     }
   }
   if (expect === "control") {
@@ -18612,14 +19052,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
         );
     } else if (storage === "faster")
       failures.push(
-        `the drive's storage is faster per block read than production's (${driveMs} ms against ${productionMs} ms), so its reproduction does not count`
+        `the drive's storage is faster per block read than production's (${spanMs} ms against ${productionMs} ms), so its reproduction does not count`
       );
   }
   const rerun = ioWaitLines.length > 0 && failures.length === 0;
   if (ioWaitLines.length > 0) {
     const into = rerun ? failures : notes;
     into.push(
-      `on storage slower per block read than production's (${driveMs} ms against ${productionMs} ms), the long transactions of an R1 group or a moved wait below waited on I/O at every sample, and count only after a run on storage no slower than production's`,
+      `on storage slower per block read than production's (${spanMs} ms against ${productionMs} ms), the long transactions of an R1 group or a moved wait below waited on I/O at every sample, and count only after a run on storage no slower than production's`,
       ...ioWaitLines.slice(0, FAILURE_LINES)
     );
     if (ioWaitLines.length > FAILURE_LINES)
@@ -18829,10 +19269,26 @@ async function runAnalyze(flags: Flags): Promise<number> {
         load_start: isoOf(measuredStart),
         load_end: isoOf(run.load_end_us),
         length_s: run.inputs.duration_s,
+        // A drive's load span, its reads at the end, and whether the drive ran its lock-wait phase
+        // after it (the inputs' lock_wait_phase), which a head must and a base need not.
+        load_span:
+          coldCase !== null
+            ? null
+            : {
+                from: isoOf(run.load_start_us),
+                to: isoOf(loadSpanEnd),
+                length_s: run.inputs.duration_s,
+                reads_at: run.load_span_read_us === undefined ? null : isoOf(run.load_span_read_us),
+              },
+        lock_wait_phase: coldCase !== null ? null : lockWaitPhase,
         lock_waits_start:
           run.lock_waits_start_us === undefined ? null : isoOf(run.lock_waits_start_us),
         lock_waits_end: run.lock_waits_end_us === undefined ? null : isoOf(run.lock_waits_end_us),
         to: isoOf(windowEnd),
+        // The load's request schedule: the rate of each kind in the load span, in the drives'
+        // part after it and from the load span's start through the last drive's end.
+        request_schedule:
+          coldCase !== null ? null : { ...requestSchedule, problems: scheduleProblems },
       },
     },
     transactions: {
@@ -18909,47 +19365,66 @@ async function runAnalyze(flags: Flags): Promise<number> {
   };
   writeFileSync(`${dir}/analysis.json`, canonical(analysis));
   const fraction = (value: number | null) => (value === null ? "unknown" : value.toFixed(3));
-  const storageText = {
-    unknown: "not compared with production's",
-    slower: "slower per block read than production's",
-    same: "as fast per block read as production's",
-    faster: "faster per block read than production's",
-  }[storage];
-  // pg_stat_statements' own state at the window's two reads, beside its time per block read: a
-  // dealloc count that differs between them is an eviction, which leaves the window no pair.
-  const [firstState, lastState] = [
-    windowPair.extension_state?.before,
-    windowPair.extension_state?.after,
-  ].map((state) =>
-    state === null || state === undefined
-      ? "no record of pg_stat_statements' own state"
-      : `pg_stat_statements.max ${state.pg_stat_statements_max}, dealloc ${state.dealloc}`
-  );
+  const storageText = (value: typeof storage) =>
+    ({
+      unknown: "not compared with production's",
+      slower: "slower per block read than production's",
+      same: "as fast per block read as production's",
+      faster: "faster per block read than production's",
+    })[value];
+  // pg_stat_statements' own state at a span's two reads, beside its time per block read: a dealloc
+  // count that differs between them is an eviction, which leaves the span no pair.
+  const statesText = (pair: StatementPair) => {
+    const [first, last] = [pair.extension_state?.before, pair.extension_state?.after].map(
+      (state) =>
+        state === null || state === undefined
+          ? "no record of pg_stat_statements' own state"
+          : `pg_stat_statements.max ${state.pg_stat_statements_max}, dealloc ${state.dealloc}`
+    );
+    return `${first} at its first read; ${last} at its last`;
+  };
+  const pairText = (pair: StatementPair) =>
+    pair.valid ? `${pair.ms_per_block_read} ms` : `none (${pair.problems.join("; ")})`;
+  const spanShareText = (span: IndexShare) =>
+    span.valid
+      ? `${fraction(span.read_share)} of ${span.accesses}`
+      : `none (${span.problems.join("; ")})`;
   const pressureLines = [
     `- PostgreSQL storage isolation: ${JSON.stringify(postgresContainer)}`,
     `- embedding commit concurrency in the measured block-read window (active backends, observation only): ${JSON.stringify(pressure.embedding_commit_concurrency)}`,
     `- cache pressure: ${PRESSURE_INDEX} ${pressureBytes ?? "unknown"} bytes; fixture embeddings_cosine/shared_buffers ratio ${fraction(pressure.index_to_shared_buffers)}, production ${PRESSURE_INDEX_RATIO}; shared_buffers ${buffersBytes ?? "unknown"} bytes; track_io_timing ${String(settings?.track_io_timing ?? "unknown")}; cache preparation ${JSON.stringify(pressure.cache_preparation)}; meaning catalog floor ${JSON.stringify(pressure.meaning_catalog_floor)}`,
-    `- the measured window's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${
-      share.valid
-        ? `${fraction(share.read_share)} of ${share.accesses}`
-        : `none (${share.problems.join("; ")})`
-    } (the base's floor ${PRESSURE_READ_SHARE_FLOOR})${
+    ...(coldCase === null
+      ? [
+          `- the load span's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache, the share the arms compare: ${spanShareText(spanShare)} (the base's floor ${PRESSURE_READ_SHARE_FLOOR})`,
+        ]
+      : []),
+    `- the measured window's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${spanShareText(share)} (the base's floor ${PRESSURE_READ_SHARE_FLOOR})${
       compared === null
         ? ""
         : `; the compared base run's pressure: ${JSON.stringify(compared.pressure)}`
     }`,
-    `- the embedding commit's time per block read: this window ${
-      windowPair.valid
-        ? `${windowPair.ms_per_block_read} ms`
-        : `none (${windowPair.problems.join("; ")})`
-    } (${firstState} at its first read; ${lastState} at its last), production ${
+    ...(coldCase === null
+      ? [
+          `- the embedding commit's time per block read over the load span, the one the arms compare: ${pairText(spanPair)} (${statesText(spanPair)}); this storage is ${storageText(storage)} over it`,
+        ]
+      : []),
+    `- the embedding commit's time per block read: this window ${pairText(windowPair)} (${statesText(windowPair)}), production ${
       productionPair === null
         ? "not given (--production-io)"
         : productionPair.valid
           ? `${productionPair.ms_per_block_read} ms (reads at ${production?.at.join(" and ")})`
           : `none (${productionPair.problems.join("; ")})`
-    }; this storage is ${storageText}`,
+    }; this storage is ${storageText(windowStorage)}`,
     `- the embedding commit's HNSW insert cost (elapsed time, I/O time and blocks per row apart): ${JSON.stringify(pressure.hnsw_insert_cost)}`,
+    ...(coldCase === null
+      ? [
+          `- the load's request schedule (each kind's requests the recipe's rate puts in a span, those scheduled and those sent there, and the rate sent): ${
+            requestSchedule === null
+              ? "not read"
+              : `the load span ${JSON.stringify(requestSchedule.load_span)}; the lock-wait drives' part ${JSON.stringify(requestSchedule.drives)}; from the load span's start through the last drive ${JSON.stringify(requestSchedule.through_last_drive)}`
+          }`,
+        ]
+      : []),
   ];
   if (caseReport !== null) {
     pressureLines.push(

@@ -5296,7 +5296,11 @@ head moves out of its transaction that a request reaches. One recipe runs a base
 head build on the same fixture with the same rates, concurrency and phase lengths, and judges each
 run against its own expectation. The load runs in two phases on one boot: a cold phase on the cache
 the fixture's copy and the first boot left, then the measured window, with no prewarm and no other
-cache preparation between them. The fixture's `embeddings_cosine` is at least 2.58 times
+cache preparation between them. The measured window's first part is the load span, the recipe's
+load length (`--duration-s`) at its rates and concurrency: the phases the base and the head compare
+are the cold phase and the load span. At the head the measured window goes on after the load span
+through the lock-wait drives, under the same load; the base's may end with the load span
+(`--lock-waits none`). The fixture's `embeddings_cosine` is at least 2.58 times
 `shared_buffers`, as production's index is, so the measured window reads that index under
 production's cache pressure. The R1 groups and the moved lock waits decide the head on the measured
 window, beside production's time per block read; the baseline reproduces each R1 group in either
@@ -5395,7 +5399,8 @@ uses 1000 ms), so lock waits and completed statements over 5 s are visible witho
 
 `drive --lock-wait-limit S` bounds the whole lock-wait phase, default 14400 s (four hours), from
 1 to 86400 s as `lock-waits --phase-limit-s` takes it; the drive refuses another value before
-its setup. The drive runs `lock-waits` under a process-group timeout of S from the phase's start:
+its setup, and a drive with `--lock-waits none`, which runs no phase, refuses the flag. The drive
+runs `lock-waits` under a process-group timeout of S from the phase's start:
 TERM to the whole group at the bound, and KILL 30 s later if `lock-waits` is still running.
 `lock-waits`' own `--phase-limit-s` clock starts later, after its sign-in, connections and setup,
 so in a drive the timeout ends the phase. Before each attempt at a site, `lock-waits` writes
@@ -5430,17 +5435,21 @@ A failover cold case's pair ends at `statements.json`, after the tail, so its su
 
 The rerun's Job budget is 21600 s, explicitly computed rather than inherited silently:
 3900 s before the lock-wait phase (the two-container smoke observed 3681 s), a 14400 s phase
-failure cutoff, 1800 s for capture/cleanup/uploads, and 1500 s uncertainty. The first smoke's
+failure cutoff, 1800 s for capture/cleanup/uploads, and 1500 s uncertainty. The phase starts once
+the load span has ended, so the time before it holds the whole load span (`--duration-s`, 720 s by
+default), which the smoke's 3681 s, its phase started with the load, did not. The first smoke's
 phase exceeded four hours without exposing a site, so four hours is not a prediction that every
 site finishes; it is a bound that preserves evidence and fails instead of losing the pod's disk
 at the Job deadline. Changing that budget or rerunning still needs review. The load's rate,
 concurrency, PostgreSQL settings and two-container memory limits do not change.
 
-The ops submitter's baseline and head routes use the same fixed bundle of R3 reader, natsd,
-listener and OIDC binaries, pinned by object generation and sha256, to keep inputs.json identical.
-The base server is 605c67fb plus the R3/sweep-hook tree 31c9b42d and a separately recorded operator
-observer patch; it contains no cause fix. Both arms restore the same repaired fixture, keep
-resources.json and postgres-settings.json byte-identical, and record every patch/file digest.
+The ops submitter's head route, and every base drive that runs the lock-wait phase, use the same
+fixed bundle of R3 reader, natsd, listener and OIDC binaries, pinned by object generation and
+sha256. The base's counted run (`--lock-waits none`) starts no natsd, listener or OIDC issuer, and
+`--match-run` leaves their digests out of the inputs it compares, with the lock-wait phase's other
+inputs. The base server is 605c67fb plus the R3/sweep-hook tree 31c9b42d and a separately recorded
+operator observer patch; it contains no cause fix. Both arms restore the same repaired fixture,
+keep resources.json and postgres-settings.json byte-identical, and record every patch/file digest.
 
 
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
@@ -5495,16 +5504,27 @@ $S fixture --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --database st_f
 
 # The baseline, then the head on the same inputs. The baseline server is the base with the head's
 # R3 log applied. Runs on other clusters or machines each drive a restore of one archive of the
-# fixture instead (One fixture for every run, below).
+# fixture instead (One fixture for every run, below). The counted base runs no lock-wait phase
+# (--lock-waits none): its measured window ends with the load span, the first --duration-s of it.
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
   --database st_base --server-commit "$BASE" --server-binary "$BIN/dispatch-base-r3" \
-  --loadgen-binary "$BIN/loadgen" --natsd-binary "$BIN/natsd" \
-  --listener-binary "$BIN/envoy-listener" --expect baseline \
-  --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
+  --loadgen-binary "$BIN/loadgen" --lock-waits none --expect baseline \
   --r3-reader "$BIN/dispatch-head" --production-io "$PRODUCTION_IO" --out "$OUT/base" \
   [--rate edit=2,upload=0.2,search=0.5,coverage=0.2,inbox=0.2,inbox-read=0.05] \
   [--concurrency 16] [--cold-s 300] [--duration-s 720] [--sample-interval-ms 50] \
   [--fill-limit 3600] [--historical-fixes GROUP=COMMIT,...] [--keep-database]
+# Each moved wait's base control: its own drive at the base (605c67fb with the head's R3 log) on a
+# fresh database, a new restore of the fixture's archive (One fixture for every run, below), with
+# the lock-wait phase, under the same samplers and the same node-pause rule. That wait's entry in
+# this run's analysis (lock_waits) is its control.
+$S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$FRESH/pg/fixture" \
+  --database st_base_waits --server-commit "$BASE" --server-binary "$BIN/dispatch-base-r3" \
+  --loadgen-binary "$BIN/loadgen" --natsd-binary "$BIN/natsd" \
+  --listener-binary "$BIN/envoy-listener" --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
+  --match-run "$OUT/base" --expect baseline \
+  --r3-reader "$BIN/dispatch-head" --production-io "$PRODUCTION_IO" --out "$OUT/base-waits"
+# The head runs the lock-wait phase after its load span, under the same load, so its measured
+# window goes on through its last drive.
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
   --database st_head --server-commit "$HEAD" --server-binary "$BIN/dispatch-head" \
   --loadgen-binary "$BIN/loadgen" --natsd-binary "$BIN/natsd" \
@@ -5746,16 +5766,27 @@ pressure the measured window must read that index under; the refusal names the l
    (`statements-measured-start.json`), the entries the first boot and the cold phase made still in
    it, and so are `shared_buffers`' state and the block reads and hits of every index of
    `embeddings` (`cache-state-measured-start.json`).
-6. The measured window: the same load runs `--duration-s` (720 by default, 600 at least) from the
-   revision each editable document stood at when the cold phase ended (its summary's
-   `revisions`), and both are read again at its end (`statements-measured-end.json`,
-   `cache-state-measured-end.json`). The first recount runs in the cold phase; the next, 580 s
+6. The load span: the same load runs `--duration-s` (720 by default, 600 at least), at the inputs'
+   rates and concurrency, from the revision each editable document stood at when the cold phase
+   ended (its summary's `revisions`). The load span starts with the load, at the start the load
+   writes to its `--ready` file, and when `--duration-s` has passed the drive reads, timestamped,
+   `pg_stat_statements` (`statements-load-span-end.json`, with `statements-load-span-end-info.json`)
+   and `shared_buffers`' state with every index's block reads and hits
+   (`cache-state-load-span-end.json`), as at the measured window's start, while the load goes on
+   (`st_load_span_reads`). `run.json` records the span's end (`load_span_end_us`) and when its
+   reads began (`load_span_read_us`). The first recount runs in the cold phase; the next, 580 s
    after it in the baseline build, whose fill timeout is 80 s, and 360 s in the head, whose fill
-   timeout is 5 minutes, falls in the measured window.
-7. The lock-wait phase follows on the same server, inside the measured window (The lock-wait
-   phase, below). The window ends 5 s after it, its tail, where `pg_stat_statements` is read a last
-   time (`statements.json`), and the sampling goes on 6 s past that, so every transaction open at
-   the window's end is seen to end or to pass 5 s.
+   timeout is 5 minutes, falls in the load span.
+7. The lock-wait phase follows the load span on the same server, under the same load, which goes
+   on at the same rates until the phase has ended, so the measured window goes on through the last
+   drive (The lock-wait phase, below). Its NATS server, Envoy listener and identity issuer start
+   after the load span's reads, so neither compared phase holds their start. A drive given
+   `--lock-waits none`, as the counted base is, runs no phase and needs none of the phase's
+   binaries: its load, and so its measured window, ends with the load span. Either way the window's
+   end reads follow the load's end (`statements-measured-end.json`,
+   `cache-state-measured-end.json`); the window ends 5 s after it, its tail, where
+   `pg_stat_statements` is read a last time (`statements.json`), and the sampling goes on 6 s past
+   that, so every transaction open at the window's end is seen to end or to pass 5 s.
 8. The server's logs, the stub's log and PostgreSQL's own log are kept, and R3's reading program
    (`--r3-reader`, a head `envoy-dispatch`) reads both boots' logs twice: over the cold phase,
    from the measured boot's observer start to the measured window's start (`r3-cold.json`), and
@@ -5766,10 +5797,11 @@ pressure the measured window must read that index under; the refusal names the l
 
 Nothing resets `pg_stat_statements` in a run. The embedding commit's entry that the first boot or
 the cold phase made is still there at the measured window's start, with the same `queryid`,
-`userid`, `dbid`, `toplevel` and `stats_since`, so the reads at the window's start and end are a
-pair of reads of one entry (The analysis, below), even where no embedding commit ended in the cold
-phase. A span's statements are the difference of the reads at its ends: the cold phase's are
-`statements-measured-start.json` less `statements-cold-start.json`, the measured window's
+`userid`, `dbid`, `toplevel` and `stats_since`, so the read at the window's start and each later
+read are a pair of reads of one entry (The analysis, below), even where no embedding commit ended
+in the cold phase. A span's statements are the difference of the reads at its ends: the cold
+phase's are `statements-measured-start.json` less `statements-cold-start.json`, the load span's
+`statements-load-span-end.json` less `statements-measured-start.json`, the measured window's
 `statements.json` less `statements-measured-start.json`, and the whole window's `statements.json`
 less `statements-cold-start.json`. The cold phase's and the whole window's are reported and decide
 no check. Beside each read, in a file of the read's name with `-info` before `.json`
@@ -5783,7 +5815,9 @@ restart of PostgreSQL, such as the restart cold case's.
 
 The load sends each kind at its own fixed rate, on a schedule fixed from the load's start, through
 one pool of `--concurrency` requests. Every request is recorded with its scheduled and sent times,
-so a request that waited for a slot or for its document shows that wait.
+so a request that waited for a slot or for its document shows that wait, and the analysis reads
+from these records the rate the load ran at through the last lock-wait drive (The analysis,
+below).
 
 | Kind | Request | Default rate |
 | --- | --- | --- |
@@ -5807,21 +5841,26 @@ that fails, or gets no answer, is followed by a read of the document, recorded a
 the next. Nothing is retried in silence, and a failed request stays a failure in the records and
 the summary.
 
-`inputs.json` holds every rate, the concurrency, the cold phase's and the measured window's
-lengths, the cache preparation, the sampling interval, the lock-wait plan, the fixture's
-fingerprint, `loadgen`'s sha256, the stub's port, `query-vectors.json`'s sha256, the sha256 of the
-recipe's three files as this drive read them, the sha256 of the NATS server, Envoy listener and
-identity issuer used by the lock-wait phase, and the sha256 of R3's reader.
-`--match-run <run dir>` refuses a drive whose `inputs.json` differs from that run's by one
-byte, or whose `resources.json` (the processors, the cgroup's and the Downward API's limits,
-GOMAXPROCS) or `postgres-settings.json` (`shared_buffers` and `track_io_timing` among them)
-differs from that run's, which is how the head arm and a reverted control run on the baseline
-arm's exact inputs, machine and settings: the same drive recipe, reader, rates, concurrency,
-lengths, cache preparation and lock waits, and the same fixture with its query vectors and
-embedded rows. The recipe's sha256 names what drove the run; what made the fixture is the
-fixture's own record, `fixture.json` and its fingerprint, which no drive rewrites. A drive checks
-only that record, its loadgen, its query vectors and its comment, so a fixture sealed by an
-earlier version of the recipe is driven as it was sealed.
+`inputs.json` holds every rate, the concurrency, the cold phase's length and the load span's
+(`duration_s`), the cache preparation, the sampling interval, the lock-wait plan and whether the
+drive runs it (`lock_wait_phase`, `drives` or `none`), the fixture's fingerprint, `loadgen`'s
+sha256, the stub's port, `query-vectors.json`'s sha256, the sha256 of the recipe's three files as
+this drive read them, the sha256 of the NATS server, Envoy listener and identity issuer used by
+the lock-wait phase (empty for a drive that runs none), and the sha256 of R3's reader.
+`--match-run <run dir>` refuses a drive whose `inputs.json` differs from that run's in any input
+but the lock-wait phase's own (`lock_wait_phase`, the plan and the three binaries' sha256), as
+`short-transactions.ts match-inputs` compares them and names each that differs, or whose
+`resources.json` (the processors, the cgroup's and the Downward API's limits, GOMAXPROCS) or
+`postgres-settings.json` (`shared_buffers` and `track_io_timing` among them) differs from that
+run's by one byte, which is how the head arm and a reverted control run on the baseline arm's
+exact inputs, machine and settings: the same drive recipe, reader, rates, concurrency, cold phase
+and load span, cache preparation and sampling, and the same fixture with its query vectors and
+embedded rows. The whole window's length is no input: a base's window may end with its load span
+while the head's goes on through its drives. The recipe's sha256 names what drove the run, the
+lock-wait plan among it; what made the fixture is the fixture's own record, `fixture.json` and its
+fingerprint, which no drive rewrites. A drive checks only that record, its loadgen, its query
+vectors and its comment, so a fixture sealed by an earlier version of the recipe is driven as it
+was sealed.
 
 `postgres-start --shared-buffers` sets `shared_buffers` for that start, on a new cluster and on one
 made earlier or restored from an archive alike, whose own `postgresql.conf` names the size it was
@@ -5868,10 +5907,13 @@ production's interval from the source evidence; counters alone do not establish 
 
 ### The lock-wait phase
 
-Inside the measured window, under its load, `drive` runs `short-transactions.ts lock-waits` on the
-same server. The measured load runs its `--duration-s` and then on, at the same rates, until the
-phase has ended (`load --until`), so every drive runs under the load and the window is at least its
-length; the analysis fails a phase that started before the load or outlasted it. It drives, in
+Inside the measured window, after the load span and under the same load, `drive` runs
+`short-transactions.ts lock-waits` on the same server, unless it is given `--lock-waits none`.
+The measured load runs its `--duration-s`, the load span, and then on, at the same rates, until the
+phase has ended (`load --until`), so every drive runs under the load, the load span holds none of
+them, and the measured window goes on through the last drive; the analysis fails a phase that
+started before the load span ended or outlasted the load, and a head whose load stopped or fell
+below the recipe's rate before the last drive ended. It drives, in
 turn, each lock wait the head moves out of its transaction that the recipe reaches: the sites in
 `short-transactions.ts` `SITES`, each the code that waits, the lock it
 waits on, the objects its work needs, the real request (or the second boot) that reaches it, and
@@ -6807,22 +6849,22 @@ come after the generator.
 
 | File | What it is |
 | --- | --- |
-| `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads and the lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a cold case's has `cold_case` in place of the lock-wait phase |
+| `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads, a drive's load span's end and when the reads there began (`load_span_end_us`, `load_span_read_us`) and its lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a drive with `--lock-waits none` has no lock-wait phase's times, and a cold case's has `cold_case` in place of the load span and the lock-wait phase |
 | `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop (`logs/postgresql.log` is the one after the start) |
 | `recovery-snapshot.json`, `logs/recovery-barrier.log`, `load/setup/` | Emulated failover's isolated post-recovery block-level buffer snapshot, HBA rules, rejected-login probes, session censuses, exact restoration hashes and separate recovery/counter/snapshot/release boundaries; the retained pre-crash setup load and its requests |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
-| `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot and at the measured load's start and end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, and the session that read them |
+| `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-load-span-end.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot, at the measured load's start, at a drive's load span's end and at the measured load's end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, the time of the read, and the session that read them |
 | `samples.ndjson.gz` | Activity-only raw samples: a version 4 header; each sample's `t_us`, due/woke/sent/answered times, lateness, query time, and backend pid, type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, wait event, `backend_xid`, `backend_xmin`, `query_id` and CPU ticks; separate `text` records keep whole statements; `held_off` records keep CPU and pressure readings |
 | `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample, widest gap and what ended it (lateness and statement time), longest statement and longest preparation of a sample, and the first 200 wide-gap diagnostics with the total and omitted counts; the raw stream keeps all readings |
 | `clock-samples.ndjson.gz`, `logs/clock-sampler.log` | The independent second sampler: a header identifying its process, `[due_us, woke_us, sent_us, answered_us, server_us]` for each successful query of `clock_timestamp()`, CPU and pressure readings for every consecutive-answer gap, each failed query's timestamp, due/woke/sent/answered times and error, and final counts |
 | `lock-samples.ndjson.gz`, `lock-samples.ndjson.gz.summary.json`, `logs/lock-sampler.log` | The third sampler process: a process-identifying header, each `sample` with `paced: [due_us, woke_us, sent_us, answered_us]` and granted virtualxid locks (`pid`, `vxid`) plus the migration advisory key's holder (`migration_lock`), every gap's CPU and pressure readings, failed queries and final counts; the summary records the widest consecutive-answer gap and longest query |
 | `load/cold/`, `load/measured/` | Each phase's load: `requests.ndjson.gz`, every request (an error's body, every search answer whole, and a summary of every other answer), and `summary.json`, per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness, and each editable document's revision at its end |
-| `statements-cold-start.json`, `statements-measured-start.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database before the measured boot, at the measured window's start, at the measured load's end and at the tail's end, never reset in the run: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
-| `statements-cold-start-info.json`, `statements-measured-start-info.json`, `statements-measured-end-info.json`, `statements-info.json` | Beside each read of `pg_stat_statements` (a cold case's `statements-before-stop.json` too), the extension's own state at that read: `pg_stat_statements_max` and `pg_stat_statements_save` (its `.max` and `.save` settings), `pg_stat_statements_info`'s `dealloc` count and `stats_reset` (`stats_reset_us`), and the postmaster's start (`postmaster_start_us`), each time in microseconds since the epoch |
+| `statements-cold-start.json`, `statements-measured-start.json`, `statements-load-span-end.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database before the measured boot, at the measured window's start, at a drive's load span's end, at the measured load's end and at the tail's end, never reset in the run: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
+| `statements-cold-start-info.json`, `statements-measured-start-info.json`, `statements-load-span-end-info.json`, `statements-measured-end-info.json`, `statements-info.json` | Beside each read of `pg_stat_statements` (a cold case's `statements-before-stop.json` too), the extension's own state at that read: `pg_stat_statements_max` and `pg_stat_statements_save` (its `.max` and `.save` settings), `pg_stat_statements_info`'s `dealloc` count and `stats_reset` (`stats_reset_us`), and the postmaster's start (`postmaster_start_us`), each time in microseconds since the epoch |
 | `meaning-catalog-generation.json`, `meaning-catalog.json`, `logs/meaning-catalog.log`, `meaning-catalog-generator`, `logs/meaning-catalog-list.log` | Whether a generator ran and, where it ran, its command and sha256, status, start and end, the catalog's sha256 and the database's block counts around it, with `--meaning-catalog-test` also the test binary and its sha256 (Meaning-search evidence, above); the catalog it left, the one file `analyze` reads; its full output; and with `--meaning-catalog-test`, the recipe's generator script and the binary's answer to its list of the generator test |
-| `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait |
+| `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait; a drive with `--lock-waits none` writes neither |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
 | `logs/boot-parent-status-fix.log` | The log of the second server the lock-wait phase boots for R25's parent status fix (The lock-wait phase, above) |
 | `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (always R3 sources), site commands (R3 sources when they start an observer), the NATS server, authenticated Envoy listener and local identity issuer |
@@ -6953,14 +6995,36 @@ writes `analysis.json` and `analysis.md`:
   `linux2878-exp-stress1-js7hv`, Bun, psql's `\watch 0.05` and a Python loop were late
   together by 244–284 ms, with no steal, throttling or CPU pressure; the raw timestamps must
   still prove each pause under the rule above. Each phase's load must have run its
-  whole length with every kind of a rate above 0 answered 2xx at least once, and `lock-waits.json`
-  must hold the run's plan and both of the phase's sessions; the run's plan must be the one this
-  recipe drives, so a run that leaves a site out fails, naming it. `run.json` must name the cold
-  phase and the measured window in order, the inputs must state the cache preparation, and the
-  three `cache-state-*.json` files and the statement snapshots must be there. Without these no
+  whole length with every kind of a rate above 0 answered 2xx at least once, and, in a drive that
+  runs its lock-wait phase, `lock-waits.json` must hold the run's plan and both of the phase's
+  sessions; the run's plan must be the one this recipe drives, so a run that leaves a site out
+  fails, naming it. `run.json` must name the cold phase and the measured window in order, the
+  inputs must state the cache preparation, and the `cache-state-*.json` files and the statement
+  snapshots must be there, a drive's two reads at its load span's end among them. Without these no
   expectation passes. Where `search` has a rate and the stub answered no query from the fixture's
   query vectors (`stub.query_vector_answers`), a note says that the load's meaning searches cost
   less than the fixture's queries do.
+- **The load span (Verification v20).** A drive's load span runs from its measured load's start
+  for `inputs.json`'s `duration_s`, at its rates and concurrency (`phases.measured.load_span`).
+  Its reads (`statements-load-span-end.json`, `cache-state-load-span-end.json`) must begin at its
+  end and within 10 s after it (`run.json`'s `load_span_read_us`, the cache state's own time), and
+  `run.json`'s `load_span_end_us` must be the load's start and `duration_s`. A lock-wait phase must
+  start after the load span has ended, so the load span holds no drive that a base without them
+  does not run, and must end before the load does. The arms compare their share of
+  `embeddings_cosine`'s block accesses read from outside the buffer cache and the embedding
+  commit's time per block read over the load span, from the measured window's start to the reads
+  at its end (`pressure.load_span`, `pressure.time_per_block_read.load_span`); the whole measured
+  window's stand beside them (`pressure.measured_window`, `pressure.time_per_block_read.measured_window`).
+  At the base, and a reverted control, every floor and validity rule below holds over the load
+  span; at the head it holds over the load span and over the whole measured window. The load's
+  request schedule (`phases.measured.request_schedule`, from `load/measured/requests.ndjson.gz`)
+  gives each kind's rate in the load span (`load_span`), in the drives' part of the window after
+  it (`drives`) and from the load span's start through the end of the last lock-wait drive
+  (`through_last_drive`): the requests the recipe's rate puts there, those the load scheduled there
+  and those it began to send there. Over `through_last_drive`, each kind must have begun to send
+  every request its rate puts there but at most one, scheduled just before that end and sent after
+  it; a load that stopped or fell below the recipe's rate before the last drive ended sends fewer.
+  That fails the head, and is a note for any other run, as missing records are.
 - **The phases.** Measured-window judgement applies to any transaction that can have been open
   there, however briefly. The cold inventory independently includes every transaction first seen
   before the measured window's start. A boundary-spanning long transaction appears in both
@@ -7047,19 +7111,25 @@ writes `analysis.json` and `analysis.md`:
   each site of the lock-wait phase. Each R1 group has a transaction the samples see `over 5 s`
   that R3 confirms long under the same identity, in either phase, and a note names the phase or
   phases it reproduced in with the longest there; each site has such a transaction among those
-  that waited on its holder, and is driven; and both of R3's readings are complete. The fixture's
+  that waited on its holder, and is driven; and both of R3's readings are complete. A base given
+  `--lock-waits none` ran no lock-wait phase: its measured window ended with the load span, it
+  drives no site, and a note says that each moved wait's base control is its own drive of the base
+  on a fresh database, under the same samplers and node-pause rule (The commands, in order, above),
+  whose `lock_waits` entry for that wait is judged by this rule. The fixture's
   `embeddings_cosine` must be at least 2.58 times `shared_buffers` and `track_io_timing` must be
-  `on`. Over the measured load, at least 0.521 of that index's block accesses must be reads from
-  outside the buffer cache (`pressure.measured_window.read_share`); below that floor is no run
-  under production's cache pressure. The embedding commit must have a valid pair of reads, below.
+  `on`. Over the load span, at least 0.521 of that index's block accesses must be reads from
+  outside the buffer cache (`pressure.load_span.read_share`); below that floor is no run under
+  production's cache pressure. The embedding commit must have a valid pair of reads over the load
+  span, below. The whole measured window's share and pair are reported and decide nothing here.
   `--historical-fixes GROUP=COMMIT,...` names the R1 groups accepted through the commit that removed
   their cause before this build. Such a group must have no transaction past 5 s here, in either
   phase, and the analysis names its commit.
 - **`--expect reverted`**: the failing control of the groups `--historical-fixes` names (required):
   the base with each named commit's change reverted, driven on the same inputs. Each named group
   must have a transaction the samples see `over 5 s` that R3 confirms long, in either phase, with
-  both of R3's readings complete and the 0.521 floor met; the verdict is `reproduced` or `not
-  reproduced`. Groups it does not name and the lock-wait sites are the base run's to reproduce.
+  both of R3's readings complete and the 0.521 floor met over the load span; the verdict is
+  `reproduced` or `not reproduced`. Groups it does not name and the lock-wait sites are the base
+  run's to reproduce.
 - **`--expect head`**: in the measured window, no transaction of an R1 group or of a moved wait is
   `over 5 s` or `indeterminate`, and R3's measured reading confirms none of them long, subject to
   the storage-speed rule below. That reading ran, its observation is complete and its span holds the measured
@@ -7067,15 +7137,20 @@ writes `analysis.json` and `analysis.md`:
   saw fails, since its path cannot be told apart from the targets. A transaction of the measured
   window whose sightings disagree (a sample between them lacked its `vxid`) and an unsettled row
   there fail on any path. Each R1 group is driven in the measured window, and each site of the
-  lock-wait phase is driven. No request of the measured window's load got a 5xx or no answer. A
+  lock-wait phase is driven. A head given `--lock-waits none` fails: its window ended with the load
+  span, before any lock-wait drive. No request of the measured window's load got a 5xx or no
+  answer, and the load ran at the recipe's rate through the last drive (The load span, above). A
   transaction of a census path past 5 s, or one not judged against 5 s, fails nothing: it goes
   into the census. The cold phase's long transactions do not decide this measured-window verdict:
   they are recorded separately, and every one needs resolution through `c-cold-index`.
-  `--compared-run` must name the base run with byte-identical inputs, resources and PostgreSQL
-  settings. The compared base must itself have a numeric index read share at least 0.521 and a
-  valid measured-load statement pair; a head cannot use an invalid base as its comparison. The
-  head records its own read share and access count beside that base's. The base's 0.521 floor
-  binds the head where the head may warm the cache in a way the base does not: a head that ran a
+  `--compared-run` must name the base run with the same inputs but the lock-wait phase's
+  (`pressure.compared_run.inputs_differ` names each that differs) and byte-identical resources and
+  PostgreSQL settings, so a base whose window ended with its load span stands beside a head whose
+  window went on through its drives. The compared base must itself have a numeric index read share
+  at least 0.521 and a valid statement pair over its load span; a head cannot use an invalid base
+  as its comparison. The head records its own read share and access count over both spans beside
+  that base's. The base's 0.521 floor binds the head where the head may warm the cache in a way
+  the base does not, over the load span and over the whole measured window: a head that ran a
   meaning catalog generator, unless both arms hold a complete, successful run of the same command
   (by its sha256), or whose generation is unknown (no record, or a `ran` that is not a boolean),
   needs 0.521 itself (`pressure.meaning_catalog_floor`, with its reason). Only a head that records
@@ -7104,7 +7179,8 @@ writes `analysis.json` and `analysis.md`:
   R1 and moved waits, needs the restart/failover proof or explicit authorization required by
   `c-cold-index`. The base still requires full R3 coverage in both phases.
 - **The time per block read.** `pressure.time_per_block_read` compares the embedding commit
-  (`update embeddings e set embedding = v.embedding::vector ...`) over the measured load with
+  (`update embeddings e set embedding = v.embedding::vector ...`) over a drive's load span
+  (`load_span`, the span the arms compare) and over the measured load (`measured_window`) with
   production's pair from `--production-io`. For each pair, the statement's `queryid`, `userid`,
   `dbid`, `toplevel` and `stats_since` must be present and identical, every later counter must be
   at least the earlier one, and `shared_blks_read` must rise. A missing initial entry is not zero:
@@ -7115,19 +7191,22 @@ writes `analysis.json` and `analysis.md`:
   such record and keeps the rules above. The calculation is
   `delta(shared_blk_read_time) / delta(shared_blks_read)`, in milliseconds per block read;
   `track_io_timing` must be on through each interval. The output keeps the file digest, sources,
-  times, deltas and validation problems, and for the window both reads' records
+  times, deltas and validation problems, and for each of the run's spans both reads' records
   (`extension_state`); `analysis.md` gives `pg_stat_statements.max` and the `dealloc` count at both
-  reads beside the window's time per block read. Production's accepted pair is INFRA's fully
+  reads beside each span's time per block read. Production's accepted pair is INFRA's fully
   populated reads 2 and 3, not the first read lacking identity fields.
-- **The storage rule.** A head pass counts only when its ms per block read is at least production's.
-  A pass on faster storage fails this check and needs a new run on storage no faster than
-  production's. A failing target on faster or equally fast storage remains a failure. On slower
+- **The storage rule.** A head pass counts only when its ms per block read is at least production's,
+  over the load span and over the whole measured window (`storage` and `measured_window_storage`).
+  A pass on faster storage over either fails this check and needs a new run on storage no faster
+  than production's; a base's storage is judged over its load span. A failing target on faster or
+  equally fast storage remains a failure. On slower
   storage, a long target whose every sampled row shows an `IO` wait is held for a rerun on storage
   no slower than production's. If those are the only failing records, the verdict is
   `rerun on storage no slower than production's`, exit 1, never a pass; other failures still fail.
   A sample with no wait or with another wait type prevents this I/O-only classification.
-- **The HNSW insert cost.** `pressure.hnsw_insert_cost` reports the same valid measured-load
-  pair's elapsed ms, shared-block I/O ms and pages per row separately, beside the reported
+- **The HNSW insert cost.** `pressure.hnsw_insert_cost` reports the same valid pairs' elapsed ms,
+  shared-block I/O ms and pages per row separately, over the load span and the measured load,
+  beside the reported
   production figure, 88.1 s of I/O for 194 rows (about 454 ms per row), and the production pair's
   own bulk means. It also keeps the cold phase's entries (`cold_phase`, the read at the measured
   window's start less the read before the measured boot) and the lock-wait/tail pair. These are
@@ -7141,9 +7220,10 @@ writes `analysis.json` and `analysis.md`:
   its lock and moved-wait path, every transaction that waited on its holder as the samples and R3
   saw it, and the longest of those; `lock_waits_not_driven` lists the moved waits no request
   reaches, with the reason. `comparison` names the fixture's fingerprint and `inputs_sha256`, the
-  sha256 of the inputs' canonical form, which two runs share exactly when `--match-run` holds
-  between them. It also names the server commit and binary's sha256, which tell a baseline from a
-  head.
+  sha256 of the inputs' canonical form, which two runs share exactly when their inputs are the
+  same; `--match-run` also holds between two runs whose inputs differ in the lock-wait phase's
+  alone, as a base with `--lock-waits none` and its head. It also names the server commit and
+  binary's sha256, which tell a baseline from a head.
 - **`--expect none`** records the analysis and fails only on missing evidence.
 
 `drive` and `analyze` exit 0 only when the complete expectation holds, 1 on failure, missing
@@ -7161,7 +7241,7 @@ settings in place of Cloud SQL's; and a cold phase that follows the copy and the
 PostgreSQL that has not restarted, with the page cache uncontrolled, in place of the cache a
 database restart or a failover leaves.
 
-Every site of the lock-wait phase runs inside the measured load.
+Every site of the lock-wait phase runs inside the measured load, after the load span.
 That load continues until the phase ends.
 Extra boots and API setup add work under the load, including R25's fix over every pair that
 breaks R24.
