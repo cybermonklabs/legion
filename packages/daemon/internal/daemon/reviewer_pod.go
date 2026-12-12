@@ -50,16 +50,11 @@ func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, reviews 
 	return p
 }
 
-// waits holds new tasks and held messages for a review role a deployment defines whose issue's
-// live pod lacks the role-init that prepares its recorded review commits
-// (supervise.Deps.DeliveryWaits, outbox.deliverHeld). It checks c's role first: the built-in
-// reviewer and every role that is not a review role pass. It then reads the live pod of c's issue
-// and asks sandbox.Contracts.ReviewRolesGap whether that pod's role-init prepares the role's
-// commits; the plugin's contract does not exempt it. With no live pod, the next launch creates one
-// at this daemon's contract, so nothing waits. Where the pod lacks the capability, the delivery
-// stays queued until the replacement can prepare the role's recorded review commits, note records
-// the pod, and the outbox reports this routine wait at debug level. Past the role check, a
-// delivery that does not wait clears the issue's record.
+// waits holds new tasks and held messages for a deployment review role whose live pod's role-init
+// prepares no recorded review commits (supervise.Deps.DeliveryWaits, outbox.deliverHeld).
+// The plugin's contract does not exempt it. With no live pod, the next launch creates one at this
+// daemon's contract, so nothing waits. A delivery that gets past the role check and does not wait
+// clears the issue's recorded pod wait.
 func (p *reviewRolePods) waits(c supervise.Claim) error {
 	if p == nil || c.Role == claim.RoleReviewer || !p.reviews(c.Role) {
 		return nil

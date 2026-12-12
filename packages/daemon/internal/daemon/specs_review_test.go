@@ -329,8 +329,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		t.Helper()
 		spec, err := builder.SpawnSpec(ctx, c)
 		if err != nil || spec.ReviewHead != want {
-			t.Fatalf("%s's launch head = %q, %v; want %q: its running step's task pull request's head, none for a step of another role, "+
-				"or the issue pull request's where its agent runs no step", c.Token, spec.ReviewHead, err, want)
+			t.Fatalf("%s's launch head = %q, %v; want %q", c.Token, spec.ReviewHead, err, want)
 		}
 	}
 	launchHead(reviewer, "issue-head")
