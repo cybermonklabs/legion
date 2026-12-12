@@ -880,6 +880,56 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 }
 
+// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
+// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
+// request, so no PATCH is sent and the issue keeps every link it had.
+func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	links := []map[string]string{{"url": "https://ci.example/run/1"}, {"url": "https://docs.example/guide"}}
+	if linked := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"external_links": links}, "alice"); linked.Code != http.StatusOK {
+		t.Fatalf("link the issue: %d %s", linked.Code, linked.Body.String())
+	}
+	read := func() []model.ExternalLink {
+		t.Helper()
+		answer := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("read the issue: %d %s", answer.Code, answer.Body.String())
+		}
+		return decodeBody[model.Issue](t, answer).ExternalLinks
+	}
+	before := read()
+	if len(before) != len(links) {
+		t.Fatalf("the issue links %v, want the %d links written", before, len(links))
+	}
+	for name, catalogue := range map[string]GoingCatalogue{"v1": tour.served.going, "v2": tour.served.goingV2} {
+		doer := &handlerDoer{handler: tour.handler, login: "alice"}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{
+			"issue": issue.Key, "remove_external_link": links[0]["url"],
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var refusal errorBody
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+			t.Fatalf("%s: read the refusal: %v", name, err)
+		}
+		if response.StatusCode != http.StatusBadRequest || refusal.Code != "GOING_INPUT" ||
+			!strings.Contains(refusal.Error, "dispatch issue-update --remove-external-link") {
+			t.Fatalf("%s: answered %d %+v, want 400 GOING_INPUT naming the command", name, response.StatusCode, refusal)
+		}
+		if len(doer.sent) != 0 {
+			t.Fatalf("%s: the caller sent %d request(s), want none", name, len(doer.sent))
+		}
+	}
+	if after := read(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the issue links %v after the refusals, want %v", after, before)
+	}
+}
+
 // jsonMembersOf is every top-level JSON member a route's body declares, over its type or each of
 // its union's arms, an embedded struct's members included (membersDeclaredBy).
 func jsonMembersOf(body requestBody) map[string]bool {

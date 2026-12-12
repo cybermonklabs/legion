@@ -491,7 +491,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -499,6 +499,9 @@ const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and witho
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
+const ISSUE_UPDATE_REMOVE_LINK_RULE =
+  "remove_external_link goes without external_links, reason and status done";
+const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own.`;
 
 /** The options of dispatch_issue_update that say what happens to the issues under the issue or
  *  above it when its status changes. A call that sets one to true sends the status change route
@@ -525,6 +528,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "priority",
   "assignee",
   "external_links",
+  "remove_external_link",
   "route",
   "parent",
   "blocked_by",
@@ -539,7 +543,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children, or with status done.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
  *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
@@ -598,14 +602,15 @@ function issueReasonProblem(input: {
  *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
  *  expected_sequence goes without reason and without status done, since a close posts its reason
  *  as a message, which moves the sequence, before the close is sent; labels replaces every label
- *  and labels_add adds to them, so a call names one of the two, as the route refuses both; an
- *  option of the status change goes with status, with reason when the status is done and with
- *  expected_sequence when it is not, and with no other field; and the update names at least one
- *  field to change. It names every part of the reason's, the fence's, the labels' and the options'
- *  rules the call broke, joined in one refusal, so its caller fixes them all and calls once. The
- *  field part is read only when the call keeps those four: a call refused for its reason is never
- *  told it names no field. `check` and `refusal` both read this one function, so the refusal never
- *  names a part the call kept. */
+ *  and labels_add adds to them, so a call names one of the two, as the route refuses both;
+ *  remove_external_link computes the remaining links from a fenced read, so it goes without
+ *  external_links and without a close that changes the sequence first; an option of the status
+ *  change goes with status, with reason when the status is done and with expected_sequence when
+ *  it is not, and with no other field; and the update names at least one field to change.
+ *  It names every broken rule in one refusal, so its caller fixes them all and calls once.
+ *  The field part is read only when the call keeps those rules: a call refused for its reason
+ *  is never told it names no field. `check` and `refusal` both read this one function, so the
+ *  refusal never names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
@@ -617,6 +622,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly priority?: unknown;
     readonly assignee?: unknown;
     readonly external_links?: unknown;
+    readonly remove_external_link?: unknown;
     readonly route?: unknown;
     readonly parent?: unknown;
     readonly blocked_by?: unknown;
@@ -637,6 +643,13 @@ function issueUpdateProblem(value: unknown): string | undefined {
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
     [input.labels === undefined || input.labels_add === undefined, ISSUE_UPDATE_LABELS_REFUSAL],
+    [
+      input.remove_external_link === undefined ||
+        (input.external_links === undefined &&
+          input.reason === undefined &&
+          input.status !== "done"),
+      ISSUE_UPDATE_REMOVE_LINK_REFUSAL,
+    ],
     [optionsProblem === undefined, optionsProblem ?? ""],
   ]);
   if (broken !== undefined) return broken;
@@ -650,6 +663,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     typeof input.assignee === "string" ||
     input.assignee === null ||
     Array.isArray(input.external_links) ||
+    typeof input.remove_external_link === "string" ||
     typeof input.route === "string" ||
     typeof input.parent === "string" ||
     input.parent === null ||
@@ -1511,8 +1525,8 @@ export const dispatchToolSpecs = [
     description:
       "Update an existing issue: move its lifecycle status, retitle it, add labels to it or " +
       "replace its labels, set " +
-      "its priority, set or clear its assignee, link a URL (the pull request that delivers it, a " +
-      "run, a document), set its " +
+      "its priority, set or clear its assignee, link or remove a URL (the pull request that " +
+      "delivers it, a run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
@@ -1535,8 +1549,16 @@ export const dispatchToolSpecs = [
       "icebox or triage (not done with include_children, and with neither unlink_children nor " +
       "include_parent). A non-empty external_links is " +
       "merged into the issue's existing links by URL, so linking the pull request you just opened " +
-      "keeps every earlier link; an empty external_links removes every link instead. components " +
-      "replaces the issue's own attachment. Closing an issue " +
+      "keeps every earlier link; an empty external_links removes every link instead. " +
+      "remove_external_link removes one linked URL, matched exactly, and keeps every other link, " +
+      "its kind and its order; removing the last link leaves none. The write is fenced on " +
+      "expected_sequence, or on the last_seq of the command's own read of the issue when the " +
+      "call gives none, so a concurrent change is refused with 409 ISSUE_CHANGED. A URL the " +
+      "issue does not link, or a read with no valid last_seq, is refused before any write. " +
+      "remove_external_link never goes with external_links, reason or status done. On the going " +
+      "catalogue it is CLI-only: the catalogue refuses it with 400 GOING_INPUT, naming dispatch " +
+      "issue-update --remove-external-link. " +
+      "components replaces the issue's own attachment. Closing an issue " +
       "(status done) requires reason, the note that says why: it is posted on the issue as a " +
       "message, then the issue closes, so the close carries its note; closing an issue that is " +
       "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
@@ -1639,6 +1661,12 @@ export const dispatchToolSpecs = [
         .array(z.string({ min: 1 }))
         .describe(
           "URLs to link; a non-empty list merges into the issue's existing external links by URL, an empty list removes every link instead."
+        )
+        .optional(),
+      remove_external_link: z
+        .string({ min: 1 })
+        .describe(
+          "One URL the issue links, matched exactly, to remove; every other link keeps its kind and its order. The write is fenced on expected_sequence, or on the last_seq of the command's own read of the issue. A URL the issue does not link is refused before any write. Not with external_links, reason or status done. CLI-only on the going catalogue, which refuses it with 400 GOING_INPUT."
         )
         .optional(),
       route: z

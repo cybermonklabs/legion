@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -45,6 +46,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -897,7 +899,8 @@ type GoingDoer interface {
 // GoingCaller performs an action an agent already chose. It holds the catalogue to the proposal
 // before it builds anything: an action the catalogue does not hold, a call the action's schema
 // refuses, and a call no row of the action takes, each answer an error of their own with no
-// request made.
+// request made. A call that names an argument only the dispatch command performs is answered
+// 400 GOING_INPUT, also with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	// BaseURL is the Dispatch server the action is performed against, without a trailing slash.
@@ -959,10 +962,27 @@ func (e GoingArgumentError) Error() string {
 // to none of them: the row it picked, its method and its fixed body, already says what the
 // argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
+//
+// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
+// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
+	}
+	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+		name, status, _ := codePair(c.Catalogue.version, apicode.GoingInput)
+		// Two strings, which json.Marshal always encodes.
+		body, _ := json.Marshal(errorBody{
+			Code:  name,
+			Error: "remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.",
+		})
+		return &http.Response{
+			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}, nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
