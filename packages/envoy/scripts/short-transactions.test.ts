@@ -385,7 +385,10 @@ interface Case {
    * Each read's record of pg_stat_statements' own state, by the read's file: the fields that
    * replace STATEMENTS_STATE's, or null, which leaves that record out of the run directory.
    */
-  statementStates?: Record<string, Partial<typeof STATEMENTS_STATE> | null>;
+  statementStates?: Record<
+    string,
+    (Partial<typeof STATEMENTS_STATE> & { read_us?: number | null }) | null
+  >;
   /**
    * embeddings_cosine's blocks read and found in the buffer cache over the measured window (600
    * and 400 by default, a share of 0.6), and its size (three times shared_buffers by default).
@@ -1670,6 +1673,11 @@ interface Analysis {
     transactions: Record<string, unknown>[];
     unknown: Record<string, unknown> & { r3_coverage: unknown[]; r3_gaps: unknown[] };
   };
+  /** The base's R3 coverage records of each phase, listed apart from its failures. */
+  base_r3_coverage: Record<
+    "cold" | "measured",
+    { reason: string; tx: string | null; code_path: string | null }[]
+  > | null;
   phases: {
     cold: Record<string, unknown> & { definition: Record<string, unknown> };
     measured: Record<string, unknown> & {
@@ -3261,7 +3269,7 @@ test("a long transaction of the head's cold phase fails nothing and is listed; t
   expect(failed.cold_phase.transactions).toEqual([]);
 });
 
-test("an R3 coverage record of the cold phase fails nothing at the head, stays in the cold inventory, and fails the base", () => {
+test("an R3 coverage record of the cold phase fails nothing at the head, stays in the cold inventory, and at the base is listed apart while the gap beside it fails", () => {
   const record = { Kind: "coverage", Reason: "unresolved", Tx: "601@1#7/1" };
   const gap = { Process: "p1", From: "a", To: "b", Reason: "incomplete observation" };
   const coverage = { r3Cold: { Coverage: [record], Gaps: [gap] } };
@@ -3274,10 +3282,97 @@ test("an R3 coverage record of the cold phase fails nothing at the head, stays i
   expect(head.notes.join("\n")).toContain(
     "the cold phase's observation is incomplete: 1 R3 coverage records, 1 R3 gaps"
   );
+  expect(head.base_r3_coverage).toBeNull();
+  // The base lists the coverage record apart and fails nothing on it; the gap still fails it.
   const base = analyze(writeRun(coverage), "baseline");
+  expect(base.failures.join("\n")).not.toContain("coverage records");
   expect(base.failures).toContain(
-    "in the cold phase, R3 reports 1 coverage records, observation it left incomplete: unresolved (601@1#7/1)"
+    "in the cold phase, R3's coverage does not hold its span: p1 a to b: incomplete observation"
   );
+  expect(base.base_r3_coverage).toEqual({
+    cold: [{ reason: "unresolved", tx: "601@1#7/1", code_path: null }],
+    measured: [],
+  });
+});
+
+/** An R3 coverage record of each phase, each naming its transaction and the stack that opened it. */
+const COLD_COVERAGE = {
+  Kind: "coverage",
+  Reason: "unresolved",
+  Tx: "9704@1797067981775317#94/22",
+  Path: "dispatch/graphcensus.readObjectNodes projects_backfill.go:452 < dispatch/graphcensus.writableRowLeft",
+};
+const MEASURED_COVERAGE = {
+  Kind: "coverage",
+  Reason: "unresolved",
+  Tx: "10739@1797068066030110#117/2352",
+  Path: "dispatch/api.(*server).begin server.go:2736 < dispatch/api.(*server).applyEdits",
+};
+
+test("a base run's R3 coverage records of both phases are listed apart and fail nothing where step 2's other rules hold", () => {
+  const groups = baselineTransactions().slice(0, R1_STATEMENTS.length);
+  const dir = noPhaseBaseRun({
+    r3: { Transactions: groups.map((tx) => r3Of(tx, 7000)), Coverage: [MEASURED_COVERAGE] },
+    r3Cold: { Coverage: [COLD_COVERAGE] },
+  });
+  const base = analyze(dir, "baseline");
+  expect(base.failures).toEqual([]);
+  expectProtectedPathsPass(base);
+  expect(base.base_r3_coverage).toEqual({
+    cold: [{ reason: "unresolved", tx: COLD_COVERAGE.Tx, code_path: COLD_COVERAGE.Path }],
+    measured: [
+      { reason: "unresolved", tx: MEASURED_COVERAGE.Tx, code_path: MEASURED_COVERAGE.Path },
+    ],
+  });
+  // analysis.md gives them a section of their own, above and apart from any failure.
+  const markdown = readFileSync(join(dir, "analysis.md"), "utf8");
+  expect(markdown).toContain(
+    [
+      "R3 coverage records at the base (listed apart; they fail nothing):",
+      "",
+      "| phase | reason | transaction | code path |",
+      "| --- | --- | --- | --- |",
+      `| cold phase | unresolved | ${COLD_COVERAGE.Tx} | ${COLD_COVERAGE.Path} |`,
+      `| measured window | unresolved | ${MEASURED_COVERAGE.Tx} | ${MEASURED_COVERAGE.Path} |`,
+    ].join("\n")
+  );
+  expect(markdown).not.toContain("Failures:");
+});
+
+test("a head run, or a reverted control, with the same R3 coverage records fails on them", () => {
+  const records = { r3: { Coverage: [MEASURED_COVERAGE] }, r3Cold: { Coverage: [COLD_COVERAGE] } };
+  const headDir = writeRun(records);
+  const head = analyze(headDir, "head");
+  expect(head.exit).toBe(1);
+  expect(head.verdict).toBe("fail");
+  // The head reads R3's measured reading alone; its cold reading stays in the cold inventory.
+  expect(head.failures).toEqual([
+    `R3 reports 1 coverage records, observation it left incomplete: unresolved (${MEASURED_COVERAGE.Tx})`,
+  ]);
+  expect(head.base_r3_coverage).toBeNull();
+  expect(readFileSync(join(headDir, "analysis.md"), "utf8")).not.toContain(
+    "R3 coverage records at the base"
+  );
+  // The reverted control reads both readings, and fails on the records of each.
+  const transactions = baselineTransactions();
+  const reverted = analyzeRaw(
+    baselineRun(() => true, {
+      r3: {
+        Transactions: transactions.map((tx) => r3Of(tx, 7000)),
+        Coverage: [MEASURED_COVERAGE],
+      },
+      r3Cold: { Coverage: [COLD_COVERAGE] },
+    }),
+    "reverted",
+    ["--production-io", PRODUCTION_IO, "--historical-fixes", `recount=${"a".repeat(40)}`]
+  );
+  expect(reverted.exit).toBe(1);
+  expect(reverted.verdict).toBe("not reproduced");
+  expect(reverted.failures).toEqual([
+    `in the cold phase, R3 reports 1 coverage records, observation it left incomplete: unresolved (${COLD_COVERAGE.Tx})`,
+    `R3 reports 1 coverage records, observation it left incomplete: unresolved (${MEASURED_COVERAGE.Tx})`,
+  ]);
+  expect(reverted.base_r3_coverage).toBeNull();
 });
 
 test("the run records what its cold phase started from and what it ran on, unknowns as unknown", () => {
@@ -3423,7 +3518,6 @@ test.each<[string, Case]>([
     "stats_since changed",
     { measuredEndStatements: wholeWith({ ...COMMIT_END, stats_since: "2026-12-09 21:00:00+00" }) },
   ],
-  ["is not in the read at the measured window's start", { measuredStartStatements: [] }],
   [
     "is not in the read at the measured window's start",
     { measuredEndStatements: wholeWith({ ...COMMIT_END, toplevel: false }) },
@@ -3493,10 +3587,290 @@ test("a window whose first read holds the entry from before the window pairs it 
     shared_blk_read_ms: 40,
     ms_per_block_read: 1,
     extension_state: { before: unchanged, after: unchanged },
+    hidden_start_entry: null,
   });
   expect(readFileSync(join(dir, "analysis.md"), "utf8")).toContain(
     "this window 1 ms (pg_stat_statements.max 10000, dealloc 0 at its first read; pg_stat_statements.max 10000, dealloc 0 at its last)"
   );
+});
+
+/** Read the early summary through its public command, with no database or full analysis. */
+function summarizePair(dir: string, after?: "tail"): { exit: number | null; pair: Pair } {
+  const out = join(dir, "hidden-entry-summary.json");
+  const ran = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "window-summary",
+    "--run",
+    dir,
+    "--out",
+    out,
+    ...(after === undefined ? [] : ["--after", after]),
+  ]);
+  return { exit: ran.exitCode, pair: JSON.parse(readFileSync(out, "utf8")).embedding_commit };
+}
+
+test("v21 pair: an absent start entry is zero only with an older end stats_since and unchanged extension state", () => {
+  const readUs = COLD_LOAD_END + 50_000;
+  const dir = writeRun({
+    measuredStartStatements: [],
+    statementStates: { "statements-measured-start.json": { read_us: readUs } },
+    measuredEndStatements: wholeWith({ ...COMMIT_END, ...FIRST_BOOT_SINCE }),
+    statements: wholeWith({ ...commitRow(4, 8, 50, 40), ...FIRST_BOOT_SINCE }),
+  });
+  const result = analyze(dir, "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  const hidden = {
+    rule: "Verification v21",
+    start_read_us: readUs,
+    start_read_source: "info.read_us",
+    dealloc: 0,
+    stats_reset_us: STATEMENTS_STATE.stats_reset_us,
+    postmaster_start_us: STATEMENTS_STATE.postmaster_start_us,
+    entries: [
+      {
+        queryid: "2",
+        userid: "10",
+        dbid: "5",
+        toplevel: true,
+        stats_since: FIRST_BOOT_SINCE.stats_since,
+        calls: 0,
+        rows: 0,
+        total_exec_time: 0,
+        shared_blks_hit: 0,
+        shared_blks_read: 0,
+        shared_blk_read_time: 0,
+      },
+    ],
+  };
+  const summary = summarizePair(dir);
+  for (const pair of [
+    result.pressure.time_per_block_read.load_span,
+    result.pressure.time_per_block_read.measured_window,
+    summary.pair,
+  ]) {
+    expect(pair).toMatchObject({
+      valid: true,
+      problems: [],
+      hidden_start_entry: hidden,
+      calls: 3,
+      rows: 6,
+      elapsed_ms: 60,
+      shared_blks_hit: 120,
+      shared_blks_read: 40,
+      shared_blk_read_ms: 30,
+      ms_per_block_read: 30 / 40,
+    });
+  }
+  expect(summary.exit).toBe(0);
+  const tailSummary = summarizePair(dir, "tail");
+  expect(tailSummary.exit).toBe(0);
+  expect(tailSummary.pair).toMatchObject({
+    hidden_start_entry: hidden,
+    shared_blks_read: 50,
+    shared_blk_read_ms: 40,
+    ms_per_block_read: 40 / 50,
+  });
+  expect(result.pressure.time_per_block_read.production?.pair.hidden_start_entry).toBeNull();
+  expect(readFileSync(join(dir, "analysis.md"), "utf8")).toContain(
+    `the start read showed no entry; Verification v21 admitted zero counters using info.read_us (${readUs} us)`
+  );
+});
+
+test("v21 pair: old runs use cold_load_end_us as the measured-start read's earlier bound, also in the summary", () => {
+  const dir = noPhaseBaseRun({ measuredStartStatements: [] });
+  const base = analyze(dir, "baseline");
+  expect(base.failures).toEqual([]);
+  expectProtectedPathsPass(base);
+  const hidden = {
+    rule: "Verification v21",
+    start_read_us: COLD_LOAD_END,
+    start_read_source: "run.json cold_load_end_us",
+  };
+  expect(base.pressure.time_per_block_read.load_span).toMatchObject({
+    valid: true,
+    hidden_start_entry: hidden,
+    ms_per_block_read: 30 / 40,
+  });
+  const summary = summarizePair(dir);
+  expect(summary.exit).toBe(0);
+  expect(summary.pair).toMatchObject({ valid: true, hidden_start_entry: hidden });
+  expect(readFileSync(join(dir, "analysis.md"), "utf8")).toContain(
+    `Verification v21 admitted zero counters using run.json cold_load_end_us (${COLD_LOAD_END} us)`
+  );
+  // A timestamp after that bound cannot prove the entry preceded the read.
+  const end = JSON.parse(readFileSync(join(dir, "statements-measured-end.json"), "utf8"));
+  end.find((row: StatementRow) => row.query === COMMIT).stats_since = isoOf(COLD_LOAD_END + 1_000);
+  writeFileSync(join(dir, "statements-measured-end.json"), JSON.stringify(end));
+  expect(summarizePair(dir).pair).toMatchObject({
+    valid: false,
+    problems: [
+      `entry 2/10/5/true's stats_since ${isoOf(COLD_LOAD_END + 1_000)} is not earlier than the read at statements-measured-start.json (${COLD_LOAD_END} us), so its absent entry cannot stand for zero counters`,
+    ],
+  });
+  // The read's own timestamp takes precedence over that conservative bound.
+  writeFileSync(
+    join(dir, "statements-measured-start-info.json"),
+    JSON.stringify({ ...STATEMENTS_STATE, read_us: COLD_LOAD_END + 2_000 })
+  );
+  expect(summarizePair(dir).pair).toMatchObject({
+    valid: true,
+    hidden_start_entry: {
+      start_read_us: COLD_LOAD_END + 2_000,
+      start_read_source: "info.read_us",
+    },
+  });
+});
+
+test("v21 pair: the tail pair uses its start read's own time and never borrows the cold-load bound", () => {
+  const dir = writeRun({
+    measuredEndStatements: [],
+    statementStates: { "statements-measured-end.json": { read_us: LOCK_END } },
+  });
+  const result = analyze(dir, "head");
+  expect(result.pressure.hnsw_insert_cost.tail).toMatchObject({
+    valid: true,
+    hidden_start_entry: { start_read_us: LOCK_END, start_read_source: "info.read_us" },
+    shared_blks_read: 40,
+    shared_blk_read_ms: 30,
+    ms_per_block_read: 30 / 40,
+  });
+  writeFileSync(join(dir, "statements-measured-end-info.json"), JSON.stringify(STATEMENTS_STATE));
+  const withoutTime = analyze(dir, "head");
+  expect(withoutTime.pressure.hnsw_insert_cost.tail).toMatchObject({
+    valid: false,
+    hidden_start_entry: null,
+    problems: [
+      "the read at the measured load's end (statements-measured-end.json) has no recorded read_us or earlier bound, so its absent entry cannot stand for zero counters",
+    ],
+  });
+});
+
+const HIDDEN_START = "statements-measured-start.json";
+const HIDDEN_END = "statements-measured-end.json";
+const HIDDEN_BETWEEN = `between ${HIDDEN_START} and ${HIDDEN_END}`;
+const HIDDEN_READ_US = COLD_LOAD_END + 50_000;
+const HIDDEN_READ_TIME = "2027-01-15 08:00:10.350000+00";
+
+test.each<[string, Case, string[]]>([
+  [
+    "an absent end entry",
+    { measuredEndStatements: [] },
+    [`the read at ${HIDDEN_END} holds no entry of the statement`],
+  ],
+  ...[HIDDEN_READ_TIME, "2027-01-15 08:00:10.350001+00", "not a timestamp"].map(
+    (since): [string, Case, string[]] => [
+      `stats_since ${since}`,
+      { measuredEndStatements: wholeWith({ ...COMMIT_END, stats_since: since }) },
+      [
+        `entry 2/10/5/true's stats_since ${since} is not earlier than the read at ${HIDDEN_START} (${HIDDEN_READ_US} us), so its absent entry cannot stand for zero counters`,
+      ],
+    ]
+  ),
+  [
+    "an eviction",
+    { statementStates: { [HIDDEN_END]: { dealloc: 1 } } },
+    [`pg_stat_statements evicted entries ${HIDDEN_BETWEEN}: its dealloc count went from 0 to 1`],
+  ],
+  [
+    "a reset",
+    { statementStates: { [HIDDEN_END]: { stats_reset_us: T0 } } },
+    [
+      `pg_stat_statements was reset ${HIDDEN_BETWEEN}: its stats_reset went from 2027-01-15T06:00:00.000Z (${STATEMENTS_STATE.stats_reset_us} us) to 2027-01-15T08:00:00.000Z (${T0} us)`,
+    ],
+  ],
+  [
+    "a restart",
+    { statementStates: { [HIDDEN_END]: { postmaster_start_us: T0 } } },
+    [
+      `PostgreSQL restarted ${HIDDEN_BETWEEN}: its postmaster start went from 2027-01-15T07:00:00.000Z (${STATEMENTS_STATE.postmaster_start_us} us) to 2027-01-15T08:00:00.000Z (${T0} us)`,
+    ],
+  ],
+  ...["queryid", "userid", "dbid", "toplevel", "stats_since", "shared_blks_read"].map(
+    (field): [string, Case, string[]] => [
+      `the end entry missing ${field}`,
+      { measuredEndStatements: wholeWith({ ...COMMIT_END, [field]: undefined }) },
+      [`an entry of the read at ${HIDDEN_END} lacks ${field}`],
+    ]
+  ),
+  ...[HIDDEN_START, HIDDEN_END].flatMap((file) => [
+    ...["dealloc", "stats_reset_us", "postmaster_start_us"].map(
+      (field): [string, Case, string[]] => [
+        `${file} missing ${field}`,
+        { statementStates: { [file]: { [field]: undefined } } },
+        [`the record of pg_stat_statements' own state at ${file} lacks ${field}`],
+      ]
+    ),
+    [
+      `${file} missing its info record`,
+      { statementStates: { [file]: null } },
+      [`the read at ${file} carries no record of pg_stat_statements' own state`],
+    ] as [string, Case, string[]],
+  ]),
+])("v21 pair refuses a hidden entry with %s", (_, given, problems) => {
+  const dir = writeRun({
+    ...given,
+    measuredStartStatements: [],
+    statementStates: {
+      ...given.statementStates,
+      [HIDDEN_START]:
+        given.statementStates?.[HIDDEN_START] === null
+          ? null
+          : { read_us: HIDDEN_READ_US, ...given.statementStates?.[HIDDEN_START] },
+    },
+  });
+  const result = summarizePair(dir);
+  expect(result.exit).toBe(1);
+  expect(result.pair).toMatchObject({
+    valid: false,
+    hidden_start_entry: null,
+    ms_per_block_read: null,
+    problems,
+  });
+});
+
+test("v21 pair refuses an absent start entry with neither a read time nor an earlier bound", () => {
+  const dir = writeRun({ measuredStartStatements: [] });
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  delete run.cold_load_end_us;
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  const result = summarizePair(dir);
+  expect(result.exit).toBe(1);
+  expect(result.pair).toMatchObject({
+    valid: false,
+    hidden_start_entry: null,
+    problems: [
+      `the read at ${HIDDEN_START} has no recorded read_us or earlier bound, so its absent entry cannot stand for zero counters`,
+    ],
+  });
+});
+
+test("v21 pair preserves microseconds and never replaces an invalid read_us with the cold-load bound", () => {
+  const dir = writeRun({
+    measuredStartStatements: [],
+    measuredEndStatements: wholeWith({ ...COMMIT_END, stats_since: HIDDEN_READ_TIME }),
+    statementStates: { [HIDDEN_START]: { read_us: HIDDEN_READ_US + 1 } },
+  });
+  expect(summarizePair(dir).pair).toMatchObject({
+    valid: true,
+    hidden_start_entry: { start_read_us: HIDDEN_READ_US + 1, start_read_source: "info.read_us" },
+  });
+  for (const invalid of [null, 0, -1, HIDDEN_READ_US + 0.5]) {
+    writeFileSync(
+      join(dir, "statements-measured-start-info.json"),
+      JSON.stringify({ ...STATEMENTS_STATE, read_us: invalid })
+    );
+    const summary = summarizePair(dir);
+    expect(summary.exit).toBe(1);
+    expect(summary.pair).toMatchObject({
+      valid: false,
+      hidden_start_entry: null,
+      problems: [
+        `the read at ${HIDDEN_START} has no recorded read_us or earlier bound, so its absent entry cannot stand for zero counters`,
+      ],
+    });
+  }
 });
 
 const WINDOW_READS =
@@ -3678,21 +4052,40 @@ test("a span's statements are each pg_stat_statements entry's own difference: a 
   ).toEqual([1, 1, 2]);
 });
 
-test("st_statements writes each read's record of pg_stat_statements' own state beside the read", () => {
+test("st_statements records the server's clock read just before each read beside that read's state", () => {
   const stOut = join(work, `statements-reads-${runs++}`);
   mkdirSync(stOut, { recursive: true });
-  // A psql that answers the read of pg_stat_statements_info with a record and the read of
-  // pg_stat_statements with its rows.
+  // A psql that logs each call: it answers the clock read with a time that grows with each call,
+  // the read of pg_stat_statements with no rows, and the read of pg_stat_statements_info with a
+  // record that carries the read_us it is given.
   const ran = recipeShell(
     ["st_statements"],
     `
 set -euo pipefail
+log="$1/calls.log"
+: >"$log"
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
 st_psql() {
-  if grep -q 'from pg_stat_statements_info'; then
-    printf '%s\\n' '{"dealloc": 0}'
-  else
+  local query="" read_us="" i n
+  local -a args=("$@")
+  for ((i = 0; i < \${#args[@]}; i++)); do
+    [[ "\${args[i]}" == -c ]] && query="\${args[i + 1]}"
+    [[ "\${args[i]}" == read_us=* ]] && read_us="\${args[i]#read_us=}"
+  done
+  [[ -n "$query" ]] || query="$(cat)"
+  if [[ "$query" == *'from pg_stat_statements_info'* ]]; then
+    [[ "$query" == *":'read_us'"* ]] || return 1
+    printf 'info %s\\n' "$read_us" >>"$log"
+    printf '{"dealloc": 0, "read_us": %s}\\n' "$read_us"
+  elif [[ "$query" == *'from pg_stat_statements'* ]]; then
+    printf 'statements\\n' >>"$log"
     printf '%s\\n' '[]'
+  elif [[ "$query" == *'clock_timestamp()'* ]]; then
+    n=$(wc -l <"$log")
+    printf 'clock\\n' >>"$log"
+    printf '%s\\n' "$((1799999999123456 + n))"
+  else
+    return 1
   fi
 }
 for read in statements-cold-start statements; do
@@ -3702,10 +4095,22 @@ done`,
     {}
   );
   expect(ran.exitCode).toBe(0);
-  for (const read of ["statements-cold-start", "statements"]) {
+  expect(readFileSync(join(stOut, "calls.log"), "utf8").trim().split("\n")).toEqual([
+    "clock",
+    "statements",
+    "info 1799999999123456",
+    "clock",
+    "statements",
+    "info 1799999999123459",
+  ]);
+  for (const [read, readUs] of [
+    ["statements-cold-start", 1799999999123456],
+    ["statements", 1799999999123459],
+  ] as const) {
     expect(JSON.parse(readFileSync(join(stOut, `${read}.json`), "utf8"))).toEqual([]);
     expect(JSON.parse(readFileSync(join(stOut, `${read}-info.json`), "utf8"))).toEqual({
       dealloc: 0,
+      read_us: readUs,
     });
   }
 });
@@ -4963,11 +5368,35 @@ test("a control that does not reproduce the cold long transaction is reported, n
   expect(drive.exitCode).toBe(2);
 });
 
+test("v21 pair: a cold control with a proven hidden start entry still reproduces", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart", beforeStopStatements: [] },
+      measuredStartStatements: [],
+      transactions: [COLD_LONG_COMMIT],
+    }),
+    "control"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.verdict).toBe("reproduced");
+  expect(result.exit).toBe(0);
+  expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    hidden_start_entry: {
+      rule: "Verification v21",
+      start_read_us: COLD_LOAD_END,
+      start_read_source: "run.json cold_load_end_us",
+    },
+  });
+});
+
 test.each([
   [
     "an invalid statement pair",
     {
       measuredStartStatements: [],
+      // A hidden start entry can pair under v21, but an absent end entry never can.
+      measuredEndStatements: [],
       coldCase: { case: "restart" as const, beforeStopStatements: [] },
     },
     /^the measured window has no valid pair of reads of the embedding commit's statement/,
@@ -5045,9 +5474,9 @@ test.each([
   }
 });
 
-test("a missing entry of the window's first read leaves no pair, whatever stats_since its later read shows", () => {
-  // After a crash that lost the entry and no priming: the end read's stats_since is later than the
-  // first read, which still does not make its counters the window's.
+test("a missing entry of the window's first read leaves no pair when its later stats_since does not precede the start bound", () => {
+  // After a crash that lost the entry and no priming: the end read's stats_since is later than
+  // the recorded start bound, so v21 cannot prove it was hidden there with zero counters.
   const result = analyzeCold(
     writeRun({
       coldCase: { case: "failover", beforeStopStatements: [] },
@@ -5063,9 +5492,9 @@ test("a missing entry of the window's first read leaves no pair, whatever stats_
     valid: false,
     ms_per_block_read: null,
   });
-  expect(result.pressure.time_per_block_read.measured_window.problems).toContainEqual(
-    expect.stringMatching(/is not in the read at the measured window's start/)
-  );
+  expect(result.pressure.time_per_block_read.measured_window.problems).toEqual([
+    `entry 2/10/5/true's stats_since 2027-01-15 08:00:11.300000+00 is not earlier than the read at the measured window's start (statements-measured-start.json) (${COLD_LOAD_END} us), so its absent entry cannot stand for zero counters`,
+  ]);
   expect(result.cold_case).toMatchObject({ storage: { valid: false, ms_per_block_read: null } });
   expect(result.verdict).toBe("fail");
   expect(result.exit).toBe(1);
@@ -7255,7 +7684,7 @@ test("v18: accidental failover priming is rejected rather than hidden outside th
   );
 });
 
-test("v18: an absent pre-prime entry remains nonpassing even if a later prime could create it", () => {
+test("v21: an absent failover start entry pairs when its end entry proves it was hidden", () => {
   const result = analyzeCold(
     writeRun({
       coldCase: { case: "failover" },
@@ -7263,8 +7692,16 @@ test("v18: an absent pre-prime entry remains nonpassing even if a later prime co
     }),
     "head"
   );
-  expect(result.pressure.time_per_block_read.measured_window.valid).toBe(false);
-  expect(result.exit).toBe(1);
+  expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    hidden_start_entry: {
+      rule: "Verification v21",
+      start_read_us: COLD_LOAD_END,
+      start_read_source: "run.json cold_load_end_us",
+    },
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.exit).toBe(0);
 });
 
 test("a site's cleanup exception is recorded without discarding later cleanups or later site records", async () => {

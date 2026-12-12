@@ -3029,11 +3029,15 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
         }
       }
       // The actual first counters precede priming and every admitted application session.
-      // A missing entry stays missing; analysis cannot invent zero counters for its pair.
-      // The extension's own state is read right after, as st_statements reads it beside each
-      // of its reads, so the pair this read starts is checked for an eviction, a reset or a
-      // restart between its two reads as every other pair of the run is.
+      // Keep a missing entry missing in the record; only the analysis's v21 rule may admit
+      // zero counters for it. As st_statements does, record the extension's state and the server's
+      // clock just before this read began (read_us), so that rule can check the entry's age and
+      // rule out an eviction, reset or restart.
       const statementsStarted = nowMicros();
+      const readClock: { read_us: string }[] = await sql`
+        select (extract(epoch from clock_timestamp()) * 1000000)::bigint::text as read_us`;
+      const readUs = readClock[0]?.read_us;
+      if (readUs === undefined) throw new Error("the server answered no clock before the read");
       const statements = await sql`
         select queryid::text as queryid, userid::text as userid, dbid::text as dbid,
           toplevel, stats_since::text as stats_since, calls::float8 as calls, total_exec_time, max_exec_time,
@@ -3046,7 +3050,8 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
         where dbid = (select oid from pg_database where datname = current_database())
         order by total_exec_time desc`;
       const extension: { state: string }[] = await sql`
-        select json_build_object('pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
+        select json_build_object('read_us', ${readUs}::bigint,
+          'pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
           'pg_stat_statements_save', current_setting('pg_stat_statements.save')::bool,
           'dealloc', dealloc, 'stats_reset_us', (extract(epoch from stats_reset) * 1000000)::bigint,
           'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint)::text as state
@@ -15284,17 +15289,22 @@ function readStatements(path: string): StatementRow[] | null {
 interface StatementsRead {
   rows: StatementRow[] | null;
   state: unknown;
+  /** A recorded moment certainly before this read, used only when its own read_us is absent. */
+  startBound?: { us: number; source: string };
 }
 
 /**
  * readStatementsRead reads `file` of the run directory and the record of pg_stat_statements' own
  * state beside it, named as st_statements names it: `file` less .json, then -info.json.
  */
-function readStatementsRead(dir: string, file: string): StatementsRead {
+function readStatementsRead(dir: string, file: string, coldLoadEnd?: number): StatementsRead {
   const state = readIfPresent(`${dir}/${file.replace(/\.json$/, "-info.json")}`);
   return {
     rows: readStatements(`${dir}/${file}`),
     state: state === undefined ? undefined : parseJSON(state),
+    ...(file === "statements-measured-start.json" && coldLoadEnd !== undefined
+      ? { startBound: { us: coldLoadEnd, source: "run.json cold_load_end_us" } }
+      : {}),
   };
 }
 
@@ -15417,8 +15427,8 @@ function statementRead(value: Record<string, unknown>): StatementRead | string {
 /**
  * StatementsState is a drive's record of pg_stat_statements' own state at one read, written
  * beside the read (short-transactions.sh st_statements): pg_stat_statements.max and .save,
- * pg_stat_statements_info's count of deallocations (entries evicted to make room for others) and
- * its stats_reset, and the postmaster's start, the last two in microseconds since the epoch.
+ * pg_stat_statements_info's count of deallocations (entries evicted to make room for others),
+ * its stats_reset, the postmaster's start and the read's own time (those three in epoch microseconds).
  */
 interface StatementsState {
   pg_stat_statements_max: number;
@@ -15426,6 +15436,8 @@ interface StatementsState {
   dealloc: number;
   stats_reset_us: number;
   postmaster_start_us: number;
+  /** When this read ran, in microseconds since the epoch; older records may lack it. */
+  read_us?: number;
 }
 
 /** statementsState takes a read's record of pg_stat_statements' own state, or names the field it lacks. */
@@ -15445,6 +15457,7 @@ function statementsState(value: unknown): StatementsState | string {
     dealloc: count("dealloc"),
     stats_reset_us: count("stats_reset_us"),
     postmaster_start_us: count("postmaster_start_us"),
+    ...(count("read_us") === undefined ? {} : { read_us: count("read_us") }),
   };
   const lacking = Object.entries(state).find(([, field]) => field === undefined);
   return lacking === undefined ? (state as StatementsState) : lacking[0];
@@ -15454,19 +15467,30 @@ function statementsState(value: unknown): StatementsState | string {
  * StatementPair is what one statement did between two reads, and whether the two count as a
  * pair: each entry (queryid, userid, dbid, toplevel) of either read is in both with the same
  * stats_since, so neither a reset nor an eviction fell between them; no counter of the second
- * read is below the first's; and shared_blks_read rose. A read with no entry of the statement,
- * or an entry lacking a field, is no part of a pair: nothing is taken as zero. A pair of a drive's
- * own reads also needs each read's record of pg_stat_statements' own state (extension_state), and
- * the two must show the same dealloc count, stats_reset and postmaster start: no entry was evicted,
- * and nothing reset the extension or restarted PostgreSQL, between them. Production's pair has no
- * such record (extension_state null). Time per block read, elapsed time, I/O time and blocks are
- * each reported apart, per row and per call.
+ * read is below the first's; and shared_blks_read rose. An entry lacking a field is no part of a
+ * pair. A drive's absent start entry may stand for zero counters only under Verification v21:
+ * the end entry's stats_since precedes the recorded start read, and both reads record the same
+ * dealloc, stats_reset and postmaster start. pg_stat_statements hides an entry with no plan and no
+ * execute call. The admitted identity, stats_since and zero counters are reported in
+ * hidden_start_entry. Otherwise both reads must show the entry. Every drive pair also needs the
+ * extension-state records; production's pair has none and never admits a hidden start entry.
+ * Time per block read, elapsed time, I/O time and blocks are reported apart, per row and per call.
  */
 interface StatementPair {
   valid: boolean;
   problems: string[];
   entries: string[];
   extension_state: { before: StatementsState | null; after: StatementsState | null } | null;
+  hidden_start_entry: {
+    rule: "Verification v21";
+    start_read_us: number;
+    start_read_source: string;
+    dealloc: number;
+    stats_reset_us: number;
+    postmaster_start_us: number;
+    /** The end entries' identities and stats_since, with every start counter zero. */
+    entries: StatementRead[];
+  } | null;
   calls: number | null;
   rows: number | null;
   elapsed_ms: number | null;
@@ -15487,16 +15511,18 @@ function statementPair(
   before: Record<string, unknown>[] | null,
   after: Record<string, unknown>[] | null,
   where: { before: string; after: string },
-  states?: { before: unknown; after: unknown }
+  states?: { before: unknown; after: unknown; startBound?: StatementsRead["startBound"] }
 ): StatementPair {
   const problems: string[] = [];
-  const entriesOf = (rows: Record<string, unknown>[] | null, at: string) => {
+  const hiddenCandidate = before?.length === 0 && states !== undefined;
+  const entriesOf = (rows: Record<string, unknown>[] | null, at: string, hidden = false) => {
     const entries = new Map<string, StatementRead>();
     if (rows === null) {
       problems.push(`there is no read at ${at}`);
       return entries;
     }
-    if (rows.length === 0) problems.push(`the read at ${at} holds no entry of the statement`);
+    if (rows.length === 0 && !hidden)
+      problems.push(`the read at ${at} holds no entry of the statement`);
     for (const row of rows) {
       const read = statementRead(row);
       if (typeof read === "string") {
@@ -15509,8 +15535,86 @@ function statementPair(
     }
     return entries;
   };
-  const first = entriesOf(before, where.before);
+  const first = entriesOf(before, where.before, hiddenCandidate);
   const second = entriesOf(after, where.after);
+  // Keep state problems after entry/counter problems, as for pairs with visible start entries.
+  const stateProblems: string[] = [];
+  let extension: StatementPair["extension_state"] = null;
+  if (states !== undefined) {
+    const stateOf = (value: unknown, at: string) => {
+      if (value === undefined) {
+        stateProblems.push(`the read at ${at} carries no record of pg_stat_statements' own state`);
+        return null;
+      }
+      const state = statementsState(value);
+      if (typeof state !== "string") return state;
+      stateProblems.push(`the record of pg_stat_statements' own state at ${at} lacks ${state}`);
+      return null;
+    };
+    extension = {
+      before: stateOf(states.before, where.before),
+      after: stateOf(states.after, where.after),
+    };
+    const { before: was, after: now } = extension;
+    const when = (micros: number) => `${isoOf(micros)} (${micros} us)`;
+    const between = `between ${where.before} and ${where.after}`;
+    if (was !== null && now !== null) {
+      if (was.dealloc !== now.dealloc) {
+        stateProblems.push(
+          `pg_stat_statements evicted entries ${between}: its dealloc count went from ${was.dealloc} to ${now.dealloc}`
+        );
+      }
+      if (was.stats_reset_us !== now.stats_reset_us) {
+        stateProblems.push(
+          `pg_stat_statements was reset ${between}: its stats_reset went from ${when(was.stats_reset_us)} to ${when(now.stats_reset_us)}`
+        );
+      }
+      if (was.postmaster_start_us !== now.postmaster_start_us) {
+        stateProblems.push(
+          `PostgreSQL restarted ${between}: its postmaster start went from ${when(was.postmaster_start_us)} to ${when(now.postmaster_start_us)}`
+        );
+      }
+    }
+  }
+  let hiddenStart: StatementPair["hidden_start_entry"] = null;
+  if (hiddenCandidate && second.size > 0 && stateProblems.length === 0) {
+    const readUs = member(states?.before, "read_us");
+    const startRead = readUs === undefined ? states?.startBound?.us : readUs;
+    const source = readUs === undefined ? states?.startBound?.source : "info.read_us";
+    if (typeof startRead !== "number" || !Number.isSafeInteger(startRead) || startRead <= 0) {
+      problems.push(
+        `the read at ${where.before} has no recorded read_us or earlier bound, so its absent entry cannot stand for zero counters`
+      );
+    } else {
+      for (const [key, entry] of second) {
+        // PostgreSQL writes timestamptz as "date time+HH"; RFC 3339 uses "dateTtime+HH:MM".
+        const since = rfc3339Micros(
+          entry.stats_since.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00")
+        );
+        if (!Number.isFinite(since) || since >= startRead) {
+          problems.push(
+            `entry ${key}'s stats_since ${entry.stats_since} is not earlier than the read at ${where.before} (${startRead} us), so its absent entry cannot stand for zero counters`
+          );
+        }
+      }
+      if (problems.length === 0 && stateProblems.length === 0 && extension?.before != null) {
+        for (const [key, entry] of second) {
+          const zero = { ...entry };
+          for (const counter of STATEMENT_COUNTERS) zero[counter] = 0;
+          first.set(key, zero);
+        }
+        hiddenStart = {
+          rule: "Verification v21",
+          start_read_us: startRead,
+          dealloc: extension.before.dealloc,
+          stats_reset_us: extension.before.stats_reset_us,
+          start_read_source: source ?? "info.read_us",
+          postmaster_start_us: extension.before.postmaster_start_us,
+          entries: [...first.values()],
+        };
+      }
+    }
+  }
   const sums = {
     calls: 0,
     rows: 0,
@@ -15523,9 +15627,10 @@ function statementPair(
     const was = first.get(key);
     const now = second.get(key);
     if (was === undefined || now === undefined) {
-      problems.push(
-        `entry ${key} is not in the read at ${was === undefined ? where.before : where.after}`
-      );
+      if (!hiddenCandidate || now === undefined)
+        problems.push(
+          `entry ${key} is not in the read at ${was === undefined ? where.before : where.after}`
+        );
       continue;
     }
     if (was.stats_since !== now.stats_since) {
@@ -15540,43 +15645,7 @@ function statementPair(
       sums[counter] += now[counter] - was[counter];
     }
   }
-  let extension: StatementPair["extension_state"] = null;
-  if (states !== undefined) {
-    const stateOf = (value: unknown, at: string) => {
-      if (value === undefined) {
-        problems.push(`the read at ${at} carries no record of pg_stat_statements' own state`);
-        return null;
-      }
-      const state = statementsState(value);
-      if (typeof state !== "string") return state;
-      problems.push(`the record of pg_stat_statements' own state at ${at} lacks ${state}`);
-      return null;
-    };
-    extension = {
-      before: stateOf(states.before, where.before),
-      after: stateOf(states.after, where.after),
-    };
-    const { before: was, after: now } = extension;
-    const when = (micros: number) => `${isoOf(micros)} (${micros} us)`;
-    const between = `between ${where.before} and ${where.after}`;
-    if (was !== null && now !== null) {
-      if (was.dealloc !== now.dealloc) {
-        problems.push(
-          `pg_stat_statements evicted entries ${between}: its dealloc count went from ${was.dealloc} to ${now.dealloc}`
-        );
-      }
-      if (was.stats_reset_us !== now.stats_reset_us) {
-        problems.push(
-          `pg_stat_statements was reset ${between}: its stats_reset went from ${when(was.stats_reset_us)} to ${when(now.stats_reset_us)}`
-        );
-      }
-      if (was.postmaster_start_us !== now.postmaster_start_us) {
-        problems.push(
-          `PostgreSQL restarted ${between}: its postmaster start went from ${when(was.postmaster_start_us)} to ${when(now.postmaster_start_us)}`
-        );
-      }
-    }
-  }
+  problems.push(...stateProblems);
   if (problems.length === 0 && !(sums.shared_blks_read > 0)) {
     problems.push(`shared_blks_read did not rise between ${where.before} and ${where.after}`);
   }
@@ -15588,6 +15657,7 @@ function statementPair(
     problems,
     entries: [...second.keys()],
     extension_state: extension,
+    hidden_start_entry: valid ? hiddenStart : null,
     calls: pick(sums.calls),
     rows: pick(sums.rows),
     elapsed_ms: pick(sums.total_exec_time),
@@ -15645,6 +15715,7 @@ function embeddingCommitPair(
   return statementPair(embeddingCommitReads(before.rows), embeddingCommitReads(after.rows), where, {
     before: before.state,
     after: after.state,
+    startBound: before.startBound,
   });
 }
 
@@ -15661,8 +15732,15 @@ async function runWindowSummary(flags: Flags): Promise<number> {
   const after = optional(flags, "--after");
   if (after !== undefined && after !== "tail") throw new InputError("--after takes tail");
   const end = after === "tail" ? "statements.json" : "statements-measured-end.json";
+  const runText = readIfPresent(`${dir}/run.json`);
+  const coldLoadEnd =
+    runText === undefined ? undefined : member(parseJSON(runText), "cold_load_end_us");
   const pair = embeddingCommitPair(
-    readStatementsRead(dir, "statements-measured-start.json"),
+    readStatementsRead(
+      dir,
+      "statements-measured-start.json",
+      typeof coldLoadEnd === "number" ? coldLoadEnd : undefined
+    ),
     readStatementsRead(dir, end),
     { before: "statements-measured-start.json", after: end }
   );
@@ -15947,11 +16025,24 @@ async function readPlans(path: string, database: string, pids: Set<number>): Pro
   return plans;
 }
 
+/** One R3 coverage record as the base lists it apart from its failures (base_r3_coverage). */
+interface R3CoverageListed {
+  reason: string;
+  tx: string | null;
+  code_path: string | null;
+}
+
 /** R3Reading is one run of R3's reading program over a span, as the drive kept it. */
 interface R3Reading {
   status: string;
   verdict: R3Verdict | null;
+  /** Every problem of the span's observation, the line of its coverage records first. */
   problems: string[];
+  /**
+   * problems less the line of its coverage records: what the base fails on, since it lists
+   * those records apart (baseR3Coverage) and fails nothing on them.
+   */
+  problemsBeyondCoverage: string[];
   /** Each long transaction it confirmed, by the identity the samples name a transaction by. */
   byKey: Map<string, R3Transaction>;
   unnamed: R3Transaction[];
@@ -16004,6 +16095,9 @@ function readR3(
     if (identity === null) unnamed.push(tx);
     else byKey.set(`${identity[1]}:${identity[2]}:${identity[3]}`, tx);
   }
+  // The line of the span's coverage records, kept apart from its other problems: the base lists
+  // those records rather than failing on them. Other expectations keep their existing rules.
+  const coverageProblems: string[] = [];
   const problems: string[] = [];
   if (status === "") {
     problems.push(
@@ -16017,7 +16111,7 @@ function readR3(
     const coverageRecords = verdict.Coverage ?? [];
     const gaps = verdict.Gaps ?? [];
     if (coverageRecords.length > 0) {
-      problems.push(
+      coverageProblems.push(
         `${label}R3 reports ${coverageRecords.length} coverage records, observation it left incomplete: ${coverageRecords
           .slice(0, 5)
           .map((record) => `${record.Reason ?? "no reason"}${record.Tx ? ` (${record.Tx})` : ""}`)
@@ -16046,7 +16140,15 @@ function readR3(
       );
     }
   }
-  return { status, verdict, problems, byKey, unnamed, lines };
+  return {
+    status,
+    verdict,
+    problems: [...coverageProblems, ...problems],
+    problemsBeyondCoverage: problems,
+    byKey,
+    unnamed,
+    lines,
+  };
 }
 
 /** The raw auth rules and interval, not a sleep or a username assumption, prove exclusion. */
@@ -17150,6 +17252,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
     list.push({ reason: record.Reason ?? "no reason", path: record.Path ?? "" });
     r3CoverageByTx.set(key, list);
   }
+  // At the base, R3's coverage records of each span, listed apart from the failures
+  // (base_r3_coverage), each with its reason, transaction and code path. They fail nothing there:
+  // c-cause-named's step 2 rests on the samples, the share and the pair, not on R3's records.
+  // Other expectations keep their existing treatment of each reading's problems.
+  const baseR3Coverage: { cold: R3CoverageListed[]; measured: R3CoverageListed[] } | null =
+    expect === "baseline" ? { cold: [], measured: [] } : null;
+  if (baseR3Coverage !== null) {
+    for (const [phase, reading] of [
+      ["cold", r3Cold],
+      ["measured", r3],
+    ] as const) {
+      baseR3Coverage[phase] = (reading.verdict?.Coverage ?? []).map((record) => ({
+        reason: record.Reason ?? "no reason",
+        tx: record.Tx === undefined || record.Tx === "" ? null : record.Tx,
+        code_path: record.Path === undefined || record.Path === "" ? null : record.Path,
+      }));
+    }
+  }
 
   // pg_stat_statements, read before the measured boot (statements-cold-start.json), at the
   // measured window's start, at a drive's load span's end, at the measured load's end and after
@@ -17161,7 +17281,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // from the read before the measured boot to the tail's end. The cold phase's and the whole
   // window's are reported and decide no check.
   const coldStartRead = readStatementsRead(dir, "statements-cold-start.json");
-  const measuredStartRead = readStatementsRead(dir, "statements-measured-start.json");
+  const measuredStartRead = readStatementsRead(
+    dir,
+    "statements-measured-start.json",
+    run.cold_load_end_us
+  );
   const loadSpanEndRead = readStatementsRead(dir, `statements-${LOAD_SPAN_END}.json`);
   const measuredEndRead = readStatementsRead(dir, "statements-measured-end.json");
   const wholeWindowRead = readStatementsRead(dir, "statements.json");
@@ -18680,8 +18804,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // transaction of it that the samples see open past 5 s and that R3 confirms long, in either
     // phase, and the note names the phase. A group --historical-fixes names is accepted through
     // the commit that removed its cause, and must not reproduce here in either phase; its control
-    // is the base with that commit's change reverted. R3's observation must be complete in both.
-    failures.push(...r3Cold.problems, ...r3Problems);
+    // is the base with that commit's change reverted. R3's observation in both phases must be
+    // whole but for its coverage records: a gap, a span short of its phase or a verdict that
+    // cannot be read fails the base, while its coverage records are listed apart
+    // (base_r3_coverage) and fail nothing.
+    failures.push(...r3Cold.problemsBeyondCoverage, ...r3.problemsBeyondCoverage);
     // c-cause-named's step 2 counts a base run only under production's cache pressure: at least
     // 0.521 of embeddings_cosine's block accesses over the load span are reads from outside the
     // buffer cache, as production's were.
@@ -19454,6 +19581,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
       gaps: r3Cold.verdict?.Gaps?.length ?? null,
       log_lines: r3Cold.lines,
     },
+    // The base's R3 coverage records of each phase, apart from the failures; null under other
+    // expectations, whose handling of R3's problems is unchanged.
+    base_r3_coverage: baseR3Coverage,
     stub: { batches: stubBatches, query_vector_answers: queryVectorAnswers },
     load: load.kinds,
   };
@@ -19475,7 +19605,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
           ? "no record of pg_stat_statements' own state"
           : `pg_stat_statements.max ${state.pg_stat_statements_max}, dealloc ${state.dealloc}`
     );
-    return `${first} at its first read; ${last} at its last`;
+    const hidden = pair.hidden_start_entry;
+    return `${first} at its first read; ${last} at its last${
+      hidden === null
+        ? ""
+        : `; the start read showed no entry; Verification v21 admitted zero counters using ${hidden.start_read_source} (${hidden.start_read_us} us)`
+    }`;
   };
   const pairText = (pair: StatementPair) =>
     pair.valid ? `${pair.ms_per_block_read} ms` : `none (${pair.problems.join("; ")})`;
@@ -19562,6 +19697,7 @@ function analysisMarkdown(
     transactions: Record<string, unknown>;
     meaning_search: { phases: Record<string, unknown>; deciding_verdict: string };
     write_capture: CaptureRecord | null;
+    base_r3_coverage: { cold: R3CoverageListed[]; measured: R3CoverageListed[] } | null;
   },
   pressureLines: string[],
   paths: PathReport[],
@@ -19665,6 +19801,30 @@ function analysisMarkdown(
   }
   if (coldInventory.length > FAILURE_LINES) {
     lines.push("", `and ${coldInventory.length - FAILURE_LINES} more (analysis.json cold_phase)`);
+  }
+  // Every base coverage record has its reason, transaction and code path apart from failures.
+  const baseCoverage = analysis.base_r3_coverage;
+  if (baseCoverage !== null) {
+    const heading = "R3 coverage records at the base (listed apart; they fail nothing)";
+    const rows = (["cold", "measured"] as const).flatMap((phase) =>
+      baseCoverage[phase].map((record) => ({ phase, ...record }))
+    );
+    if (rows.length === 0) {
+      lines.push("", `${heading}: none`);
+    } else {
+      lines.push(
+        "",
+        `${heading}:`,
+        "",
+        "| phase | reason | transaction | code path |",
+        "| --- | --- | --- | --- |"
+      );
+      for (const row of rows) {
+        lines.push(
+          `| ${row.phase === "cold" ? "cold phase" : "measured window"} | ${row.reason} | ${row.tx ?? "-"} | ${row.code_path ?? "-"} |`
+        );
+      }
+    }
   }
   lines.push("");
   if (analysis.failures.length > 0) {

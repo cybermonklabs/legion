@@ -830,13 +830,18 @@ st_recipe_sha256() {
 # for it; track_io_timing is on). A drive reads them at each boundary of its window, and the
 # analysis takes a span's statements as the difference of two readings of the same entry.
 # Right after it, it writes the extension's own state beside FILE (FILE less .json, then
-# -info.json): pg_stat_statements.max and .save, pg_stat_statements_info's dealloc count and
-# stats_reset, and the postmaster's start, the last two in microseconds since the epoch. The
-# analysis takes two reads as a pair of the same entries only where both records show the same
+# -info.json): the server's clock just before the read of FILE began (read_us), so an entry whose
+# stats_since is earlier existed when that read began, pg_stat_statements.max and .save,
+# pg_stat_statements_info's dealloc count and stats_reset, and the postmaster's start.
+# All three times are microseconds since the epoch.
+# The analysis takes two reads as a pair of the same entries only where both records show the same
 # dealloc count, stats_reset and postmaster start: no entry was evicted to make room for another,
 # and no reset or restart fell between them. .save is recorded since only with it on does an entry
 # outlive a clean restart.
 st_statements() {
+  local read_us
+  read_us=$(st_psql "$1" -tA -c 'select (extract(epoch from clock_timestamp()) * 1000000)::bigint') ||
+    st_die "could not read the server's clock before reading pg_stat_statements into $3"
   st_psql "$1" -tA -v name="$2" >"$3" <<'SQL' || st_die "could not read pg_stat_statements into $3"
 select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', userid::text,
   'dbid', dbid::text, 'toplevel', toplevel, 'stats_since', stats_since::text, 'calls', calls,
@@ -850,8 +855,9 @@ from pg_stat_statements
 where dbid = (select oid from pg_database where datname = :'name');
 SQL
   local info="${3%.json}-info.json"
-  st_psql "$1" -tA >"$info" <<'SQL' || st_die "could not read pg_stat_statements' own state into $info"
-select json_build_object('pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
+  st_psql "$1" -tA -v read_us="$read_us" >"$info" <<'SQL' || st_die "could not read pg_stat_statements' own state into $info"
+select json_build_object('read_us', :'read_us'::bigint,
+  'pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
   'pg_stat_statements_save', current_setting('pg_stat_statements.save')::bool,
   'dealloc', dealloc, 'stats_reset_us', (extract(epoch from stats_reset) * 1000000)::bigint,
   'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint)

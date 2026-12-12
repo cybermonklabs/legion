@@ -7109,7 +7109,14 @@ writes `analysis.json` and `analysis.md`:
   reading the measured window's start through the tail after the lock-wait phase. The measured
   reading's problems fail every expectation that reads R3, and the cold reading's fail the
   baseline's; at the head they stay in `cold_phase.unknown` and appear in the incomplete-cold-
-  observation note, including span and unreadable-record problems, not only coverage rows.
+  observation note, including span and unreadable-record problems, not only coverage rows. The
+  base fails on neither reading's coverage records: c-cause-named's step 2 rests on the
+  `pg_stat_activity` samples, the share and the pair, not on R3's records. So the base lists every
+  coverage record of each reading apart from its failures, each with its reason, transaction and
+  code path (`base_r3_coverage`, and a section of `analysis.md` above the failures), and still
+  fails on a gap, a span short of its part or a verdict it cannot read. Under every other
+  expectation a coverage record fails the run as any other problem of its reading does: the head
+  fails on one in the measured reading.
   `r3.log_lines` and `r3_cold.log_lines` keep each verdict's transaction and coverage records as
   JSON strings, every one.
 - **Driven or not.** An R1 group counts as driven only on evidence of its work: a sampled
@@ -7125,11 +7132,12 @@ writes `analysis.json` and `analysis.md`:
   each site of the lock-wait phase. Each R1 group has a transaction the samples see `over 5 s`
   that R3 confirms long under the same identity, in either phase, and a note names the phase or
   phases it reproduced in with the longest there; each site has such a transaction among those
-  that waited on its holder, and is driven; and both of R3's readings are complete. A base given
-  `--lock-waits none` ran no lock-wait phase: its measured window ended with the load span, it
-  drives no site, and a note says that each moved wait's base control is its own drive of the base
-  on a fresh database, under the same samplers and node-pause rule (The commands, in order, above),
-  whose `lock_waits` entry for that wait is judged by this rule. The fixture's
+  that waited on its holder, and is driven; and both of R3's readings are complete but for their
+  coverage records, which the base lists apart and fails nothing on (R3's records, above). A base
+  given `--lock-waits none` ran no lock-wait phase: its measured window ended with the load span,
+  it drives no site, and a note says that each moved wait's base control is its own drive of the
+  base on a fresh database, under the same samplers and node-pause rule (The commands, in order,
+  above), whose `lock_waits` entry for that wait is judged by this rule. The fixture's
   `embeddings_cosine` must be at least 2.58 times `shared_buffers` and `track_io_timing` must be
   `on`. Over the load span, at least 0.521 of that index's block accesses must be reads from
   outside the buffer cache (`pressure.load_span.read_share`); below that floor is no run under
@@ -7191,18 +7199,32 @@ writes `analysis.json` and `analysis.md`:
   beside it (`phases.cold.server_errors`). The inventory does not itself fail the head's measured
   window; nor does listing a case resolve it. Every cold long transaction, including those outside
   R1 and moved waits, needs the restart/failover proof or explicit authorization required by
-  `c-cold-index`. The base still requires full R3 coverage in both phases.
+  `c-cold-index`. The base still fails on an R3 gap or a reading short of its span in either
+  phase; its R3 coverage records there are listed apart and fail nothing (R3's records, above).
 - **The time per block read.** `pressure.time_per_block_read` compares the embedding commit
   (`update embeddings e set embedding = v.embedding::vector ...`) over a drive's load span
   (`load_span`, the span the arms compare) and over the measured load (`measured_window`) with
   production's pair from `--production-io`. For each pair, the statement's `queryid`, `userid`,
   `dbid`, `toplevel` and `stats_since` must be present and identical, every later counter must be
-  at least the earlier one, and `shared_blks_read` must rise. A missing initial entry is not zero:
-  it makes the pair invalid. The same validation of entries and counters runs on both pairs. A
-  pair of the run's own reads also needs both reads' records of `pg_stat_statements`' own state,
-  with the same `dealloc` count (no entry evicted between them), the same `stats_reset` and the
-  same postmaster start; a read with no such record is no part of a pair. Production's pair has no
-  such record and keeps the rules above. The calculation is
+  at least the earlier one, and `shared_blks_read` must rise. A pair of the run's own reads also
+  needs both reads' records of `pg_stat_statements`' own state, with the same `dealloc` count (no
+  entry evicted between them), the same `stats_reset` and the same postmaster start; a read with
+  no such record is no part of a pair. Verification v21 admits one hidden-entry case: if the start
+  read has no entry of the statement, the end entry has its full identity and counters, and its
+  `stats_since` is strictly earlier than the start read, that start stands for the end entry's
+  identity and `stats_since` with every counter zero. `pg_stat_statements` hides an entry with no
+  plan and no execute call, so an entry that old, with no eviction, reset or restart between
+  reads, was already there with no calls. Each new read's `-info.json` records `read_us`, the
+  server's `clock_timestamp()` just before the read began, beside the extension state. If that
+  time is absent for the measured-start read, an older run's `run.json cold_load_end_us` is a
+  conservative earlier bound: the cold load ended before that read. No other read borrows that
+  bound. Without either recorded moment, or when `stats_since` is not strictly earlier than the
+  moment used, the hidden-entry rule refuses the pair. An absent end entry is always invalid.
+  `hidden_start_entry` records the admitted identity, `stats_since`, zero counters, extension
+  state and the time and source used;
+  `analysis.md` says when the rule admitted it. The load-span, measured-window, tail and early
+  summary pairs use the same rule. Production's pair has no extension-state records and never
+  admits a hidden entry. The calculation is
   `delta(shared_blk_read_time) / delta(shared_blks_read)`, in milliseconds per block read;
   `track_io_timing` must be on through each interval. The output keeps the file digest, sources,
   times, deltas and validation problems, and for each of the run's spans both reads' records
