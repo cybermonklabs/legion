@@ -10,9 +10,11 @@
  * files strictly, minting no id, one of them asking for its syntax tree and one read-only too;
  * write each document read back; and read a typed block the schema does not know, which the
  * strict reader refuses. No request mints an id, so the answers are the same on every run.
- * The cost rows read repeated resource-title openers and emphasis delimiters at doubling sizes,
- * and the title shape at 1 MiB. Their complete answers are recorded by length and SHA-256 rather
- * than copying over a mebibyte of repeated text into this file.
+ * The cost rows read shapes whose parse once cost more than their length: repeated resource-title
+ * openers, emphasis delimiters, and the closing runs after a reference that the text package's
+ * `TestExtractTrimsALongClosingRunInLinearTime` reads, each at four doubling sizes, the largest
+ * about 1 MiB where the shape has a 1 MiB form. Their complete answers are recorded by length
+ * and SHA-256 rather than copying mebibytes of repeated text into this file.
  */
 
 import { createHash } from "node:crypto";
@@ -69,28 +71,45 @@ for (const file of files) {
 }
 ask({ op: "read", markdown: ":::nothing{}\nWords.\n:::\n", policy: strict });
 
+const url = "https://dispatch.example/issues/CORE-1";
 const costReads = [
   {
     name: "resource titles",
+    head: "",
     unit: "[a](x (",
     tail: " [@Alice](dispatch://agent/x) now.",
-    sizes: [...[1000, 2000, 4000, 8000].map((n) => n * 7 + 34), 1 << 20],
+    repeats: [1000, 2000, 4000, 8000, Math.floor(((1 << 20) - 34) / 7)],
   },
+  { name: "emphasis delimiters", head: "", unit: ")_", tail: "", repeats: [8192, 16384, 32768, 65536] },
   {
-    name: "emphasis delimiters",
+    name: "parentheses and underscores after a reference",
+    head: "dispatch://CORE-1",
     unit: ")_",
     tail: "",
-    sizes: [8192, 16384, 32768, 65536].map((n) => n * 2),
+    repeats: [65536, 131072, 262144, 524288],
   },
-].map(({ sizes, ...shape }) => ({
+  {
+    name: "parentheses and asterisks after a dashboard URL",
+    head: url,
+    unit: ")*",
+    tail: "",
+    repeats: [65536, 131072, 262144, 524288],
+  },
+  {
+    name: "square brackets after a dashboard URL",
+    head: url,
+    unit: "]",
+    tail: "",
+    repeats: [131072, 262144, 524288, 1048576],
+  },
+].map(({ repeats, ...shape }) => ({
   ...shape,
-  readings: sizes.map((bytes) => {
-    const repeats = Math.floor((bytes - shape.tail.length) / shape.unit.length);
-    const markdown = shape.unit.repeat(repeats).padEnd(bytes - shape.tail.length, " ") + shape.tail;
+  readings: repeats.map((count) => {
+    const markdown = shape.head + shape.unit.repeat(count) + shape.tail;
     const answer = engine.call(JSON.stringify({ op: "read", markdown, policy: strict }));
-    if (JSON.parse(answer).doc === undefined) throw new Error(`${shape.name}/${repeats}: ${answer}`);
+    if (JSON.parse(answer).doc === undefined) throw new Error(`${shape.name}/${count}: ${answer}`);
     return {
-      repeats,
+      repeats: count,
       bytes: Buffer.byteLength(markdown),
       answerBytes: Buffer.byteLength(answer),
       answerSHA256: createHash("sha256").update(answer).digest("hex"),

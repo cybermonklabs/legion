@@ -1,0 +1,93 @@
+diff --git a/lib/index.js b/lib/index.js
+index 3ac53bc3aac00b6f6b3bdb0594d2601e58bc939c..5408771aa61c9e166edd32ce37f236db3d7cdb02 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -23,32 +23,64 @@ export default function remarkInlineLinks() {
+   return function (tree) {
+     const definition = definitions(tree)
+ 
+-    visit(tree, function (node, index, parent) {
+-      if (
+-        node.type === 'definition' &&
+-        parent !== undefined &&
+-        typeof index === 'number'
+-      ) {
+-        parent.children.splice(index, 1)
+-        return [SKIP, index]
+-      }
++    inline(tree)
++
++    /**
++     * Write out the definitions and references under `parent`, in preorder, as the visit of
++     * `unist-util-visit` did, carrying each child's place rather than asking
++     * `parent.children.indexOf(node)` for it: that walked the list from its start for every
++     * node, so a paragraph of n children cost n walks of n.
++     *
++     * The place carried is the one `indexOf` answers. Every place before it holds a node this
++     * walk met there, or a node it wrote there itself, which is a fresh object found nowhere
++     * else: the only writes are this function's, which remove the definition at a place or put
++     * a fresh link or image at it, and then go on at that same place, as `[SKIP, index]` did. So
++     * a node not met before in this list stands at no earlier place. A node met before may, and
++     * takes `indexOf`.
++     *
++     * @param {import('mdast').Parents} parent
++     *   Node whose children to walk.
++     * @returns {undefined}
++     *   Nothing.
++     */
++    function inline(parent) {
++      const children = parent.children
++      /** @type {WeakSet<import('mdast').Nodes>} */
++      const met = new WeakSet()
++      let offset = 0
+ 
+-      if (node.type === 'imageReference' || node.type === 'linkReference') {
+-        const def = definition(node.identifier)
+-
+-        if (def && parent && typeof index === 'number') {
+-          parent.children[index] =
+-            node.type === 'imageReference'
+-              ? {type: 'image', url: def.url, title: def.title, alt: node.alt}
+-              : {
+-                  type: 'link',
+-                  url: def.url,
+-                  title: def.title,
+-                  children: node.children
+-                }
+-          return [SKIP, index]
++      while (offset < children.length) {
++        const node = children[offset]
++        const index = met.has(node) ? children.indexOf(node) : offset
++        met.add(node)
++
++        if (node.type === 'definition') {
++          children.splice(index, 1)
++          offset = index
++          continue
+         }
++
++        if (node.type === 'imageReference' || node.type === 'linkReference') {
++          const def = definition(node.identifier)
++
++          if (def) {
++            children[index] =
++              node.type === 'imageReference'
++                ? {type: 'image', url: def.url, title: def.title, alt: node.alt}
++                : {
++                    type: 'link',
++                    url: def.url,
++                    title: def.title,
++                    children: node.children
++                  }
++            offset = index
++            continue
++          }
++        }
++
++        if ('children' in node && node.children) inline(node)
++        offset++
+       }
+-    })
++    }
+   }
+ }

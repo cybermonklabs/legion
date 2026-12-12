@@ -29,6 +29,7 @@ type fixture struct {
 	} `json:"calls"`
 	CostReads []struct {
 		Name     string `json:"name"`
+		Head     string `json:"head"`
 		Unit     string `json:"unit"`
 		Tail     string `json:"tail"`
 		Readings []struct {
@@ -270,10 +271,11 @@ type costRequest struct {
 	Policy   ReadPolicy `json:"policy"`
 }
 
-// TestCostlyInlineReadsStayLinear holds the resource-title and attention repairs to the bundle's
-// complete answers under Bun, with the real adapter's default limits. Each doubling may use at most
-// 2.5 times the previous size's CPU time. A window spans enough clock steps to measure even the
-// smallest read; the least of three windows leaves collection and compilation noise out.
+// TestCostlyInlineReadsStayLinear holds the inline cost repairs of micromark-core-commonmark's patch
+// (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
+// real adapter's default limits. Each doubling may use at most 2.5 times the previous size's CPU
+// time. A window spans enough clock steps to measure even the smallest read; the least of three
+// windows leaves collection and compilation noise out.
 func TestCostlyInlineReadsStayLinear(t *testing.T) {
 	f := readFixture(t)
 	if len(f.CostReads) == 0 {
@@ -292,8 +294,10 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 			var previous time.Duration
 			var previousRepeats int
 			for _, reading := range shape.Readings {
-				markdown := strings.Repeat(shape.Unit, reading.Repeats)
-				markdown += strings.Repeat(" ", reading.Bytes-len(markdown)-len(shape.Tail)) + shape.Tail
+				markdown := shape.Head + strings.Repeat(shape.Unit, reading.Repeats) + shape.Tail
+				if len(markdown) != reading.Bytes {
+					t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
+				}
 				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: strictPolicy})
 				if err != nil {
 					t.Fatal(err)

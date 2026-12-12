@@ -1,19 +1,21 @@
 #!/usr/bin/env bun
 /**
- * The old-against-new fuzz for this package's markdown engine: the four patched dependencies and
+ * The old-against-new fuzz for this package's markdown engine: the six patched dependencies and
  * the block-nesting bound, each read against the unpatched packages as the oracle.
  *
  *   cd packages/proof-editor && bun run parity-fuzz
  *
  * What it compares, over every document it generates and every document it reads:
  *
- * - **The four patches** (`patches/micromark@4.0.2.patch`,
+ * - **The six patches** (`patches/micromark@4.0.2.patch`,
  *   `patches/micromark-core-commonmark@2.0.3.patch`,
  *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
- *   `patches/mdast-util-from-markdown@2.0.3.patch`), which claim the same output in less time.
- *   The HTML micromark writes and the mdast tree mdast-util-from-markdown builds, positions
- *   included, must be identical to the unpatched packages', in plain, GFM and GFM + typed-block
- *   parses. Any difference is a defect in a patch.
+ *   `patches/mdast-util-from-markdown@2.0.3.patch`,
+ *   `patches/mdast-util-find-and-replace@3.0.2.patch`,
+ *   `patches/remark-inline-links@7.0.0.patch`), which claim the same output in less time.
+ *   The HTML micromark writes, the mdast tree mdast-util-from-markdown builds, positions
+ *   included, and that tree as remark-inline-links leaves it must be identical to the unpatched
+ *   packages', in plain, GFM and GFM + typed-block parses. Any difference is a defect in a patch.
  * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
  *   reading, and only for a document the document service refuses: a list or quote opener
  *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
@@ -23,7 +25,7 @@
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
+ * carry none of the six patches and that the workspace's carry all six, so a comparison of a
  * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
  * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
  *
@@ -94,7 +96,7 @@ const packages = [
     sources: [
       { file: "lib/label-end.js", marker: "_labelEndSeen" },
       { file: "lib/label-end.js", marker: "_resourceTitleFailed" },
-      { file: "lib/attention.js", marker: "attentionBottom" },
+      { file: "lib/attention.js", marker: "noOpenerBelow" },
       { file: "lib/list.js", marker: "markdownLineEnding" },
     ],
   },
@@ -107,6 +109,14 @@ const packages = [
     sources: [
       { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
     ],
+  },
+  {
+    name: "mdast-util-find-and-replace",
+    sources: [{ file: "lib/index.js", marker: "function placeOf(siblings, node)" }],
+  },
+  {
+    name: "remark-inline-links",
+    sources: [{ file: "lib/index.js", marker: "function inline(parent)" }],
   },
 ] as const;
 
@@ -129,7 +139,13 @@ function locate(from: string): Tree {
   const remarkGfm = resolve("remark-gfm", from);
   const gfm = resolve("micromark-extension-gfm", remarkGfm);
   resolve("micromark-extension-gfm-footnote", gfm);
-  resolve("mdast-util-gfm", remarkGfm);
+  const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
+  // GFM's email and URL literals are found again in the tree, by these two. The oracle takes
+  // the workspace's versions of them too: an install left to choose takes newer ones, which read
+  // `dispatch://person/john.doe@example.com` otherwise, and that difference is no patch's.
+  const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
+  resolve("mdast-util-find-and-replace", autolinkLiteral);
+  resolve("remark-inline-links", from);
   return at;
 }
 
@@ -149,7 +165,7 @@ function patchState(at: Tree): Record<string, boolean> {
  */
 function installOracle(directory: string, at: Tree): Tree {
   const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
+  for (const name of Object.keys(at)) {
     dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
   }
   // The point of this tree: the same versions as the workspace resolves, none of them patched.
@@ -181,6 +197,8 @@ interface Engine {
   gfmHtml: unknown;
   /** GFM's mdast extensions, one fresh set per reading: they hold state while a tree is built. */
   gfmFromMarkdown: () => unknown[];
+  /** remark-inline-links' transform, which writes definitions and references out of a tree. */
+  inlineLinks: (tree: unknown) => void;
 }
 
 async function load(at: Tree): Promise<Engine> {
@@ -191,7 +209,15 @@ async function load(at: Tree): Promise<Engine> {
   const { fromMarkdown } = await import(join(at["mdast-util-from-markdown"], "index.js"));
   const { gfm, gfmHtml } = await import(join(at["micromark-extension-gfm"], "index.js"));
   const { gfmFromMarkdown } = await import(join(at["mdast-util-gfm"], "index.js"));
-  return { micromark, fromMarkdown, gfm: gfm(), gfmHtml: gfmHtml(), gfmFromMarkdown };
+  const { default: remarkInlineLinks } = await import(join(at["remark-inline-links"], "index.js"));
+  return {
+    micromark,
+    fromMarkdown,
+    gfm: gfm(),
+    gfmHtml: gfmHtml(),
+    gfmFromMarkdown,
+    inlineLinks: remarkInlineLinks(),
+  };
 }
 
 /** One way of reading a document: a named parser configuration, run against both trees. */
@@ -211,7 +237,12 @@ function readings(engine: Engine): Reading[] {
     name,
     html: (body) =>
       engine.micromark(body, { extensions, htmlExtensions, allowDangerousHtml: true }),
-    tree: (body) => JSON.stringify(engine.fromMarkdown(body, { extensions, mdastExtensions })),
+    tree: (body) => {
+      const tree = engine.fromMarkdown(body, { extensions, mdastExtensions });
+      const built = JSON.stringify(tree);
+      engine.inlineLinks(tree);
+      return `${built}\u0001${JSON.stringify(tree)}`;
+    },
   });
   return [
     one("plain", [], [], []),
@@ -335,10 +366,54 @@ function mixedDocument(seed: number): string {
  * rewrote events below them.
  */
 const inlinePieces = [
-  "*", "_", "**", "__", "***", "___", "a", " ", "  ", "\t", ")", "(", "[", "]", "![",
-  '"', "'", "\\", "\\\\", "\n", "\r\n", "x", "!", "`", "``", "<", ">",
-  "[a](x (", "](", '[a](u "', "[a](u '", "[a](u (", "t) ", '" ', "' ", ")_", "_)",
-  "*a*", "_a_", "~", "~~", "&amp;", "<u>", "[a]: /u\n\n",
+  "*",
+  "_",
+  "**",
+  "__",
+  "***",
+  "___",
+  "a",
+  " ",
+  "  ",
+  "\t",
+  ")",
+  "(",
+  "[",
+  "]",
+  "![",
+  '"',
+  "'",
+  "\\",
+  "\\\\",
+  "\n",
+  "\r\n",
+  "x",
+  "!",
+  "`",
+  "``",
+  "<",
+  ">",
+  "[a](x (",
+  "](",
+  '[a](u "',
+  "[a](u '",
+  "[a](u (",
+  "t) ",
+  '" ',
+  "' ",
+  ")_",
+  "_)",
+  "*a*",
+  "_a_",
+  "~",
+  "~~",
+  "&amp;",
+  "<u>",
+  "[a]: /u\n\n",
+  "www.a.co",
+  "https://a.b/c",
+  "a.b@c.de",
+  "dispatch://person/a.b@c.de",
 ] as const;
 
 function inlineDocument(seed: number): string {
@@ -494,6 +569,9 @@ function heavyShapes(): [string, string][] {
     ["attention-pairs", ")_".repeat(1000)],
     ["attention-pairs-star", ")*".repeat(1000)],
     ["attention-mixed", ")***a_**".repeat(300)],
+    ["url-brackets", `https://a.b/c${"]".repeat(1000)}`],
+    ["url-stars", `https://a.b/c${")*".repeat(1000)}`],
+    ["reference-underscores", `dispatch://CORE-1${")_".repeat(1000)} a.b@c.de`],
     ["typed-brackets", `:::callout[${"[".repeat(1000)}${"]".repeat(989)}`],
     ["plain-list", "- x\n".repeat(1000)],
     ["plain-list-ordered", "1. x\n".repeat(1000)],
