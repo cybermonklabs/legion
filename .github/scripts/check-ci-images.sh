@@ -433,8 +433,8 @@ IMAGE_FROM = {
         "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
-        "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
-        "which this check reads in that file"
+        "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile that "
+        "name an image rather than an earlier stage, which this check reads in that file"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
