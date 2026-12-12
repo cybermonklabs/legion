@@ -2414,13 +2414,6 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
   }
 });
 
-// The rule's question takes the focus as it opens and gives it back as it closes
-// (`useDialog`). A keyboard move whose card a choice of the question places takes the focus to
-// that card only where the question took the focus from the card the press moved, or from a
-// control inside it, as a Tab onto the card's own link leaves it while the move's dry run is out.
-// A reader who puts the focus on the body while the move's dry run is out has the question open
-// on the body: once the choice has placed the card and the question has closed, the focus stays
-// on the body.
 test("Move them with it hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<StatusChangeAnswer>();
@@ -2482,6 +2475,13 @@ test("Move them with it hands the focus on once its write lands", async () => {
   }
 });
 
+// The rule's question takes the focus as it opens and gives it back as it closes
+// (`useDialog`). A keyboard move whose card a choice of the question places takes the focus to
+// that card only where the question took the focus from the card the press moved, or from a
+// control inside it, as a Tab onto the card's own link leaves it while the move's dry run is out.
+// A reader who puts the focus on the body while the move's dry run is out has the question open
+// on the body: once the choice has placed the card and the question has closed, the focus stays
+// on the body.
 for (const opener of ["the pressed card", "the pressed card's own link", "the body"] as const) {
   test(`board: asking - a choice that places a keyboard move's card takes the focus to it only where the question took the focus from that card or a control inside it (the question opened on ${opener})`, async () => {
     const user = userEvent.setup();
