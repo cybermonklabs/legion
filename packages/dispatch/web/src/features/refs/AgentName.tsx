@@ -82,7 +82,8 @@ type AgentNameProps = AgentSubject &
      *  Off by default, so every surface of `main` keeps the titles `main` sets. */
     oneLineTitle?: boolean;
     /** Whether the run a one-line host cuts ends after a whole word (`SessionName`'s
-     *  `wholeWords`): the ask card's byline passes it. */
+     *  `wholeWords`): the turn line's Asked-of chip passes it, through `AskAgent`
+     *  (`ask-body/AskTurnLine.tsx`). */
     wholeWords?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows

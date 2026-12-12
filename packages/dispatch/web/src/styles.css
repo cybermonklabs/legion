@@ -872,9 +872,9 @@ html:has([data-issue-page]) {
    link to its live view: a link a reader presses on its own, not one inside running prose, as
    `main`'s live link beside the name was. So under a
    finger it takes the 44 px press square a design control draws (below), a box that takes no
-   room in the layout, and the name keeps its place and its line. The byline cuts the name across
-   its line and no longer down it, so the square reaches past the line's 24 px, where a press on
-   it lands on the name. */
+   room in the layout, and the name keeps its place and its line. The byline draws the name whole
+   and wraps it only between whole words, and its box clips across its line alone, never down it,
+   so the square reaches past the line's 24 px, where a press on it lands on the name. */
 @media (any-pointer: coarse) {
   [data-byline-name] {
     overflow: clip visible;

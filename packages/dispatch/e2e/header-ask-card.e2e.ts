@@ -13130,7 +13130,7 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
     // What a box holds past the window is drawn there only where nothing between it and the
     // card cuts it: a line the card clips with its own ellipsis (`truncate`) keeps a box as
     // wide as its whole text and draws none of it past the cut (the design's Part 5, 21.2
-    // rule 4, which row 63 reads for the byline's own name).
+    // rule 4), as the turn line's Asked-of chip does with an agent's name.
     const clipped = (part: Element): boolean => {
       for (let box = part.parentElement; box !== null; box = box.parentElement) {
         const style = getComputedStyle(box);

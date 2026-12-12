@@ -483,11 +483,13 @@ export function SessionAgentName({
    *  design's Part 5, 21.2 rule 1). */
   markAfterName?: boolean;
   /** Whether a one-line compact writer omits its entire key suffix when the full name cannot
-   *  fit, keeping the lead instead. Other hosts keep their whole-key byline behaviour. */
+   *  fit, keeping the lead instead. Other one-line hosts keep their whole-key behaviour. */
   omitKeyWhenTight?: boolean;
-  /** Whether the host draws the name on one line and cuts what does not fit: the ask card's
-   *  byline does (`ask-body/AskBody.tsx`'s `data-one-line-name`). The name then gives way in
-   *  its role's words and keeps the issue key its title ends in whole (`splitKeyTail`). */
+  /** Whether the host draws the name on one line and cuts what does not fit: the turn line's
+   *  Asked-of chip does (`ask-body/AskTurnLine.tsx`'s `data-one-line-name`), and so do the
+   *  Inbox's phone rows (`inbox/PhoneRows.tsx`) and its compact rows' writer line
+   *  (`inbox/RowParts.tsx`'s `ThreadWriterLine`). The name then gives way in its role's words
+   *  and keeps the issue key its title ends in whole (`splitKeyTail`). */
   oneLine?: boolean;
   /** Whether the run the host cuts carries the whole name as its tooltip (`AgentName`'s
    *  `oneLineTitle`). */
@@ -496,8 +498,9 @@ export function SessionAgentName({
   subject: SessionRef;
   unnamedAs: string | undefined;
   variant: AgentVariant;
-  /** Whether the run a one-line host cuts ends after a whole word (`WordRuns`): the ask card's
-   *  byline asks for it (`AgentName`'s `wholeWords`). */
+  /** Whether the run a one-line host cuts ends after a whole word (`WordRuns`): the turn line's
+   *  Asked-of chip asks for it (`ask-body/ask-agent.tsx`'s `AskAgent`, which
+   *  `ask-body/AskTurnLine.tsx` hands `oneLine`). */
   wholeWords?: boolean;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -524,7 +527,7 @@ export function SessionAgentName({
   // for a session nothing names is one run as it was.
   const parts = fallbackMark === undefined ? splitKeyTail(name) : undefined;
   // A host that cuts the name cuts it inside its own run, so what follows the name on that line
-  // - the state mark of a byline that draws it after the name - stays whole beside the cut: a
+  // - a state mark drawn after the name (`markAfterName`) - stays whole beside the cut: a
   // name the host cut as one nowrap run took the mark past the run's end, and the box clipped
   // it (`layout-rule.stub.e2e.ts`'s `clipped [aria-label="Running"]`, the Inbox's approval card
   // and the Conversation at 360 and 1280 px; the layout rule's 2). Where the host asks for it
