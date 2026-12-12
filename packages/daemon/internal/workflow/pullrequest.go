@@ -450,6 +450,12 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // pull request that completion waited for, and a head it moves to at any other commit moves
 // nothing and is told to the architect (heldImplementationReady).
 //
+// A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
+// (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
+// synchronize applies nothing. A webhook leaves these fields empty and uses the lifecycle
+// clock alone. GitHub's whole-second clock cannot distinguish a move away and back to the same
+// head within the recorded second; a later read follows GitHub again.
+//
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
@@ -458,6 +464,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
+	}
+	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
+		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
+			"head", pr.HeadSHA, "clock", pr.HeadUpdatedAt)
+		return intake.Result{}, nil
 	}
 	prior := *pr
 	named := record.Named{Before: fact.Before, SHA: fact.HeadSHA, Sender: fact.Sender, At: fact.UpdatedAt}
