@@ -378,7 +378,7 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test: the native
 # subject, agent-input, context, record, digest, frame, receipt and budget vectors the Go codecs
-# run.
+# run, and the presence and position vectors the Go writes of those records run.
 # keep
 exports_files(
     [
@@ -395,6 +395,8 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/listenerwire/native:__pkg__",
+        "//packages/envoy/positions:__pkg__",
+        "//packages/envoy/presence:__pkg__",
     ],
 )
 

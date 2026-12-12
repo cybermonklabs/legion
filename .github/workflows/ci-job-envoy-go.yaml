@@ -719,12 +719,17 @@ jobs:
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       BAZEL_UNIT: envoy-go/natslive
+      # listenerwire/native, presence and positions run their clusters in process; the checks of
+      # their records and operations name tests behind the natslive tag, which this unit runs.
       BAZEL_TARGETS: >-
         //packages/envoy/internal/testnats:testnats_test
         //packages/envoy/internal/bus:bus_test
         //packages/envoy/internal/cipher/natscallout:natscallout_test
         //packages/envoy/natsgrant:natsgrant_test
         //packages/envoy/cmd/listener:listener_test
+        //packages/envoy/listenerwire/native:native_test
+        //packages/envoy/presence:presence_test
+        //packages/envoy/positions:positions_test
       BAZEL_UNIT_2: envoy-go/natslive-plain
       BAZEL_TARGETS_2: >-
         //packages/envoy/internal/integration:integration_test
@@ -788,7 +793,7 @@ jobs:
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       - *setup_bazel
-      # Only what the natslive tag adds across the five packages
+      # Only what the natslive tag adds across the eight packages
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run
         id: tagged-tests
@@ -799,7 +804,10 @@ jobs:
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/cipher/natscallout)
           f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
           f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
-          echo "filter=$f1,$f2,$f3,$f4,$f5" >> "$GITHUB_OUTPUT"
+          f6=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/listenerwire/native)
+          f7=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/presence)
+          f8=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/positions)
+          echo "filter=$f1,$f2,$f3,$f4,$f5,$f6,$f7,$f8" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5

@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "presence",
+    srcs = [
+        "doc.go",
+        "errors.go",
+        "presence.go",
+        "stop.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/presence",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "presence_test",
+    srcs = [
+        "read_test.go",
+        "refused_test.go",
+        "rig_test.go",
+        "stop_test.go",
+        "write_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
+    ],
+    deps = [
+        ":presence",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

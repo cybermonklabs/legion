@@ -501,6 +501,51 @@ func KVRecordStore(bucket string) []string {
 	}
 }
 
+// KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
+// makes before its delete: the last entry of each of one session's keys, delivered by one ordered
+// consumer that the read then deletes. In the order they are sent, each with the nats.go v1.55.0
+// call that sends it:
+//   - $JS.API.STREAM.INFO.KV_<bucket>: the open of the bucket's handle, jetstream's
+//     (*jetStream).KeyValue (jetstream/kv.go:509), which reads the stream through
+//     (*jetStream).Stream (jetstream/jetstream.go:815).
+//   - $JS.API.CONSUMER.CREATE.KV_<bucket>.*.$KV.<bucket>.*.*: the create of the ordered consumer,
+//     ephemeral and filtered to one session's keys, $KV.<bucket>.<sid>.*, delivering the last entry
+//     of each: jetstream's (*kvs).Watch (jetstream/kv.go:1393), through WatchFiltered (:1245),
+//     subscribes with nats.go's (*js).Subscribe (js.go:1523), nats.OrderedConsumer and
+//     nats.DeliverLastPerSubject, which creates the consumer under a name of its own with
+//     (*js).upsertConsumer (jsm.go:488), on the subject that ends in the consumer's one filter
+//     subject (jsm.go:515-525). The two tokens after the bucket admit one session's filter, so a
+//     create filtered to the whole bucket or to no subject is refused. The reset of an ordered
+//     consumer after a gap or a missed heartbeat creates its next consumer the same way
+//     ((*Subscription).resetOrderedConsumer, js.go:2313).
+//   - $JS.FC.KV_<bucket>.>: the consumer's flow control: the empty publish nats.go answers a
+//     flow-control request with (nats.go:3852), and a heartbeat that carries the
+//     Nats-Consumer-Stalled header (nats.go:3993), on the reply the server names,
+//     $JS.FC.<stream>.<consumer>.<n>.
+//   - $JS.API.CONSUMER.DELETE.KV_<bucket>.*: the delete of that consumer once the read has its last
+//     entry: (*watcher).Stop (jetstream/kv.go:1236) unsubscribes, and (*Subscription).Unsubscribe
+//     (nats.go:5477) deletes the consumer the library created, through (*js).DeleteConsumer
+//     (jsm.go:599). A reset deletes the consumer it replaces the same way (js.go:2399).
+//
+// The consumer's deliveries and every request's reply arrive on the connection's reply inbox,
+// which the grant this set joins subscribes. The set holds no write of a key, no create, update,
+// delete or purge of the bucket's stream, no direct or stored-message get and no durable consumer,
+// so its holder changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key
+// write that a grant adds beside it. NATS authorizes subjects alone: the session token of the
+// create is a wildcard, so the holder reads every session's presence, as the Legion daemon must,
+// and the create's body names the consumer's deliver subject, which nats-server checks against no
+// permission, so the holder can have a session's entries delivered on a subject of its choosing
+// (Edge's comment, "What the lists do not hold back", says what such a delivery reaches).
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "CONSUMER.CREATE." + stream + ".*." + kvSubjects + bucket + ".*.*",
+		jsFlow + stream + ".>",
+		jsAPI + "CONSUMER.DELETE." + stream + ".*",
+	}
+}
+
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
 // wider than its call. No listener of this build opens the bucket yet; the listener of
