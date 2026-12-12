@@ -1301,8 +1301,9 @@ func LegionStateRequestedSubject(projectKey string) string {
 // one, and Dispatch then reads the project's address. LegionStateRequestMaxAge is the age past
 // which the daemon ignores a request when it reads it, the longest a Dispatch read waits for its
 // answer: the accept bound and then the transfer bound from part 0 to the last part. Generated
-// from LEGION_STATE_SNAPSHOT_ACCEPT_MS and LEGION_STATE_REQUEST_MAX_AGE_MS in packages/contracts,
-// which fixtures/legion-state-snapshot.json carries to the daemon's copy.
+// from LEGION_STATE_SNAPSHOT_ACCEPT_MS and LEGION_STATE_REQUEST_MAX_AGE_MS in packages/contracts;
+// fixtures/legion-state-snapshot.json carries the request age to the daemon's copy, and the daemon
+// keeps no accept bound.
 const LegionStateSnapshotAccept = ${LEGION_STATE_SNAPSHOT_ACCEPT_MS} * time.Millisecond
 const LegionStateRequestMaxAge = ${LEGION_STATE_REQUEST_MAX_AGE_MS} * time.Millisecond
 
@@ -1647,13 +1648,12 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 }
 
 // The daemon is a Go module of its own, which cannot import envoy's internal contracts, so it keeps
-// its own copy of the state snapshot's bounds and error words, and a test of its holds that copy to
-// fixtures/legion-state-snapshot.json, as notify_test.go holds StateTopic to
+// its own copy of the state snapshot's request age and error words, and a test of its holds that
+// copy to fixtures/legion-state-snapshot.json, as notify_test.go holds StateTopic to
 // fixtures/subject-project.json. The file is written from the same constants as Dispatch's Go.
 function renderLegionStateSnapshot() {
   return `${JSON.stringify(
     {
-      acceptMs: LEGION_STATE_SNAPSHOT_ACCEPT_MS,
       requestMaxAgeMs: LEGION_STATE_REQUEST_MAX_AGE_MS,
       errors: { busy: LEGION_STATE_SNAPSHOT_BUSY, budget: LEGION_STATE_SNAPSHOT_BUDGET },
     },

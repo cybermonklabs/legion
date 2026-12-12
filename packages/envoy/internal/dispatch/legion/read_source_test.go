@@ -72,6 +72,26 @@ func wholeAnswer(t *testing.T, state string, seq, parts int) snapshotAnswer {
 	}
 }
 
+// partsAnswer is part 0 of a daemon's answer of state, a state document at seq of the rig's store
+// and run, and then its body parts, the state cut into parts pieces, in the order order numbers
+// them, naming a body of size bytes (the state's own length for 0). It cuts the pieces now, on the
+// test's goroutine.
+func partsAnswer(t *testing.T, state string, seq, parts, size int, order ...int) snapshotAnswer {
+	t.Helper()
+	if size == 0 {
+		size = len(state)
+	}
+	pieces := gzipPieces(t, strings.NewReader(state), parts)
+	return func(request snapshotRequestSeen) []map[string]any {
+		all := bodyMessages(request, rigRun, pieces, size, seq)
+		messages := []map[string]any{partZero(request, rigRun)}
+		for _, number := range order {
+			messages = append(messages, all[number-1])
+		}
+		return messages
+	}
+}
+
 // awaitWholeReadsOf waits for want whole reads of project to be recorded, and answers every one
 // recorded by then, oldest first.
 func (r *intakeRig) awaitWholeReadsOf(project string, want int) []readRecord {
@@ -96,16 +116,23 @@ func (r *intakeRig) wholeReadLinesOf(project string, want int) []map[string]any 
 	return lines
 }
 
-// retiredAt is when project's address retired, nil for a typed address and for none.
-func retiredAt(t *testing.T, database *store.Store, project string) *time.Time {
+// settingOf is project's setting, typed or retired, and whether it has one.
+func settingOf(t *testing.T, database *store.Store, project string) (Settings, bool) {
 	t.Helper()
 	setting, err := GetSettings(t.Context(), database.Pool, project)
 	if errors.Is(err, ErrNoSettings) {
-		return nil
+		return Settings{}, false
 	}
 	if err != nil {
 		t.Fatalf("read the Legion setting of %s: %v", project, err)
 	}
+	return setting, true
+}
+
+// retiredAt is when project's address retired, nil for a typed address and for none.
+func retiredAt(t *testing.T, database *store.Store, project string) *time.Time {
+	t.Helper()
+	setting, _ := settingOf(t, database, project)
 	return setting.RetiredAt
 }
 
@@ -113,14 +140,8 @@ func retiredAt(t *testing.T, database *store.Store, project string) *time.Time {
 // a retired one.
 func getAnswersNull(t *testing.T, database *store.Store, project string) bool {
 	t.Helper()
-	setting, err := GetSettings(t.Context(), database.Pool, project)
-	if errors.Is(err, ErrNoSettings) {
-		return true
-	}
-	if err != nil {
-		t.Fatalf("read the Legion setting of %s: %v", project, err)
-	}
-	return setting.RetiredAt != nil
+	setting, found := settingOf(t, database, project)
+	return !found || setting.RetiredAt != nil
 }
 
 // isConfigured reports whether a reader of what the intake records takes project as configured
@@ -993,21 +1014,6 @@ func TestTheReadSourceStateTable(t *testing.T) {
 
 	state := func(project string) string { return daemonState(project, 10, planning(project)) }
 	whole := func(project string) snapshotAnswer { return wholeAnswer(t, state(project), 10, 2) }
-	partsOf := func(project string, size int, order ...int) snapshotAnswer {
-		body := state(project)
-		if size == 0 {
-			size = len(body)
-		}
-		pieces := gzipPieces(t, strings.NewReader(body), 2)
-		return func(request snapshotRequestSeen) []map[string]any {
-			all := bodyMessages(request, rigRun, pieces, size, 10)
-			messages := []map[string]any{partZero(request, rigRun)}
-			for _, number := range order {
-				messages = append(messages, all[number-1])
-			}
-			return messages
-		}
-	}
 	another := daemonState("ANOTHER", 10, planning("ANOTHER"))
 	anotherPieces := gzipPieces(t, strings.NewReader(another), 1)
 	type row struct {
@@ -1069,10 +1075,10 @@ func TestTheReadSourceStateTable(t *testing.T) {
 			configured: true, getNull: true, retired: true},
 		{name: "S9: a retired address, no part 0", project: "TABLES9", address: "retired", answer: nil, transport: transportAddress,
 			served: 1, configured: true, getNull: true, retired: true},
-		{name: "S10: no address, parts out of order", project: "TABLES10", answer: partsOf("TABLES10", 0, 2, 1),
+		{name: "S10: no address, parts out of order", project: "TABLES10", answer: partsAnswer(t, state("TABLES10"), 10, 2, 0, 2, 1),
 			fails: []error{ErrSnapshotPartOutOfOrder}, transport: transportSnapshot, getNull: true},
 		{name: "S11: a typed address, bytes past ResponseLimit", project: "TABLES11", address: "typed",
-			answer: partsOf("TABLES11", ResponseLimit+1, 1, 2), fails: []error{responseTooLarge{size: ResponseLimit + 1, declared: true}},
+			answer: partsAnswer(t, state("TABLES11"), 10, 2, ResponseLimit+1, 1, 2), fails: []error{responseTooLarge{size: ResponseLimit + 1, declared: true}},
 			transport: transportSnapshot, configured: true},
 	}
 	// A row whose daemon answers every part, and names no answer of its own, answers its project's

@@ -121,8 +121,9 @@ export type LegionStateRequestedSubject<ProjectKey extends string = string> =
  * Dispatch's own lane, which no other NATS user publishes, under the project's family, as the
  * event type `legion_state.requested`. The daemon reads it from a durable of its own, filtered on
  * this subject alone, and answers on its state lane (`legionStateSubject`, `legionStateSnapshot`).
- * Neither filter of the daemon's Dispatch durable covers it, so a daemon of a release that does not
- * answer requests is never handed one. */
+ * No filter of the daemon's Dispatch durable covers it, its own project's `project.updated` and
+ * each of its rank order's included, so a daemon of a release that does not answer requests is
+ * never handed one. */
 export function legionStateRequestedSubject<ProjectKey extends string>(
   projectKey: ProjectKey
 ): LegionStateRequestedSubject<ProjectKey> {

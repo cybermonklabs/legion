@@ -102,17 +102,26 @@ const (
 	lockReadSourceWrite  = `select pg_advisory_xact_lock(hashtext('legion-read-source'), hashtext($1))`
 )
 
+// takeReadSourceLock takes project's read-source lock through db, the transaction that holds it
+// until it ends: lock is lockReadSourceShared or lockReadSourceWrite.
+func takeReadSourceLock(ctx context.Context, db store.Queryer, lock, project string) error {
+	if err := db.QueryRow(ctx, lock, project).Scan(nil); err != nil {
+		return fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+	}
+	return nil
+}
+
 // readSource reads project's read source through db, the pool or a transaction, and reports
 // whether project is a Dispatch project at all (found): every legion table references
 // projects(key), so a key that is none is given no row. Inside a transaction, where locked is set,
 // it takes the project's read-source lock shared first (lockReadSourceShared), and the address's
-// row `for share`. readPosition reads the cursor beside it, and every reader of what the intake
-// records takes it through ReadSourceOf.
+// row `for share`. readPosition reads the cursor beside it; a reader of what the intake records
+// reads the source through ReadSourceOf, by the same join.
 func readSource(ctx context.Context, db store.Queryer, project string, locked bool) (source ReadSource, found bool, err error) {
 	settingLock := ""
 	if locked {
-		if err := db.QueryRow(ctx, lockReadSourceShared, project).Scan(nil); err != nil {
-			return ReadSource{}, false, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+		if err := takeReadSourceLock(ctx, db, lockReadSourceShared, project); err != nil {
+			return ReadSource{}, false, err
 		}
 		settingLock = " for share"
 	}
@@ -136,30 +145,35 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 	return source, true, nil
 }
 
-// ReadSourceOf is project's read source for a reader of what the intake records (readSource): the
-// board and its live view, an issue's Legion read, the pull-request closer and the rest. A project
-// is configured where it has an address, typed or retired, or where its cursor follows BusIdentity
-// with the store a good read gave it (SnapshotRecordedCursor). A project with neither, whose daemon
-// has not answered a read since it was created or since a delete forgot its daemon, answers
-// ErrNoSettings, and so does a key that is no Dispatch project. db is the pool, or a transaction a
-// reader holds open so its other reads answer the same moment.
+// ReadSourceOf is project's read source for a reader of what the intake records: the board and its
+// live view, an issue's Legion read, the pull-request closer and the rest. A project is configured
+// where it has an address, typed or retired, or where its cursor follows BusIdentity with the store
+// a good read gave it (SnapshotRecordedCursor). A project with neither, whose daemon has not
+// answered a read since it was created or since a delete forgot its daemon, answers ErrNoSettings,
+// and so does a key that is no Dispatch project. It reads the address and the cursor in one
+// statement, so the two answer the same moment. db is the pool, or a transaction a reader holds
+// open so its other reads answer the same moment.
 func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSource, error) {
-	source, found, err := readSource(ctx, db, project, false)
-	switch {
-	case err != nil:
-		return ReadSource{}, err
-	case !found:
-		return ReadSource{}, ErrNoSettings
-	case source.StateURL != "":
-		return source, nil
-	}
+	source := ReadSource{Project: project}
+	var stateURL *string
 	var recorded bool
-	if err := db.QueryRow(ctx, `
-		select exists (select from legion_event_cursors where project = $1 and `+SnapshotRecordedCursor+`)
-	`, project).Scan(&recorded); err != nil {
-		return ReadSource{}, fmt.Errorf("read whether a snapshot recorded the Legion daemon of %s: %w", project, err)
+	err := db.QueryRow(ctx, `
+		select s.state_url, s.retired_at,
+			coalesce(s.state_url, '') = '' and exists (select from legion_event_cursors where project = p.key and `+SnapshotRecordedCursor+`)
+		from projects p
+		left join legion_settings s on s.project = p.key
+		where p.key = $1
+	`, project).Scan(&stateURL, &source.RetiredAt, &recorded)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ReadSource{}, ErrNoSettings
+	case err != nil:
+		return ReadSource{}, fmt.Errorf("read the Legion read source of %s: %w", project, err)
 	}
-	if !recorded {
+	if stateURL != nil {
+		source.StateURL = *stateURL
+	}
+	if source.StateURL == "" && !recorded {
 		return ReadSource{}, ErrNoSettings
 	}
 	return source, nil
@@ -283,8 +297,6 @@ func scanSettings(row pgx.Row) (Settings, error) {
 
 // GetSettings is one project's setting, typed or retired (Settings.RetiredAt), or ErrNoSettings
 // when it has none.
-// A caller reading the setting alongside the intake's state passes its existing transaction
-// so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
 func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
 	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
 	if err != nil {
@@ -319,8 +331,8 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 		return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.QueryRow(ctx, lockReadSourceWrite, project).Scan(nil); err != nil {
-		return Settings{}, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+	if err := takeReadSourceLock(ctx, tx, lockReadSourceWrite, project); err != nil {
+		return Settings{}, err
 	}
 	settings, before, err := writeSetting(ctx, tx, project, stateURL, createdBy)
 	if err != nil {
@@ -377,21 +389,21 @@ func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, crea
 }
 
 // DeleteSettings forgets project's daemon, and reports whether it had one to forget: an address,
-// typed or retired, which it deletes, or a cursor that follows BusIdentity, a project recorded
-// from a snapshot. Either way it resets the project's cursor in the same transaction to follow no
-// daemon (settingWritten), by the rule resetCursor and cursor.reset hold whole: the project's
-// source is the bus from then on, and its next state message makes a starting read, so a project
-// whose daemon runs is recorded again with no write. The project's reads and observations stay:
-// they are what was observed. It takes the project's read-source lock first, as a write does
-// (PutSettings), and deletes the row under the row's lock.
+// typed or retired, which it deletes, or a cursor that follows the bus (BusIdentity), recorded from
+// a snapshot or still owing its starting read. Either way it resets the project's cursor in the
+// same transaction to follow no daemon (settingWritten), by the rule resetCursor and cursor.reset
+// hold whole: the project's source is the bus from then on, and its next state message makes a
+// starting read, so a project whose daemon runs is recorded again with no write. The project's
+// reads and observations stay: they are what was observed. It takes the project's read-source lock
+// first, as a write does (PutSettings), and deletes the row under the row's lock.
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.QueryRow(ctx, lockReadSourceWrite, project).Scan(nil); err != nil {
-		return false, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+	if err := takeReadSourceLock(ctx, tx, lockReadSourceWrite, project); err != nil {
+		return false, err
 	}
 	var before string
 	err = tx.QueryRow(ctx, `delete from legion_settings where project = $1 returning state_url`, project).Scan(&before)
@@ -401,7 +413,7 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 		if err := tx.QueryRow(ctx, `
 			select exists (select from legion_event_cursors where project = $1 and state_url = $2)
 		`, project, BusIdentity).Scan(&follows); err != nil {
-			return false, fmt.Errorf("read whether a snapshot recorded the Legion daemon of %s: %w", project, err)
+			return false, fmt.Errorf("read whether the Legion cursor of %s follows the bus: %w", project, err)
 		}
 		if !follows {
 			return false, nil

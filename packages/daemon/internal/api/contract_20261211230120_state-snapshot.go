@@ -53,9 +53,10 @@ package api
 // this entry publishes no snapshot for it; a snapshot part that such a Dispatch reads anyway, in a
 // rolling release or after a rollback, is refused by its state message decode, which finds no
 // sequences, logged and acknowledged, and the state events after it follow its cursor as before.
-// Both bounds are written once in packages/contracts, which generates them into Dispatch's Go and
-// into `fixtures/legion-state-snapshot.json`, which the daemon's copy is held to. The floor does
-// not move: DaemonAPIFloor stays the reviewer-own-clone entry (reviewerOwnCloneContract).
+// Both bounds are written once in packages/contracts, which generates them into Dispatch's Go, and
+// the request age and the two error words into `fixtures/legion-state-snapshot.json`, which the
+// daemon's copies are held to. The floor does not move: DaemonAPIFloor stays the
+// reviewer-own-clone entry (reviewerOwnCloneContract).
 const stateSnapshotContract = 20261211230120
 
 func init() {

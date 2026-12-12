@@ -11,9 +11,10 @@ body: |-
   `LEGION_STATE_REQUEST_MAX_AGE_MS` (70 s, `contracts.LegionStateRequestMaxAge`) the age past
   which the daemon ignores a request, and `LEGION_STATE_SNAPSHOT_BUSY` and
   `LEGION_STATE_SNAPSHOT_BUDGET` (`contracts.LegionStateSnapshotBusy`,
-  `contracts.LegionStateSnapshotBudget`) the two error words; `bun run gen:go` also writes them
-  into `fixtures/legion-state-snapshot.json`, which the daemon's copy is held to. The daemon API
-  entry 20261211230120 state-snapshot adds its fixture, and `fixtures/daemon-api/state-snapshot.json`
+  `contracts.LegionStateSnapshotBudget`) the two error words; `bun run gen:go` also writes the
+  request age and the two error words into `fixtures/legion-state-snapshot.json`, which the
+  daemon's copies are held to, and the daemon keeps no accept bound. The daemon API entry
+  20261211230120 state-snapshot adds its fixture, and `fixtures/daemon-api/state-snapshot.json`
   and `fixtures/daemon-api/state-snapshot-request.json` are the daemon's goldens of the answer and
   the request. The OpenAPI descriptions of `/api/v1/projects/{key}/legion/daemon` and its `/api/v2`
   twin state that an address is an override, retired at the daemon's first snapshot answer, and

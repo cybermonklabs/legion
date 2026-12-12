@@ -115,24 +115,6 @@ func (m publishedSnapshot) final() bool {
 	return m.Snapshot.Error != "" || (m.Snapshot.Part != nil && *m.Snapshot.Part >= 1 && *m.Snapshot.Part == m.Snapshot.Parts)
 }
 
-// snapshotClock is a clock a test sets, which the answer reads as its now.
-type snapshotClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *snapshotClock) read() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *snapshotClock) set(now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = now
-}
-
 // snapshotRig is an answer to snapshot requests over a store of the test's own database
 // (testDSN), whose stream budget's count it keeps there, publishing to a snapshotPublisher, reading
 // its body from api, on a clock the test sets.
@@ -141,14 +123,14 @@ type snapshotRig struct {
 	dsn       string
 	st        *store.Store
 	publisher *snapshotPublisher
-	clock     *snapshotClock
+	clock     *rateClock
 	snapshots *stateSnapshots
 }
 
 func newSnapshotRig(t *testing.T, api http.Handler) *snapshotRig {
 	t.Helper()
 	r := &snapshotRig{t: t, dsn: testDSN(t), publisher: &snapshotPublisher{},
-		clock: &snapshotClock{now: time.Date(2026, 12, 11, 21, 4, 12, 0, time.UTC)}}
+		clock: &rateClock{at: time.Date(2026, 12, 11, 21, 4, 12, 0, time.UTC)}}
 	r.st = r.openStore()
 	r.snapshots = r.answer(r.st, api)
 	return r
@@ -172,7 +154,7 @@ func (r *snapshotRig) answer(st *store.Store, api http.Handler) *stateSnapshots 
 	s := &stateSnapshots{
 		project: "LEGION", topic: notify.StateTopic("legion"), run: snapshotTestRun, publisher: r.publisher, api: api,
 		stateID: func(context.Context) (string, error) { return snapshotTestStore, nil },
-		ledger:  st, now: r.clock.read, log: quietLogger(), bound: stateMessageBound, budget: stateSnapshotBudget,
+		ledger:  st, now: r.clock.now, log: quietLogger(), bound: stateMessageBound, budget: stateSnapshotBudget,
 	}
 	r.t.Cleanup(s.wait)
 	return s
@@ -180,7 +162,7 @@ func (r *snapshotRig) answer(st *store.Store, api http.Handler) *stateSnapshots 
 
 // request is a request of the rig's project Dispatch has just published.
 func (r *snapshotRig) request() intake.StateRequest {
-	return intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: r.clock.read(), Left: intake.StateRequestMaxAge}
+	return intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: r.clock.now(), Left: intake.StateRequestMaxAge}
 }
 
 // messagesOf is every message published so far that answers request, in order.
@@ -214,11 +196,13 @@ func (r *snapshotRig) answered(s *stateSnapshots, request string) []publishedSna
 }
 
 // spent is what the rig's project's counted parts take, as the next answer's count finds it at
-// the rig's now.
+// the rig's now: the parts counted after the moment at or before which a part has surely left the
+// stream.
 func (r *snapshotRig) spent(st *store.Store) int64 {
 	r.t.Helper()
-	spent, err := st.StateSnapshotSpent(context.Background(), "LEGION", r.clock.read().Add(-stateSnapshotForgetAfter))
-	if err != nil {
+	var spent int64
+	if err := st.Pool().QueryRow(context.Background(), `select coalesce(sum(bytes), 0)::bigint from state_snapshot_parts where project = $1 and published_at > $2`,
+		"LEGION", r.clock.now().Add(-stateSnapshotForgetAfter)).Scan(&spent); err != nil {
 		r.t.Fatalf("read the stream budget spent: %v", err)
 	}
 	return spent
@@ -377,7 +361,7 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 	medium := observedBody(t, 7, randomText(t, 4096))
 	// The one part the medium body takes under a bound past any part: the bound of the rows that
 	// fall exactly at it and one byte past it.
-	at := r.clock.read()
+	at := r.clock.now()
 	compressed, err := gzipped(medium)
 	if err != nil {
 		t.Fatalf("gzip the medium body: %v", err)
@@ -563,12 +547,12 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 		// A bound that cuts the body into three parts.
 		request := r.request()
 		answer := snapshotAnswer{request: request, stateID: snapshotTestStore}
-		whole, err := (&stateSnapshots{project: "LEGION", run: snapshotTestRun, bound: 1 << 30}).bodyParts(answer, r.clock.read(), len(body), 13, compressed)
+		whole, err := (&stateSnapshots{project: "LEGION", run: snapshotTestRun, bound: 1 << 30}).bodyParts(answer, r.clock.now(), len(body), 13, compressed)
 		if err != nil {
 			t.Fatalf("cut the body into one part: %v", err)
 		}
 		s.bound = stateCarried(whole[0])/3 + 400
-		parts, err := s.bodyParts(answer, r.clock.read(), len(body), 13, compressed)
+		parts, err := s.bodyParts(answer, r.clock.now(), len(body), 13, compressed)
 		if err != nil || len(parts) != 3 {
 			t.Fatalf("the body under a bound of %d is %d parts, %v; want three: the row's premise", s.bound, len(parts), err)
 		}
@@ -602,7 +586,7 @@ func budgetRig(t *testing.T) (r *snapshotRig, body []byte, stored int64) {
 	if err != nil {
 		t.Fatalf("gzip the body: %v", err)
 	}
-	parts, err := r.snapshots.bodyParts(snapshotAnswer{request: r.request(), stateID: snapshotTestStore}, r.clock.read(), len(body), 17, compressed)
+	parts, err := r.snapshots.bodyParts(snapshotAnswer{request: r.request(), stateID: snapshotTestStore}, r.clock.now(), len(body), 17, compressed)
 	if err != nil {
 		t.Fatalf("cut the body into parts: %v", err)
 	}
@@ -684,7 +668,7 @@ func TestTheBudgetCountSurvivesARestartOfTheDaemon(t *testing.T) {
 func TestPartsOlderThanTheBudgetWindowLeaveTheCount(t *testing.T) {
 	t.Parallel()
 	r, body, stored := budgetRig(t)
-	counted := r.clock.read()
+	counted := r.clock.now()
 	first := r.request()
 	r.snapshots.Answer(t.Context(), first)
 	requireBodyAnswer(t, r, r.snapshots, first, body)

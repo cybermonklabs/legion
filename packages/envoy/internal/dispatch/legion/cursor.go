@@ -653,17 +653,17 @@ func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error
 
 // endHold finishes, inside tx, the message at stream sequence seq whose hold of project's owed read
 // a write of the setting ended (cursor.releases): it takes seq out of released_holders and keeps
-// every other message recorded there, each of which its own next delivery finishes; where mark is
-// set, it marks stateID, the message's store, as no daemon of the project (foreign_state_ids,
-// cursor.marking) unless it is the store the write recorded or the cursor's own store; and it
-// commits. mark is whether the project has an address (ReadSource.StateURL): a project whose source
-// is the bus reads whichever daemon answers its snapshot request, so no store of it is one that is
-// no daemon of the project, and the message's store, after a delete, makes the starting read at its
+// every other message recorded there, each of which its own next delivery finishes; where source,
+// the project's read source, names an address (ReadSource.StateURL), it marks stateID, the
+// message's store, as no daemon of the project (foreign_state_ids, cursor.marking) unless it is the
+// store the write recorded or the cursor's own store; and it commits. A project whose source is
+// the bus reads whichever daemon answers its snapshot request, so no store of it is one that is no
+// daemon of the project, and the message's store, after a delete, makes the starting read at its
 // next message. current is the cursor tx locked, so no other write of the row lands between. The
 // message is acknowledged unapplied and holds no read (outcomeReleased).
-func endHold(ctx context.Context, tx pgx.Tx, project string, current cursor, seq int64, stateID string, mark bool) (outcome, error) {
+func endHold(ctx context.Context, tx pgx.Tx, project string, current cursor, seq int64, stateID string, source ReadSource) (outcome, error) {
 	marks := current.foreignStateIDs
-	if mark {
+	if source.StateURL != "" {
 		marks = current.marking(stateID)
 	}
 	if _, err := tx.Exec(ctx, `

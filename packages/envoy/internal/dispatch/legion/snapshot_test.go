@@ -2,6 +2,7 @@ package legion
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
@@ -189,20 +190,6 @@ func bodyMessages(request snapshotRequestSeen, run string, pieces []string, size
 	return messages
 }
 
-// spaces reads n spaces, a body that compresses to little, without holding it.
-func spaces(n int64) io.Reader {
-	return io.LimitReader(repeatedByte(' '), n)
-}
-
-type repeatedByte byte
-
-func (b repeatedByte) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = byte(b)
-	}
-	return len(p), nil
-}
-
 // TestTheSnapshotWireTable is the snapshot's wire, row by row, each against the in-process NATS
 // server's own answers: a whole read of each row's project (fetchWhole) publishes its request on
 // Dispatch's lane, the rig's responder answers as the row's daemon, and the parts reach the read
@@ -220,48 +207,13 @@ func TestTheSnapshotWireTable(t *testing.T) {
 	t.Parallel()
 	const long, short = 20 * time.Second, 300 * time.Millisecond
 	rig := newIntakeRig(t)
-	var mu sync.Mutex
-	answers := map[string]func(snapshotRequestSeen) []map[string]any{}
-	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
-		mu.Lock()
-		answer := answers[request.project]
-		mu.Unlock()
-		if answer == nil {
-			return nil
-		}
-		return answer(request)
-	})
+	daemons := rig.snapshotDaemons()
 	rig.start()
 
 	state := func(project string) string { return daemonState(project, 30, planning(project)) }
-	// whole is a daemon's whole answer of project's state at 30 in parts parts.
-	whole := func(project string, parts int) func(snapshotRequestSeen) []map[string]any {
-		body := state(project)
-		pieces := gzipPieces(t, strings.NewReader(body), parts)
-		return func(request snapshotRequestSeen) []map[string]any {
-			return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, len(body), 30)...)
-		}
-	}
-	// some is part 0 and then the parts of project's state at 30, cut in parts pieces, numbered as
-	// order gives them, of a body as long as size gives (the state's own length for 0).
-	some := func(project string, parts int, size int, order ...int) func(snapshotRequestSeen) []map[string]any {
-		body := state(project)
-		if size == 0 {
-			size = len(body)
-		}
-		pieces := gzipPieces(t, strings.NewReader(body), parts)
-		return func(request snapshotRequestSeen) []map[string]any {
-			all := bodyMessages(request, rigRun, pieces, size, 30)
-			messages := []map[string]any{partZero(request, rigRun)}
-			for _, number := range order {
-				messages = append(messages, all[number-1])
-			}
-			return messages
-		}
-	}
 	// The pieces each row's answer carries are cut here, on the test's goroutine, which may fail the
 	// test; the answers are given on the responder's.
-	compressedPastTheCap := gzipPieces(t, spaces(ResponseLimit+1), 1)
+	compressedPastTheCap := gzipPieces(t, io.LimitReader(stuffing{}, ResponseLimit+1), 1)
 	twiceBody := state("WIRETWICE")
 	twicePieces := gzipPieces(t, strings.NewReader(twiceBody), 2)
 	anotherBody := daemonState("ANOTHER", 30, planning("ANOTHER"))
@@ -271,7 +223,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		address       bool
 		// accept and transfer are the read's bounds, long for 0.
 		accept, transfer time.Duration
-		answer           func(snapshotRequestSeen) []map[string]any
+		answer           snapshotAnswer
 		// fails is each failure the read wraps, none for a good read; transport is the one it names;
 		// served is how many reads the project's address served.
 		fails     []error
@@ -280,20 +232,20 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		check     func(t *testing.T, read *wholeRead)
 	}
 	rows := []row{
-		{name: "one part", project: "WIREONE", address: true, answer: whole("WIREONE", 1), transport: transportSnapshot,
+		{name: "one part", project: "WIREONE", address: true, answer: wholeAnswer(t, state("WIREONE"), 30, 1), transport: transportSnapshot,
 			check: func(t *testing.T, read *wholeRead) {
 				if read.stateSeq == nil || *read.stateSeq != 30 || read.bytes != int64(len(state("WIREONE"))) || !read.observed {
 					t.Errorf("one part: the read is at %s with %d bytes (observed %t), want the snapshot's 30 and its %d bytes",
 						orNone(read.stateSeq), read.bytes, read.observed, len(state("WIREONE")))
 				}
 			}},
-		{name: "many parts", project: "WIREMANY", answer: whole("WIREMANY", 5), transport: transportSnapshot,
+		{name: "many parts", project: "WIREMANY", answer: wholeAnswer(t, state("WIREMANY"), 30, 5), transport: transportSnapshot,
 			check: func(t *testing.T, read *wholeRead) {
 				if read.stateSeq == nil || *read.stateSeq != 30 {
 					t.Errorf("many parts: the read is at %s, want the snapshot's 30", orNone(read.stateSeq))
 				}
 			}},
-		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: some("WIRELARGE", 2, ResponseLimit+1, 1, 2),
+		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: partsAnswer(t, state("WIRELARGE"), 30, 2, ResponseLimit+1, 1, 2),
 			fails: []error{ErrUnavailable, ErrResponseTooLarge}, transport: transportSnapshot,
 			check: func(t *testing.T, read *wholeRead) {
 				if read.bytes != ResponseLimit+1 {
@@ -310,9 +262,9 @@ func TestTheSnapshotWireTable(t *testing.T) {
 					t.Errorf("a body that decompresses past ResponseLimit: the read records %d bytes, want the %d its decompression stopped at", read.bytes, ResponseLimit+1)
 				}
 			}},
-		{name: "a missing part", project: "WIREMISSING", address: true, answer: some("WIREMISSING", 3, 0, 1, 3),
+		{name: "a missing part", project: "WIREMISSING", address: true, answer: partsAnswer(t, state("WIREMISSING"), 30, 3, 0, 1, 3),
 			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
-		{name: "parts out of order", project: "WIREORDER", address: true, answer: some("WIREORDER", 2, 0, 2, 1),
+		{name: "parts out of order", project: "WIREORDER", address: true, answer: partsAnswer(t, state("WIREORDER"), 30, 2, 0, 2, 1),
 			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
 		{name: "parts of two answers to one request", project: "WIRETWICE", address: true,
 			answer: func(request snapshotRequestSeen) []map[string]any {
@@ -363,7 +315,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		{name: "no part 0 within the accept bound, without an address", project: "WIRENOWHERE", accept: short,
 			fails: []error{ErrUnavailable, ErrSnapshotNotAccepted}, transport: transportSnapshot},
 		{name: "part 0 and then no last part within the transfer bound", project: "WIRESLOW", address: true, transfer: short,
-			answer: some("WIRESLOW", 2, 0, 1), fails: []error{ErrUnavailable, ErrSnapshotIncomplete}, transport: transportSnapshot},
+			answer: partsAnswer(t, state("WIRESLOW"), 30, 2, 0, 1), fails: []error{ErrUnavailable, ErrSnapshotIncomplete}, transport: transportSnapshot},
 		{name: "a late part", project: "WIRELATE", address: true, accept: short, transport: transportAddress, served: 1,
 			check: func(t *testing.T, read *wholeRead) {
 				request := snapshotRequestSeen{project: "WIRELATE", id: read.request}
@@ -378,17 +330,15 @@ func TestTheSnapshotWireTable(t *testing.T) {
 			}},
 	}
 	for _, row := range rows {
-		setting := ReadSource{Project: row.project}
+		source := ReadSource{Project: row.project}
 		var daemon *fakeDaemon
 		if row.address {
 			daemon = newFakeDaemon(t, daemonState(row.project, 5, planning(row.project)))
-			setting.StateURL = daemon.URL
+			source.StateURL = daemon.URL
 		}
-		mu.Lock()
-		answers[row.project] = row.answer
-		mu.Unlock()
-		rig.intake.acceptBound, rig.intake.transferBound = cmpOr(row.accept, long), cmpOr(row.transfer, long)
-		read := rig.intake.fetchWhole(t.Context(), setting, time.Now().UTC())
+		daemons.answer(row.project, row.answer)
+		rig.intake.acceptBound, rig.intake.transferBound = cmp.Or(row.accept, long), cmp.Or(row.transfer, long)
+		read := rig.intake.fetchWhole(t.Context(), source, time.Now().UTC())
 		for _, want := range row.fails {
 			if !errors.Is(read.failure, want) {
 				t.Errorf("%s: the read failed with %v, want it to wrap %v", row.name, read.failure, want)
@@ -403,7 +353,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		if daemon != nil && daemon.served() != row.served {
 			t.Errorf("%s: the project's address served %d reads, want %d", row.name, daemon.served(), row.served)
 		}
-		requests := slices.DeleteFunc(taken(), func(request snapshotRequestSeen) bool { return request.project != row.project })
+		requests := daemons.requestsOf(row.project)
 		if len(requests) != 1 || requests[0].id != read.request {
 			t.Errorf("%s: the responder took %v, want the read's one request %q", row.name, requests, read.request)
 		} else if request, envelope := requests[0], requests[0].envelope; envelope.Source != "dispatch" || envelope.EventID != request.id ||
@@ -419,14 +369,6 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		}
 	}
 	rig.settled()
-}
-
-// cmpOr is value, or otherwise where value is 0.
-func cmpOr(value, otherwise time.Duration) time.Duration {
-	if value == 0 {
-		return otherwise
-	}
-	return value
 }
 
 // TestASnapshotPartIsKeyedApartFromItsProject: a snapshot read waits on its project's runner, and
@@ -457,7 +399,7 @@ func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
 	}
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && rig.waitingOn("INFRA") == 3 && info.NumAckPending == 3
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.lastStreamSeq() && rig.waitingOn("INFRA") == 3 && info.NumAckPending == 3
 	}, func() string {
 		return fmt.Sprintf("INFRA's three messages do not wait on its runner behind the read with part 0 acknowledged: %d waiting, %+v",
 			rig.waitingOn("INFRA"), rig.consumerInfo())
@@ -610,7 +552,7 @@ func TestReadsInFlightLeaveTheWindowRoomForTheirParts(t *testing.T) {
 	}
 	rig.waitFor(30*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && info.NumAckPending <= held
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.lastStreamSeq() && info.NumAckPending <= held
 	}, func() string {
 		return fmt.Sprintf("the %d messages of the sixteen projects were not all delivered with %d of the window held at the most: %+v",
 			slow*(stateMaxWaiting+1), held, rig.consumerInfo())

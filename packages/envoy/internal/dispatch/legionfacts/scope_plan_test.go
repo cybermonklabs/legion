@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -233,12 +234,14 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 
 // TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex pins legionProjectsQuery's plan on
 // an analyzed fixture where most projects hold no Legion rows (60 projects, 200,000 observations
-// over 3 of them, 20,000 issue_facts over 2 of them, and 3 legion_settings rows), under both the
-// custom plan with its values and the generic plan pgx's cached statement settles on, each with
-// the planner's own settings. Every scan of legion_observations and issue_facts must read through
-// an index keyed on its project column, each of the four probed tables (the daemon probe's
-// legion_settings and legion_event_cursors among them) must be scanned at most once per project,
-// and main's statement at 6fe28d84be must fail the same check.
+// over 3 of them, 20,000 issue_facts over 2 of them, 3 legion_settings rows, and a cursor that
+// follows the bus with a store for each of the 2 projects with rows and no setting, so the daemon
+// probe reads legion_event_cursors rows), under both the custom plan with its values and the
+// generic plan pgx's cached statement settles on, each with the planner's own settings. Every scan
+// of legion_observations and issue_facts must read through an index keyed on its project column,
+// each of the four probed tables (the daemon probe's legion_settings and legion_event_cursors
+// among them) must be scanned at most once per project, and main's statement at 6fe28d84be must
+// fail the same check.
 func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -293,10 +296,20 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	`, now, build); err != nil {
 		t.Fatalf("seed issue_facts_computed: %v", err)
 	}
+	// P04 and P05, which hold rows and no setting, are recorded from a snapshot: the daemon probe
+	// reads their cursors, and the answer stays main's, since each is a member by its rows already.
+	if _, err := pool.Exec(ctx, `
+		insert into legion_event_cursors (project, state_url, state_id)
+		select project, $1, 'store-' || project
+		from unnest(array['P04', 'P05']) as project
+	`, legion.BusIdentity); err != nil {
+		t.Fatalf("seed legion_event_cursors: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `
 		analyze projects;
 		analyze issue_facts_computed;
 		analyze legion_settings;
+		analyze legion_event_cursors;
 		analyze legion_observations;
 		analyze issue_facts;
 	`); err != nil {

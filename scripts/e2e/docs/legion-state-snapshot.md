@@ -17,13 +17,13 @@ LEGION_TEST_PG_DSN=… \
   bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>] --negative-controls     # → "legion state snapshot negative controls e2e: PASS in <n>s", exit 0
 ```
 
-It runs on any Linux host with `go`, `git`, `tar`, `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), and `jj` where `--base-commit` is not given in a jj checkout.
+It runs on any Linux host with `go`, `git`, `tar`, `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 `LEGION_TEST_PG_DSN` is required, and its host must be loopback: every Dispatch and every daemon of the run gets a database of its own on that server, dropped on exit, so the DSN's role must be allowed to create and drop databases and the server must offer `pgvector`.
 The script starts no database, and the broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 It is a live proof that no CI job runs: run it alone, with nothing else compiling, since it builds six programs and then runs two Dispatch processes in turn, two listeners and up to three daemons.
 
 `--base-commit <rev>` names the commit the base programs are built from.
-Without it the script fetches `main` by name (`jj git fetch --branch main` in a jj checkout, `git fetch origin main` otherwise) and takes `git merge-base HEAD origin/main`; either way its `base-commit` check prints the commit it used.
+Without it the script fetches `main` by name (`jj git fetch --branch main` in a jj checkout with `jj` on PATH, `git fetch origin main` otherwise) and takes `git merge-base HEAD origin/main`; either way its `base-commit` check prints the commit it used.
 Its `builds` check takes that commit's tree with `git archive` into a directory of the run's own under `TMPDIR`, removed on any exit, lays this checkout's driver file over it, as [`hook-prompt-two-builds.sh`](./hook-prompt-two-builds.md#hook-prompt-two-buildssh)'s `--legacy-case` lays its tests, and builds, one at a time: `envoy-dispatch` and the listener of this checkout, the driver of this checkout ([`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s `build_daemon_driver`), and `envoy-dispatch`, the listener and the driver of the base tree.
 Every build runs with `GOFLAGS='-p=2 -trimpath'`, so the base tree's packages this checkout did not change come from the build cache.
 The driver names no Go symbol the base lacks, so the same file builds in both trees.
@@ -31,7 +31,7 @@ The run around the driver is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proo
 
 | check | what it holds |
 | :--- | :--- |
-| `prerequisites` | the tools above on PATH, and `LEGION_TEST_PG_DSN` set and loopback, refused with exit 2 otherwise |
+| `prerequisites` | the tools above on PATH, a missing one failing with exit 1, and `LEGION_TEST_PG_DSN` set and loopback, an unset or non-loopback DSN refused with exit 2 |
 | `base-commit` | the base commit, given or computed, names a commit of this repository |
 | `builds` | the base tree and the six programs |
 | `prerequisites`, `broker`, `driver`, `proof` | the run of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), its driver `TestLegionStateSnapshotLive` (`internal/daemon/legion_state_snapshot_live_test.go`, `-tags e2e`) |

@@ -177,8 +177,8 @@ func TestAFailedWholeReadSetsNoRun(t *testing.T) {
 }
 
 // TestATakeOverReadsAProjectWhoseOwedReadNoMessageHolds: each take-over queues every configured
-// project's starting point (takenOver, SettingsChanged, startingPoint). Where a message holds the
-// project's owed read, that call joins the read and makes none of its own
+// project's starting point (takenOver, queueStartingPoints, startingPoint). Where a message holds
+// the project's owed read, that call joins the read and makes none of its own
 // (TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes); where no message holds
 // it, the take-over reads. A project whose read is owed and due and that no message holds is read
 // at the take-over for retry: after a failed starting read, which no message makes, and after the

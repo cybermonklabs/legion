@@ -12,9 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Name the address of the Legion daemon this project's state is read from {state_url}: an absolute http(s) URL with a host, no path and no user, password, query or fragment, else 400 LEGION_SETTING_INPUT." +
 			" The address is written typed: a PUT of an address the daemon's answer retired names it again." +
 			legionDaemonOverride +
-			" With NATS, a write can have Dispatch read the daemon whole. Setting the URL the project's event cursor follows keeps a full read that a message already holds." +
-			" A URL the cursor does not follow, another URL than a retired address or any address of a project recorded from a snapshot," +
-			" resets the cursor, and the setting change wakes the intake to read when due, unless the next message or an in-progress read supplies the starting point first." +
+			" With NATS, a write can have Dispatch read the daemon whole. While a message holds a full read, a PUT of the URL the setting names already, typed or retired, keeps that read." +
+			" Every other PUT, of another URL or of an address onto a project recorded from a snapshot among them," +
+			" resets the project's event cursor, and the setting change wakes the intake to read when due, unless the next message or an in-progress read supplies the starting point first." +
 			" The URL points Dispatch at a host and belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project." +
 			" 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist." +
 			" This write appends no event. The settings row records who created it and when it last changed.",

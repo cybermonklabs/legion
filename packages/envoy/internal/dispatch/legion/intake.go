@@ -424,12 +424,13 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 // queueStartingPoints queues the starting point of each project with a read source on the
 // project's runner (startingPoint): each project with an address, typed or retired, and each whose
 // cursor follows BusIdentity (readSourceProjects). A write's wake (SettingsChanged) and each
-// take-over (takenOver, takeOver set) queue them; a take-over's asks too for the read of each typed
-// address (ReadReasonAddress), so an address whose daemon took the release that answers the
-// snapshot request while no process of this build held the durable retires. A read of the projects
-// that fails queues nothing: a project with no starting point is read at its next message all the
-// same, and the listener's wake fires again once it listens again.
-func (in *Intake) queueStartingPoints(ctx context.Context, takeOver bool) {
+// take-over (takenOver) queue them. address is whether each starting point asks too for the read of
+// a typed address (ReadReasonAddress): a take-over passes true, so an address whose daemon took the
+// release that answers the snapshot request while no process of this build held the durable
+// retires, and a write's wake false. A read of the projects that fails queues nothing: a project
+// with no starting point is read at its next message all the same, and the listener's wake fires
+// again once it listens again.
+func (in *Intake) queueStartingPoints(ctx context.Context, address bool) {
 	projects, err := readSourceProjects(ctx, in.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -438,7 +439,7 @@ func (in *Intake) queueStartingPoints(ctx context.Context, takeOver bool) {
 		return
 	}
 	for _, project := range projects {
-		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, true, takeOver) })
+		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, true, address) })
 	}
 }
 

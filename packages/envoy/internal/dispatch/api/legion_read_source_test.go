@@ -27,8 +27,7 @@ const snapshotStateID = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"
 // issue's phase as the read observed it. It writes no legion_settings row.
 func seedSnapshotRecorded(t *testing.T, database *store.Store, project, issue string, at time.Time) {
 	t.Helper()
-	legionExec(t, database, `insert into legion_event_cursors (project, state_url, run, last_seq, state_id, schema_version)
-		values ($1, $2, 'run-1', 7, $3, 1)`, project, legion.BusIdentity, snapshotStateID)
+	seedFollowedAddress(t, database, project, legion.BusIdentity)
 	seedLegionObservation(t, database, project, issue, legion.FieldPhase, `"implementing"`, at)
 	seedLegionRead(t, database, project, at, "")
 }
@@ -87,7 +86,7 @@ func TestEveryReaderTakesASnapshotRecordedProjectAsConfigured(t *testing.T) {
 	}
 	seedSnapshotRecorded(t, rig.database, "SNAP", issues["SNAP"], now)
 	nameLegionDaemon(t, rig.handler, "RETIRED", "http://legion-retired.internal:13370")
-	legionExec(t, rig.database, `update legion_settings set retired_at = $2 where project = $1`, "RETIRED", now)
+	retireLegionAddress(t, rig.database, "RETIRED")
 	seedLegionObservation(t, rig.database, "RETIRED", issues["RETIRED"], legion.FieldPhase, `"implementing"`, now)
 	seedLegionRead(t, rig.database, "RETIRED", now, "")
 	seedNeverAnswered(t, rig.database, "NEVER", now)

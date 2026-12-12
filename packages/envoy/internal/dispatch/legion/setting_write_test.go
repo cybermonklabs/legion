@@ -247,8 +247,8 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 }
 
 // TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOversRead: an intake that
-// takes the durable over queues each project's starting point on the project's runner
-// (SettingsChanged), and a message of the store the project's cursor drops waits on that runner
+// takes the durable over queues each project's starting point on the project's runner (takenOver,
+// queueStartingPoints), and a message of the store the project's cursor drops waits on that runner
 // behind the take-over's read, as every message does, and is judged against the cursor that read
 // leaves. INFRA's setting names another daemon, whose starting read fails. A minute on, that read
 // is due again; the intake stops and a second intake takes the durable over, and its take-over

@@ -55,6 +55,7 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -614,15 +615,8 @@ func (r *snapshotRun) logExcerpt(tr *snapshotTranscript, mark int, msg, project 
 	if len(text) == 0 {
 		text = []string{"(none)"}
 	}
-	tr.block(fmt.Sprintf("Dispatch's log: every line %q of %s", msg, snapshotOr(project, "any project")), strings.Join(text, "\n"))
+	tr.block(fmt.Sprintf("Dispatch's log: every line %q of %s", msg, cmp.Or(project, "any project")), strings.Join(text, "\n"))
 	return lines
-}
-
-func snapshotOr(value, otherwise string) string {
-	if value == "" {
-		return otherwise
-	}
-	return value
 }
 
 // get reads path of Dispatch as the person, recording the answer under label.
@@ -661,7 +655,7 @@ func (r *snapshotRun) settingRow(tr *snapshotTranscript, project string) string 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		r.t.Fatalf("read %s's legion_settings row: %v", project, err)
 	}
-	tr.block(fmt.Sprintf("legion_settings row of %s", project), snapshotOr(row, "(no row)"))
+	tr.block(fmt.Sprintf("legion_settings row of %s", project), cmp.Or(row, "(no row)"))
 	return row
 }
 
@@ -688,7 +682,7 @@ func (r *snapshotRun) cursorRow(tr *snapshotTranscript, label, project string) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		r.t.Fatalf("read %s's legion_event_cursors row: %v", project, err)
 	}
-	tr.block(label, snapshotOr(row, "(no row)"))
+	tr.block(label, cmp.Or(row, "(no row)"))
 }
 
 // snapshotBoard is the part of GET /api/v1/projects/{key}/legion/board a check reads: each card's
@@ -704,7 +698,7 @@ type snapshotBoard struct {
 	} `json:"columns"`
 }
 
-// boardCard is key's card on the board body: its phase and slot, and whether the board holds it.
+// snapshotCard is key's card on the board body: its phase and slot, and whether the board holds it.
 func snapshotCard(body []byte, key string) (string, *int, bool) {
 	var board snapshotBoard
 	if json.Unmarshal(body, &board) != nil {
@@ -720,7 +714,7 @@ func snapshotCard(body []byte, key string) (string, *int, bool) {
 	return "", nil, false
 }
 
-// errorCode is the code of one of Dispatch's refusals, {code, error}.
+// snapshotErrorCode is the code of one of Dispatch's refusals, {code, error}.
 func snapshotErrorCode(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -801,8 +795,8 @@ func (r *snapshotRun) recordRows(tr *snapshotTranscript, label, project string) 
 	return rows
 }
 
-// phasesOf is each phase the rows record of issue, in order, from its first row at admitted on: an
-// issue's history of moves.
+// snapshotPhases is each phase the rows record of issue, in order, from its first row at admitted
+// on: an issue's history of moves.
 func snapshotPhases(rows []snapshotObservation, issue string) []string {
 	var phases []string
 	for _, row := range rows {
@@ -821,7 +815,7 @@ func snapshotPhases(rows []snapshotObservation, issue string) []string {
 	return phases
 }
 
-// latest is the newest value the rows record of issue's field, "" for none.
+// snapshotLatest is the newest value the rows record of issue's field, "" for none.
 func snapshotLatest(rows []snapshotObservation, issue, field string) string {
 	value := ""
 	for _, row := range rows {
@@ -1599,7 +1593,7 @@ func (r *snapshotRun) publishSnapshotRequest(tr *snapshotTranscript, project, re
 
 // ---- the negative controls ----------------------------------------------------------------------
 
-// control prints the line the script reads for check's negative control.
+// snapshotControl prints the line the script reads for check's negative control.
 func snapshotControl(check, format string, args ...any) {
 	fmt.Printf("CONTROL %s fails as predicted: %s\n", check, fmt.Sprintf(format, args...))
 }
@@ -1847,7 +1841,7 @@ func (s *snapshotDaemon) boot() {
 		s.mu.Unlock()
 	}
 	o.holdOutbox = func(row record.OutboxRow) bool {
-		return s.holdState.Load() && slices.Contains([]record.OutboxKind{record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot}, row.Kind)
+		return s.holdState.Load() && record.LaneOf(row.Kind) == record.LaneState
 	}
 	s.d = startDaemonLoggingFor(s.top, s.t, s.cfg, o, slog.New(slog.NewJSONHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 }

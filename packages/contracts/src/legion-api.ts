@@ -2272,8 +2272,8 @@ export type LegionStateMessage = z.output<typeof legionStateMessage>;
  * the request's publish to the daemon's part 0 (`legionStateSnapshot`). A daemon of a release that
  * does not answer requests never publishes part 0, so this is how long each whole read of such a
  * daemon waits before Dispatch reads the project's address instead. `scripts/gen-go.ts` emits it
- * into Go as `contracts.LegionStateSnapshotAccept`, and into `fixtures/legion-state-snapshot.json`
- * for the daemon's copy. */
+ * into Go as `contracts.LegionStateSnapshotAccept`; the daemon keeps no copy, since only Dispatch
+ * waits on it. */
 export const LEGION_STATE_SNAPSHOT_ACCEPT_MS = 10_000;
 
 /** The age past which the daemon ignores a snapshot request: one whose `requestedAt` is older than
@@ -2287,14 +2287,16 @@ export const LEGION_STATE_REQUEST_MAX_AGE_MS = 70_000;
 
 /** The error of a snapshot answer while another snapshot of the same daemon is in flight: a daemon
  * serves one snapshot at a time. `scripts/gen-go.ts` emits it into Go as
- * `contracts.LegionStateSnapshotBusy`. */
+ * `contracts.LegionStateSnapshotBusy`, and into `fixtures/legion-state-snapshot.json` for the
+ * daemon's copy. */
 export const LEGION_STATE_SNAPSHOT_BUSY = "busy";
 
 /** The error of a snapshot answer whose body parts would take the bytes of the snapshot body parts
  * the daemon published for its project in the last 72 hours past its stream budget, which the
  * daemon alone holds and counts: it publishes no body part in place of that answer. Dispatch logs
  * the project and the reason, keeps the read owed, and reads no address for it.
- * `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateSnapshotBudget`. */
+ * `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateSnapshotBudget`, and into
+ * `fixtures/legion-state-snapshot.json` for the daemon's copy. */
 export const LEGION_STATE_SNAPSHOT_BUDGET = "budget";
 
 /** The id of one snapshot request: a UUID Dispatch makes for it, which is also the event id of the

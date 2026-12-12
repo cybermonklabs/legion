@@ -5510,7 +5510,7 @@ function snapshotBody() {
       gzip: Buffer.from(piece).toString("base64"),
     })
   );
-  return { body, parts };
+  return { parts };
 }
 
 // Dispatch asks a project's daemon for its whole observed state with a request on Dispatch's own
@@ -5538,10 +5538,11 @@ test("a state snapshot request names its project, its id and when Dispatch publi
 // The daemon answers on its state lane: part 0 accepts the request before the daemon reads its
 // state; parts 1 to `parts` carry the body; or one error answers the request, `busy` while
 // another snapshot runs, `budget` where the body parts would pass the daemon's stream budget, and
-// otherwise the reason the snapshot failed. Each body part's `gzip` decodes on its own, and the
-// pieces joined in part order are the gzip of a body of `bytes` bytes.
+// otherwise the reason the snapshot failed. In the daemon's own answer (`state-snapshot.json`,
+// which internal/daemon's TestTheStateSnapshotIsTheContracts writes) each body part's `gzip`
+// decodes on its own, and the pieces joined in part order gunzip to a body of `bytes` bytes.
 test("a state snapshot is a part 0 that accepts, the body's parts, or an error", () => {
-  const { body, parts } = snapshotBody();
+  const { parts } = snapshotBody();
   const answers = [
     snapshotMessage({ part: 0 }),
     ...parts,
@@ -5555,12 +5556,15 @@ test("a state snapshot is a part 0 that accepts, the body's parts, or an error",
     expect<unknown>(legionStateSnapshot.parse(answer), where).toEqual(answer);
   }
 
-  const gzip = Buffer.concat(
-    parts.map(({ snapshot }) => Buffer.from(String(snapshot.gzip), "base64"))
-  );
-  const decoded = new TextDecoder().decode(Bun.gunzipSync(gzip));
-  expect(decoded).toBe(body);
-  expect(new TextEncoder().encode(decoded).length).toBe(Number(parts[0]?.snapshot.bytes));
+  const golden = z
+    .strictObject({ messages: z.array(legionStateSnapshot) })
+    .parse(fixture("state-snapshot.json")).messages;
+  const bodyParts = golden
+    .flatMap(({ snapshot }) => ("gzip" in snapshot ? [snapshot] : []))
+    .sort((a, b) => a.part - b.part);
+  expect(bodyParts.length).toBeGreaterThan(0);
+  const gzip = Buffer.concat(bodyParts.map((part) => Buffer.from(part.gzip, "base64")));
+  expect(Bun.gunzipSync(gzip).length).toBe(bodyParts[0]?.bytes ?? 0);
 });
 
 // A Dispatch of an earlier release refuses a snapshot part at decode, because the part carries no

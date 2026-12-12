@@ -749,8 +749,8 @@ path, and the key is missing altogether on a listener older than the field.
 
 Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` and the project's own
-`notifications.dispatch.project.<project>.project.updated`), `legion-go-<project>-github`
+`notifications.dispatch.issue.>` and `notifications.dispatch.project.<key>.project.updated` of
+the project's own key and of each project in its rank order), `legion-go-<project>-github`
 (filtering each repository the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
 The listener reports three kinds of wake there: `role_message` for a role with no live holder,
@@ -764,7 +764,7 @@ them, through the listener's HTTP API, not over NATS.
 
 A fourth durable, `legion-go-<project>-state-requests`, takes Dispatch's snapshot requests for the
 project, filtering `notifications.dispatch.project.<project>.legion_state.requested` alone, which
-neither filter of the Dispatch durable covers. The server deletes it after an hour in which no
+no filter of the Dispatch durable covers. The server deletes it after an hour in which no
 daemon pulls from it, as after a rollback to a release that does not open it. The daemon answers
 each request on its state lane
 ([How Dispatch's events arrive](#how-dispatchs-events-arrive)), and publishes at most 128 MiB of

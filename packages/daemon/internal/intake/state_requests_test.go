@@ -403,7 +403,7 @@ func TestTheSnapshotRequestIsTheContracts(t *testing.T) {
 	}
 
 	request := stateRequestPayload{Project: "INFRA", RequestID: "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f", RequestedAt: time.Date(2026, 12, 11, 21, 4, 12, 0, time.UTC)}
-	path := filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", stateRequestGoldenName)
+	path := contractsFixture(filepath.Join("daemon-api", stateRequestGoldenName))
 	testgolden.Check(t, path, request, *updateGolden, "go test ./internal/intake/ -run '^TestTheSnapshotRequestIsTheContracts$' -update")
 	written, err := os.ReadFile(path)
 	if err != nil {

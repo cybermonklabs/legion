@@ -27,8 +27,8 @@ const stateRequestedSuffix = ".legion_state.requested"
 // stateRequestSubject is the subject Dispatch publishes its snapshot requests for project on, the
 // Dispatch project key. It is this module's copy of the contracts' legionStateRequestedSubject
 // (packages/contracts/src/subject.ts), which the daemon cannot import from Envoy;
-// TestTheSnapshotRequestIsTheContracts holds it to the contract's subject fixture. Neither filter of
-// the Dispatch durable covers it (dispatchConsumerConfig), so only the request durable takes it.
+// TestTheSnapshotRequestIsTheContracts holds it to the contract's subject fixture. No filter of the
+// Dispatch durable covers it (dispatchConsumerConfig), so only the request durable takes it.
 func stateRequestSubject(project string) string {
 	return projectTopicPrefix + project + stateRequestedSuffix
 }
@@ -148,11 +148,11 @@ type stateRequestReader struct {
 func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 	logger := r.spec.Logger
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
-		logMessage(logger, slog.LevelWarn, "intake: a snapshot request whose envelope does not decode was dropped", message, "error", err)
-		return StateRequest{}, false
+	err := json.Unmarshal(message.Data(), &envelope)
+	if err == nil {
+		err = envelope.valid()
 	}
-	if err := envelope.valid(); err != nil {
+	if err != nil {
 		logMessage(logger, slog.LevelWarn, "intake: a snapshot request whose envelope does not decode was dropped", message, "error", err)
 		return StateRequest{}, false
 	}
@@ -194,31 +194,17 @@ func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 }
 
 // consumeStateRequests works through the request durable's deliveries one at a time, as
-// consumeConsumer works through a fact durable's, until ctx ends: each request read hands on
-// (stateRequestReader.read) goes to answer, under a hold mark of its own, since the loop runs
-// beside the fact consumers (store.ForConcurrentWorker), and every delivery is acknowledged once
-// it is handled, whatever became of it. No delivery is naked or given up: a request that could not
-// be answered is one Dispatch reads again at its next request.
+// consumeConsumer works through a fact durable's, until ctx ends (consumeUntilDone): each request
+// read hands on (stateRequestReader.read) goes to answer, under a hold mark of its own, since the
+// loop runs beside the fact consumers (store.ForConcurrentWorker), and every delivery is
+// acknowledged once it is handled, whatever became of it. No delivery is naked or given up: a
+// request that could not be answered is one Dispatch reads again at its next request.
 func (c *Consumers) consumeStateRequests(ctx context.Context, answer StateRequests) error {
 	reader := &stateRequestReader{spec: c.spec, answered: NewRecentKeys[string](stateRequestsKept)}
-	consuming, err := c.requests.Consume(func(message jetstream.Msg) {
+	return consumeUntilDone(ctx, c.requests, func(message jetstream.Msg) {
 		if request, ok := reader.read(message); ok {
 			answer.Answer(store.ForConcurrentWorker(ctx), request)
 		}
 		ackMessage(c.spec.Logger, message)
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", c.requests.CachedInfo().Name)
-	}
+	})
 }

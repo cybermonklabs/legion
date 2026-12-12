@@ -89,16 +89,3 @@ func (s *Store) ForgetStateSnapshotParts(ctx context.Context, project, request s
 	}
 	return nil
 }
-
-// StateSnapshotSpent is what project's counted parts take that were counted after
-// forgetAtOrBefore: the count ReserveStateSnapshotParts would find, read alone.
-func (s *Store) StateSnapshotSpent(ctx context.Context, project string, forgetAtOrBefore time.Time) (int64, error) {
-	return ReadOnly(ctx, s.pool, "read the stream budget spent by the snapshots of "+project, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		var spent int64
-		if err := tx.QueryRow(ctx, `select coalesce(sum(bytes), 0)::bigint from state_snapshot_parts where project = $1 and published_at > $2`,
-			project, forgetAtOrBefore).Scan(&spent); err != nil {
-			return 0, fmt.Errorf("read the stream budget spent by the snapshots of %s: %w", project, err)
-		}
-		return spent, nil
-	})
-}

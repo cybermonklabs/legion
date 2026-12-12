@@ -14,9 +14,9 @@
 //     the daemon's own answer would let a typed value overrule the daemon, so the override has
 //     this one meaning.
 //   - GET answers the typed address, and null for a retired one as for none.
-//   - DELETE forgets the project's daemon, an address or a daemon recorded from a snapshot, and its
-//     next state message makes a starting read, so a project whose daemon runs is recorded again
-//     with no write.
+//   - DELETE forgets the project's daemon, an address, typed or retired, or a cursor that follows the
+//     bus (recorded from a snapshot, or still owing its starting read), and its next state message
+//     makes a starting read, so a project whose daemon runs is recorded again with no write.
 //
 // The routes stay because the web page this server serves calls them (the Settings page's Legion
 // section), and a route goes only in the release after the one that stops calling it
@@ -58,7 +58,7 @@ const legionDaemonOverride = " Dispatch records a project from its daemon's firs
 // /api/v2/projects/{key}/legion/daemon with the project's typed address, or null where it names
 // none, as GET /api/v1/settings/delivery answers a setting nobody wrote. A retired address
 // (legion.Settings.RetiredAt) is null too: the daemon answers the snapshot request, so nothing
-// typed overrides it, and the row stays only as the read's fallback after a rollback of the
+// typed overrides it, and the row stays as the read's fallback after a rollback of the
 // daemon. An unknown project is 404 PROJECT_NOT_FOUND.
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -97,8 +97,9 @@ type putLegionSettingInput struct {
 // In its own transaction the write notifies legion.SettingsChannel, on which the server's shared
 // listener wakes the Legion state intake, and resets the project's event cursor or leaves it as it
 // is (legion.PutSettings), by the rule legion's resetCursor holds, which says too when the intake
-// then reads the daemon whole. A write onto a retired address of another URL, and a write onto a
-// project recorded from a snapshot, name another daemon than the cursor follows, and reset it.
+// then reads the daemon whole. While a message holds the owed read, a write of the URL the setting
+// names already, typed or retired, keeps that read; every other write resets the cursor, a write of
+// another URL onto a retired address and a write onto a project recorded from a snapshot among them.
 func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input putLegionSettingInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -133,12 +134,13 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteLegionSetting answers DELETE /api/v1/projects/{key}/legion/daemon and DELETE
-// /api/v2/projects/{key}/legion/daemon: forget that project's daemon, a typed or retired address
-// or a daemon a snapshot read recorded with none. What was already read stays. In its own
-// transaction the delete resets the project's event cursor to follow no daemon, by the rule
-// legion's resetCursor holds, and notifies legion.SettingsChannel (legion.DeleteSettings); the
-// daemon's next state message makes a starting read. A project with nothing to forget, no address
-// and no cursor that follows the bus, is 404 NOT_FOUND, and an unknown one 404 PROJECT_NOT_FOUND.
+// /api/v2/projects/{key}/legion/daemon: forget that project's daemon, an address, typed or retired,
+// or a cursor that follows the bus (recorded from a snapshot, or still owing its starting read).
+// What was already read stays. In its own transaction the delete resets the project's event cursor
+// to follow no daemon, by the rule legion's resetCursor holds, and notifies legion.SettingsChannel
+// (legion.DeleteSettings); the daemon's next state message makes a starting read. A project with
+// nothing to forget, no address and no cursor that follows the bus, is 404 NOT_FOUND, and an
+// unknown one 404 PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireActor(w, r, nil); !ok {
 		return

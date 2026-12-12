@@ -121,7 +121,7 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 	case !found:
 		return outcomeDropped, nil
 	case current.releases(attempt.seq):
-		return endHold(ctx, tx, project, current, attempt.seq, message.StateID, source.StateURL != "")
+		return endHold(ctx, tx, project, current, attempt.seq, message.StateID, source)
 	case finishes && !in.readsNow(project):
 		return outcomeForgotten, nil
 	}

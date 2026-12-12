@@ -151,7 +151,8 @@ type snapshotPart struct {
 	Error     string `json:"error"`
 }
 
-// String names the part in a log line: "part 0", "part <n> of <parts>" or "error <error>".
+// String names the part in a log line: "part 0", "part <n> of <parts>", "error <error>", or "no
+// part" for a message that carries neither a part number nor an error.
 func (p snapshotPart) String() string {
 	switch {
 	case p.Error != "":
@@ -169,15 +170,12 @@ func (p snapshotPart) String() string {
 // snapshot is none of the three shapes (snapshotPart), does not decode; the message answers what
 // it decoded all the same, so a read that waits for its request fails naming why (deliverPart).
 func decodeSnapshotMessage(envelope *contracts.Envelope, data []byte) (snapshotMessage, error) {
-	if envelope == nil {
-		var decoded contracts.Envelope
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			return snapshotMessage{}, fmt.Errorf("decode the envelope: %w", err)
-		}
-		envelope = &decoded
+	payload, err := envelopePayload(envelope, data)
+	if err != nil {
+		return snapshotMessage{}, err
 	}
 	var message snapshotMessage
-	if err := json.Unmarshal([]byte(envelope.Payload), &message); err != nil {
+	if err := json.Unmarshal(payload, &message); err != nil {
 		return message, fmt.Errorf("decode the payload: %w", err)
 	}
 	part := message.Snapshot
@@ -212,15 +210,15 @@ type snapshotHead struct {
 	at                string
 }
 
-// snapshotWait is one read waiting for the answer to its snapshot request: the project read and
-// the request's id. answered is closed at the answer's first message, ended once the answer is
-// whole, refused or given up on (end). Between them it holds, under mu, the run and the store of
-// the answer's first message, the first body part's head, the body part due next, the gzip of the
-// pieces taken so far, the body's length as the read knows it (bytes) and, once ended, the
-// failure, nil for an answer taken whole.
+// snapshotWait is one read waiting for the answer to its snapshot request: the project read.
+// answered is closed at the answer's first message, ended once the answer is whole, refused or
+// given up on (end). Between them it holds, under mu, the run and the store of the answer's first
+// message, the first body part's head, which names the body's length as the read knows it, the
+// body part due next, the gzip of the pieces taken so far and, once ended, the failure, nil for an
+// answer taken whole.
 type snapshotWait struct {
-	project, request string
-	answered, ended  chan struct{}
+	project         string
+	answered, ended chan struct{}
 
 	mu           sync.Mutex
 	started      bool
@@ -228,13 +226,12 @@ type snapshotWait struct {
 	head         *snapshotHead
 	next         int64
 	gzip         []byte
-	bytes        int64
 	done         bool
 	failure      error
 }
 
-func newSnapshotWait(project, request string) *snapshotWait {
-	return &snapshotWait{project: project, request: request, answered: make(chan struct{}), ended: make(chan struct{})}
+func newSnapshotWait(project string) *snapshotWait {
+	return &snapshotWait{project: project, answered: make(chan struct{}), ended: make(chan struct{})}
 }
 
 // take hands w message, a message of the answer to w's request, or the reason the message did not
@@ -290,19 +287,19 @@ func (w *snapshotWait) take(message snapshotMessage, undecodable error) bool {
 }
 
 // takeBody takes a body part of the answer, after part 0: the first one's head, refused where its
-// body is over ResponseLimit, and then each part whose head is the first one's and whose number is
-// the next one, its piece of gzip decoded and kept, until the last part ends the answer whole.
-// Runs under w.mu.
+// body is over ResponseLimit (the head kept all the same, for the length the read records), and
+// then each part whose head is the first one's and whose number is the next one, its piece of gzip
+// decoded and kept, until the last part ends the answer whole. Runs under w.mu.
 func (w *snapshotWait) takeBody(message snapshotMessage) {
 	part := message.Snapshot
 	head := snapshotHead{parts: part.Parts, bytes: part.Bytes, seq: part.Seq, at: message.At}
 	switch {
 	case w.head == nil && part.Bytes > ResponseLimit:
-		w.bytes = part.Bytes
+		w.head = &head
 		w.end(fmt.Errorf("%w: the snapshot: %w", ErrUnavailable, responseTooLarge{size: part.Bytes, declared: true}))
 		return
 	case w.head == nil:
-		w.head, w.bytes = &head, part.Bytes
+		w.head = &head
 	case head != *w.head:
 		w.end(fmt.Errorf("%w: %w: %s names a body of %d bytes at sequence %d written at %s, and the parts before it one of %d bytes at sequence %d in %d parts written at %s",
 			ErrUnavailable, ErrSnapshotSecondAnswer, part, part.Bytes, part.Seq, message.At, w.head.bytes, w.head.seq, w.head.parts, w.head.at))
@@ -312,16 +309,16 @@ func (w *snapshotWait) takeBody(message snapshotMessage) {
 		w.end(fmt.Errorf("%w: %w: %s came where part %d was due", ErrUnavailable, ErrSnapshotPartOutOfOrder, part, w.next))
 		return
 	}
-	piece, err := base64.StdEncoding.DecodeString(part.Gzip)
+	joined, err := base64.StdEncoding.AppendDecode(w.gzip, []byte(part.Gzip))
 	if err != nil {
 		w.end(fmt.Errorf("%w: %w: %s carries no standard base64: %v", ErrUnavailable, ErrSnapshotUndecodable, part, err))
 		return
 	}
-	if int64(len(w.gzip))+int64(len(piece)) > ResponseLimit {
+	if int64(len(joined)) > ResponseLimit {
 		w.end(fmt.Errorf("%w: the snapshot's parts carry more than %d bytes of gzip: %w", ErrUnavailable, ResponseLimit, ErrResponseTooLarge))
 		return
 	}
-	w.gzip = append(w.gzip, piece...)
+	w.gzip = joined
 	if *part.Part == part.Parts {
 		w.end(nil)
 		return
@@ -359,16 +356,20 @@ func (w *snapshotWait) end(failure error) {
 }
 
 // state is the state w's answer carries, once it has ended, and the size the read records of it
-// (wholeRead.bytes): its failure, or its pieces joined and decompressed, refused past
-// ResponseLimit as an HTTP read refuses an answer over it, checked against the body length its
-// parts name, and decoded as Client.State decodes an HTTP read's body, loosely, so the judging
-// after it is an HTTP read's (wholeRead.judge).
+// (wholeRead.bytes): its failure, with the body length its first body part named where one came,
+// or its pieces joined and decompressed, refused past ResponseLimit as an HTTP read refuses an
+// answer over it, checked against the body length its parts name, and decoded as Client.State
+// decodes an HTTP read's body, loosely, so the judging after it is an HTTP read's
+// (wholeRead.judge). The decompression's buffer starts at that length, so a body as long as its
+// parts name is read without growing it.
 func (w *snapshotWait) state(read *wholeRead) (State, error) {
 	w.mu.Lock()
 	failure, compressed, head := w.failure, w.gzip, w.head
-	read.bytes = w.bytes
 	w.gzip = nil
 	w.mu.Unlock()
+	if head != nil {
+		read.bytes = head.bytes
+	}
 	if failure != nil {
 		return State{}, failure
 	}
@@ -376,7 +377,9 @@ func (w *snapshotWait) state(read *wholeRead) (State, error) {
 	if err != nil {
 		return State{}, fmt.Errorf("%w: %w: its parts joined are no gzip: %v", ErrUnavailable, ErrSnapshotUndecodable, err)
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, ResponseLimit+1))
+	buffer := bytes.NewBuffer(make([]byte, 0, int(head.bytes)+bytes.MinRead))
+	_, err = buffer.ReadFrom(io.LimitReader(reader, ResponseLimit+1))
+	body := buffer.Bytes()
 	read.bytes = int64(len(body))
 	switch {
 	case read.bytes > ResponseLimit:
@@ -561,7 +564,7 @@ func (in *Intake) endRead() {
 // awaitSnapshot registers a read of project that waits for the answer to request (snapshots), so
 // deliverPart hands it the answer's messages, until forgetSnapshot.
 func (in *Intake) awaitSnapshot(project, request string) *snapshotWait {
-	wait := newSnapshotWait(project, request)
+	wait := newSnapshotWait(project)
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.snapshots[request] = wait

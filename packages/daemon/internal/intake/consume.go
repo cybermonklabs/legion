@@ -911,17 +911,14 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	return group.Wait()
 }
 
-// consumeConsumer works through one durable consumer's messages, asking JetStream for
-// consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
-// message's acknowledgement window to that message's own work; the constant says why. Each
-// message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
-// for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
-// allocates.
+// consumeConsumer works through one durable consumer's messages (consumeUntilDone). Each message
+// handled is recorded in progress at spec.Now. A message's metadata is parsed once here, for the
+// lag watch and the handling both: the parse tokenizes the acknowledgement subject and allocates.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
+	return consumeUntilDone(ctx, consumer, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
@@ -932,7 +929,17 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
+	})
+}
+
+// consumeUntilDone hands each of consumer's messages to handle, one at a time, asking JetStream for
+// consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
+// message's acknowledgement window to that message's own work; the constant says why. Once ctx
+// ends it stops the consumption, waits for it to close and answers nil; a consumption that closes
+// while ctx runs is an error naming the durable. Every durable's loop runs through it: the fact
+// durables' (consumeConsumer) and the request durable's (consumeStateRequests).
+func consumeUntilDone(ctx context.Context, consumer jetstream.Consumer, handle jetstream.MessageHandler) error {
+	consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
 		return err
 	}

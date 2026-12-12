@@ -1064,22 +1064,18 @@ func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+parked
 }
 
-// storedSeq is the highest stream sequence the stream acknowledged a message of the rig's at
-// (stored, publishEnvelope). A wait that needs every such message delivered reads the durable's
-// delivered stream sequence against it, since the durable's count of messages not delivered can be
-// 0 before it counts the newest (rigState.received says why). A wait reads the durable first and
-// this after, so a message stored meanwhile counts as not delivered.
-func (r *intakeRig) storedSeq() uint64 {
+// lastStreamSeq is the stream sequence of the rig's message published last: the highest stream
+// sequence the stream acknowledged a message of the rig's at (stored, publishEnvelope). It is not
+// the stream's own last sequence: each whole read of a rig's intake publishes its snapshot request
+// on the stream too, on Dispatch's lane, which the durable does not take. A wait that needs every
+// message of the rig's delivered reads the durable's delivered stream sequence against it, since
+// the durable's count of messages not delivered can be 0 before it counts the newest
+// (rigState.received says why). A wait reads the durable first and this after, so a message stored
+// meanwhile counts as not delivered.
+func (r *intakeRig) lastStreamSeq() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.stored
-}
-
-// lastStreamSeq is the stream sequence of the rig's message published last (storedSeq). It is not
-// the stream's own last sequence: each whole read of a rig's intake publishes its snapshot request
-// on the stream too, on Dispatch's lane, which the durable does not take.
-func (r *intakeRig) lastStreamSeq() uint64 {
-	return r.storedSeq()
 }
 
 // nextStreamSeq is the stream sequence the rig's next message is stored at, where nothing else is

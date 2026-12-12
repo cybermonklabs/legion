@@ -87,7 +87,7 @@ var legionBoardColumnLabels = map[string]string{
 // The live socket, which no version serves, names /api/v2's, the version that outlives /api/v1, as
 // deliveryNotConfigured does.
 func legionNotConfigured(version apiVersion) string {
-	return "Dispatch reads no Legion daemon of this project: no daemon of it has answered a snapshot request, and it names no address. " +
+	return "Dispatch reads no Legion daemon of this project: no daemon of it has answered a snapshot request since it was created or since its daemon was forgotten, and it names no address. " +
 		"Its daemon's next state message records it; name an address through PUT " + versionPrefix(version) +
 		"/projects/{key}/legion/daemon only for a daemon whose release does not answer that request"
 }

@@ -9,6 +9,18 @@ import (
 // stateSnapshotPartsVersion is the version of 20261211234937_state_snapshot_parts.up.sql.
 const stateSnapshotPartsVersion = 20261211234937
 
+// stateSnapshotSpent is what project's counted parts take that were counted after
+// forgetAtOrBefore: the count ReserveStateSnapshotParts would find, read alone.
+func stateSnapshotSpent(t *testing.T, st *Store, project string, forgetAtOrBefore time.Time) int64 {
+	t.Helper()
+	var spent int64
+	if err := st.Pool().QueryRow(context.Background(), `select coalesce(sum(bytes), 0)::bigint from state_snapshot_parts where project = $1 and published_at > $2`,
+		project, forgetAtOrBefore).Scan(&spent); err != nil {
+		t.Fatalf("read the stream budget spent by the snapshots of %s: %v", project, err)
+	}
+	return spent
+}
+
 // The migration adds the snapshot parts' table to a database at the version before it, and a
 // count the daemon makes there is read back.
 func TestTheStateSnapshotPartsMigrationAddsItsTable(t *testing.T) {
@@ -29,8 +41,8 @@ func TestTheStateSnapshotPartsMigrationAddsItsTable(t *testing.T) {
 	if err != nil || !reservation.Reserved || reservation.Spent != 0 {
 		t.Fatalf("the first count on the migrated database = %+v, %v; want it counted over nothing", reservation, err)
 	}
-	if spent, err := st.StateSnapshotSpent(ctx, "LEGION", at.Add(-time.Hour)); err != nil || spent != 900 {
-		t.Fatalf("the spent budget read back = %d, %v; want 900", spent, err)
+	if spent := stateSnapshotSpent(t, st, "LEGION", at.Add(-time.Hour)); spent != 900 {
+		t.Fatalf("the spent budget read back = %d; want 900", spent)
 	}
 }
 
@@ -65,13 +77,13 @@ func TestAStateSnapshotCountTakesOnlyWhatFitsItsBudget(t *testing.T) {
 	if err := st.ForgetStateSnapshotParts(ctx, "LEGION", first, 1); err != nil {
 		t.Fatalf("take the first answer's part 2 off: %v", err)
 	}
-	if spent, err := st.StateSnapshotSpent(ctx, "LEGION", at.Add(-time.Hour)); err != nil || spent != 300 {
-		t.Fatalf("LEGION's spent budget after its part 2 was taken off = %d, %v; want 300", spent, err)
+	if spent := stateSnapshotSpent(t, st, "LEGION", at.Add(-time.Hour)); spent != 300 {
+		t.Fatalf("LEGION's spent budget after its part 2 was taken off = %d; want 300", spent)
 	}
 	if got := reserve("LEGION", third, []int64{1000}, at.Add(2*time.Hour), at); !got.Reserved || got.Spent != 0 {
 		t.Fatalf("a count past the first answer's forget moment = %+v, want it counted over nothing", got)
 	}
-	if spent, err := st.StateSnapshotSpent(ctx, "OTHER", at.Add(-time.Hour)); err != nil || spent != 900 {
-		t.Fatalf("OTHER's spent budget = %d, %v; want its 900, which LEGION's forget leaves", spent, err)
+	if spent := stateSnapshotSpent(t, st, "OTHER", at.Add(-time.Hour)); spent != 900 {
+		t.Fatalf("OTHER's spent budget = %d; want its 900, which LEGION's forget leaves", spent)
 	}
 }

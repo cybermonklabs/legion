@@ -42,15 +42,7 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	handler := newTestHandler(t)
 	seedLegionProjects(t, handler, "INFRA", "CORE")
 
-	read := func(project string) *httptest.ResponseRecorder {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/legion/daemon", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s's daemon: status=%d body=%s", project, response.Code, response.Body.String())
-		}
-		return response
-	}
-	if none := strings.TrimSpace(read("INFRA").Body.String()); none != "null" {
+	if none := strings.TrimSpace(readLegionSetting(t, handler, "/api/v1", "INFRA").Body.String()); none != "null" {
 		t.Fatalf("a project with no daemon read %s, want null", none)
 	}
 
@@ -76,14 +68,14 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 		t.Fatalf("set CORE's daemon: status=%d body=%s", again.Code, again.Body.String())
 	}
 
-	infra := decodeBody[legionSettingResponse](t, read("INFRA"))
+	infra := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, "/api/v1", "INFRA"))
 	if infra.Project != "INFRA" || infra.StateURL != "https://legion-infra.internal" {
 		t.Errorf("INFRA reads %+v, want its moved URL", infra)
 	}
 	if infra.CreatedBy.ID != "alice" {
 		t.Errorf("INFRA's created_by = %q, want the actor that first set it", infra.CreatedBy.ID)
 	}
-	if core := decodeBody[legionSettingResponse](t, read("CORE")); core.StateURL != "https://legion-core.internal" {
+	if core := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, "/api/v1", "CORE")); core.StateURL != "https://legion-core.internal" {
 		t.Errorf("CORE reads %+v, want its own URL", core)
 	}
 
@@ -94,10 +86,10 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	if again := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/INFRA/legion/daemon", nil, "alice"); again.Code != http.StatusNotFound {
 		t.Errorf("removing it twice: status=%d body=%s, want 404", again.Code, again.Body.String())
 	}
-	if none := strings.TrimSpace(read("INFRA").Body.String()); none != "null" {
+	if none := strings.TrimSpace(readLegionSetting(t, handler, "/api/v1", "INFRA").Body.String()); none != "null" {
 		t.Errorf("INFRA read %s after the delete, want null", none)
 	}
-	if core := decodeBody[legionSettingResponse](t, read("CORE")); core.Project != "CORE" {
+	if core := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, "/api/v1", "CORE")); core.Project != "CORE" {
 		t.Errorf("CORE reads %+v after INFRA's delete, want its daemon untouched", core)
 	}
 }
@@ -352,24 +344,21 @@ func TestADeleteOfNothingAnswersNotFound(t *testing.T) {
 	legionExec(t, database, `insert into legion_event_cursors (project, state_url) values ('FORGOTTEN', '')`)
 	seedNeverAnswered(t, database, "NEVER", time.Now().UTC())
 
-	refused := func(prefix, project string, code apicode.Code) {
+	refused := func(prefix, project string) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodDelete, prefix+"/projects/"+project+"/legion/daemon", nil, "alice")
-		want := code.Name()
-		if prefix == "/api/v1" {
-			want = code.V1Name()
-		}
-		if got, _ := refusalOf(t, response); response.Code != http.StatusNotFound || got != want {
-			t.Errorf("DELETE %s/projects/%s/legion/daemon: status=%d body=%s, want 404 %s", prefix, project, response.Code, response.Body.String(), want)
+		status, want := codeAnsweredOn(prefix, apicode.NotFound)
+		if got, _ := refusalOf(t, response); response.Code != status || got != want {
+			t.Errorf("DELETE %s/projects/%s/legion/daemon: status=%d body=%s, want %d %s", prefix, project, response.Code, response.Body.String(), status, want)
 		}
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, project := range []string{"NONE", "FORGOTTEN"} {
-			refused(prefix, project, apicode.NotFound)
+			refused(prefix, project)
 		}
 	}
 	if forgot := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/NEVER/legion/daemon", nil, "alice"); forgot.Code != http.StatusNoContent {
 		t.Errorf("DELETE NEVER's daemon, whose cursor follows the bus: status=%d body=%s, want 204", forgot.Code, forgot.Body.String())
 	}
-	refused("/api/v2", "NEVER", apicode.NotFound)
+	refused("/api/v2", "NEVER")
 }

@@ -16,12 +16,13 @@ body: |-
   `legion_settings.retired_at`): `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
   and the address stays the read's fallback where the daemon is rolled back. The address routes
   are an override for a daemon whose release answers no request: `PUT` names an address, typed
-  again, and `DELETE` forgets the project's daemon, an address or a daemon recorded from a
-  snapshot, after which the daemon's next state message records the project again; it answers
-  `404 NOT_FOUND` where there is nothing to forget. A read made for `address` or `schema` alone
-  whose snapshot is past the project's cursor keeps the cursor and holds its observations in the
-  new table `legion_pending_observations` until the stream's events reach the snapshot's
-  sequence, so each move between them is recorded as its own change. Both migrations,
+  again, and `DELETE` forgets the project's daemon, an address, typed or retired, or a cursor that
+  follows the bus (recorded from a snapshot, or still owing its starting read), after which the
+  daemon's next state message records the project again; it answers `404 NOT_FOUND` where there
+  is nothing to forget. A read made for `address` or `schema` alone whose snapshot is past the
+  project's cursor keeps the cursor and holds its observations in the new table
+  `legion_pending_observations` until the stream's events reach the snapshot's sequence, so each
+  move between them is recorded as its own change. Both migrations,
   `20261212014541_legion_settings_retired_at` and `20261212023325_legion_pending_observations`,
   only expand.
 

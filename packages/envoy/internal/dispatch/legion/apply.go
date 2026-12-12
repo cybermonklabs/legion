@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -380,7 +381,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	}
 	if current.releases(attempt.seq) {
 		attempt.cursor = current
-		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID, source.StateURL != "")
+		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID, source)
 		return result, nil, err
 	}
 	held, err := heldParts(ctx, tx, project)
@@ -450,12 +451,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	}
 	before, after := events, []stateEvent(nil)
 	if pending != nil {
-		cut := len(events)
-		for index, event := range events {
-			if event.Seq > pending.seq {
-				cut = index
-				break
-			}
+		cut := slices.IndexFunc(events, func(event stateEvent) bool { return event.Seq > pending.seq })
+		if cut < 0 {
+			cut = len(events)
 		}
 		before, after = events[:cut], events[cut:]
 	}
@@ -468,10 +466,10 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		if _, err := recordObservations(ctx, tx, project, pending.at, pending.observations); err != nil {
 			return outcomeDone, nil, err
 		}
-		if len(after) > 0 {
-			if _, err := recordEvents(ctx, tx, project, message.At, lastValues(after)); err != nil {
-				return outcomeDone, nil, err
-			}
+	}
+	if len(after) > 0 {
+		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(after)); err != nil {
+			return outcomeDone, nil, err
 		}
 	}
 	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil); err != nil {

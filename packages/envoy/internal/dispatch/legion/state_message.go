@@ -215,15 +215,12 @@ const (
 // cursor moves to a message's seq (applyBatch), so a seq its events do not reach would move it
 // past every later event, and no whole read would follow.
 func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage, error) {
-	if envelope == nil {
-		var decoded contracts.Envelope
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			return stateMessage{}, fmt.Errorf("decode the envelope: %w", err)
-		}
-		envelope = &decoded
+	payload, err := envelopePayload(envelope, data)
+	if err != nil {
+		return stateMessage{}, err
 	}
 	var message stateMessage
-	if err := json.Unmarshal([]byte(envelope.Payload), &message); err != nil {
+	if err := json.Unmarshal(payload, &message); err != nil {
 		return stateMessage{}, fmt.Errorf("decode the payload: %w", err)
 	}
 	switch {
@@ -252,6 +249,20 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 	}
 	message.Events = events
 	return message, nil
+}
+
+// envelopePayload is the payload of a message of the state lane: of envelope where keying decoded
+// it already, and otherwise of the envelope data decodes to. Both of the lane's decoders begin
+// with it (decodeStateMessage, decodeSnapshotMessage).
+func envelopePayload(envelope *contracts.Envelope, data []byte) ([]byte, error) {
+	if envelope == nil {
+		var decoded contracts.Envelope
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			return nil, fmt.Errorf("decode the envelope: %w", err)
+		}
+		envelope = &decoded
+	}
+	return []byte(envelope.Payload), nil
 }
 
 // decodeEvents decodes the JSON array of a message's events, in the order the daemon sent them,
