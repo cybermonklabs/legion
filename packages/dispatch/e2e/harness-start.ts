@@ -145,6 +145,7 @@ interface ManagedProcess {
   current: Watched | undefined;
   webDistOverride: string | undefined;
   binaryOverride: string | undefined;
+  settleDelayOverride: number | undefined;
 }
 
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and Dispatch
@@ -328,6 +329,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           listener,
           webDistOverride: undefined,
           binaryOverride: undefined,
+          settleDelayOverride: undefined,
         };
       }
     }
@@ -413,19 +415,26 @@ function createProcessControl(
     const state = managed[target];
     const webDist = startOptions?.webDist;
     const binary = startOptions?.binary;
+    const settleDelayMs = startOptions?.settleDelayMs;
     if (isAlive(target)) {
-      if (state.webDistOverride === webDist && state.binaryOverride === binary) {
+      if (
+        state.webDistOverride === webDist &&
+        state.binaryOverride === binary &&
+        state.settleDelayOverride === settleDelayMs
+      ) {
         await notifyProxy("started", target);
         return;
       }
       await stopUnlocked(target);
     }
-    // run-server.sh runs the envoy-dispatch DISPATCH_E2E_SERVER_BIN names in place of the one
-    // it builds, and serves the web dist DISPATCH_E2E_SERVER_WEB_DIST names.
+    // run-server.sh reads these overrides before it unsets every DISPATCH_* variable, then runs
+    // the selected binary on the selected web dist and settle delay. A whole number of
+    // milliseconds with `ms` is a Go duration, as DISPATCH_TEST_SETTLE_DELAY requires.
     const startEnv: NodeJS.ProcessEnv = {
       ...state.baseEnv,
       ...(webDist === undefined ? {} : { DISPATCH_E2E_SERVER_WEB_DIST: webDist }),
       ...(binary === undefined ? {} : { DISPATCH_E2E_SERVER_BIN: binary }),
+      ...(settleDelayMs === undefined ? {} : { DISPATCH_TEST_SETTLE_DELAY: `${settleDelayMs}ms` }),
     };
     const running = supervisor.startPiped(
       state.listener.name,
@@ -443,6 +452,7 @@ function createProcessControl(
     state.current = watched;
     state.webDistOverride = webDist;
     state.binaryOverride = binary;
+    state.settleDelayOverride = settleDelayMs;
     const slot = processes.findIndex((entry) => entry.listener.key === state.listener.key);
     if (slot !== -1) processes[slot] = watched;
     await notifyProxy("started", target);
@@ -457,7 +467,8 @@ function createProcessControl(
           if (
             !isAlive(target) ||
             state.webDistOverride !== undefined ||
-            state.binaryOverride !== undefined
+            state.binaryOverride !== undefined ||
+            state.settleDelayOverride !== undefined
           ) {
             await startUnlocked(target, undefined);
           }

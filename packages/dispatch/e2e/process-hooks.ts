@@ -106,9 +106,11 @@ export async function yjsStateOn(
   return { live: bytes(live), stored: bytes(stored) };
 }
 
-/** Holds every append of a browser update Dispatch `target`'s rooms of `artifactId` make, for
- *  `seconds` from now (`POST .../_test/hold-persistence`): the process applies and relays what a
- *  page sends and stores none of it until then. */
+/** Holds every browser append Dispatch `target`'s rooms of `artifactId` make, for `seconds` from
+ *  now (`POST .../_test/hold-persistence`). The process still applies and relays what a page
+ *  sends. Other writers can store it: settlement's `commitRepairs` (docs/settlement.go) stores the
+ *  room's updates whatever the hold says, so a row that must keep them unstored also delays the
+ *  settlement (`startProcess`'s `settleDelayMs`). */
 export async function holdPersistenceOn(
   target: DispatchProcess,
   artifactId: string,

@@ -32,6 +32,12 @@ export interface StartProcessOptions {
    *  the same database, port and settings, until `restoreProcesses` (or another `startProcess`)
    *  puts it back: another build of the server, such as one of `main`. */
   readonly binary?: string;
+  /** A settle delay in whole milliseconds, from 1 to the longest a Go duration holds, that the
+   *  process runs with in place of the run's own (run-server.sh's `DISPATCH_TEST_SETTLE_DELAY`,
+   *  250 ms unless the run sets it) until `restoreProcesses` (or another `startProcess`) puts it
+   *  back: how long its rooms wait after a live change before they settle, which stores every
+   *  update a room holds. */
+  readonly settleDelayMs?: number;
 }
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
@@ -134,8 +140,8 @@ function registeredInstance(target: DispatchProcess): string {
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
- *  optional web dist or binary override, and resolves once `/healthz` answers 200 and the proxy
- *  routes to it again. */
+ *  optional web dist, binary or settle delay override, and resolves once `/healthz` answers 200
+ *  and the proxy routes to it again. */
 export async function startProcess(
   target: DispatchProcess,
   options?: StartProcessOptions
@@ -143,6 +149,7 @@ export async function startProcess(
   const body = {
     ...(options?.webDist === undefined ? {} : { webDist: options.webDist }),
     ...(options?.binary === undefined ? {} : { binary: options.binary }),
+    ...(options?.settleDelayMs === undefined ? {} : { settleDelayMs: options.settleDelayMs }),
   };
   await postControl(`/start/${target}`, Object.keys(body).length === 0 ? undefined : body);
 }
@@ -176,8 +183,8 @@ export function processLogLines(
 }
 
 /** Starts every stopped Dispatch process of this worker's stack and restarts any process serving a
- *  web dist or binary override back onto the build the run gave it. Does nothing when both already
- *  run as given. */
+ *  web dist, binary or settle delay override back onto the build and settle delay the run gave
+ *  it. Does nothing when both already run as given. */
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
 }

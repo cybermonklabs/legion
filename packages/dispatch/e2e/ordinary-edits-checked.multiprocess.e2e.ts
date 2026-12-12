@@ -1318,13 +1318,22 @@ function carriesCollected(frame: DocumentFrame, range: ClientClockRange): boolea
   );
 }
 
-// SLOW(>=2s): a paragraph the author adds and removes on A, relayed to the receiver and held
-// unstored, A killed, and the receiving page's reconnect to B, whose SyncStep2 carries that
-// paragraph as collected content beside the receiver's own dependent edit.
+// SLOW(>=2s): A started again on a settle delay longer than the row, a paragraph the author adds
+// and removes on A, relayed to the receiver and held unstored, A killed, and the receiving page's
+// reconnect to B, whose SyncStep2 carries that paragraph as collected content beside the
+// receiver's own dependent edit.
 test("reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(150_000);
+  const rowMs = 150_000;
+  test.setTimeout(rowMs);
+  // B lacks the author's paragraph when the receiving page reconnects to it only if the store
+  // lacks it until A is killed. The persistence hold below keeps A's own appends of it back, but
+  // A's settlement, armed a settle delay after a page's edit (250 ms, run-server.sh), stores
+  // every update A's room holds whatever the hold says (docs/settlement.go, `commitRepairs`).
+  // A starts again, before the row opens its pages, on a settle delay longer than the whole row,
+  // so no settlement of A's runs before the kill.
+  await startProcess("a", { settleDelayMs: 2 * rowMs });
   const issue = await createIssue({
     project: "ORDINARY",
     spec: fixture("editor-frames-plain").markdown,
@@ -1334,6 +1343,7 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
   try {
+    // Hold A's browser appends for 120 s without stopping their application or relay.
     await holdPersistenceOn("a", id, 120);
     // The author adds a paragraph after the insertion slot and removes it: Enter, a letter, then
     // Backspace twice. The receiver takes both as another client's transactions, which its
@@ -1372,6 +1382,15 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
     await pinContext(author.context, "b");
     await pinContext(receiver.context, "b");
     const before = lastSocket(receiver.transport);
+    const { stored } = await yjsStateOn("b", id);
+    const storedClock =
+      stored === null
+        ? 0
+        : (Y.decodeStateVector(Y.encodeStateVectorFromUpdate(stored)).get(p.client) ?? 0);
+    expect(
+      storedClock,
+      "a fresh load of the store lacks the author's paragraph before A is killed"
+    ).toBeLessThanOrEqual(p.from);
     await killProcess("a");
     await deregisterKilledProcess("a");
     const reconnected = await admittedSocket(receiver.transport, before);

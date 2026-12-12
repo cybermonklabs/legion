@@ -245,16 +245,25 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
   res.end(message);
 }
 
+/** The longest settle delay a `POST /start/{a|b}` body may name, in whole milliseconds: the
+ *  longest Go duration, 2^63-1 nanoseconds, which the server reads the delay as. */
+const maxSettleDelayMs = 9_223_372_036_854;
+
 /** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
- *  `{"webDist": "<abs>", "binary": "<abs>"}`, each field optional. Returns the refusal sentence on
- *  invalid input. */
+ *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>}`, each field optional, the
+ *  settle delay a whole number of milliseconds from 1 to `maxSettleDelayMs`. Returns the refusal
+ *  sentence on invalid input. */
 function parseStartBody(
   pathname: string,
   raw: string
 ):
-  | { readonly webDist: string | undefined; readonly binary: string | undefined }
+  | {
+      readonly webDist: string | undefined;
+      readonly binary: string | undefined;
+      readonly settleDelayMs: number | undefined;
+    }
   | { readonly refusal: string } {
-  if (raw.trim() === "") return { binary: undefined, webDist: undefined };
+  if (raw.trim() === "") return { binary: undefined, settleDelayMs: undefined, webDist: undefined };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -265,13 +274,15 @@ function parseStartBody(
     return { refusal: `POST ${pathname} body must be a JSON object.` };
   }
   const record = parsed as Record<string, unknown>;
-  const unexpected = Object.keys(record).filter((key) => key !== "webDist" && key !== "binary");
+  const unexpected = Object.keys(record).filter(
+    (key) => key !== "webDist" && key !== "binary" && key !== "settleDelayMs"
+  );
   if (unexpected.length > 0) {
     return {
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
     };
   }
-  const { binary, webDist } = record;
+  const { binary, settleDelayMs, webDist } = record;
   if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
     return {
       refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
@@ -282,7 +293,20 @@ function parseStartBody(
       refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
     };
   }
-  return { binary, webDist };
+  // The server refuses to start on a settle delay that is not a positive Go duration, so a bad
+  // one is refused here, before the process is stopped for it.
+  if (
+    settleDelayMs !== undefined &&
+    (typeof settleDelayMs !== "number" ||
+      !Number.isInteger(settleDelayMs) ||
+      settleDelayMs < 1 ||
+      settleDelayMs > maxSettleDelayMs)
+  ) {
+    return {
+      refusal: `POST ${pathname} field settleDelayMs must be a whole number of milliseconds from 1 to ${maxSettleDelayMs}, not ${JSON.stringify(settleDelayMs)}.`,
+    };
+  }
+  return { binary, settleDelayMs, webDist };
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
