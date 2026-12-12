@@ -93,9 +93,10 @@ type FailedTargetsFile struct {
 
 // FailedTarget is one failed target of a FailedTargetsFile.
 type FailedTarget struct {
-	Label  string   `json:"label"`
-	Status string   `json:"status"`
-	Inputs []string `json:"inputs"`
+	Label           string   `json:"label"`
+	Status          string   `json:"status"`
+	Inputs          []string `json:"inputs"`
+	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -138,6 +139,7 @@ type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
+	Keys    []string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they
@@ -170,7 +172,7 @@ type Cause struct {
 // file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
-func FindCause(artifacts [][]byte, members []MemberChange) Cause {
+func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -181,7 +183,8 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 	if len(artifacts) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
 	}
-	for i, data := range artifacts {
+	for i, job := range artifacts {
+		data := job.TargetsFile
 		if data == nil {
 			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
 			continue
@@ -215,7 +218,7 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 			for _, p := range t.Inputs {
 				inputs[p] = true
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys)}
 			for _, m := range members {
 				if rule.reaches(m, inputs) {
 					ct.Members = append(ct.Members, m.Number)

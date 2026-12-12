@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "merge-bot-check_lib",
+    srcs = [
+        "dispatch.go",
+        "github.go",
+        "github_groups.go",
+        "goal.go",
+        "goal_runs.go",
+        "main.go",
+        "native_cache.go",
+        "record.go",
+        "required_set.go",
+        "staging.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+    ],
+)
+
+go_binary(
+    name = "merge-bot-check",
+    embed = [":merge-bot-check_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "merge-bot-check_test",
+    srcs = [
+        "evidence_test.go",
+        "github_groups_live_test.go",
+        "github_groups_test.go",
+        "goal_runs_test.go",
+        "goal_test.go",
+        "live_test.go",
+        "main_test.go",
+        "native_archive_test.go",
+        "native_artifact_test.go",
+        "native_cache_test.go",
+        "native_invocation_test.go",
+        "required_set_test.go",
+        "staging_test.go",
+        "writer_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":merge-bot-check_lib"],
+)
+
+# Shared by the whole-process staging proof.
+# keep
+exports_files(
+    ["testdata/staging/drill-pass.json"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

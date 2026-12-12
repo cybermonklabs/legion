@@ -2976,12 +2976,34 @@ export const dispatchToolSpecs = [
       "verdict only when the proposed group exactly matches the run's ordered members and heads. " +
       "Otherwise its verdict is not_tested. The report lists any CI runs the bot started " +
       "and each reason the day fails as a print-only day. These reasons are no group, no run, " +
-      "no known membership, a CI run the bot started, or a day not over. With no such reason, " +
-      "it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
+      "no known membership, a CI run the bot started, a day not over, or a stage or land group. " +
+      "With no such reason, it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
       "section: groups_not_tested and no_known_cause. These diagnostics never fail the day. " +
       "--json prints the complete wire answer.",
     arguments: (z) => ({
       repo: z.string().describe("The repository, owner/name, such as cybermonklabs/legion."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => mergeBotDayProblem(value) === undefined,
+      message: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+      refusal: (value) =>
+        mergeBotDayProblem(value) ?? "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_merge_bot_staging",
+    example: { repo: "acme/widgets", day: "2026-12-07" },
+    description:
+      "Read the merge bot's stagings started on one UTC day, oldest first. Each staging shows " +
+      "its verdict, ordered members, sent and intended pushes, runs, cancellation counts and " +
+      "member departures with their reasons, tests and issue comment links. Tests and comment " +
+      "links are empty for projects the caller cannot see. This command writes nothing. " +
+      "--json prints the complete wire answer.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name."),
       day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
       json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
     }),

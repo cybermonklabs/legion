@@ -50,7 +50,7 @@ func (g *finalReviewReads) MergeGroupRuns(context.Context, string, string) ([]Gr
 	return append([]GroupRun(nil), g.runs...), nil
 }
 func (g *finalReviewReads) FailedTargets(context.Context, string, GroupRun) (RunFailures, error) {
-	return RunFailures{Files: [][]byte{[]byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","a"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`)}}, nil
+	return RunFailures{Jobs: []FailedJob{{TargetsFile: []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","a"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`)}}}, nil
 }
 func (g *finalReviewReads) Changes(context.Context, string, int, string) (MemberChange, error) {
 	return MemberChange{Number: 1, Files: []string{"a/a.go"}}, nil

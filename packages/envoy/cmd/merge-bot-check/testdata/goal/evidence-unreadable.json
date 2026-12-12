@@ -1,0 +1,129 @@
+{
+  "repo": "acme/widgets",
+  "from": "2026-12-09T00:00:00Z",
+  "days": 7,
+  "first_group_at": "2026-12-08T00:00:00Z",
+  "pull_requests": [
+    {
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "created_at": "2026-12-09T00:30:00Z",
+      "merged_at": "2026-12-09T01:20:00Z",
+      "merge_commit_sha": "landed-c"
+    }
+  ],
+  "groups": [
+    {
+      "id": "prior",
+      "pass_at": "2026-12-08T00:00:00Z",
+      "members": [],
+      "left_out": []
+    },
+    {
+      "id": "ready",
+      "pass_at": "2026-12-09T01:00:00Z",
+      "members": [
+        {
+          "number": 1,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "left_out": []
+    }
+  ],
+  "runs": [
+    {
+      "id": 201,
+      "event": "push",
+      "head_sha": "staged-c",
+      "conclusion": "success",
+      "status": "completed",
+      "run_attempt": 1
+    },
+    {
+      "id": 202,
+      "event": "merge_group",
+      "head_sha": "landed-c",
+      "conclusion": "success",
+      "status": "completed",
+      "run_attempt": 1
+    }
+  ],
+  "stagings": [
+    {
+      "id": "019b0234-1234-7000-8000-000000000001",
+      "sha": "staged-c",
+      "tree": "tree-c",
+      "pushes": [
+        {
+          "n": 1,
+          "run": 201
+        }
+      ]
+    }
+  ],
+  "landed": [
+    {
+      "commit": "landed-c",
+      "tree": "tree-c",
+      "merged_at": "2026-12-09T01:20:00Z",
+      "check": {
+        "kind": "merge_group",
+        "head_sha": "landed-c",
+        "verdict": "tested_tree",
+        "staging": "019b0234-1234-7000-8000-000000000001",
+        "ci_run": 0,
+        "members": [
+          {
+            "number": 1,
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "evidence": {
+        "run": {
+          "id": 201,
+          "event": "push",
+          "head_sha": "staged-c",
+          "conclusion": "failure",
+          "status": "completed",
+          "run_attempt": 1
+        },
+        "jobs": [
+          {
+            "id": 31,
+            "name": "shard (x86-64-3)",
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ],
+        "failed_targets": {
+          "31": null
+        }
+      },
+      "evidence_tree": "tree-c",
+      "publications": [
+        {
+          "publication": {
+            "ID": 701,
+            "CreatedAt": "2026-12-09T00:00:00Z",
+            "Workflow": ".github/workflows/ci-main-record.yaml",
+            "Branch": "main",
+            "HeadRepository": "acme/widgets",
+            "Conclusion": "success",
+            "Expired": false
+          },
+          "data": {
+            "version": 1,
+            "repository": "acme/widgets",
+            "read_from": "2026-12-01T00:00:00Z",
+            "read_through": "2026-12-08T23:59:00Z",
+            "complete": true,
+            "confirmed_flaky": [],
+            "failing_on_main": []
+          }
+        }
+      ]
+    }
+  ]
+}

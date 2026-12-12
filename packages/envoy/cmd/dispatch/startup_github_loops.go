@@ -164,7 +164,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
 		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot.MergeBotModes, boot.MergeBotGroupSizes, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,

@@ -1,0 +1,108 @@
+# merge-bot-check
+
+Run from `packages/envoy`:
+
+```sh
+go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
+go run ./cmd/merge-bot-check required-set
+go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
+go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
+```
+
+These four commands only read. The default repository is `cybermonklabs/legion`.
+Use `--repo owner/name` to select another repository. GitHub reads use `GH_TOKEN`
+when set. `--github-api` changes the API base URL, including for local process
+checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
+
+Use `merge-bot-check --help` to list the five checks. Use
+`merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
+Both help forms accept `-h` and exit successfully without reading an API.
+
+- `staging` checks a push run's SHA, two-level staging ref, complete configuration
+  plan, job set, shared-cache reads and native Bazel writes. It reads attempt 1 only.
+  The run and every required job must complete successfully. Each Bazel job supplies
+  its own log and canonical invocation options from its attempt-1 result artifact.
+  Artifact names use CI's job and matrix entry. Lint requires exactly one plan entry
+  and reads `bazel-results-lint-<entry>-1`.
+  The invocation must name a remote cache and enable `--remote_upload_local_results`.
+  Disabled cache reads or test-result reuse fail the check. Unreadable logs or
+  invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
+  Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
+  Without `--sha`, it finds the staging whose push names the run.
+- `required-set` compares ruleset 12331919 with exactly `pr-title`,
+  `legion-verdict` and `merge-bot`.
+- `writer` matches every queue addition and removal with a confirmed journal
+  entry. A manual removal needs `dequeue`. Every other removal needs `removed`
+  with the same reason. The ruleset must explicitly list no bypass actor. Missing
+  or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
+  A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
+  binding gives UNKNOWN. The journal route must exist.
+- `goal` checks the first-ready-to-merge median and cancellation fraction. It
+  reads readiness across heads and days, including days before the window.
+  Workflow runs use separate push and merge-group queries for each UTC day.
+  A daily slice at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
+  Failed targets must occur at the same input key in the complete main record
+  selected at the landed commit's merge time. Evidence comes from the exact
+  tree's bound staging run or its own CI run, never a later descendant.
+
+## Record and replay
+
+Every command supports `--record path.json` and `--from-file path.json`:
+
+```sh
+go run ./cmd/merge-bot-check required-set --record ruleset.json
+go run ./cmd/merge-bot-check required-set --from-file ruleset.json
+```
+
+A record preserves API facts and downloaded files in the types in `record.go`.
+The same checker evaluates live inputs and recorded inputs. A failed collection
+also keeps its partial input and `read_error`, so replay remains UNKNOWN.
+Recordings can contain private repository or issue information. Files created
+by `--record` have mode 0600. Review their contents before sharing them.
+
+Exit status 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means
+UNKNOWN. An unreadable input or an empty population cannot produce PASS.
+`go run` reports a child exit status but returns its own nonzero status. Build the
+binary when a caller needs to distinguish exit 3 from exit 1.
+
+## Measure a scratch merge queue
+
+`github-groups` writes. Use an explicitly named scratch repository whose queue:
+
+- Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
+- Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
+- Has a recorded positive check-response timeout.
+- Requires `pr-title` and `merge-bot`.
+
+The recording must retain all these settings. An absent setting gives UNKNOWN.
+Use an installation token in `GH_TOKEN` that can create refs, commits, pull
+requests and check runs, and enqueue pull requests.
+For each pull request, retain the head check made with that same enqueue token.
+Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
+Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
+
+```sh
+go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
+go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --last-group-differs --record different.json
+go run ./cmd/merge-bot-check github-groups --from-file different.json --last-group-differs
+```
+
+The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
+posts checks and enqueues them. It records the merge groups, their trees, check
+results, merge times and queue timeline. Every earlier prefix group must have a
+recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
+needs every pull request to merge together after the final group's check. The
+different-tree control needs none to merge. The command retains the scratch refs
+and pull requests as evidence. It does not alter a repository's rulesets.
+
+## Local tests
+
+```sh
+go test -count=1 ./cmd/merge-bot-check/
+go test -race -count=1 ./cmd/merge-bot-check/
+go vet ./cmd/merge-bot-check/
+```
+
+The fixture tests cover the failing controls. Transport tests collect and replay
+inputs through local HTTP servers, including both scratch-queue outcomes. They
+do not write to GitHub or prove GitHub's queue behavior.

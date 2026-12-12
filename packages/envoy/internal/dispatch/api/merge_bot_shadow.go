@@ -20,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mergeBotShadowReads is what GET /api/v2/merge-bot/shadow reads of the merge bot's records: the
-// part of mergebot.Store it needs, with the Store's own signatures, so any mergebot.Store serves
-// it.
+// mergeBotShadowReads is the historical evidence the print-only comparison reads.
 type mergeBotShadowReads interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
@@ -38,7 +36,7 @@ type mergeBotShadowReads interface {
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
 // mergeBotStagingBranches is the prefix of the bot's staging branches,
-// automation/merge-bot/<group>: a CI run on one of them is a run the bot started.
+// automation/merge-bot/<group>/<n>: a CI run on one of them is a run the bot started.
 const mergeBotStagingBranches = "automation/merge-bot/"
 
 // mergeBotShadowTail is how long past the day's end the report reads the records of the day's
@@ -55,6 +53,7 @@ const (
 	shadowMembershipsUnknown = "memberships_unknown"
 	shadowBotRanCI           = "bot_ran_ci"
 	shadowDayNotOver         = "day_not_over"
+	shadowStageDay           = "stage_day"
 )
 
 // Comparison-coverage diagnostics do not add pass gates to Verification's print-only day.
@@ -127,7 +126,7 @@ type mergeBotShadowDifferenceV2 struct {
 
 // mergeBotShadowFailureV2 is one reason a recorded UTC comparison day cannot stand.
 type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over"`
+	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,stage_day"`
 	Detail string `json:"detail"`
 }
 
@@ -430,6 +429,12 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 	}
 	if !nonempty {
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
+	}
+	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
+		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
+	}) {
+		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
+			fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
 	}
 	switch {
 	case len(runs) == 0:

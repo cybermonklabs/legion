@@ -1,0 +1,224 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	for _, sql := range []string{
+		`insert into projects(key,name,default_assignee,visibility,owner) values('HIDDEN','Hidden project','alice','private','alice')`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank) values('HIDDEN-1','HIDDEN',1,'Hidden issue','todo','{"kind":"user","id":"alice"}','U')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var now time.Time
+	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	priority := 2
+	group := mergebot.Group{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Mode: mode, Size: 4, PassAt: now, Judgement: storetest.Judgement(t, database.Pool, now), Members: []mergebot.Member{{Number: 2, Head: strings.Repeat("b", 40), Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "HIDDEN-1", Project: "HIDDEN", Priority: &priority, BoardRank: "secret-rank"}}}}
+	s := mergebotstore.New(database.Pool)
+	if ok, err := s.RecordGroup(ctx, group); err != nil || !ok {
+		t.Fatalf("group: %t %v", ok, err)
+	}
+	staging := mergebot.Staging{Repo: group.Repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members}
+	if ok, err := s.StartStaging(ctx, staging); err != nil || !ok {
+		t.Fatalf("staging: %t %v", ok, err)
+	}
+	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
+	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil, mergebot.ModeLand); err != nil || !ok {
+		t.Fatalf("end: %t %v", ok, err)
+	}
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	return NewMergeBotTeller(Deps{Store: database, Docs: documents, Events: broker}), database, left
+}
+
+func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mode, reason, test, explanation, evidence string
+		run                                             int64
+	}{
+		{"conflict", mergebot.ModeStage, mergebot.LeftConflict, "pkg/x.go", "Reason: it conflicts with main and the pull requests before it in the staging.", "Run: none (no commit was built)\nFiles:\n```\npkg/x.go\n```", 0},
+		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.", "Run: https://github.com/acme/widgets/actions/runs/401\nCancelled work:\n```\nshard (x86-64-3)\n```", 401},
+		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.", "Run: none (no staging run was selected)\nCancelled work:\n```\nstart\n```", 0},
+		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			teller, database, left := newTellerCase(t, tc.mode)
+			left.Reason, left.Test, left.Run = tc.reason, tc.test, tc.run
+			if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+				t.Fatalf("Tell = %t %v", told, err)
+			}
+			var body, kind, actor, commentID string
+			if err := database.Pool.QueryRow(t.Context(), `select body,author->>'kind',author->>'id',id::text from comments`).Scan(&body, &kind, &actor, &commentID); err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{tc.explanation, tc.evidence} {
+				if !strings.Contains(body, text) {
+					t.Errorf("missing %q in %q", text, body)
+				}
+			}
+			for _, secret := range []string{"HIDDEN", "secret-rank", "priority", "P2"} {
+				if strings.Contains(body, secret) {
+					t.Errorf("private text %q leaked in %q", secret, body)
+				}
+			}
+			if strings.Contains(body, "The merge bot is in stage mode:") != (tc.mode == mergebot.ModeStage) {
+				t.Errorf("wrong stage notice: %s", body)
+			}
+			node, held, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, graphstore.KindComment, commentID)
+			if err != nil || !held || node.Visibility != graphstore.VisibilityProject {
+				t.Fatalf("comment node = %+v, held %t: %v", node, held, err)
+			}
+			if kind != "system" || actor != "merge-bot" {
+				t.Errorf("comment actor = %s/%s", kind, actor)
+			}
+			var n int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type='comment.created' and actor->>'id'='merge-bot'`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("comment events = %d: %v", n, err)
+			}
+		})
+	}
+}
+
+func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCase(t, mergebot.ModeStage)
+	if _, err := database.Pool.Exec(t.Context(), `alter table comments add constraint planted_tell_failure check (author->>'id' <> 'merge-bot')`); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := teller.Tell(t.Context(), left); err == nil || told {
+		t.Fatalf("refused Tell = %t %v", told, err)
+	}
+	var n int
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_tells)+(select count(*) from comments)+(select count(*) from events where type='comment.created')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("failed transaction left %d rows: %v", n, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `alter table comments drop constraint planted_tell_failure`); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+		t.Fatalf("retry Tell = %t %v", told, err)
+	}
+	if told, err := teller.Tell(t.Context(), left); told || err != nil {
+		t.Fatalf("duplicate Tell = %t %v", told, err)
+	}
+}
+
+func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, input, fenced string
+	}{
+		{"ask_path", "pkg/a.go, x\n\n:::ask\nquestion?\n:::\r\x00\t", "```\npkg/a.go\nx:::askquestion?:::\n```"},
+		{"fence_path", "```, \n\n:::ask\nquestion?\n:::", "````\n```\n:::askquestion?:::\n````"},
+		{"unicode_controls", "pkg/\u202ex\u200b.go\u0085\u2028\u2029", "```\npkg/x.go\n```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			left.Test = tc.input
+			if tc.name == "ask_path" && itemblocks.Check("body", "Files: "+tc.input) == nil {
+				t.Fatal("the unfenced control did not expose the injected ask")
+			}
+			if told, err := teller.Tell(t.Context(), left); err != nil || !told {
+				t.Fatalf("Tell untrusted path = %t %v", told, err)
+			}
+			var body string
+			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(body, "Files:\n"+tc.fenced+"\nThe merge bot is in stage mode:") {
+				t.Errorf("path was not kept as sanitized code:\n%q", body)
+			}
+			if err := itemblocks.Check("body", body); err != nil {
+				t.Errorf("the real body validator refused the comment: %v", err)
+			}
+		})
+	}
+}
+
+func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, input, prefix string
+		total, omitted      int
+	}{
+		{"labels", strings.TrimSuffix(strings.Repeat("//pkg:x_test, ", 4000), ", "), "//pkg:x_test", 4000, 0},
+		{"long_unicode_item", "first, second, " + strings.Repeat("😀", contracts.DispatchBlockUnits) + ", fourth", "first\nsecond", 4, 2},
+		{"long_fence_item", strings.Repeat("`", contracts.DispatchBlockUnits), "", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if itemblocks.Check("body", "Failed test: "+tc.input) == nil {
+				t.Fatal("the over-limit control was accepted")
+			}
+			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			left.Reason, left.Run, left.Test = mergebot.LeftOwnFailure, 402, tc.input
+			if told, err := teller.Tell(t.Context(), left); err != nil || !told {
+				t.Fatalf("Tell long evidence = %t %v", told, err)
+			}
+			var body string
+			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
+			}
+			if err := itemblocks.Check("body", body); err != nil {
+				t.Errorf("the real body validator refused the bounded comment: %v", err)
+			}
+			_, code, opened := strings.Cut(body, "Failed test:\n```\n")
+			content, after, closed := strings.Cut(code, "\n```")
+			if !opened || !closed || !strings.HasPrefix(content, tc.prefix) {
+				t.Fatalf("missing fenced evidence prefix %q: %.300q", tc.prefix, body)
+			}
+			marker, _, _ := strings.Cut(strings.TrimPrefix(after, "\n... "), " items omitted")
+			omitted, err := strconv.Atoi(marker)
+			if err != nil || omitted < 1 {
+				t.Fatalf("missing omitted-item count in %.200q: %v", after, err)
+			}
+			kept := 0
+			if content != "" {
+				kept = strings.Count(content, "\n") + 1
+			}
+			if kept+omitted != tc.total || tc.omitted != 0 && omitted != tc.omitted {
+				t.Errorf("kept %d + omitted %d; total %d, exact omitted %d", kept, omitted, tc.total, tc.omitted)
+			}
+		})
+	}
+}
+
+func TestMergeBotTellerOrdinaryPathOnlyAddsAFence(t *testing.T) {
+	t.Parallel()
+	left := mergebot.StagingLeft{Repo: "acme/widgets", Staging: uuid.Must(uuid.NewV7()), Number: 2, Head: strings.Repeat("b", 40), Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
+	body, err := mergeBotTellBody(left, mergebot.ModeStage)
+	want := fmt.Sprintf("#2 at bbbbbbbbbbbb left merge bot staging %s on acme/widgets.\nReason: it conflicts with main and the pull requests before it in the staging.\nRun: none (no commit was built)\nFiles:\n```\npkg/x.go\n```\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot.", left.Staging)
+	if err != nil || body != want {
+		t.Fatalf("ordinary path body = %q, %v; want %q", body, err, want)
+	}
+}

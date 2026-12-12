@@ -25,6 +25,8 @@ import (
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
+	ModeStage = "stage"
+	ModeLand  = "land"
 )
 
 // The kinds of an Outcome.
@@ -65,6 +67,7 @@ type Member struct {
 	Number int
 	Head   string
 	Rank   mergewindow.DeliveryRank
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -120,6 +123,8 @@ const (
 	// LeftOutFactNotRead is a pull request one of whose facts, LeftOut.Fact, the window's last read
 	// left unread.
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
+	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
+	LeftOutLeftStaging LeftOutReason = "left_staging"
 )
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
@@ -198,9 +203,7 @@ type QueueEntry struct {
 	Position int
 }
 
-// Store keeps the bot's records. Each day is a time.Time at the start of a UTC day (truncated to
-// the UTC day), and a read of a day answers the records whose time falls in
-// [day, day + 24 hours), oldest first.
+// Store keeps the group and outcome records the bot's print loop reads and writes.
 type Store interface {
 	// RecordGroup locks and advances the repository's accepted judgement. Stale
 	// judgements are refused; new ones require a nonzero PassAt. Unchanged
@@ -209,28 +212,145 @@ type Store interface {
 	RecordGroup(ctx context.Context, g Group) (bool, error)
 	// LastGroup answers the newest recorded judgement and its latest recheck.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
-	// GroupAtOrBefore keeps the inclusive upper bound, an optional strict lower bound, and no
-	// member left out for an unread queue place, then picks the newest judgement.
-	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (Group, bool, error)
-	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
-	// from the map has no tested base; the queue reader's fallback is not evidence.
-	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	// QueueEntryStart answers the current entry's first read and the end of its previous entry
-	// at this head. The second value is nil without a previous entry. The ambiguity result
-	// means an unnamed read in this span did not positively name this member at its head.
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
-	// DayGroups answers that UTC day's groups in judgement/recheck order.
-	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
 	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
 	// oldest first.
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
-	// DayQueueReads answers repo's queue reads whose ReadAt falls in day.
-	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]QueueRead, error)
 	// RecordRunCause inserts once on repository, run and attempt, answering whether inserted.
 	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
-	// RunCausesBetween reads repo's causes in [from, to), oldest first.
-	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]RunCause, error)
+}
+
+// StagingVerdict is how a staging ended; an empty verdict is still in flight.
+type StagingVerdict string
+
+const (
+	StagingPassed          StagingVerdict = "passed"
+	StagingLands           StagingVerdict = "lands"
+	StagingLeaves          StagingVerdict = "leaves"
+	StagingSplits          StagingVerdict = "splits"
+	StagingCancelledThrice StagingVerdict = "cancelled_three_times"
+	StagingConflict        StagingVerdict = "conflict"
+	StagingBuildChanged    StagingVerdict = "build_changed"
+	StagingUnknown         StagingVerdict = "unknown"
+	StagingNotReady        StagingVerdict = "not_ready"
+	StagingStalled         StagingVerdict = "stalled"
+	StagingRetryUnproven   StagingVerdict = "retry_unproven"
+)
+
+// Reasons a member leaves a staging.
+const (
+	LeftOwnFailure      = "own_failure"
+	LeftCancelledThrice = "cancelled_three_times"
+	LeftConflict        = "conflict"
+	LeftUnknown         = "unknown"
+	LeftStalled         = "stalled"
+	LeftStaleStack      = "stale_stack"
+)
+
+// Reasons for a staging push.
+const (
+	PushFirst         = "first"
+	PushOutsideCancel = "outside_cancel"
+	PushRunsAgain     = "runs_again"
+	PushRetry         = "retry"
+)
+
+// Staging keeps the built chain, pushes, recovery and verdict of one selected group.
+type Staging struct {
+	Repo           string
+	ID             uuid.UUID // UUIDv7, the staging component of each ref
+	Group          uuid.UUID
+	HalfOf         uuid.UUID // uuid.Nil for none
+	BaseSHA        string
+	Members        []Member
+	SHA, Tree      string         // empty until built
+	Commits        []string       // one per member, in order
+	Pushes         []StagingPush  // ascending by N
+	Cancels        map[string]int // observed cancels by work
+	Retried        []string       // targets retried once
+	Verdict        StagingVerdict
+	Halves         [][]int        // split halves by member number
+	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
+	FirstFailure   FailureContext // written once, unchanged across retries
+	StartedAt      time.Time      // database time
+	EndedAt        time.Time      // database time; zero while in flight
+	RefsDeletedAt  time.Time
+}
+
+// StagingHold is the bounded history of unknown results for one unit's exact heads.
+type StagingHold struct {
+	BaseSHA string
+	Count   int
+}
+
+func (h StagingHold) Holds(base string) bool {
+	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
+}
+
+// StagingCooldown is a retry deadline and its database-time eligibility result.
+type StagingCooldown struct {
+	Until  time.Time
+	Active bool
+}
+
+// StagingPush is a persisted intent, written before the worker pushes its ref.
+type StagingPush struct {
+	N           int
+	Ref         string // automation/merge-bot/<ID>/<N>
+	Reason      string
+	IntendedAt  time.Time // database time
+	SentAt      time.Time // database time; zero before the worker answers
+	CompletedAt time.Time // database time of the first observed attempt-1 completion
+	Run         int64     // zero until found
+	Retry       []RetryPair
+}
+
+// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
+// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
+type RetryPair struct {
+	Target  string `json:"Target"`
+	Key     string `json:"Key"`
+	Members []int  `json:"Members"`
+	// PassedRun supplied an executed pass at this key on an earlier push of
+	// this same staging. Zero (including older JSON rows) proves nothing.
+	PassedRun int64 `json:"PassedRun,omitempty"`
+}
+
+// StagingLeft is one member's notice. Unknown notices come from staging members,
+// not departure rows, and carry Detail rather than a failed Test.
+type StagingLeft struct {
+	Repo         string
+	Staging      uuid.UUID
+	Number       int
+	Head         string
+	IssueKey     string // empty for a pull request with no issue
+	Reason       string
+	Run          int64  // zero for a conflict
+	Test         string // failed target, cancelled works or conflicting files
+	Detail       string
+	UnknownCount int
+	RetryAfter   time.Time // database-derived retry time for infrastructure endings
+}
+
+// StagingLeftTold is a departure with its persisted report state. A tell can have
+// no comment when the pull request has no Dispatch issue.
+type StagingLeftTold struct {
+	StagingLeft
+	Told      bool
+	CommentID string
+}
+
+// ExecutedTarget is a test target's status and spawns in an executed-target file.
+type ExecutedTarget struct {
+	Label  string
+	Status string
+	Spawns []ExecutedSpawn
+}
+
+// ExecutedSpawn is one TestRunner spawn at its complete input key.
+type ExecutedSpawn struct {
+	Key      string
+	CacheHit bool
 }

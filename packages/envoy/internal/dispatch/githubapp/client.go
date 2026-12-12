@@ -1941,6 +1941,30 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 	return listing, nil
 }
 
+// CommitTree reads the root tree of a commit.
+func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var commit struct {
+		SHA  string `json:"sha"`
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return "", fmt.Errorf("decode commit tree: %w", err)
+	}
+	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
+		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+	}
+	return commit.Tree.SHA, nil
+}
+
 // DirFiles reads every file of a Dir listing (one blob read each, base64),
 // keyed by file name. The bounds are the notes package's: a listing over
 // notes.MaxFiles files or notes.MaxSetSize bytes in sum is

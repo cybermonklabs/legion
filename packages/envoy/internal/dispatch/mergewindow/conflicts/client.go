@@ -91,6 +91,12 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		if readErr != nil {
 			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
 		}
+		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
+			var refusal stagingRefusal
+			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
+				return &StaleStackError{Number: refusal.Number}
+			}
+		}
 		text := string(reason)
 		end := min(len(text), reasonBytes)
 		if fetchToken != "" && len(text) > reasonBytes {
@@ -172,4 +178,17 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		res.Answers = append(res.Answers, got.Answers...)
 	}
 	return res, errors.Join(errs...)
+}
+
+// Stage asks the worker to build a staging chain and, with Push, push its ref.
+func (c *Client) Stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
+	var res StageAnswer
+	err := c.post(ctx, "/v1/staging", req, &res)
+	return res, err
+}
+
+// DeleteStagingRefs asks the worker to delete only the staging refs in req.
+func (c *Client) DeleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
+	var res struct{}
+	return c.post(ctx, "/v1/staging-refs/delete", req, &res)
 }
