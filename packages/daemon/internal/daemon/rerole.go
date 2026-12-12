@@ -51,8 +51,11 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 	row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
 	// The steps of one key are one claim, and its next step, the look of the issue's production
 	// check after its close, or the retro after that close, may be of another role: the start gives
-	// the claim that role. A start of no entry, no look and no retro — a wake, a resume, a role
-	// admission brings back — starts the claim with the role it holds.
+	// the claim that role. A start of no entry, no look and no retro — a wake, a resume of no entry,
+	// a role admission brings back — starts the claim with the role it holds. A level resume names
+	// the entry of the run it resumes (record.SuperviseRequest.LevelResume), so it is a step's start
+	// and re-roles too, held like any other to the run its claim works now, of its own role
+	// (startFenceOf's fenceRun): a level resume of a step the key has left re-roles nothing.
 	//
 	// A start of the retro's agent is given the retro's role here, and not the role it names: a
 	// cancelled release's resume of it names the role the claim held at the cancel (releaseResume),
@@ -96,7 +99,9 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 }
 
 // stepStart is whether a start names the entry of a phase's step rather than a production check's
-// look (lookStart), a wake or a resume: the one start the entry fence holds (startFenceOf).
+// look (lookStart), a wake or a resume of no entry: the one start the run and entry fences hold
+// (startFenceOf). A level resume (record.SuperviseRequest.LevelResume) names the entry of the run
+// it resumes, so it is one.
 func stepStart(payload record.SuperviseRequest) bool {
 	return payload.Entry > 0 && payload.Phase != ""
 }

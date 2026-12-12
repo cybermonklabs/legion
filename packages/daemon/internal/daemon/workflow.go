@@ -1909,17 +1909,17 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		// A task of an entry its role has left is dropped rather than sent, the rule the outbox's
 		// start fence judges a start of that entry by (entryHolds), under the same guard the fence
 		// reads it at (the outbox's start): only a task that carries an entry and names a phase is
-		// held to it, against the entry of the claim's run, read as the fence reads it
-		// (record.Store.RunOfClaim). It closes the window between that fence's read and the delivery: a move
-		// that raises the entry between them leaves the task dropped.
+		// held to it, against the claim's run, read as the fence reads it (record.Store.RunOfClaim),
+		// which must be the run of the task's plan task and role (runServesStart, the fence's
+		// fenceRun). It closes the window between that fence's read and the delivery: a move that
+		// raises the entry, or moves a key's claim to its next step, between them leaves the task
+		// dropped.
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
 			if err != nil {
 				return err
 			}
-			if !found || run.Ref.Generation() != generation ||
-				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
-				d.Role != "" && run.Role != d.Role {
+			if !found || run.Ref.Generation() != generation || !runServesStart(run, d.PlanTask, d.Role) {
 				stands = false
 				return nil
 			}

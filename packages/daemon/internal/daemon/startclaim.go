@@ -148,3 +148,11 @@ func workflowStart(payload record.SuperviseRequest) bool {
 func entryHolds(taskEntry, roleEntry int64) bool {
 	return taskEntry >= roleEntry
 }
+
+// runServesStart is whether run, the run a claim works (record.Store.RunOfClaim), is the run of the
+// step a start or a task of that claim names: of its plan task where it names one, and of its role
+// where it names one. The outbox's start fence (startFenceOf, fenceRun) and the send's
+// (workflowRuntime.stepStands) judge by it alike.
+func runServesStart(run record.Run, planTask string, role claim.Role) bool {
+	return (planTask == "" || run.Ref.Task().String() == planTask) && (role == "" || run.Role == role)
+}

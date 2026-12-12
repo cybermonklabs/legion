@@ -11,8 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // movingRecords is the record store of a start a move back overtakes: once the start's fences
@@ -168,5 +171,115 @@ func TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume(t *testing.T)
 	}
 	if got := machine.Claim(); got.Role != claim.RoleImplementer || got.Pending == nil || got.Pending.ID != "outbox:72" {
 		t.Fatalf("the claim holds the role %s and the task %+v, want the implementer holding the move back's task outbox:72", got.Role, got.Pending)
+	}
+}
+
+// stepCritic is a second role the deployment defines, which runs as the phase step as stepChecker
+// does.
+const stepCritic claim.Role = "critic"
+
+// keyedCheckerCriticRunner is an outbox runner over LEGION-208 at the phase step on the plan
+// `implementer checker:k critic:k`, its task at the critic's step 3, and key k's claim (the token
+// of its first step's role, the checker) recorded on the checker's run at checkerEntry, ended, and
+// on the critic's run at criticEntry, open, as the move off the checker's step and the entry into
+// the critic's leave them. It answers the runner, its supervisor and fake runtime, k's token and
+// the critic's run.
+func keyedCheckerCriticRunner(t *testing.T, checkerEntry, criticEntry int64) (*outbox, *supervisor, *fake.Runtime, claim.Token, record.Run) {
+	t.Helper()
+	ctx := context.Background()
+	const key = "LEGION-208"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(stepChecker), AgentKey: "k", Type: "testing"},
+			{Issue: key, Generation: 1, Task: "a", Position: 3, Role: string(stepCritic), AgentKey: "k", Type: "review"},
+		}
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("write the plan of %s: %v", key, err)
+	}
+	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", &outboxPublisher{}, quietLogger())
+	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("move %s's task to the critic's step: %v", key, err)
+	}
+	keyed := mustClaimToken(t, key, stepChecker)
+	keyedRun(t, pool, records, key, stepChecker, keyed, checkerEntry)
+	critic := keyedRun(t, pool, records, key, stepCritic, keyed, criticEntry)
+	return runner, sup, sup.deps.Runtime.(*fake.Runtime), keyed, critic
+}
+
+// Key k's agent works the checker's step and then the critic's in one claim. Both are roles the
+// deployment defines, so both steps run as the phase step, and each role counts its entries apart.
+// A level resume of the checker (record.SuperviseRequest.LevelResume), queued while k worked the
+// checker's step, waits in the outbox while k finishes that step, the critic's run opens and the
+// claim takes the critic's role; then it runs. The step fence holds for it, since the claim runs an
+// open run at the phase step, the critic's. The start fence finishes it, since the claim's run is
+// the critic's and the row names the checker (fenceRun): the claim keeps the critic's role and
+// nothing resumes it as the checker. Where the checker's entry is at or above the critic's, the
+// entry fence alone would let the row through, so those cases are the run's role holding it; below,
+// the entry fence would finish it too. The control is the critic's own start on the same records
+// from a claim that still holds the checker's role: it passes the fences, re-roles k to the critic
+// and resumes it.
+func TestALevelResumeOfAStepTheKeyHasLeftReRolesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                      string
+		checkerEntry, criticEntry int64
+		criticStart               bool
+	}{
+		{name: "control: the critic's own start re-roles k to the critic", checkerEntry: 1, criticEntry: 1, criticStart: true},
+		{name: "the checker's entry equals the critic's", checkerEntry: 1, criticEntry: 1},
+		{name: "the checker's entry is above the critic's", checkerEntry: 2, criticEntry: 1},
+		{name: "the checker's entry is below the critic's", checkerEntry: 1, criticEntry: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			runner, sup, rt, keyed, critic := keyedCheckerCriticRunner(t, tc.checkerEntry, tc.criticEntry)
+			held := stepCritic
+			request := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: stepChecker, Claim: keyed, Phase: phase.Step,
+				Entry: tc.checkerEntry, PlanTask: critic.Ref.Task().String(), Task: "Resume the checker's step.", Generation: 1,
+				ResumeTask: true, ResendEntry: true}
+			if tc.criticStart {
+				held = stepChecker
+				request = record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: stepCritic, Claim: keyed, Phase: phase.Step,
+					Entry: tc.criticEntry, PlanTask: critic.Ref.Task().String(), Task: "Critique the widget.", Generation: 1}
+			}
+			machine := suspendedKeyedClaim(t, sup, keyed, held, "ses-k", supervise.SuspendedByDaemon, "its step ended")
+			resumes := len(rt.CallsOf("Resume"))
+
+			start := mustOutboxRow(t, "LEGION-208", request, time.Now())
+			start.ID = 73
+			if err := runner.execute(ctx, start); err != nil {
+				t.Fatalf("the %s's start: %v", request.Role, err)
+			}
+			calls := rt.CallsOf("Resume")[resumes:]
+			got := machine.Claim()
+			if tc.criticStart {
+				if got.Role != stepCritic || len(calls) != 1 || calls[0].Spec.Role != stepCritic {
+					t.Fatalf("the critic's start left the claim holding %s and relaunched it as %+v, want the critic, resumed once", got.Role, calls)
+				}
+				return
+			}
+			if got.Role != stepCritic {
+				t.Errorf("the checker's stale level resume left the claim holding %s, want the critic it holds", got.Role)
+			}
+			if len(calls) != 0 {
+				t.Errorf("the checker's stale level resume relaunched the claim as %+v, want no relaunch", calls)
+			}
+			if got.State != supervise.StateSuspended || got.Pending != nil {
+				t.Errorf("the checker's stale level resume left the claim %s holding %+v, want it suspended with no task", got.State, got.Pending)
+			}
+		})
 	}
 }

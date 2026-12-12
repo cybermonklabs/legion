@@ -3927,19 +3927,32 @@ const (
 	fenceStep
 	// fenceEntry is a start of an entry below the one its role stands on (startEntry, entryHolds).
 	fenceEntry
+	// fenceRun is a start of a step whose plan task or role is not that of the run its claim works
+	// (startEntry, runServesStart).
+	fenceRun
 )
 
 // startFenceOf is the one judgment of whether a supervise row that is no production check's look
 // and no start of the retro after a close (payload) is still the work of its issue, and the first
 // fence it fails: the outbox's run of the row logs that fence and finishes the row (supervise), and
 // the judgment again under a machine's lock asks only whether every fence holds (stepStands, the
-// standing of a start's re-role). Three fences, all of them and not a part:
+// standing of a start's re-role). Four fences, all of them and not a part:
 //   - The issue runs the generation the row serves (record.Issue.GenerationOf: a start of a tree
 //     root's architect runs on the tree's generation, which a next change of the root leaves).
 //   - A row that names a phase names the phase of the step a run of its claim works, and one whose
 //     step no longer stands is not its work: the claim runs no open run of the issue at that phase
 //     and run whose task is not held (stepStandsIn, over record.Store.StepStands). The supervisor
 //     asks the same rule again under the machine's lock (supervise.StartWork).
+//   - A start of a phase entry (stepStart) is of the run its claim works now (record.Run.Claim,
+//     startEntry): of that run's plan task where the row names one, and of its role
+//     (runServesStart, fenceRun). A key's agent works the steps of several roles under one claim,
+//     two of them in one phase where the deployment defines both (the phase step, plan.RunsAs),
+//     and each role counts its entries apart, so a start of a step the key has left, a level
+//     resume that waited among them (record.SuperviseRequest.LevelResume), would otherwise pass
+//     the other fences on the run of the key's next step and re-role the claim back. A root
+//     architect is not held to it, and nor is a claim that runs no run at the generation: the send
+//     drops that start's task (workflowRuntime.stepStands), which holds a task to the claim's run
+//     by the same rule under the machine's lock.
 //   - A start of a phase entry (stepStart) is of no entry below the one its role stands on: the
 //     entry its latest raise wrote on the run the start's claim works (record.Run.Entry,
 //     startEntry), the numbering being one count for each issue and role. A row below that number
@@ -3975,6 +3988,9 @@ func startFenceOf(issue record.Issue, payload record.SuperviseRequest, stands fu
 	entry, run, err := readEntry()
 	if err != nil {
 		return fenceHolds, 0, record.Run{}, err
+	}
+	if run.Claim != "" && !runServesStart(run, payload.PlanTask, payload.Role) {
+		return fenceRun, entry, run, nil
 	}
 	if !entryHolds(payload.Entry, entry) {
 		return fenceEntry, entry, run, nil
@@ -4162,6 +4178,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		case fence == fenceEntry:
 			r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
+			return nil
+		case fence == fenceRun:
+			r.log.Info("outbox start serves a step its claim no longer works (fenceRun); finished without acting", "row", row.ID, "issue", issue.Key,
+				"phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "task", payload.PlanTask,
+				"runRole", roleRun.Role, "runTask", roleRun.Ref.Task().String())
 			return nil
 		}
 	}
