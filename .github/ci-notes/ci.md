@@ -57,7 +57,7 @@ The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -
 Each modelled sub-job downloads `configured-plan` and runs `.github/actions/bazel-test`, which
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
 the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `verdict.json`,
-`bep.json` and `testlogs/` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
+`testlogs/` and the BEP file `bep.json` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
 wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
@@ -1277,7 +1277,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `verdict.json`, `bep.json` and each target's native report.
+uploads: its `targets.txt`, `invocation.json`, `verdict.json`, each target's native report and the BEP file `bep.json`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.

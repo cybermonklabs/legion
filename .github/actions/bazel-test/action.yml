@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   unit:
-    description: The configured unit name, the part of a pattern set's `from` after `<caller>/`, as .github/ci/configurations.json writes it.
+    description: The configured unit name, which follows the caller and a slash in the from value of a pattern set in .github/ci/configurations.json.
     required: true
   leg:
     description: Which leg of the unit this runner takes, from 1.
