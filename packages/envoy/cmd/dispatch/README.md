@@ -7305,7 +7305,8 @@ A read route of kind *answers* takes `as_of`, a past time, and answers what exis
 A fraction of a second follows a period: RFC 3339 does not allow a comma there, though Go's `time.Parse` reads one.
 The time in UTC is in the year 1 or later: PostgreSQL does not read an earlier year in a `timestamptz` literal.
 Dispatch rounds it down to the microsecond, the precision of PostgreSQL (`asof.ParseCut`).
-The description of each GET row in `GET /api/v1`, in `GET /api/v2` and in each version's OpenAPI document says how the route answers `as_of` and a token that carries a cut (`asOfDescription`, `internal/dispatch/api/read_classes.go`), but that of a `/api/v2` row whose query the decoder reads and that does not answer `as_of`, which says nothing of `as_of` (below).
+The description of each GET row in `GET /api/v1`, in `GET /api/v2` and in each version's OpenAPI document says how the route answers `as_of` and a token that carries a cut (`asOfDescription`, `internal/dispatch/api/read_classes.go`), but that of a `/api/v2` row whose query the decoder reads and that does not answer `as_of`, which says nothing of `as_of` (below), other than the reads of several records.
+Those answer no `as_of` themselves, and their row's own description says how each member read answers `as_of` and a token that carries a cut (`asOfMemberReadsDescription`).
 For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
 A route that is not a GET row says nothing of `as_of`, and refuses it (below).
 
