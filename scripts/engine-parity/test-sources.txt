@@ -32,3 +32,9 @@ packages/dispatch/web/src/features/threads/selection-markdown.test.ts
 # The second ask-block reader and the code-range table.
 packages/contracts/src/dispatch-block-ref.test.ts
 packages/contracts/src/dispatch-code-ranges.test.ts
+# Broker extracts and typed-block cuts have caller outcomes besides their Markdown readings.
+packages/envoy/internal/cipher/judge/spec_test.go
+packages/envoy/internal/dispatch/api/block_text_content*_test.go
+packages/envoy/internal/dispatch/docs/edits_test.go
+packages/envoy/internal/dispatch/docs/item_replace_test.go
+packages/envoy/internal/dispatch/itemblocks/*_test.go

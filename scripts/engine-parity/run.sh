@@ -252,6 +252,8 @@ if [ -n "$inputs" ]; then
   cp "$inputs" "$out/inputs.jsonl"
 else
   mkdir -p "$out/sets"
+  bun "$tool/test-sources.ts" --root "$head_tree" --base "$base" \
+    --sources "$tool/test-sources.txt" > "$out/test-sources.txt"
   base_tests=()
   if [[ ",$sets," == *,tests,* ]]; then
     # The tests set reads its files at the base too, so a test the change deletes or rewrites
@@ -260,10 +262,11 @@ else
     while read -r pattern; do
       path=$(sed -E 's#/[^/]*[][*?].*$##' <<< "$pattern")
       { git -C "$repo" archive "$base" -- "$path" 2> /dev/null | tar -x -C "$out/tests-base-tree" 2> /dev/null; } || true
-    done < <(grep -vE '^[[:space:]]*(#|$)' "$tool/test-sources.txt")
+    done < "$out/test-sources.txt"
     base_tests=(--base-root "$out/tests-base-tree")
   fi
-  bun "$tool/collect-inputs.ts" --root "$repo" "${base_tests[@]}" --out "$out/sets" --sets "$sets"
+  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" \
+    --test-sources "$out/test-sources.txt" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
   for set in ${sets//,/ }; do
     if [ "$set" = operations ]; then

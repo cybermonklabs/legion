@@ -62,6 +62,30 @@ The report prints the pending count beside the three kinds, a column of its own 
 
 ## The inputs
 
+### Coverage before extending the input collector
+
+The reference revision is `398b70c60159342a5175dc81bf6a27d3dfde8aac`.
+Every added input is answered by that revision, not by a replacement expectation.
+The table records what the collector read before this extension.
+
+| Required input class | Already collected? | Missing coverage |
+| --- | --- | --- |
+| All three `pmdoc` corpora | Yes | None |
+| Splices: Markdown, replacement and tree | Yes | None |
+| Unicode boundaries, touching edges and delimiter marks | Yes | None |
+| Touching-mark, link, two-mark and first-set inventories | Yes | None |
+| `pmdoc/gen` generated documents | Yes | Check for additional merged generators |
+| Every deleted or rewritten Go and TypeScript test | Partly | The hand-maintained source list omits changed files outside the parser, editor and reference readers; dynamically constructed inputs need execution rather than literal scanning |
+| Ordered, two-empty-paragraph and quoted two-list trees | No | Add explicit trees, including their marker attributes |
+| All 135 web-address probe trees | No | Import the three original probe inventories |
+| Attention matrix | No | Import the exact corpus when published; otherwise use the archive's watched trees and recorded writings, with formula-free projections |
+| U+0085 isolated and overlapping candidates | Partly | Existing probe generators cover these shapes; reconcile the 397 and 9 candidate identities |
+| Paragraph-end trees, controls and candidate spellings | Partly | The four trees and omit-break candidates are present; add the quoted `&#10;` trial and its controls |
+| Raw HTML with a later block-opening line | Partly | Literal scanning misses the named row's constructed paragraph and setext-heading trees |
+| Three document-edit operations | Yes | Stage 1 currently leaves their outcomes uncompared; retain controls and compare the real callers |
+| Broker `specExtract` inputs and model-visible extract | No | Read the broker's tests and compare the extract, not only the Markdown parse |
+| Typed-block cuts inside containers | No | Execute the fixed item corpora and compare final trees and cut caller outcomes |
+
 `collect-inputs.ts` writes the input sets, each line naming its source:
 
 - `corpus`: `pmdoc/testdata/corpus`, `corpus-display` and `corpus-errors`;
@@ -69,12 +93,22 @@ The report prints the pending count beside the three kinds, a column of its own 
 - `inventories`: the trees of `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (with each fixture's seed Markdown), `inline-writer-trees.json` and `inline-touching-edges.json`, the touching-marks probe's generated trees (`packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts`), the review's link, two-mark and first-set trees, which `probe-trees.ts` rebuilds, and plan v88's web-address paragraph ends (`url-end-inputs.ts`): the four trees of dispatch://LINUX-3461/artifact/url4-json with the three quote controls of dispatch://LINUX-3461/comment/eeb17a54-aba8-4b27-800d-3efc5c08e87e as `probe:url-ends`, the spellings `main`'s writers recorded for the four as `probe:url-ends-written`, and the undecided omit-break candidate spellings of the three trailing-break trees (dispatch://LINUX-3461/comment/8c57e2ad-fe24-405e-9e0b-e6fb39e0c177) as `probe:url-ends-candidate`, each answered at the base like every other input;
 - `generated`: the documents of `pmdoc/gen`'s six corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default);
 - `tests`: every string literal of every test file that `test-sources.txt` names, and every string and tree of the JSON tables there, each read as a Markdown text with the base's answer as its reference (`literals.ts`), from this checkout and from the base N alike (`run.sh` extracts those paths at N and passes them as `--base-root`), so a test or table the change deletes or rewrites keeps the inputs N held; an input both hold is written once.
-  Add each test file the switch deletes or rewrites to `test-sources.txt`; `sources.tsv` beside the sets holds each file's count of inputs.
+  The run also discovers every changed or deleted Go and TypeScript test path between the base and head, including renamed files' old paths and changed JSON fixtures.
+  `sources.tsv` records each file's count of collected inputs.
+  Literal scanning does not execute arbitrary test generators; the explicit inventories cover the named constructed trees and broker rune-bound inputs.
 - `operations`: plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec), `{id, source, op: {document, edits}}`: a replacement of the task item `- [ ] a`, selected by its marker, with `- [x] ` alone (`main` refuses it); a replacement of `Body.` in `Intro.\n\nBody.` by `<br>` (`main` refuses it, the engine stores a paragraph); and an insert of `Inserted paragraph` at an anchor in a table cell (`main` puts a paragraph after the table).
   An operation is compared by its outcome, not by a reading of Markdown: `ops/docs_dump_test.go`, copied into a revision's `internal/dispatch/docs`, applies it with that package's own `parseInput` and `applyAlone` and writes its refusal (the error's Go type and the field it names) or the tree it stores and that tree's rendering, as the fields `edit:outcome` and `edit:markdown`.
   At stage 1 the engine has no document-edit operation, so they are uncompared; at stage 2 the head's docs package answers them.
 
-Each source drops a repeat of its own text or tree, so a generator's two equal trees count once.
+Each source drops a repeat of its own text or tree, except the attention matrix, whose original case counts retain duplicate projections.
+
+`fixtures/url-probes.json` contains all 135 original trees and each distinct writing recorded at `747715948069bcbe398a5d0d9a731d4b77d10f36`: probe16 has 89 trees, probe17 has 10, and probe18 has 36.
+They come from `dispatch://LINUX-3425/artifact/tester-url-probes-35c10d7e-tar-gz@v1`, whose SHA-256 is `c58555ad51a7015bc1e2b72f683d2b1f9214a5a5f05907893a8a2520e60ad9c7`.
+Recorded readings are not expectations.
+
+`attention-corpus.ts` reconstructs all 62,239 rows of `dispatch://LINUX-2768/artifact/attention-matrix-corpus-ec218fbc-tgz@v1`.
+Before returning their formula-free projections it checks the exact original JSONL SHA-256, `ec218fbced765802e6abdd0771b480dd4a8dc2d6c510922d7e20cf976ac8958b`.
+Its source families retain every occurrence, so the counts reconcile with the matrix's 20,736 cases in each enumerated family and 31 named cases.
 
 ## Running it
 
