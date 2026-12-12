@@ -145,6 +145,11 @@ type memoryProofReading struct {
 	Armed         []string
 	Churn         []memoryProofChurn
 	RefreshStages []memoryProofRefreshStage
+	// Passes are the child's own whole held refreshes over the bucket ("serving-open",
+	// "serving-refresh"), and PeerDue the due time the serving pass indexed for each key the
+	// driver names, empty for a key it does not hold.
+	Passes  []memoryProofPass
+	PeerDue map[string]string
 }
 
 type memoryProofChurn struct {
@@ -633,6 +638,12 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 			})
 			maximum = memoryProofLarger(maximum, child.ask(t, memoryProofCommand{Op: "status"}))
 			child.ask(t, memoryProofCommand{Op: "stop"})
+			t.Run("serving refresh", func(t *testing.T) {
+				child.watch(t)
+				memoryProofServingRefresh(t, rig, child, count)
+			})
+			maximum = memoryProofLarger(maximum, child.ask(t, memoryProofCommand{Op: "status"}))
+			child.ask(t, memoryProofCommand{Op: "stop"})
 			occupied := t.Run("simultaneous occupancy", func(t *testing.T) {
 				child.watch(t)
 				memoryProofOccupancy(t, rig, child, count)
@@ -1015,6 +1026,118 @@ type memoryProofComponent struct {
 	// there, so a time that a stopped processor wrote, such as its released lease's deadline, is
 	// never ahead of the next processor's clock, as on a real clock.
 	clockAt time.Time
+	serving *memoryProofServing
+}
+
+// memoryProofPass is one whole held refresh over the bucket, the store's own refreshRoute for
+// both routes at once as the timer runs it: how long it took, the CPU the child spent in it and
+// each route's leader reads ("route/kind", memoryProofLeaderReads).
+type memoryProofPass struct {
+	Name      string
+	Entries   int
+	Wall, CPU time.Duration
+	Reads     map[string]int64
+}
+
+// memoryProofServing is the child's own held store over the full bucket, opened with its startup
+// scan by "serving-open" and refreshed once more by "serving-refresh", with no processor running.
+type memoryProofServing struct {
+	client  *bus.Client
+	store   *held.Store
+	reads   *memoryProofLeaderReads
+	restore func()
+}
+
+func (c *memoryProofComponent) servingOpen(ctx context.Context, count int) (memoryProofReading, error) {
+	read := memoryProofReading{Count: count}
+	if c.p != nil || c.serving != nil {
+		return read, errors.New("a serving refresh runs with no processor and no serving store open")
+	}
+	client, err := bus.Connect([]string{os.Getenv("ENVOY_MEMORY_PROOF_URL")}, bus.WithName("serving held refresh"), bus.WithStreamMessageReads(),
+		bus.WithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil))), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	if err != nil {
+		return read, err
+	}
+	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.IntakeHeldBucket)
+	if err != nil {
+		client.Close()
+		return read, err
+	}
+	clk := c.newClock()
+	c.keepClock(clk)
+	store, err := held.Open(kv, clk)
+	if err != nil {
+		client.Close()
+		return read, err
+	}
+	reads := &memoryProofLeaderReads{}
+	restore := memoryProofAccess.ReadHooks(store, func(_ context.Context, route delivery.Route, _, point string, encoded uint64) {
+		reads.observe(route, point, encoded)
+	})
+	c.serving = &memoryProofServing{client: client, store: store, reads: reads, restore: restore}
+	pass, err := c.serving.pass(ctx, "startup")
+	read.Passes = append(read.Passes, pass)
+	if err != nil {
+		c.closeServing()
+	}
+	return read, err
+}
+
+// servingRefresh times one more whole refresh of the serving store, then reads the due time it
+// indexed for each of keys, and closes the store.
+func (c *memoryProofComponent) servingRefresh(ctx context.Context, keys []string) (memoryProofReading, error) {
+	var read memoryProofReading
+	if c.serving == nil {
+		return read, errors.New("no serving store is open: serving-open opens one")
+	}
+	defer c.closeServing()
+	pass, err := c.serving.pass(ctx, "serving")
+	read.Passes = append(read.Passes, pass)
+	read.PeerDue = make(map[string]string, len(keys))
+	for _, key := range keys {
+		read.PeerDue[key] = ""
+		if due, ok := memoryProofAccess.Due(c.serving.store, key); ok {
+			read.PeerDue[key] = due.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return read, err
+}
+
+func (c *memoryProofComponent) closeServing() {
+	if c.serving == nil {
+		return
+	}
+	c.serving.restore()
+	c.serving.client.Close()
+	c.serving = nil
+}
+
+func (s *memoryProofServing) pass(ctx context.Context, name string) (memoryProofPass, error) {
+	pass := memoryProofPass{Name: name, Reads: map[string]int64{}}
+	before := s.reads.snapshot()
+	cpu, err := memoryProofCPU()
+	if err != nil {
+		return pass, err
+	}
+	began := time.Now()
+	err = memoryProofAccess.Refresh(ctx, s.store)
+	pass.Wall = time.Since(began)
+	spent, cpuErr := memoryProofCPU()
+	pass.CPU = spent - cpu
+	pass.Entries = memoryProofAccess.Entries(s.store)
+	for kind, n := range s.reads.snapshot() {
+		pass.Reads[kind] = n - before[kind]
+	}
+	return pass, errors.Join(err, cpuErr)
+}
+
+// memoryProofCPU is the user and system CPU time this process has spent.
+func memoryProofCPU() (time.Duration, error) {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		return 0, fmt.Errorf("read this process's CPU time: %w", err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano()), nil
 }
 
 // newClock is a fake clock that starts at clockAt, or at the proof's first moment.
@@ -1200,6 +1323,10 @@ func memoryProofRunHelper(role string) error {
 			read, err = c.churn(context.Background(), cmd.Count, cmd.Point)
 		case "all-due":
 			read, err = c.allDue(context.Background(), cmd.Count)
+		case "serving-open":
+			read, err = c.servingOpen(context.Background(), cmd.Count)
+		case "serving-refresh":
+			read, err = c.servingRefresh(context.Background(), strings.Split(cmd.Point, ","))
 		case "refresh-start":
 			if c.p == nil {
 				err = errors.New("refresh occupancy needs a running processor")
@@ -1452,6 +1579,7 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 }
 
 func (c *memoryProofComponent) shutdown() error {
+	c.closeServing()
 	if c.stop == nil {
 		return nil
 	}
@@ -1983,6 +2111,53 @@ func memoryProofLiveKeys(t *testing.T, kv nats.KeyValue) string {
 			live[route]++
 		case <-listing.Done():
 			return fmt.Sprintf("%v (cut short: %v)", live, listing.Err())
+		}
+	}
+}
+
+// memoryProofServingRefresh times the child's whole held refresh over the full bucket, on the
+// processor's CPUs, as its startup scan and as a later serving pass. Between the two, another
+// process (this driver) writes a record and moves another record's next try; the serving pass
+// must index both. The timer reads the set of held records again at least once a minute, so that
+// such a record is queued within a minute of its due time (dispatch://INFRA-8421/spec), and a
+// pass that takes longer than a minute cannot meet that.
+func memoryProofServingRefresh(t *testing.T, rig *proctest.Rig, child *memoryProofChild, population int) {
+	t.Helper()
+	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
+	require.NoError(t, err)
+	opened := child.ask(t, memoryProofCommand{Op: "serving-open", Count: population})
+	// The full bucket holds no further record: three of the keys the occupancy purges later make
+	// room for the other process's write.
+	for i := population - 3; i < population; i++ {
+		require.NoError(t, kv.Purge("github."+bus.SenderToken(memoryProofID(0, i))))
+	}
+	event, body := memoryProofSmallest(t)
+	peerDue := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	peer := memoryProofRecord(delivery.GitHub, memoryProofID(9, 0), event, body, peerDue)
+	peerKey := held.Key(intaketest.Identity(t, peer.Delivery.Route, peer.Delivery.SenderID, peer.Delivery.Digest))
+	memoryProofPut(t, rig, peer, body)
+	moved := "github." + bus.SenderToken(memoryProofID(0, 0))
+	entry, err := kv.Get(moved)
+	require.NoError(t, err)
+	var record held.Record
+	require.NoError(t, gob.NewDecoder(bytes.NewReader(entry.Value())).Decode(&record))
+	movedDue := peerDue.Add(time.Second)
+	record.NextTry = movedDue
+	_, err = kv.Update(moved, memoryProofEncode(t, record), entry.Revision())
+	require.NoError(t, err)
+	served := child.ask(t, memoryProofCommand{Op: "serving-refresh", Point: peerKey + "," + moved})
+	// The later subtests count the fill's population without the other process's record.
+	require.NoError(t, kv.Delete(peerKey))
+	passes := append(opened.Passes, served.Passes...)
+	for _, pass := range passes {
+		t.Logf("held refresh %s pass over %d records on %d CPUs: wall %s, child CPU %s, leader reads %v", pass.Name, pass.Entries, memoryProofCPUs, pass.Wall, pass.CPU, pass.Reads)
+	}
+	require.Len(t, passes, 2, "the startup and the serving pass")
+	require.Equal(t, peerDue.Format(time.RFC3339Nano), served.PeerDue[peerKey], "the serving pass queues the record another process wrote")
+	require.Equal(t, movedDue.Format(time.RFC3339Nano), served.PeerDue[moved], "the serving pass queues the next try another process moved")
+	for _, pass := range passes {
+		if pass.Wall > time.Minute {
+			t.Errorf("the held refresh's %s pass over %d records took %s on %d CPUs, longer than the minute within which the timer reads the held set again", pass.Name, pass.Entries, pass.Wall, memoryProofCPUs)
 		}
 	}
 }

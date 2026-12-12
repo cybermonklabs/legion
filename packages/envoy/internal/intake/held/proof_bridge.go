@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -59,6 +60,21 @@ func (ProofBridge) Entries(s *Store) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.index.live
+}
+
+// Due is the due time the index holds for key, and whether the index holds key live.
+func (ProofBridge) Due(s *Store, key string) (time.Time, bool) {
+	id, ok := identify(key)
+	if !ok {
+		return time.Time{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, live := s.index.find(id)
+	if !live {
+		return time.Time{}, false
+	}
+	return s.index.entry(h).due.time(), true
 }
 
 // ReadHooks observes the actual leader request, the response before gob decode,
