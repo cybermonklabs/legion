@@ -254,7 +254,6 @@ func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(),
 	if err != nil {
 		return nil, nil, err
 	}
-	counter.inUse.Add(1)
 	h := &handout{counter: counter, unmark: poolguard.Hold(ctx)}
 	return conn, h.release, nil
 }
@@ -269,7 +268,6 @@ type handout struct {
 // release counts the connection out of its class and clears the caller's guard mark, once.
 func (h *handout) release() {
 	if h.released.CompareAndSwap(false, true) {
-		h.counter.inUse.Add(-1)
 		h.unmark()
 	}
 }
@@ -326,7 +324,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut, counter: p.counts.of(ClassOf(ctx))}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -364,6 +362,7 @@ type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
 	unmark    func()
+	counter   *classCounter
 	handedOut time.Time
 }
 
@@ -386,6 +385,10 @@ func (t *storeTx) release() {
 }
 
 func (t *storeTx) Commit(ctx context.Context) error {
+	if t.counter != nil {
+		t.counter.inUse.Add(1)
+		defer t.counter.inUse.Add(-1)
+	}
 	defer t.release()
 	return t.Tx.Commit(ctx)
 }
