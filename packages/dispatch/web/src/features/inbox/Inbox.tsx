@@ -1551,14 +1551,15 @@ function InboxBody({
    *  write out may keep. Written on every render below, and read before that as the record of
    *  the render before. */
   const presented = useRef<readonly PlacedRow[]>([]);
-  /** The bands this list drew at its last render, in order, with their headings, and the layout
-   *  it drew them under - the grouping, or the Dismissed view: the band a write out keeps its row
-   *  in is drawn from this once no other row the list holds is in it, and only under that same
-   *  layout. Written on every render below. */
+  /** The bands this list drew at its last render, in order, with their headings, the layout it
+   *  drew them under - the grouping, or the Dismissed view - and the query that listed them
+   *  (`listQuery`): the band a write out keeps its row in is drawn from this once no other row
+   *  the list holds is in it, and only under that same layout. Written on every render below. */
   const presentedBands = useRef<{
     readonly headings: readonly Omit<InboxGroup, "rows">[];
     readonly layout: string | undefined;
-  }>({ headings: [], layout: undefined });
+    readonly query: string | undefined;
+  }>({ headings: [], layout: undefined, query: undefined });
   /** The row under the reader's hand the list held at its last render, by id, and the typed
    *  words it was held under (`searchWords`, joined): it stays held while the reader's words are
    *  those, whatever the server does to the text they search. Written on every render below. */
@@ -3315,19 +3316,31 @@ function InboxBody({
   //
   // The reader's own typing drops a row at once, so an excluded row is not `seen`. The words
   // are tested only on a row not held at the last render, or once the words change. A row held
-  // under unchanged words stays held though the server changes its text or drops it.
+  // under unchanged words stays held though the server changes its text or drops it. The
+  // reader's own change of the list's query - who it is for, its filters, section, agent or
+  // view - asks for another list, so across that change the hand holds a row only while the new
+  // list lists it, whatever its band holds.
   const handId = anchor?.id;
   const typed = words.join(" ");
   const heldBefore = heldUnder.current;
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
+  const listQuery = buildInboxPath({
+    agent: filter.agent,
+    assignees: filter.assignees,
+    filters: filter.filters,
+    section: filter.section,
+    show: filter.show,
+  });
+  const sameQuery = presentedBands.current.query === listQuery;
   // A row a landed review from the column's head still names is no row to hold for the hand
   // either, as a row the reader answered is not (`reviewedHere`).
   const seen =
     handId === undefined ||
     ownSend.leaving(handId) ||
     leavingNow(handId) ||
-    reviewedHere.current.get(handId) === "landed"
+    reviewedHere.current.get(handId) === "landed" ||
+    !(sameQuery || byId.has(handId))
       ? undefined
       : presented.current.find(
           (placed) =>
@@ -4201,7 +4214,7 @@ function InboxBody({
     // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
     // you" would tell a reader whose threads could not be read that nothing waits on them.
     presented.current = [];
-    presentedBands.current = { headings: [], layout };
+    presentedBands.current = { headings: [], layout, query: listQuery };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section
@@ -4268,6 +4281,7 @@ function InboxBody({
   presentedBands.current = {
     headings: drawn.map(({ band }) => ({ key: band.key, label: band.label })),
     layout,
+    query: listQuery,
   };
   // Every row the bands hold, a folded one's included: `?item=` naming a row the reader deferred
   // opens that band rather than being read as an address this list cannot answer.

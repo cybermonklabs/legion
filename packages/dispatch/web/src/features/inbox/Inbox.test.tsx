@@ -122,7 +122,7 @@ import {
   soon,
   widenToReadingPane,
 } from "./inbox-page-fixture";
-import type { InboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
@@ -3454,6 +3454,47 @@ test("a priority pick that takes the row under the reader's hand out of the prio
     notifications?.tell();
     unmount();
     patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// The twin of `e2e/inbox.e2e.ts`'s row whose reader, with the hand on the one row of their
+// list, changes the assignee filter to Unassigned and sees an empty list, with a second row in the
+// row's band. The reader's own change of the list's query asks for another list, so the row the
+// new list does not list goes at once, whatever else its band holds.
+test("the reader's own change of the assignee filter takes the row under their hand away at once, though a second row shares its band", async () => {
+  const mine = issueAsk({ id: "ask-mine", question: "Mine to answer?" });
+  const orphan = issueAsk(
+    {
+      id: "ask-orphan",
+      issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+      issue_key: "CORE-3",
+      question: "Orphan question?",
+    },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([mine, orphan]);
+  const getAsk = mockAskReads([mine, orphan]);
+  const unassigned = buildInboxPath({ assignees: ["unassigned"] });
+  const { unmount } = renderInbox([
+    unassigned,
+    buildInboxPath({ assignees: ["alice", "unassigned"] }),
+  ]);
+  try {
+    await screen.findByText("Mine to answer?");
+    // Both rows share one band.
+    expect(headings()).toEqual(["No priority (2)"]);
+    expect([...rowIds()].sort()).toEqual(["ask-mine", "ask-orphan"]);
+    // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
+    fireEvent.pointerOver(shortRow("ask-mine"));
+    // The reader goes back to the Unassigned list, the pointer still on their own row.
+    fireEvent.click(screen.getByRole("button", { name: "History back" }));
+    await waitFor(() => expect(address()).toBe(unassigned));
+    expect(rowIds()).toEqual(["ask-orphan"]);
+    expect(headings()).toEqual(["No priority (1)"]);
+  } finally {
+    unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
