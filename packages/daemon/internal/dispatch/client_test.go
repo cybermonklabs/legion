@@ -515,7 +515,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post message: %v", err)
 			}
 			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
@@ -908,10 +908,13 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
+			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
 		}
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
@@ -924,7 +927,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no unsupported idempotency key", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -940,7 +943,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
 	}
 }
@@ -1998,7 +2001,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.")
+				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
