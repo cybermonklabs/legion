@@ -2245,9 +2245,8 @@ type MergeWaitView struct {
 	// so a reader never takes a read at the zero instant for a time; absent beside a recorded
 	// MergeState, the record holds a state with no read time.
 	StateReadAt *time.Time `json:"stateReadAt,omitempty"`
-	// HeadUpdatedAt is the record's HeadUpdatedAt, the newest `updated_at` GitHub gave among the
-	// pull request's lifecycle observations: a reopen at the same head moves it, and a push whose
-	// event carried no clock does not raise it. Absent when it is zero.
+	// HeadUpdatedAt is the record's HeadUpdatedAt, the latest updated_at among the pull request's
+	// lifecycle observations. Absent when it is zero.
 	HeadUpdatedAt *time.Time `json:"headUpdatedAt,omitempty"`
 	// CheckRuns counts the fence's runs stamped with the current head
 	// (record.PullRequest.CheckRuns, record.AttemptRun.Head): the runs a CI settlement has applied

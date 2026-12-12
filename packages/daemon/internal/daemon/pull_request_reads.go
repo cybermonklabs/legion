@@ -116,10 +116,24 @@ func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullReq
 	return err
 }
 
-// recordReadClose applies an unmerged close as the corresponding webhook would.
+// recordReadEnd applies a merge or an unmerged close GitHub answered, as its webhook would, and
+// reports whether pull was one: true ends the read without following a head or applying mergeability.
+func (w *workflowRuntime) recordReadEnd(ctx context.Context, pr record.PullRequest, pull githubPullRequest, answeredAt time.Time) (bool, error) {
+	switch {
+	case pull.Merged:
+		return true, w.recordReadMerge(ctx, pr, pull, "merged:"+w.mergeabilityEventID(pr, answeredAt))
+	case pull.State == "closed":
+		return true, w.recordReadClose(ctx, pr, pull, "closed:"+w.mergeabilityEventID(pr, answeredAt))
+	}
+	return false, nil
+}
+
+// recordReadClose applies an unmerged close as the corresponding webhook would. The fact carries
+// the read's updated_at as its lifecycle clock (all fences stay on updated_at) and closed_at for
+// the earlier-run fence alone.
 func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt}, w.handlers...)
+		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, ClosedAt: pull.ClosedAt}, w.handlers...)
 	return err
 }
 

@@ -118,11 +118,8 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 		}
 		pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	}
-	if pull.Merged {
-		return false, w.recordReadMerge(ctx, pr, pull, "merged:"+w.mergeabilityEventID(pr, answeredAt))
-	}
-	if pull.State == "closed" {
-		return false, w.recordReadClose(ctx, pr, pull, "closed:"+w.mergeabilityEventID(pr, answeredAt))
+	if ended, err := w.recordReadEnd(ctx, pr, pull, answeredAt); ended {
+		return false, err
 	}
 	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
