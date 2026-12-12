@@ -145,6 +145,9 @@ Under `-timeout 0`, `answered` sets none of these options, so the client keeps t
 In a bounded run, the owner's stationary acknowledgement fake covers the later control write, and the session-consumers client's own fake covers the retried resume write and later resume record.
 The row advances neither acknowledgement clock.
 
+`storedOn` and `newestMsgID` verify the resume records through independent raw connections, each with `conn.JetStream(testnats.MaxWait(t))`.
+`testnats.MaxWait(t)` sets each context's native request wait to the test's shared give-up span, with its existing fallback under `-timeout 0`; the bus clients' `answered` options do not configure these raw connections.
+
 Setup starts follow the same rule as the call under test.
 `setUpJetStream` returns a connection owned by a client built with `answered`, with no credential but what the URL carries.
 `EnsureKeyValue` and `SetKeyValueMaxAge` find that client through `clientOwning` and use its guard, not a guard carried by their context.
