@@ -1,0 +1,244 @@
+package intake
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+// scopeCase is one fact of a type and the scope ScopeOf must answer for it.
+type scopeCase struct {
+	name string
+	fact Fact
+	want treelock.Scope
+}
+
+const (
+	scopeIssue = "ACME-1"
+	scopeRepo  = "acme/widgets"
+)
+
+// wantScopes is the scope of every fact type, by its name: the plan's §2 table. A type a fact
+// names its issue by takes that issue's tree; a pull request event takes its pull request's tree;
+// a push takes its issue's tree or its linked head's trees; a listener's role message takes its
+// claim's tree; every other type runs exclusive.
+func wantScopes() map[string][]scopeCase {
+	pr := treelock.ForPullRequests(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
+	issue := treelock.ForIssues(scopeIssue)
+	exclusive := treelock.Exclusive()
+	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
+	return map[string][]scopeCase{
+		// The ten pull request events, each by its repository and number.
+		"PullRequestOpened":           one(PullRequestOpened{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestSynchronized":     one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestReview":           one(PullRequestReview{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestChecks":           one(PullRequestChecks{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestMergeability":     one(PullRequestMergeability{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestMergeStateUnread": one(PullRequestMergeStateUnread{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestReviewRequests":   one(PullRequestReviewRequests{Repo: scopeRepo, Number: 7}, pr),
+		// A merge tells the open pull requests based on its branch, of any tree (exclusive).
+		"PullRequestMerged":   one(PullRequestMerged{Repo: scopeRepo, Number: 7}, exclusive),
+		"PullRequestClosed":   one(PullRequestClosed{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestDequeued": one(PullRequestDequeued{Repo: scopeRepo, Number: 7}, pr),
+		// A push to an issue's branch takes that issue's tree where it is recorded; a push to any
+		// other branch is a linked head's, which takes every tree with a pull request on it and
+		// allows the read of the open pull requests based on it.
+		"Push": {
+			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: treelock.ForIssueIfRecorded(scopeIssue)},
+			{name: "a linked head", fact: Push{Repo: scopeRepo, Branch: "fix/foo"}, want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", scopeRepo)},
+			{name: "a linked head sent in another repository", fact: Push{Repo: scopeRepo, Branch: "fix/foo", BaseRepo: "acme/old-widgets"},
+				want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", "acme/old-widgets")},
+		},
+		"ListenerWake": {
+			{name: "a role message", fact: ListenerWake{Kind: ListenerWakeRole, Role: "role-token"}, want: treelock.ForClaims("role-token")},
+			{name: "an agent message", fact: ListenerWake{Kind: ListenerWakeAgent, Session: "ses_1"}, want: exclusive},
+			{name: "a followed topic", fact: ListenerWake{Kind: ListenerWakeFollowed, Session: "ses_1"}, want: exclusive},
+			{name: "the listener's ready", fact: ListenerWake{Kind: ListenerWakeReady}, want: exclusive},
+		},
+		// The facts that name their issue.
+		"DefectReport":     one(DefectReport{Issue: scopeIssue}, issue),
+		"DefectWithdrawal": one(DefectWithdrawal{Issue: scopeIssue}, issue),
+		"Handover":         one(Handover{Issue: scopeIssue}, issue),
+		"DispatchIssue":    one(DispatchIssue{Key: scopeIssue}, issue),
+		// An artifact event reads the steps of other roots resting on the document (exclusive).
+		"DispatchArtifact":          one(DispatchArtifact{Key: scopeIssue}, exclusive),
+		"GateAboveDispatch":         one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
+		"PendingBasisRead":          one(PendingBasisRead{Issue: scopeIssue}, issue),
+		"BasisChangesRead":          one(BasisChangesRead{Issue: scopeIssue}, issue),
+		"ReparentRead":              one(ReparentRead{Issue: scopeIssue}, issue),
+		"DispatchAskOpened":         one(DispatchAskOpened{Key: scopeIssue}, issue),
+		"DispatchAskRestored":       one(DispatchAskRestored{Key: scopeIssue}, issue),
+		"DispatchAskClosed":         one(DispatchAskClosed{Key: scopeIssue}, issue),
+		"DispatchAskReply":          one(DispatchAskReply{Key: scopeIssue}, issue),
+		"DispatchApprovalMoved":     one(DispatchApprovalMoved{Key: scopeIssue}, issue),
+		"DispatchClaim":             one(DispatchClaim{Key: scopeIssue}, issue),
+		"DispatchResultChanged":     one(DispatchResultChanged{Key: scopeIssue}, issue),
+		"MergeQueueReadDone":        one(MergeQueueReadDone{Issue: scopeIssue}, issue),
+		"CloseChecksRead":           one(CloseChecksRead{Issue: scopeIssue}, issue),
+		"MergeSnapshotRead":         one(MergeSnapshotRead{Issue: scopeIssue}, issue),
+		"ForwardMergeComputed":      one(ForwardMergeComputed{Issue: scopeIssue}, issue),
+		"MergeRead":                 one(MergeRead{Issue: scopeIssue}, issue),
+		"ConflictConfirmDone":       one(ConflictConfirmDone{Issue: scopeIssue}, issue),
+		"PullRequestLinkReadDone":   one(PullRequestLinkReadDone{Issue: scopeIssue}, issue),
+		"PullRequestBranchReadDone": one(PullRequestBranchReadDone{Issue: scopeIssue}, issue),
+		"PullRequestMissing":        one(PullRequestMissing{Issue: scopeIssue}, issue),
+		"HandoffComplete":           one(HandoffComplete{Issue: scopeIssue}, issue),
+		"BackwardMove":              one(BackwardMove{Issue: scopeIssue}, issue),
+		"RetryOrEscalate":           one(RetryOrEscalate{Issue: scopeIssue}, issue),
+		"RestartPhase":              one(RestartPhase{Issue: scopeIssue}, issue),
+		"SignOff":                   one(SignOff{Issue: scopeIssue}, issue),
+		"GateRegistered":            one(GateRegistered{Issue: scopeIssue}, issue),
+		"PlanGiven":                 one(PlanGiven{Issue: scopeIssue}, issue),
+		"TaskStopped":               one(TaskStopped{Issue: scopeIssue}, issue),
+		"CloseRoot":                 one(CloseRoot{Issue: scopeIssue}, issue),
+		"ClaimFailed":               one(ClaimFailed{Issue: scopeIssue}, issue),
+		"SessionLost":               one(SessionLost{Issue: scopeIssue}, issue),
+		"SessionStoreFault":         one(SessionStoreFault{Issue: scopeIssue}, issue),
+		"ClaimWriteRefused":         one(ClaimWriteRefused{Issue: scopeIssue}, issue),
+		"MemoryGuardKill":           one(MemoryGuardKill{Issue: scopeIssue}, issue),
+		"VolumeNearFull":            one(VolumeNearFull{Issue: scopeIssue}, issue),
+		"ClaimLaunched":             one(ClaimLaunched{Issue: scopeIssue}, issue),
+		"ClaimReady":                one(ClaimReady{Issue: scopeIssue}, issue),
+		"TaskConfirmed":             one(TaskConfirmed{Issue: scopeIssue}, issue),
+		"GateRequestFound":          one(GateRequestFound{Issue: scopeIssue}, issue),
+		// The end of a root's catch-up runs admission's promotion pass in its own transaction.
+		"CatchUpApplied":          one(CatchUpApplied{Issue: scopeIssue}, exclusive),
+		"LingerExpired":           one(LingerExpired{Issue: scopeIssue}, issue),
+		"CheckReport":             one(CheckReport{Issue: scopeIssue}, issue),
+		"CheckWakeDue":            one(CheckWakeDue{Issue: scopeIssue}, issue),
+		"CheckLookEnded":          one(CheckLookEnded{Issue: scopeIssue}, issue),
+		"CheckBound":              one(CheckBound{Issue: scopeIssue}, issue),
+		"RetroReport":             one(RetroReport{Issue: scopeIssue}, issue),
+		"RetroBoundEnded":         one(RetroBoundEnded{Issue: scopeIssue}, issue),
+		"PodBackstopDue":          one(PodBackstopDue{Issue: scopeIssue}, issue),
+		"WorkerSilent":            one(WorkerSilent{Issue: scopeIssue}, issue),
+		"WorkerBackgroundStalled": one(WorkerBackgroundStalled{Issue: scopeIssue}, issue),
+		// The facts that span trees, run an admission pass or are the daemon's own: exclusive.
+		"ChildAdoption":             one(ChildAdoption{}, exclusive),
+		"DispatchConsumerPosition":  one(DispatchConsumerPosition{}, exclusive),
+		"ControllerTick":            one(ControllerTick{}, exclusive),
+		"EntrySweep":                one(EntrySweep{}, exclusive),
+		"LingerDeadline":            one(LingerDeadline{}, exclusive),
+		"OwedPass":                  one(OwedPass{}, exclusive),
+		"ProjectResumed":            one(ProjectResumed{}, exclusive),
+		"SignalDeadline":            one(SignalDeadline{}, exclusive),
+		"P0BoundChanged":            one(P0BoundChanged{}, exclusive),
+		"ControllerMemoryGuardKill": one(ControllerMemoryGuardKill{}, exclusive),
+		"DaemonBooted":              one(DaemonBooted{}, exclusive),
+		"CutoverMergerRepair":       one(CutoverMergerRepair{}, exclusive),
+		"OwnersAcceptanceRepair":    one(OwnersAcceptanceRepair{}, exclusive),
+		"ProjectUpdated":            one(ProjectUpdated{}, exclusive),
+		"ForeignIssue":              one(ForeignIssue{}, exclusive),
+		"RankDecisionRead":          one(RankDecisionRead{}, exclusive),
+		"RankExpired":               one(RankExpired{}, exclusive),
+		"BasePush":                  one(BasePush{Repo: scopeRepo, Branch: "main"}, exclusive),
+	}
+}
+
+// factTypes is every type of this package's production files with a namedIssue method, the
+// method every Fact has.
+func factTypes(t *testing.T) []string {
+	t.Helper()
+	dir, err := testcheckout.Path(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var names []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := parser.ParseFile(fset, name, source, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			function, ok := decl.(*ast.FuncDecl)
+			if !ok || function.Recv == nil || function.Name.Name != "namedIssue" || len(function.Recv.List) != 1 {
+				continue
+			}
+			receiver := function.Recv.List[0].Type
+			if star, ok := receiver.(*ast.StarExpr); ok {
+				receiver = star.X
+			}
+			if ident, ok := receiver.(*ast.Ident); ok {
+				names = append(names, ident.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Every fact type takes the scope §2 of the plan gives it (ScopeOf): the walk of the package's
+// source finds every type with a namedIssue method, and each must be in wantScopes, whose facts
+// ScopeOf must answer as it says. A type added without a row fails here, so its scope is decided
+// rather than left to the default. The control is that the walk finds at least 80 types.
+func TestEveryFactTypeHasItsScope(t *testing.T) {
+	t.Parallel()
+	types := factTypes(t)
+	if len(types) < 80 {
+		t.Fatalf("the walk found %d fact types, want at least 80: it cannot see the package's facts", len(types))
+	}
+	want := wantScopes()
+	for _, name := range types {
+		cases, ok := want[name]
+		if !ok {
+			t.Errorf("fact type %s has no row in wantScopes: decide its scope", name)
+			continue
+		}
+		for _, c := range cases {
+			if got := reflect.TypeOf(c.fact).Name(); got != name {
+				t.Errorf("the row of %s holds a %s", name, got)
+			}
+			if got := ScopeOf(c.fact); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("ScopeOf(%s %s) = %+v, want %+v", name, c.name, got, c.want)
+			}
+		}
+	}
+	for name := range want {
+		if !slices.Contains(types, name) {
+			t.Errorf("wantScopes holds %s, which the walk did not find as a fact type", name)
+		}
+	}
+}
+
+// A scope override answers its scope for the facts it accepts and leaves every other fact to
+// ScopeOf's own rule, and its restore puts the rule back.
+func TestAScopeOverrideAnswersOnlyTheFactsItAccepts(t *testing.T) {
+	// Not parallel: UseScopeOverride sets the process's one override.
+	restore := UseScopeOverride(func(fact Fact) (treelock.Scope, bool) {
+		if _, ok := fact.(Push); ok {
+			return treelock.Exclusive(), true
+		}
+		return treelock.Scope{}, false
+	})
+	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.Exclusive()) {
+		t.Errorf("ScopeOf(Push) under the override = %+v, want exclusive", got)
+	}
+	if got := ScopeOf(DispatchIssue{Key: scopeIssue}); !reflect.DeepEqual(got, treelock.ForIssues(scopeIssue)) {
+		t.Errorf("ScopeOf(DispatchIssue) under the override = %+v, want its own rule", got)
+	}
+	restore()
+	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.ForIssueIfRecorded(scopeIssue)) {
+		t.Errorf("ScopeOf(Push) after the restore = %+v, want its own rule", got)
+	}
+}
