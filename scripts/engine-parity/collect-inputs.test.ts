@@ -107,6 +107,7 @@ test("generated inputs run the base generators after the head removes them", () 
     const out = join(scratch, "out");
     const generators = join(base, "packages/envoy/internal/dispatch/pmdoc/gen");
     mkdirSync(head);
+    mkdirSync(out);
     mkdirSync(generators, { recursive: true });
     const names = ["delimiter", "exhaustive", "indented-code", "leaf-marks", "reference", "url"];
     for (const name of names) {
