@@ -144,6 +144,39 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
+      - name: Preload the pinned judge image and declare its run settings
+        id: judge-inputs
+        timeout-minutes: 17
+        shell: bash
+        env:
+          SKILL_SCENARIOS_DOCKER_TIMEOUT: "240"
+        run: bash .github/scripts/pi-legion-runtime-inputs.sh
+      - name: Capture and compare real runtime-input fixtures before setup
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PI_RUNTIME_IMAGES: ${{ steps.judge-inputs.outputs.images }}
+          PI_RUNTIME_SETTINGS: ${{ steps.judge-inputs.outputs.settings }}
+          PI_RUNTIME_SERVICES: ${{ toJSON(job.services) }}
+          PI_RUNTIME_REQUIRE_TOOLS: &pi-runtime-required >-
+            omp python3 python libpq docker docker_daemon jj git jq flock tmux node
+            ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname env
+            find gcc getent grep gzip head id ld ln ls mkdir mkfifo mktemp mv openssl paste
+            pgrep pkg-config ps readlink realpath rm rmdir sed seq setsid sh sha256sum sleep
+            sort stat tail tar tee timeout touch tr uname unzip wc xargs
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          python3 .github/scripts/pi-runtime-fixtures.py capture --out "$RUNNER_TEMP/pi-runtime-fixtures"
+      - name: Retain runtime-input fixtures and comparison diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-runtime-fixtures
+          path: ${{ runner.temp }}/pi-runtime-fixtures
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -153,20 +186,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           # Retain the derived Go build cache; with_tools replaces the SDK and module authority.
           export-go-env: 'true'
-          require-tools: >-
-            omp python3 python libpq docker docker_daemon jj git jq flock tmux node
-            ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname env
-            find gcc getent grep gzip head id ld ln ls mkdir mkfifo mktemp mv openssl paste
-            pgrep pkg-config ps readlink realpath rm rmdir sed seq setsid sh sha256sum sleep
-            sort stat tail tar tee timeout touch tr uname unzip wc xargs
-      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
-      - name: Preload the pinned judge image and declare its run settings
-        id: judge-inputs
-        timeout-minutes: 17
-        shell: bash
-        env:
-          SKILL_SCENARIOS_DOCKER_TIMEOUT: "240"
-        run: bash .github/scripts/pi-legion-runtime-inputs.sh
+          require-tools: *pi-runtime-required
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`

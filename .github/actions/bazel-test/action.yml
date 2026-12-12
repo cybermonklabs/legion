@@ -285,11 +285,35 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        # The steps below read each test.log the BEP file names from the runner's disk. With the
-        # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
-          --target_pattern_file="$out/targets.txt"
+        extra+=(--nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
+          --remote_download_outputs=all "--execution_log_compact_file=$out/execution-log.binpb.zst" \
+          "--build_event_json_file=$out/bep.json" --nobuild_event_json_file_path_conversion \
+          "--target_pattern_file=$out/targets.txt")
+        if [ "$JOB/$UNIT/$LEG" = pi-legion/pi-legion/1 ]; then
+          # Scratch-only, same-shell prebuild, canaries, restriction and restoration.
+          # shellcheck source=.github/scripts/pi-ownership-pilot.sh
+          source .github/scripts/pi-ownership-pilot.sh
+          pilot_prepare
+          pilot_enter
+          # The shared identity bootstrap records this child's start ticks before exec.
+          pilot_test_starting=true
+          sh -c "$record_pid_sh" record-pid "$pilot_proof/test-client.identity" \
+            bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" &
+          pilot_test_pid=$!
+          pilot_wait
+        elif [ "$JOB/$UNIT/$LEG" = text-checks/text-checks/1 ]; then
+          python3 .github/scripts/pi-ownership-pilot.py require-text --targets "$out/targets.txt"
+          python3 .github/scripts/own-servers-capture.py metadata \
+            --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \
+            --bazel-command "$COMMAND" -- "${flags[@]}" "${extra[@]}"
+          status=0
+          bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" || status=$?
+          python3 .github/scripts/pi-ownership-receipts.py bep-environment --out "$out" --phase all
+          exit "$status"
+        else
+          echo "::error::scratch capture admits only Pi leg 1 and text-checks leg 1" >&2
+          exit 1
+        fi
 
     # The leg records its own head: on a pull request github.sha is the merge commit, artifact
     # names carry no attempt and the upload overwrites, so a consumer otherwise cannot tell

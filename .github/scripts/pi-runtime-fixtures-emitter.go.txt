@@ -1,0 +1,109 @@
+// Scratch diagnostic only. Copy to RUNNER_TEMP/main.go and build with the selected host Go.
+// The production CLI runs separately; this program exposes only successful public computations.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
+	"github.com/sjawhar/legion/tools/bazelci/runtimeinputs"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	out := flag.String("out", "", "owned diagnostic directory")
+	servicesText := flag.String("services-json", "{}", "job services")
+	imagesText := flag.String("images-json", "{}", "extra images")
+	settingsText := flag.String("settings-json", "{}", "extra settings")
+	dockerText := flag.String("docker-images-json", "{}", "preloaded images")
+	root := flag.String("root", ".", "checkout root")
+	var required []string
+	flag.Func("require", "required input", func(value string) error {
+		required = append(required, value)
+		return nil
+	})
+	// Kind is last, so the standard flag parser sees every option.
+	flag.Parse()
+	if *out == "" || flag.NArg() != 1 {
+		return fmt.Errorf("emitter needs --out DIR [identical writer options] KIND")
+	}
+	values := map[string]any{}
+	order := []string{}
+	var services, images, settings, named map[string]any
+	var err error
+	switch flag.Arg(0) {
+	case "checkout":
+		value, err := runtimeinputs.Checkout(*root)
+		if err != nil {
+			return err
+		}
+		values["LEGION_CHECKOUT_STATE"] = value
+		order = append(order, "LEGION_CHECKOUT_STATE")
+	case "runner":
+		host, err := runtimeinputs.CurrentHost()
+		if err != nil {
+			return err
+		}
+		value, err := runtimeinputs.Runner(host)
+		if err != nil {
+			return err
+		}
+		if err := runtimeinputs.Require(value, required); err != nil {
+			return err
+		}
+		values["LEGION_RUNNER_TOOLS"] = value
+		order = append(order, "LEGION_RUNNER_TOOLS")
+	case "services":
+		if services, err = runtimeinputs.ParseObject(*servicesText); err != nil {
+			return err
+		}
+		if images, err = runtimeinputs.ParseObject(*imagesText); err != nil {
+			return err
+		}
+		if settings, err = runtimeinputs.ParseObject(*settingsText); err != nil {
+			return err
+		}
+		if named, err = runtimeinputs.ParseObject(*dockerText); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown fixture kind")
+	}
+	if flag.Arg(0) != "checkout" {
+		imageValue, settingValue, err := runtimeinputs.Services(services, runtimeinputs.DockerInspect, images, settings, named, runtimeinputs.DockerImageInspect)
+		if err != nil {
+			return err
+		}
+		values["LEGION_SERVICE_IMAGES"], values["LEGION_SERVICE_SETTINGS"] = imageValue, settingValue
+		order = append(order, "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS")
+	}
+	if err := os.MkdirAll(*out, 0700); err != nil {
+		return err
+	}
+	var assignments string
+	for _, name := range order {
+		canonical, err := inputidentity.Canonical(values[name])
+		if err != nil {
+			return err
+		}
+		identity, err := inputidentity.Identity(values[name])
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(*out, name+".canonical.json"), canonical, 0600); err != nil {
+			return err
+		}
+		assignments += name + "=" + identity + "\n"
+	}
+	_, err = fmt.Print(assignments)
+	return err
+}
