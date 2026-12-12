@@ -1,0 +1,598 @@
+package nativeclient
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The Inputs a Machine takes and the Effects it returns. Each Input names its context and carries
+// Now, the moment it happened on the driver's clock; the machine reads Now only to place the timers
+// it arms. Each Effect is one thing the driver does, in the order the machine returns them.
+
+// Input is one event of a context, or of the whole session. Only this package's types are Inputs.
+type Input interface {
+	// contextID is the context the input is of, "" for an input of the whole session, and when
+	// its Now.
+	contextID() string
+	when() time.Time
+}
+
+// Subscribed is the confirmation, by a flush, of the context's live subscription: on first connect
+// and on each reconnect. The machine holds no mailbox_stream_id until it has the answer of a tail
+// request it sent after this.
+type Subscribed struct {
+	Now     time.Time
+	Context string
+}
+
+// Disconnected is the loss of the context's connection. The buffered frames and the requests in
+// progress go with it; the host's answer and the position write in flight do not.
+type Disconnected struct {
+	Now     time.Time
+	Context string
+}
+
+// LiveMessage is one message on the context's live subject, as NATS delivered it: its header
+// (a nats.Header) and its body. The machine decodes it itself and counts each message it drops.
+type LiveMessage struct {
+	Now     time.Time
+	Context string
+	Header  map[string][]string
+	Data    []byte
+}
+
+// TailAnswer is the answer to a SendTail request.
+type TailAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupTailAnswer
+	// RestoredThrough is the restored_through a tail answer for a new mailbox identity names: the
+	// restored stream's last sequence while its writers were held, so a copy at or below it is one
+	// the restore kept and a copy above it is new. nil is an answer that names none. The catch-up
+	// answer's contract does not carry the field yet; the driver fills it from the decoded answer
+	// once it does. On the stream_replaced path the context's activation point is its registration
+	// marker in force when that marker is stored above RestoredThrough, and otherwise the first
+	// rebuild_complete marker stored above it; with none named, no marker activates the context,
+	// which waits rather than guess which markers the restore kept.
+	RestoredThrough *uint64
+}
+
+// CatchupAnswer is the answer to a SendCatchup or a SendRoleCatchup request, which comes after the
+// read's last frame; the request id it names says which.
+type CatchupAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupCatchupAnswer
+}
+
+// RegistrationAnswer is the answer to a SendRegistration request.
+type RegistrationAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupRegisterAnswer
+}
+
+// RequestFailed is a request the driver could not send, or that ended with no answer on the
+// driver's side (no responders, a closed connection): the request of verb Verb whose id is
+// RequestID, a role read's under the verb catchup.
+type RequestFailed struct {
+	Now       time.Time
+	Context   string
+	Verb      listenerwire.CatchupVerb
+	RequestID string
+}
+
+// HostAnswer is the host's answer to the Deliver or ReportGap effect of ticket Ticket.
+type HostAnswer struct {
+	Now     time.Time
+	Context string
+	Ticket  uint64
+	Outcome HostOutcome
+}
+
+// PositionWritten confirms that the WritePosition effect Write is durable in the bucket.
+type PositionWritten struct {
+	Now     time.Time
+	Context string
+	Write   uint64
+}
+
+// PositionWriteFailed reports that the WritePosition effect Write did not reach the bucket.
+type PositionWriteFailed struct {
+	Now     time.Time
+	Context string
+	Write   uint64
+}
+
+// RoleHeld is a role lease the context holds, as a claim answer names it: the role, its epoch
+// pair and each project's committed role position. At the pair the context holds it raises the
+// positions; at another pair it starts a new epoch, which inherits no receipt of the old one and
+// reads each role mailbox again from the position it names.
+type RoleHeld struct {
+	Now     time.Time
+	Context string
+	Role    HeldRole
+}
+
+// ReceiptAnswer is the role service's answer to the SendReceipt effect Attempt, as
+// native.DecodeRoleReceiptAnswer took it, with the request it answers.
+type ReceiptAnswer struct {
+	Now     time.Time
+	Context string
+	Attempt uint64
+	Request native.RoleReceiptRequest
+	Answer  native.RoleReceiptAnswer
+}
+
+// LeaseAnswer is the answer to the ReadLease effect Attempt, as native.DecodeRoleLeaseRead took
+// it.
+type LeaseAnswer struct {
+	Now     time.Time
+	Context string
+	Attempt uint64
+	Read    native.RoleLeaseRead
+}
+
+// DeadLetterAnswer is the answer to a SendDeadLetter request.
+type DeadLetterAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupDeadLetterAnswer
+}
+
+// RetirementAnswer is the answer to a SendRetirement request.
+type RetirementAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupRetireAnswer
+}
+
+// ChangeScope moves the session from its context From to the new context To, in the order of a
+// scope change: To registers; From's handler stops, and From's last position write becomes
+// durable; To reads its merged view until read_seq reaches its activation point; From retires on
+// its own connection, and a Close of that connection follows the retirement's final answer. To
+// reads without waiting for From's retirement, so a failed one blocks nothing, and From retires
+// only once To's registration is in force, so no mail reaches neither. To is a new context: it
+// names no position, no activation and no role, and starts mailbox_seq and read_seq at 0 with no
+// earlier context's source_seq. The driver subscribes To's live subject and confirms it with
+// Subscribed.
+type ChangeScope struct {
+	Now  time.Time
+	From string
+	To   ContextConfig
+}
+
+// EndSession ends the session itself, which the host calls when the session ends and never at a
+// suspension. The machine stops every context's registration, its registration again after a
+// retired or unknown tail answer and its recovery on reconnect, gives the host nothing more and
+// sends no other request; it sends the retirement of every context at once, each on its own
+// connection as soon as that connection is up, and asks again after an unavailable answer. Once
+// every retirement has its final answer it reports every answer (EndReport) and closes the
+// session's connection (Close). A context whose retirement fails stays registered.
+type EndSession struct {
+	Now time.Time
+}
+
+// Suspend stops the machine for a session that returns later under the same id: it retires no
+// context, so each stays registered and its mail waits in its mailbox; the machine closes the
+// session's connection (Close) and takes no input after it.
+type Suspend struct {
+	Now time.Time
+}
+
+// TimerFired is a timer an Arm effect set, reaching its time. A timer the machine disarmed or
+// armed again for a later time changes nothing when it fires.
+type TimerFired struct {
+	Now   time.Time
+	Timer Timer
+}
+
+func (in Subscribed) contextID() string          { return in.Context }
+func (in Disconnected) contextID() string        { return in.Context }
+func (in LiveMessage) contextID() string         { return in.Context }
+func (in TailAnswer) contextID() string          { return in.Context }
+func (in CatchupAnswer) contextID() string       { return in.Context }
+func (in RegistrationAnswer) contextID() string  { return in.Context }
+func (in RequestFailed) contextID() string       { return in.Context }
+func (in HostAnswer) contextID() string          { return in.Context }
+func (in PositionWritten) contextID() string     { return in.Context }
+func (in PositionWriteFailed) contextID() string { return in.Context }
+func (in RoleHeld) contextID() string            { return in.Context }
+func (in ReceiptAnswer) contextID() string       { return in.Context }
+func (in LeaseAnswer) contextID() string         { return in.Context }
+func (in DeadLetterAnswer) contextID() string    { return in.Context }
+func (in RetirementAnswer) contextID() string    { return in.Context }
+func (in ChangeScope) contextID() string         { return in.From }
+func (in EndSession) contextID() string          { return "" }
+func (in Suspend) contextID() string             { return "" }
+func (in TimerFired) contextID() string          { return in.Timer.Context }
+
+func (in Subscribed) when() time.Time          { return in.Now }
+func (in Disconnected) when() time.Time        { return in.Now }
+func (in LiveMessage) when() time.Time         { return in.Now }
+func (in TailAnswer) when() time.Time          { return in.Now }
+func (in CatchupAnswer) when() time.Time       { return in.Now }
+func (in RegistrationAnswer) when() time.Time  { return in.Now }
+func (in RequestFailed) when() time.Time       { return in.Now }
+func (in HostAnswer) when() time.Time          { return in.Now }
+func (in PositionWritten) when() time.Time     { return in.Now }
+func (in PositionWriteFailed) when() time.Time { return in.Now }
+func (in RoleHeld) when() time.Time            { return in.Now }
+func (in ReceiptAnswer) when() time.Time       { return in.Now }
+func (in LeaseAnswer) when() time.Time         { return in.Now }
+func (in DeadLetterAnswer) when() time.Time    { return in.Now }
+func (in RetirementAnswer) when() time.Time    { return in.Now }
+func (in ChangeScope) when() time.Time         { return in.Now }
+func (in EndSession) when() time.Time          { return in.Now }
+func (in Suspend) when() time.Time             { return in.Now }
+func (in TimerFired) when() time.Time          { return in.Now }
+
+// HostOutcome is the host handler's answer for one copy or gap.
+type HostOutcome string
+
+const (
+	// HostApplied: the host's durable record now holds the message, or the gap it showed.
+	HostApplied HostOutcome = "applied"
+	// HostAlreadyApplied: the host's durable record already held it; the host showed nothing again.
+	HostAlreadyApplied HostOutcome = "already_applied"
+	// HostWait: the host cannot answer yet (its authority is unavailable); nothing advances.
+	HostWait HostOutcome = "wait"
+	// HostError: the host failed; nothing advances.
+	HostError HostOutcome = "error"
+)
+
+// Effect is one thing the driver does for the machine. Only this package's types are Effects.
+type Effect interface{ effect() }
+
+// SendTail sends a tail check, envoy.catchup.v1.tail.session.<sid>.<ctx>.
+type SendTail struct {
+	Context string
+	Request listenerwire.CatchupTailRequest
+}
+
+// SendCatchup sends a catch-up read, envoy.catchup.v1.catchup.session.<sid>.<ctx>: the merged view
+// from read_seq before the context's activation point, its own mailbox from mailbox_seq after it.
+type SendCatchup struct {
+	Context string
+	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendRoleCatchup sends an ordered read of one held role mailbox through the context's catch-up
+// endpoint, envoy.catchup.v1.catchup.session.<sid>.<ctx>: Request is an own-mailbox read after its
+// MailboxSeq, the role mailbox's cursor, and Project and Role name the mailbox, for which the
+// catch-up request has no field of its own. Its frames come on the context's live subject as
+// catch-up frames of that mailbox, and its answer as a CatchupAnswer naming Request.RequestID. No
+// contract declares that request yet, so a Session puts none on the wire, and refuses a held role
+// (SessionConfig.Roles): role delivery waits for the role catch-up contract.
+type SendRoleCatchup struct {
+	Context string
+	Project string
+	Role    string
+	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendReceipt sends one role receipt, envoy.roles.v1.receipt.session.<sid>.<ctx>: a handled copy's,
+// or the refusal receipt of a copy the context refused permanently, whose Request carries the
+// refusal. The driver answers with ReceiptAnswer naming Attempt; each send of a receipt, a resend
+// of the same one too, is an attempt of its own.
+type SendReceipt struct {
+	Context string
+	Attempt uint64
+	Request native.RoleReceiptRequest
+}
+
+// ReadLease reads the lease of the role a role mailbox is of, envoy.roles.v1.read.session.<sid>.<ctx>,
+// with Request, that mailbox's role and project, as its body. The driver answers with LeaseAnswer
+// naming Attempt.
+type ReadLease struct {
+	Context string
+	Attempt uint64
+	Request native.RoleLeaseReadRequest
+}
+
+// SendRegistration sends the context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>.
+// A retry of the same registration keeps its request id, so the service answers it the same.
+type SendRegistration struct {
+	Context string
+	Request listenerwire.CatchupRegisterRequest
+}
+
+// SendDeadLetter sends a permanent refusal to the catch-up service's dead-letter intake,
+// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence, which the
+// service reads itself, and why. The refused copy is passed, and its position moves, only once a
+// DeadLetterAnswer with a result says the dead letter is durable; each attempt has a request id of
+// its own.
+type SendDeadLetter struct {
+	Context string
+	Request listenerwire.CatchupDeadLetterRequest
+}
+
+// SendRetirement sends the context's retirement, envoy.catchup.v1.retire.session.<sid>.<ctx>, on
+// the context's own connection; each attempt has a request id of its own.
+type SendRetirement struct {
+	Context string
+	Request listenerwire.CatchupRetireRequest
+}
+
+// EndReport is what the session end reports once every context's retirement has its final
+// answer: every answer the service gave, an unavailable one and its retry's answer included, in
+// the order they came. A Close of the session's connection follows it.
+type EndReport struct {
+	Retirements []RetirementReport
+}
+
+// RetirementReport is one answer to a retirement: the context, when the attempt it answers was
+// sent and when its answer came, on the driver's clock, and the answer.
+type RetirementReport struct {
+	Context    string
+	SentAt     time.Time
+	AnsweredAt time.Time
+	Answer     listenerwire.CatchupRetireAnswer
+}
+
+// Close closes a connection: with Context "", the session's, at its end after the EndReport or at
+// a suspension; after a scope change, the old context Context's, once its retirement has its final
+// answer. The machine holds no state of a closed context and takes no input after the session's
+// Close.
+type Close struct {
+	Context string
+}
+
+// Deliver gives one copy to the host handler. The host answers with HostAnswer naming Ticket.
+type Deliver struct {
+	Context string
+	Ticket  uint64
+	Copy    Copy
+}
+
+// ReportGap shows one gap to the host, as a gap and never as a handled message. The host answers
+// with HostAnswer naming Ticket once its record holds the gap.
+type ReportGap struct {
+	Context string
+	Ticket  uint64
+	Gap     Gap
+}
+
+// WritePosition writes the context's position to envoy_session_positions (key <sid>.<ctx>). The
+// driver answers with PositionWritten or PositionWriteFailed naming Write.
+type WritePosition struct {
+	Context  string
+	Write    uint64
+	Position native.NativePosition
+}
+
+// Arm sets Timer to fire at At, replacing any earlier time it was set for.
+type Arm struct {
+	Timer Timer
+	At    time.Time
+}
+
+// Disarm cancels Timer.
+type Disarm struct {
+	Timer Timer
+}
+
+// Count counts one thing the machine dropped, or one answer it did not take: Reason is one of the
+// Count* words, and Detail says more where a reason has more to say (a FrameError's reason, a
+// refusal's code).
+type Count struct {
+	Context string
+	Reason  string
+	Detail  string
+}
+
+func (SendTail) effect()         {}
+func (SendCatchup) effect()      {}
+func (SendRoleCatchup) effect()  {}
+func (SendRegistration) effect() {}
+func (SendDeadLetter) effect()   {}
+func (SendRetirement) effect()   {}
+func (SendReceipt) effect()      {}
+func (ReadLease) effect()        {}
+func (Deliver) effect()          {}
+func (ReportGap) effect()        {}
+func (WritePosition) effect()    {}
+func (EndReport) effect()        {}
+func (Close) effect()            {}
+func (Arm) effect()              {}
+func (Disarm) effect()           {}
+func (Count) effect()            {}
+
+// The reasons of a Count.
+const (
+	// CountFrameRefused: native.DecodeFrame refused the message; Detail is the FrameError's reason.
+	// An operator replay's frame whose replay header names no operator identity counts too, with
+	// Detail native.RefusalInvalidHeader.
+	CountFrameRefused = "frame_refused"
+	// CountWrongMailbox: the frame names a mailbox the context may not read.
+	CountWrongMailbox = "wrong_mailbox"
+	// CountEnvelopeRefused: a copy's body is no envelope. A permanent refusal, whose dead letter, or
+	// a role copy's refusal receipt, names this reason and its decoder's error; a replay's copy is
+	// dropped. Detail is the error.
+	CountEnvelopeRefused = "envelope_refused"
+	// CountAgentInputRefused: a copy of the daemon's agent-input family the host must not see
+	// (native.ReadOrigin). A permanent refusal, whose dead letter, or a role copy's refusal receipt,
+	// names this reason and its case; a replay's copy is dropped. Detail is the case, one of the
+	// native.AgentInputRefusal* words.
+	CountAgentInputRefused = native.AgentInputRefused
+	// CountWrongIdentity: a tail answer named another mailbox_stream_id than the frame's.
+	CountWrongIdentity = "wrong_identity"
+	// CountChainBreak: a catch-up frame whose Nats-Last-Sequence is not its request's chain head.
+	CountChainBreak = "chain_break"
+	// CountStaleFrame: a catch-up frame of no pending attempt.
+	CountStaleFrame = "stale_frame"
+	// CountStaleAnswer: an answer that names no pending request, or one already answered; Detail
+	// names what it answers (a catch-up verb, "host", "position", "receipt" or "lease").
+	CountStaleAnswer = "stale_answer"
+	// CountBufferOverflow: a frame discarded by a full live buffer.
+	CountBufferOverflow = "buffer_overflow"
+	// CountDisconnected: a buffered frame discarded with the connection.
+	CountDisconnected = "disconnected"
+	// CountDuplicate: a frame at or behind the context's position; it raises repeats. A role copy
+	// at or behind where its mailbox's stored order is passed counts too, and raises nothing.
+	CountDuplicate = "duplicate"
+	// CountNotInView: a frame of another mailbox after the context's activation point, which its
+	// view no longer reads.
+	CountNotInView = "not_in_view"
+	// CountRefusal: a service refusal the machine does not retry at its interval, Detail its code;
+	// an answer with neither result nor refusal, Detail "no result"; or a role read's gap whose
+	// digest native.GapDigest refused, Detail its error.
+	CountRefusal = "refusal"
+	// CountUnknownContext: an input naming a context the machine does not hold.
+	CountUnknownContext = "unknown_context"
+	// CountInvalidScopeChange: a ChangeScope the machine cannot take; Detail says why.
+	CountInvalidScopeChange = "invalid_scope_change"
+	// CountSessionEnded: an input after the session's Close, at its end or a suspension.
+	CountSessionEnded = "session_ended"
+	// CountReplayDropped: an operator replay's frame that carries no copy, which a replay shows the
+	// host no more; Detail is its item type.
+	CountReplayDropped = "replay_dropped"
+	// CountWrongPair: a role frame naming another holder or epoch pair than the lease the context
+	// holds, or one of a role whose held pair ended, Detail its Envoy-Frame-Request; or a buffered
+	// role frame dropped when the held pair ends or a new epoch comes, Detail "ended" or "epoch".
+	CountWrongPair = "wrong_pair"
+	// CountRoleEnded: a receipt refusal, or a lease read naming another holder or pair, ended the
+	// held pair with its pending and queued receipts; Detail is the refusal's reason or what the
+	// lease read named.
+	CountRoleEnded = "role_ended"
+	// CountPredecessorMissing: a complete role read that brought neither the item a frame's
+	// predecessor names nor a gap for it; the mailbox is read again after Periods.Retry.
+	CountPredecessorMissing = "predecessor_missing"
+	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
+	// holds; Detail says which.
+	CountInvalidRole = "invalid_role"
+)
+
+// Copy is one copy as the host handler receives it: its mailbox and sequence, its publication
+// digest, its verified origin, whether it is an operator's replay, and its decoded envelope.
+type Copy struct {
+	MailboxSubject    string
+	MailboxSeq        uint64
+	PublicationDigest string
+	// Origin is the verified origin native.ReadOrigin reads from the accepted frame alone: the
+	// Envoy-Origin-Subject and Envoy-Origin-Project fan-out or the role service wrote, and for the
+	// daemon's agent-input family alone the parsed token, session, kind and version. No body field,
+	// stated sender or publisher's header goes into it.
+	Origin native.Origin
+	// Replay is the operator identity of a replay frame's listenerwire.CatchupReplayHeader, ""
+	// for every other copy. A replay moves no position, and the host's answer for it writes nothing.
+	Replay   string
+	Envelope listenerwire.Envelope
+}
+
+// The gap kinds the machine reports beside the mailbox gap kinds of native (GapKindRetention,
+// GapKindStreamReplaced, GapKindRepositoryWithheld): a context the tail check answers retired or
+// unknown.
+const (
+	GapContextRetired = "context_retired"
+	GapContextUnknown = "context_unknown"
+)
+
+// Gap is one gap the host is shown.
+type Gap struct {
+	// Kind is native.GapKindRetention, native.GapKindStreamReplaced,
+	// native.GapKindRepositoryWithheld, GapContextRetired or GapContextUnknown, and for a role
+	// mailbox's gap native.GapKindExpired, native.GapKindLost, native.GapKindRetention or
+	// native.GapKindStreamReplaced.
+	Kind string
+	// MailboxStreamID is the mailbox stream identity the gap is under: for stream_replaced, the
+	// new one.
+	MailboxStreamID string
+	// MailboxSubject and MailboxSeq name the gap marker a mailbox stores, and are empty for a gap
+	// the machine learned from an answer; a role mailbox's gap names its mailbox always.
+	MailboxSubject string
+	MailboxSeq     uint64
+	// FirstSeq is a read's retention gap's first sequence: the first copy it returned above the
+	// watermark, or its tail plus one.
+	FirstSeq uint64
+	// RetirementSeq is the sequence of the retirement record a context_retired gap is from.
+	RetirementSeq uint64
+	// RoleGap is a role message's gap: its form, its covered current-history sequence or its
+	// retention descriptor's interval, and its gap digest (native.GapDigest or
+	// native.GapRangeDigest), which keys the receiver's durable gap record. It is nil for a
+	// session mailbox's gap and for a role mailbox's stream_replaced gap.
+	RoleGap *native.FrameGap
+}
+
+// TimerKind names what a timer waits for.
+type TimerKind string
+
+const (
+	// TimerHeartbeat is the context's next tail check (Periods.Heartbeat).
+	TimerHeartbeat TimerKind = "heartbeat"
+	// TimerTail is the deadline of a tail request's answer, or the retry of a refused one.
+	TimerTail TimerKind = "tail"
+	// TimerCatchup is the deadline of a catch-up attempt's answer (Periods.CatchupAnswer), or the
+	// retry of a refused one.
+	TimerCatchup TimerKind = "catchup"
+	// TimerRegistration is the deadline of a registration's answer, or the retry of a refused one.
+	TimerRegistration TimerKind = "registration"
+	// TimerHost is the retry of a copy or gap the host answered wait or error for.
+	TimerHost TimerKind = "host"
+	// TimerWrite is the retry of a position write that failed.
+	TimerWrite TimerKind = "write"
+	// TimerRepeats is the write of a raised repeats count, one second after a duplicate.
+	TimerRepeats TimerKind = "repeats"
+	// TimerRoleRead is the deadline of a role read's answer (Periods.CatchupAnswer), or the retry
+	// of a refused, failed or unexplained one.
+	TimerRoleRead TimerKind = "role_read"
+	// TimerReceipt is the deadline of a role receipt's answer (Periods.RoleAnswer), or the wait a
+	// retry answer's retry_after_ms asks for before the same receipt goes again.
+	TimerReceipt TimerKind = "receipt"
+	// TimerLease is the deadline of a lease read's answer (Periods.RoleAnswer).
+	TimerLease TimerKind = "lease"
+	// TimerDeadLetter is the deadline of a dead letter's answer (Periods.CatchupAnswer), or the
+	// retry of a refused or failed one.
+	TimerDeadLetter TimerKind = "dead_letter"
+	// TimerRetirement is the deadline of a retirement's answer (Periods.CatchupAnswer), or the
+	// retry of an unavailable or failed one.
+	TimerRetirement TimerKind = "retirement"
+)
+
+// Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.
+type Timer struct {
+	Kind    TimerKind
+	Context string
+	// Mailbox is the role mailbox subject of a role mailbox's timer (TimerHost, TimerRoleRead,
+	// TimerReceipt and TimerLease), "" for the context's own.
+	Mailbox string
+}
+
+// ContextView is a copy of one context's state: the fields of the delivery-promise model's Client
+// record, so the model's replay can compare them after each step, and the position the machine
+// holds.
+type ContextView struct {
+	// Subscribed is a confirmed live subscription (the model's st "up" or "waiting"), and
+	// HostWaiting a copy or gap the host answered wait or error for (st "waiting").
+	Subscribed  bool
+	HostWaiting bool
+	// Held is the mailbox_stream_id the context holds from a tail answer, "" while it holds none.
+	Held string
+	// The position (the model's sid, mseq, rseq, reg and srcSeq): MailboxStreamID is the identity
+	// every value below is bound to.
+	MailboxStreamID string
+	MailboxSeq      uint64
+	ReadSeq         uint64
+	RegistrationSeq uint64
+	SourceStreamID  string
+	SourceSeq       uint64
+	// AccountedSeq and AccountedAt are the retention watermark (the model's accAt), AccountedAt
+	// zero while it is void.
+	AccountedSeq uint64
+	AccountedAt  time.Time
+	Repeats      uint64
+	// Registered is a registration in force the machine knows of.
+	Registered bool
+	// Activated is read_seq at or past the context's activation point.
+	Activated bool
+	// Reading is a catch-up read in progress: wanted, or an attempt pending (the model's reading).
+	Reading bool
+	// GapDue is a read in progress whose retention gap is due before its first copy above the
+	// watermark (the model's gapFlag).
+	GapDue bool
+	// Live holds the mailbox sequences of the republished frames the context buffers, in arrival
+	// order (the model's live).
+	Live []uint64
+}

@@ -1,0 +1,764 @@
+package nativeclient
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The machine is pure: it starts no goroutine, reads no clock, does no I/O and draws no random
+// number. Every Input carries the moment it happened (Now), every wait is an Effect (Arm) that comes
+// back as a TimerFired input, and the one source of request ids is Config.NewRequestID. The NATS
+// adapter that drives a session and the replay of the delivery-promise model therefore drive the
+// same rules, one Input at a time, and a test drives each rule with no real period.
+//
+// A context's work runs one item at a time, in order: one copy or gap is with the host, or one
+// position write is in flight, and the next waits for it. So a receipt is durable before the next
+// message counts as received, and a reset of the view (a new registration, a replaced stream)
+// never meets a copy of the view it replaces. Each role mailbox the context holds runs its own
+// items the same way, beside the context's, and its receipts one at a time (machine_roles.go).
+
+const (
+	// DefaultHeartbeat is the tail check's period when Periods.Heartbeat is zero.
+	DefaultHeartbeat = time.Minute
+	// DefaultBufferFrames and DefaultBufferBytes bound a context's live buffer when the Config's
+	// bounds are zero.
+	DefaultBufferFrames = 1024
+	DefaultBufferBytes  = 64 << 20
+	// DefaultReadBound and DefaultClockSkew are the catch-up service's D and S defaults.
+	DefaultReadBound = 5 * time.Minute
+	DefaultClockSkew = 5 * time.Minute
+	// DefaultRoleAnswer is Periods.RoleAnswer when it is zero.
+	DefaultRoleAnswer = 10 * time.Second
+
+	// repeatsFlush is how soon a raised repeats count is durable with no later mail.
+	repeatsFlush = time.Second
+	// watermarkEvery is how often, at most, a context's retention watermark moves.
+	watermarkEvery = time.Hour
+)
+
+// DefaultCatchupAnswer is R, the session export's response threshold, and DefaultRetry the retry
+// interval of the service's unavailable answer: the defaults of Periods.CatchupAnswer and
+// Periods.Retry.
+const (
+	DefaultCatchupAnswer = listenerwire.CatchupResponseThresholdDefaultMs * time.Millisecond
+	DefaultRetry         = listenerwire.CatchupUnavailableRetryAfterMs * time.Millisecond
+)
+
+// mailboxRetention is a session copy's age in its mailbox, its Nats-TTL.
+var mailboxRetention = func() time.Duration {
+	d, err := time.ParseDuration(native.FanoutCopyTTL)
+	if err != nil {
+		panic(fmt.Sprintf("nativeclient: native.FanoutCopyTTL %q is no duration: %v", native.FanoutCopyTTL, err))
+	}
+	return d
+}()
+
+// Config is a session's native contexts and the periods and bounds its machine keeps.
+type Config struct {
+	// Session is the session id (native.ValidSessionID).
+	Session  string
+	Contexts []ContextConfig
+	Periods  Periods
+	// Retention is the catch-up service's retention-gap rule, which the machine reads to know,
+	// before a read's first copy, that the read reports a retention gap.
+	Retention RetentionRule
+	// BufferFrames and BufferBytes bound the frames each context holds that it has not handled,
+	// its live buffer: the frame that would pass either bound discards every buffered frame, and
+	// the context reads again from its position.
+	BufferFrames int
+	BufferBytes  int
+	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
+	// characters of 128 random bits.
+	NewRequestID func() string
+}
+
+// ContextConfig is one native context of the session.
+type ContextConfig struct {
+	// ID is the context id (native.ContextID of the session's token answer).
+	ID string
+	// Scope, ReadOnly and Projects are the token answer's scope, which the context id hashes, and
+	// Topics the follows the host holds: what a registration of the context sends.
+	Scope    string
+	ReadOnly bool
+	Projects []string
+	Topics   []string
+	// Position is the context's position as envoy_session_positions holds it, or nil for a context
+	// with none, which the machine registers before it reads.
+	Position *native.NativePosition
+	// Activated says the context's activation point is 0: it was registered when its session
+	// started and has had no registration since, so its view is its own mailbox from the start. A
+	// context with a position whose activation point is unknown reads its merged view, which also
+	// holds every copy of its own mailbox, until it passes the registration marker of its
+	// position's registration_seq.
+	Activated bool
+	// Roles are the role leases the context holds, whose role mailboxes it reads.
+	Roles []HeldRole
+}
+
+// HeldRole is a role lease a context holds, whose holder is the machine's session: the role, the
+// lease's epoch pair (the holder generation, then the count), and the committed role position of
+// each of its projects, as the claim answer names them. Each project's role mailbox is
+// native.RoleMailboxSubject(project, role).
+type HeldRole struct {
+	Role             string
+	HolderGeneration uint64
+	HolderEpoch      uint64
+	Projects         []RoleProject
+}
+
+// RoleProject is one project of a held role and the project's committed role position.
+type RoleProject struct {
+	Project  string
+	Position uint64
+}
+
+// Periods are the machine's waits.
+type Periods struct {
+	// Heartbeat is the period of a context's tail check. Zero is DefaultHeartbeat.
+	Heartbeat time.Duration
+	// CatchupAnswer is R: a request with no answer after it is lost, and the machine asks again
+	// under a new request id. Zero is DefaultCatchupAnswer.
+	CatchupAnswer time.Duration
+	// Retry is the wait before a step is tried again where no answer names one (a host that
+	// answers wait or error, a position write or a request that failed), and the least wait an
+	// answer's retry_after_ms can ask for. Zero is DefaultRetry.
+	Retry time.Duration
+	// RoleAnswer is the wait for a role receipt's or a lease read's answer: a receipt with no
+	// answer after it has an unknown result, which a lease read resolves, and a lease read with
+	// none is read again. Zero is DefaultRoleAnswer.
+	RoleAnswer time.Duration
+}
+
+// RetentionRule is the catch-up service's rule for a session mailbox's retention gap: a read that
+// starts at service time t reports one when t + ReadBound ≥ accounted_at + Mailbox − 2·ClockSkew.
+// The machine applies it to the latest service time an answer gave it, so a read the rule already
+// covers reports its gap before its first copy.
+type RetentionRule struct {
+	// Mailbox is the mailbox retention. Zero is a session copy's Nats-TTL (native.FanoutCopyTTL).
+	Mailbox time.Duration
+	// ReadBound is D, the longest read. Zero is DefaultReadBound.
+	ReadBound time.Duration
+	// ClockSkew is S, the skew between the service's clock and every NATS server's. Zero is
+	// DefaultClockSkew.
+	ClockSkew time.Duration
+}
+
+// Machine is the native delivery state of one session's contexts. It is not safe for concurrent
+// use: its driver feeds it one Input at a time and carries out the Effects in the order returned.
+type Machine struct {
+	session      string
+	periods      Periods
+	retention    RetentionRule
+	bufferFrames int
+	bufferBytes  int
+	newRequestID func() string
+	contexts     map[string]*contextState
+	// armed is the time each armed timer is set for.
+	armed map[Timer]time.Time
+	out   []Effect
+
+	// moves are the old contexts of the scope changes in progress, in the order they began.
+	moves []*contextState
+	// ending says EndSession was taken, and closed that the session's Close went out; report is
+	// every answer the end's retirements took, in the order they came.
+	ending bool
+	closed bool
+	report []RetirementReport
+}
+
+// contextState is one context's state.
+type contextState struct {
+	id       string
+	mailbox  string
+	scope    string
+	readOnly bool
+	projects []string
+	topics   []string
+
+	// pos is the position as the machine holds it; written is the record last sent to the bucket,
+	// or the one the bucket held, and has no MailboxStreamID while there is none.
+	pos     native.NativePosition
+	written native.NativePosition
+
+	registered bool
+	reg        *registration
+
+	subscribed bool
+	// held is the mailbox_stream_id of the last tail answer to a request sent after the live
+	// subscription was confirmed, "" until then.
+	held string
+	// replacing is the new identity a stream_replaced gap resets the view to, "" when none is
+	// owed; replaceQueued says its notice waits in notices; restoredThrough is the restored_through
+	// the tail answer that named that identity gave, nil when it named none.
+	replacing       string
+	replaceQueued   bool
+	restoredThrough *uint64
+	act             activation
+
+	tail *tailRequest
+	// serviceAt is the latest catch-up service time an answer named.
+	serviceAt time.Time
+
+	reading     bool
+	gapDue      bool
+	gapReported bool
+	gapQueued   bool
+	attempt     *attempt
+	// readHold is a read that waits for its retry timer after a refusal.
+	readHold bool
+
+	// frameBuffer is every frame taken and not yet handled or dropped, in arrival order, with the
+	// retention gap a read's answer names placed among its frames, and arrivals numbers each frame
+	// as it arrives.
+	frameBuffer
+	arrivals uint64
+
+	notices []notice
+
+	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
+	item        *item
+	hostWaiting bool
+	tickets     uint64
+
+	// writing is the position write in flight, writeHold one that failed and waits for its
+	// retry, and writeQueued a write the context owes that waits for the one in flight.
+	writing     *write
+	writeHold   bool
+	writeQueued bool
+	writes      uint64
+
+	// roles are the role leases the context holds, by role name in order, and attempts numbers
+	// each role receipt and lease read the context sends.
+	roles    []*roleState
+	attempts uint64
+
+	// successor is, for a context a scope change stops, that change's new context (leaving).
+	// predecessor is, for a new context, the old one whose last position write must be durable
+	// before it reads.
+	successor   *contextState
+	predecessor *contextState
+	// retiring is the context's retirement, at a scope change or the session's end.
+	retiring *retirement
+}
+
+// activation is what the machine knows of a context's activation point: known with its point, or
+// the marker it waits for. That is the registration marker of the registration in force, the one
+// whose Envoy-Source-Seq is registration_seq, unless replaced: on the stream_replaced path, after
+// a new mailbox identity, it is that marker when it is stored above restored_through (through),
+// and otherwise the first rebuild_complete marker stored above it. A marker at or below
+// restored_through is one the restore kept, from before the restore, and activates no context; a
+// marker the restore lost and the rebuild stores again is above it, in its own place in stored
+// order. With no restored_through (through nil) no marker activates the context, which keeps
+// reading its merged view rather than guess which markers the restore kept.
+type activation struct {
+	known    bool
+	point    uint64
+	replaced bool
+	through  *uint64
+}
+
+type tailPurpose int
+
+const (
+	// tailConnect is the tail request that follows a confirmed subscription.
+	tailConnect tailPurpose = iota
+	// tailIdentity is one a frame naming an identity the context does not hold started.
+	tailIdentity
+	// tailHeartbeat is the heartbeat's tail check.
+	tailHeartbeat
+)
+
+// tailRequest is a context's one tail request: pending, or waiting for its retry timer.
+type tailRequest struct {
+	id string
+	// sentAt is the arrival number of the last frame taken when the request was sent: the answer
+	// decides every frame numbered at or below it.
+	sentAt  uint64
+	purpose tailPurpose
+	pending bool
+}
+
+// registration is one registration of a context, kept with its request id across its retries.
+type registration struct {
+	id      string
+	pending bool
+}
+
+// attempt is one catch-up attempt: its request id, its chain head (its start cursor, then its
+// last accepted frame), and whether it takes frames still. A closed attempt with a result
+// completes its read once its accepted frames are handled; one without a result starts the next
+// attempt.
+type attempt struct {
+	id     string
+	head   uint64
+	closed bool
+	result *listenerwire.CatchupFramesResult
+}
+
+type entryState int
+
+const (
+	// entryWaiting is a frame whose identity no tail answer has decided yet.
+	entryWaiting entryState = iota
+	// entryChained is a catch-up frame its attempt's chain accepted, or a read's retention gap.
+	entryChained
+	// entryLive is a republished frame that waits for live handling.
+	entryLive
+	// entryReplay is an operator replay's copy that waits for the host, apart from any read.
+	entryReplay
+)
+
+// entry is one buffered frame, or a gap a read's answer named (frame zero, gap set) among a read's
+// frames. A copy frame holds its copy, or the permanent refusal it takes its place with, whose
+// reason and detail a role copy's refusal receipt carries.
+type entry struct {
+	frame   native.Frame
+	copy    *Copy
+	refusal *deadLetter
+	gap     *Gap
+	size    int
+	// arrived numbers the frame among every frame the context took.
+	arrived uint64
+	state   entryState
+	// tailStarted says the frame started a tail request, which it does at most once.
+	tailStarted bool
+}
+
+// framed says the entry is a frame: DecodeFrame takes no frame at sequence 0.
+func (e *entry) framed() bool {
+	return e.frame.Sequence != 0
+}
+
+// isCopy says the entry is a data copy's frame: one the host can be given, or a refused one.
+func (e *entry) isCopy() bool {
+	return e.copy != nil || e.refusal != nil
+}
+
+// frameBuffer is a buffer of entries in arrival order, a context's or a role mailbox's. frames and
+// bytes measure its frames against the machine's bounds; a gap a read's answer placed among them
+// counts in neither.
+type frameBuffer struct {
+	buf    []*entry
+	frames int
+	bytes  int
+}
+
+// push appends frame e.
+func (b *frameBuffer) push(e *entry) {
+	b.buf = append(b.buf, e)
+	b.frames++
+	b.bytes += e.size
+}
+
+// remove takes entry i out of the buffer.
+func (b *frameBuffer) remove(i int) {
+	if e := b.buf[i]; e.framed() {
+		b.frames--
+		b.bytes -= e.size
+	}
+	b.buf = slices.Delete(b.buf, i, i+1)
+}
+
+// first is the index of the first entry in state s, or -1.
+func (b *frameBuffer) first(s entryState) int {
+	return slices.IndexFunc(b.buf, func(e *entry) bool { return e.state == s })
+}
+
+// overBound says one more frame of size bytes would take buffer b past one of the machine's
+// bounds.
+func (m *Machine) overBound(b *frameBuffer, size int) bool {
+	return b.frames+1 > m.bufferFrames || b.bytes+size > m.bufferBytes
+}
+
+type noticeKind int
+
+const (
+	// noticeGap shows a gap the machine learned of: context_retired or context_unknown.
+	noticeGap noticeKind = iota
+	// noticeReplaced shows the stream_replaced gap and restarts the view under the new identity.
+	noticeReplaced
+	// noticeRegistered takes a registration answer.
+	noticeRegistered
+)
+
+// notice is work the machine itself makes, which goes before any frame.
+type notice struct {
+	kind noticeKind
+	gap  Gap
+	reg  *listenerwire.CatchupRegisterResult
+}
+
+// item is the copy or gap with the host, or the permanent refusal whose dead letter is in
+// progress: frame is the frame it passes, nil for a gap the machine learned from an answer and for
+// a replay.
+type item struct {
+	ticket  uint64
+	frame   *native.Frame
+	copy    *Copy
+	gap     *Gap
+	refusal *deadLetter
+}
+
+type write struct {
+	id  uint64
+	rec native.NativePosition
+}
+
+// NewMachine is the machine of cfg's contexts, or an error naming what cfg gets wrong.
+func NewMachine(cfg Config) (*Machine, error) {
+	if !native.ValidSessionID(cfg.Session) {
+		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.Session)
+	}
+	if cfg.NewRequestID == nil {
+		return nil, errors.New("nativeclient: Config.NewRequestID is nil")
+	}
+	if len(cfg.Contexts) == 0 {
+		return nil, errors.New("nativeclient: a session has at least one context")
+	}
+	periods, err := withDefaults(cfg.Periods)
+	if err != nil {
+		return nil, err
+	}
+	retention, err := retentionWithDefaults(cfg.Retention)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.BufferFrames < 0 || cfg.BufferBytes < 0 {
+		return nil, errors.New("nativeclient: a buffer bound is negative")
+	}
+	bufferFrames, bufferBytes := cmp.Or(cfg.BufferFrames, DefaultBufferFrames), cmp.Or(cfg.BufferBytes, DefaultBufferBytes)
+	m := &Machine{
+		session:      cfg.Session,
+		periods:      periods,
+		retention:    retention,
+		bufferFrames: bufferFrames,
+		bufferBytes:  bufferBytes,
+		newRequestID: cfg.NewRequestID,
+		contexts:     make(map[string]*contextState, len(cfg.Contexts)),
+		armed:        make(map[Timer]time.Time),
+	}
+	for _, cc := range cfg.Contexts {
+		c, err := newContextState(cfg.Session, cc)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := m.contexts[c.id]; dup {
+			return nil, fmt.Errorf("nativeclient: context %s is named twice", c.id)
+		}
+		for _, r := range c.roles {
+			for _, mb := range r.mailboxes {
+				if other := m.roleMailboxHolder(mb.subject); other != nil {
+					return nil, fmt.Errorf("nativeclient: role mailbox %s is held by contexts %s and %s", mb.subject, other.id, c.id)
+				}
+			}
+		}
+		m.contexts[c.id] = c
+	}
+	return m, nil
+}
+
+func withDefaults(p Periods) (Periods, error) {
+	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 || p.RoleAnswer < 0 {
+		return p, errors.New("nativeclient: a period is negative")
+	}
+	p.Heartbeat = cmp.Or(p.Heartbeat, DefaultHeartbeat)
+	p.CatchupAnswer = cmp.Or(p.CatchupAnswer, DefaultCatchupAnswer)
+	p.Retry = cmp.Or(p.Retry, DefaultRetry)
+	p.RoleAnswer = cmp.Or(p.RoleAnswer, DefaultRoleAnswer)
+	return p, nil
+}
+
+func retentionWithDefaults(r RetentionRule) (RetentionRule, error) {
+	if r.Mailbox < 0 || r.ReadBound < 0 || r.ClockSkew < 0 {
+		return r, errors.New("nativeclient: a retention rule's duration is negative")
+	}
+	r.Mailbox = cmp.Or(r.Mailbox, mailboxRetention)
+	r.ReadBound = cmp.Or(r.ReadBound, DefaultReadBound)
+	r.ClockSkew = cmp.Or(r.ClockSkew, DefaultClockSkew)
+	return r, nil
+}
+
+func newContextState(sid string, cc ContextConfig) (*contextState, error) {
+	mailbox, err := native.SessionMailboxSubject(sid, cc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("nativeclient: context %q: %w", cc.ID, err)
+	}
+	c := &contextState{
+		id:         cc.ID,
+		mailbox:    mailbox,
+		scope:      cc.Scope,
+		readOnly:   cc.ReadOnly,
+		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
+		topics:     slices.Clone(cc.Topics),
+		registered: cc.Position != nil || cc.Activated,
+	}
+	if cc.Activated {
+		c.act = activation{known: true}
+	}
+	c.pos.MailboxSubject = mailbox
+	if p := cc.Position; p != nil {
+		if p.MailboxSubject != mailbox {
+			return nil, fmt.Errorf("nativeclient: context %s: its position names mailbox %q, not %q", cc.ID, p.MailboxSubject, mailbox)
+		}
+		if !native.ValidStreamID(p.MailboxStreamID) {
+			return nil, fmt.Errorf("nativeclient: context %s: its position names no mailbox stream", cc.ID)
+		}
+		c.pos = *p
+		c.written = *p
+	}
+	for _, h := range cc.Roles {
+		if c.role(h.Role) != nil {
+			return nil, fmt.Errorf("nativeclient: context %s holds role %q twice", cc.ID, h.Role)
+		}
+		r, err := newRoleState(h)
+		if err != nil {
+			return nil, fmt.Errorf("nativeclient: context %s: %w", cc.ID, err)
+		}
+		c.addRole(r)
+	}
+	return c, nil
+}
+
+// Step takes one input and returns the effects it calls for, in order. An input of a context the
+// machine does not hold changes nothing and returns one Count, and so does every input after the
+// session's Close.
+func (m *Machine) Step(in Input) []Effect {
+	if m.closed {
+		return []Effect{Count{Context: in.contextID(), Reason: CountSessionEnded}}
+	}
+	now := in.when()
+	switch in := in.(type) {
+	case EndSession:
+		m.endSession(now)
+		return m.flush()
+	case Suspend:
+		m.suspend()
+		return m.flush()
+	case ChangeScope:
+		m.changeScope(in)
+		m.moveScopes(now)
+		return m.flush()
+	}
+	c, ok := m.contexts[in.contextID()]
+	if !ok {
+		return []Effect{Count{Context: in.contextID(), Reason: CountUnknownContext}}
+	}
+	switch in := in.(type) {
+	case Subscribed:
+		m.subscribe(c, now)
+	case Disconnected:
+		m.disconnect(c)
+	case LiveMessage:
+		m.take(c, in.Header, in.Data)
+	case TailAnswer:
+		m.tailAnswer(c, now, in.Answer, in.RestoredThrough)
+	case CatchupAnswer:
+		m.catchupAnswer(c, now, in.Answer)
+	case RegistrationAnswer:
+		m.registrationAnswer(c, now, in.Answer)
+	case DeadLetterAnswer:
+		m.deadLetterAnswer(c, now, in.Answer)
+	case RetirementAnswer:
+		m.retirementAnswer(c, now, in.Answer)
+	case RequestFailed:
+		m.requestFailed(c, now, in.Verb, in.RequestID)
+	case HostAnswer:
+		m.hostAnswer(c, now, in.Ticket, in.Outcome)
+	case PositionWritten:
+		m.positionWritten(c, in.Write)
+	case PositionWriteFailed:
+		m.positionWriteFailed(c, now, in.Write)
+	case RoleHeld:
+		m.roleHeld(c, in.Role)
+	case ReceiptAnswer:
+		m.receiptAnswer(c, now, in)
+	case LeaseAnswer:
+		m.leaseAnswer(c, now, in)
+	case TimerFired:
+		m.timerFired(c, now, in.Timer)
+	}
+	if m.contexts[c.id] == c {
+		m.pump(c, now)
+		m.retire(c, now)
+	}
+	m.moveScopes(now)
+	return m.flush()
+}
+
+// flush is the effects the step called for, which it hands the driver.
+func (m *Machine) flush() []Effect {
+	out := m.out
+	m.out = nil
+	return out
+}
+
+// View is a copy of context ctx's state, and false for a context the machine does not hold.
+func (m *Machine) View(ctx string) (ContextView, bool) {
+	c, ok := m.contexts[ctx]
+	if !ok {
+		return ContextView{}, false
+	}
+	v := ContextView{
+		Subscribed:      c.subscribed,
+		HostWaiting:     c.hostWaiting,
+		Held:            c.held,
+		MailboxStreamID: c.pos.MailboxStreamID,
+		MailboxSeq:      c.pos.MailboxSeq,
+		ReadSeq:         c.pos.ReadSeq,
+		RegistrationSeq: c.pos.RegistrationSeq,
+		SourceStreamID:  c.pos.SourceStreamID,
+		SourceSeq:       c.pos.SourceSeq,
+		AccountedSeq:    c.pos.AccountedSeq,
+		AccountedAt:     c.pos.AccountedAt,
+		Repeats:         c.pos.Repeats,
+		Registered:      c.registered,
+		Activated:       c.activated(),
+		Reading:         c.reading,
+		GapDue:          c.reading && (c.gapDue || c.gapQueued || c.gapReported),
+	}
+	for _, e := range c.buf {
+		if e.gap == nil && e.frame.Kind == native.FrameKindRepublished {
+			v.Live = append(v.Live, e.frame.Sequence)
+		}
+	}
+	return v, true
+}
+
+func (c *contextState) activated() bool {
+	return c.act.known && c.pos.ReadSeq >= c.act.point
+}
+
+// leaving says a scope change stops the context: it takes no new item, sends no read and is never
+// registered again.
+func (c *contextState) leaving() bool {
+	return c.successor != nil
+}
+
+// ready says the frames of the held identity may be used: an identity is held, and the view is
+// bound to it.
+func (c *contextState) ready() bool {
+	return c.held != "" && c.pos.MailboxStreamID == c.held && c.replacing == ""
+}
+
+func (c *contextState) hasRecord() bool {
+	return c.written.MailboxStreamID != ""
+}
+
+// idle says nothing is with the host and no position write is in flight or owed.
+func (c *contextState) idle() bool {
+	return c.item == nil && c.writing == nil && !c.writeQueued
+}
+
+func (m *Machine) emit(e Effect) {
+	m.out = append(m.out, e)
+}
+
+func (m *Machine) count(c *contextState, reason, detail string) {
+	m.emit(Count{Context: c.id, Reason: reason, Detail: detail})
+}
+
+func (m *Machine) arm(c *contextState, kind TimerKind, at time.Time) {
+	m.armTimer(Timer{Kind: kind, Context: c.id}, at)
+}
+
+func (m *Machine) disarm(c *contextState, kind TimerKind) {
+	m.disarmTimer(Timer{Kind: kind, Context: c.id})
+}
+
+func (m *Machine) armTimer(t Timer, at time.Time) {
+	m.armed[t] = at
+	m.emit(Arm{Timer: t, At: at})
+}
+
+func (m *Machine) disarmTimer(t Timer) {
+	if _, ok := m.armed[t]; ok {
+		delete(m.armed, t)
+		m.emit(Disarm{Timer: t})
+	}
+}
+
+func (m *Machine) isArmed(c *contextState, kind TimerKind) bool {
+	_, ok := m.armed[Timer{Kind: kind, Context: c.id}]
+	return ok
+}
+
+// retryAfter is the wait a refusal asks for, at least Periods.Retry.
+func (m *Machine) retryAfter(r *listenerwire.CatchupRefusal) time.Duration {
+	wait := m.periods.Retry
+	if r != nil && r.RetryAfterMs != nil {
+		wait = max(wait, retryWait(*r.RetryAfterMs))
+	}
+	return wait
+}
+
+// retryWait is a retry_after_ms of ms as a wait, held at the longest whole milliseconds a
+// time.Duration holds: the decoders take values up to native.JSONSequenceMax, which would wrap.
+func retryWait(ms uint64) time.Duration {
+	return time.Duration(min(ms, uint64(math.MaxInt64/int64(time.Millisecond)))) * time.Millisecond
+}
+
+func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
+	at, ok := m.armed[t]
+	if !ok || now.Before(at) {
+		return
+	}
+	delete(m.armed, t)
+	if m.ending && t.Kind != TimerRetirement && t.Kind != TimerWrite && t.Kind != TimerRepeats {
+		// The session's end keeps the retirements and the position writes in flight; every other
+		// wait ends with it.
+		return
+	}
+	if t.Mailbox != "" {
+		m.roleTimerFired(c, now, t)
+		return
+	}
+	switch t.Kind {
+	case TimerHeartbeat:
+		m.heartbeat(c, now)
+	case TimerTail:
+		if c.tail != nil {
+			// No answer within R, or the retry of a refused or failed request: ask again under a
+			// new request id.
+			m.sendTail(c, now, c.tail.purpose)
+		}
+	case TimerCatchup:
+		if a := c.attempt; a != nil && !a.closed {
+			// No answer within R: the attempt is lost, and the next one starts from the cursor once
+			// the frames it accepted are handled.
+			m.closeAttempt(c)
+		}
+		c.readHold = false
+	case TimerRegistration:
+		if c.reg != nil {
+			m.register(c, now)
+		}
+	case TimerHost:
+		m.redeliver(c)
+	case TimerWrite:
+		if c.writing != nil && c.writeHold {
+			c.writeHold = false
+			m.emit(WritePosition{Context: c.id, Write: c.writing.id, Position: c.writing.rec})
+		}
+	case TimerRepeats:
+		m.flushWrite(c)
+	case TimerDeadLetter:
+		if it := c.item; it != nil && it.refusal != nil {
+			// No answer within R, or the retry of a refused or failed attempt: pump sends the next
+			// one under a new request id.
+			it.refusal.wake()
+		}
+	case TimerRetirement:
+		if rt := c.retiring; rt != nil {
+			// No answer within R, or the retry of an unavailable or failed attempt: retire sends the
+			// next one under a new request id.
+			rt.wake()
+		}
+	}
+}

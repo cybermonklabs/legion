@@ -1,0 +1,913 @@
+package nativeclient
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	client "github.com/sjawhar/envoy/nativeclient"
+)
+
+// The driver: one Machine for each of the model's sessions that has a context, driven with the
+// Inputs each model step stands for, and the catch-up service, the host and the position bucket
+// that answer its Effects at once, as the model's atomic steps assume. The model's actions map to
+// machine inputs as follows.
+//
+//   - copyStep, rebuildStep and restore append mailbox messages; each to a context whose client is
+//     up or waiting is a republished frame of that context's mailbox, whose Nats-Last-Sequence is
+//     the model's pred. The frame waits on the wire until the model's client handles it (see
+//     arrive). restore also discards the frames on the wire, as the model clears every live list.
+//   - handleLive hands the machine the first frame on the wire.
+//   - readNext hands the machine the catch-up frame of the message the model's read handles, with
+//     the read's chain predecessor, or, at the read's tail, the read's answer, whose gap is
+//     retention when the model's read reports one. Where that frame passes the machine's buffer
+//     bound beside a live frame it buffers, the machine reads again from its position and the
+//     frame comes again on that read. A read whose client still holds a replaced
+//     mailbox_stream_id gets its answer naming the new identity, which the machine learns from.
+//   - heartbeat fires the machine's heartbeat timer, connect confirms the subscription
+//     (Subscribed), goOff loses the connection (Disconnected), loseFrame drops the newest frame on
+//     the wire, startN is the scope change from O to N (ChangeScope, then N's Subscribed).
+//   - registerN is the library's registration of N. The machine sends it when the scope change
+//     subscribes N, at startN, and the service answers it under registerN's state, before the
+//     subscription's tail answer, so a restore between the two takes N's view down the
+//     stream_replaced path, as it takes a library's that registered N at registerN.
+//   - tick moves the catch-up service's clock one mailbox retention on; publish, expire, the
+//     absence retirement and every fan-out step but the three that append messages change only
+//     what the catch-up service answers; stall and unstall change nothing the machine meets, since
+//     a stalled client's frames wait on the wire.
+//
+// The service answers a tail request with the model's mailbox stream, its tail and the model's
+// clock, and, for a stream a restore made, that restore's restored_through; or with the refusal
+// retired, naming the retirement record in force, while the record in force on the context's
+// subject is a retirement. It answers a registration with the context's newest registration
+// record and the model's watermark of the context. The host answers each Deliver and ReportGap
+// applied, the bucket confirms each WritePosition.
+
+// sessionRig is the machine of one model session and every input it has taken.
+type sessionRig struct {
+	id    string
+	cfg   client.Config
+	m     *client.Machine
+	log   []client.Input
+	armed map[client.Timer]time.Time
+}
+
+// wireFrame is a republished frame the model's client buffers that the machine has not met yet.
+type wireFrame struct {
+	seq, pred int
+	item      mailboxItem
+	stream    string
+}
+
+// readAttempt is the catch-up read the machine has in flight for a context: its request id, its
+// chain head, and the first copy it returned, 0 while none.
+type readAttempt struct {
+	id    string
+	head  uint64
+	first uint64
+}
+
+// registration is the mailbox stream, its tail and the clock a registration was answered under.
+type registration struct {
+	sid, tail, now int
+}
+
+type replay struct {
+	sessions map[string]*sessionRig
+	ids      map[string]string // model context -> context id
+	byID     map[string]string // context id -> model context
+	mailbox  map[string]string // model context -> mailbox subject
+	clock    time.Time
+
+	wire     map[string][]wireFrame
+	attempts map[string]*readAttempt
+	leaving  map[string]bool
+	// connecting answers the read a context sends when it connects at the trace's start.
+	connecting bool
+	// serviceRetired says the catch-up service finds the context's record in force a retirement.
+	serviceRetired map[string]bool
+	// heard is the newest epoch of the catch-up service's clock an answer gave the context.
+	heard map[string]int
+	// voided says the machine restarted its view under a new mailbox_stream_id, showing the
+	// change of identity as a gap, since its last completed read: that voids its watermark.
+	voided map[string]bool
+	// registered is, for a context the model registered at a step of its own (registerN), the
+	// mailbox stream, tail and clock that registration was answered under.
+	registered map[string]registration
+	// The model's live list of a context is its frames on the wire, then dropped, then the frames
+	// of the current stream the machine buffers less extra. staleLive counts the frames of a
+	// replaced stream the machine still buffers, which a restore discarded from the model's live
+	// list. The machine's buffer bound counts a read's frames beside the live ones, where the
+	// model's window counts the live ones alone, so during a read the two can discard different
+	// frames: dropped are frames the model's window holds that the machine discarded when a read's
+	// frame passed its bound; extra are frames the machine buffers that the model's full window
+	// discarded. Neither is handled before the read's tail, where the model discards its live list
+	// and the machine drops every buffered frame as behind its position.
+	staleLive map[string]int
+	dropped   map[string][]int
+	extra     map[string][]uint64
+	overflows map[string]int
+	// restoredThrough is the restored_through of each mailbox stream a restore made, by the
+	// model's mailbox sid: the restored stream's last sequence while its writers were held.
+	restoredThrough map[int]uint64
+
+	// fate is the outcome of each message for each session as the machine's deliveries and gaps
+	// give it; pending are the retention gaps the model's read gave a context that the machine has
+	// not shown yet in that read; retentionShown says the machine showed the read's retention gap;
+	// retiredShown are the retirement records of the context_retired gaps shown in this step.
+	fate           map[fateKey]string
+	pending        map[string][]fateKey
+	retentionShown map[string]bool
+	retiredShown   map[string][]uint64
+
+	pre, post *modelState
+	// journal holds each input and effect of the step, which a disagreement's report describes.
+	journal []journalEntry
+}
+
+// journalEntry is one input ("in") or effect ("out") of a step, as the machine took or returned it.
+type journalEntry struct {
+	dir string
+	v   any
+}
+
+// requestIDs is a source of request ids for a machine of the replay: a counter as 32 hexadecimal
+// characters, so a machine rebuilt from the same inputs draws the same ids.
+func requestIDs() func() string {
+	n := 0
+	return func() string {
+		n++
+		return fmt.Sprintf("%032x", n)
+	}
+}
+
+func scopeOf(c string) string {
+	return "scope-" + strings.ToLower(c)
+}
+
+func newReplay(init *modelState) (*replay, error) {
+	if init.action != "init" {
+		return nil, fmt.Errorf("first action %q, want init", init.action)
+	}
+	r := &replay{
+		sessions: map[string]*sessionRig{}, ids: map[string]string{}, byID: map[string]string{},
+		mailbox: map[string]string{}, clock: t0, wire: map[string][]wireFrame{}, attempts: map[string]*readAttempt{},
+		leaving: map[string]bool{}, serviceRetired: map[string]bool{}, heard: map[string]int{},
+		voided: map[string]bool{}, registered: map[string]registration{}, staleLive: map[string]int{},
+		dropped: map[string][]int{}, extra: map[string][]uint64{}, overflows: map[string]int{}, restoredThrough: map[int]uint64{},
+		fate: map[fateKey]string{}, pending: map[string][]fateKey{}, retentionShown: map[string]bool{},
+		retiredShown: map[string][]uint64{}, pre: init, post: init,
+	}
+	for _, c := range contexts {
+		id, err := native.ContextID(sessionOf(c), scopeOf(c), false, []string{project})
+		if err != nil {
+			return nil, err
+		}
+		mailbox, err := native.SessionMailboxSubject(sessionOf(c), id)
+		if err != nil {
+			return nil, err
+		}
+		r.ids[c], r.byID[id], r.mailbox[c] = id, c, mailbox
+	}
+	// The profile's history before the trace: the messages its clients handled.
+	for k, v := range init.fate {
+		r.fate[k] = v
+	}
+	// A machine for each session with a context the profile starts with: registered when its
+	// session started, so activated from read_seq 0, and with the position the model gives it.
+	for _, c := range contexts {
+		k := init.clients[c]
+		if k.st == "idle" {
+			continue
+		}
+		if k.st != "up" || !init.initiallyRegistered(c) {
+			return nil, fmt.Errorf("context %s starts %s, not up and registered", c, k.st)
+		}
+		s := r.sessions[sessionOf(c)]
+		if s == nil {
+			s = &sessionRig{id: sessionOf(c), armed: map[client.Timer]time.Time{}}
+			s.cfg = client.Config{Session: s.id, BufferFrames: 1}
+			r.sessions[s.id] = s
+		}
+		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c), Activated: true}
+		if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
+			cc.Position = &native.NativePosition{
+				MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
+				RegistrationSeq: uint64(k.reg), ReadSeq: uint64(k.rseq), SourceStreamID: sourceStream,
+				SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq), AccountedAt: epochTime(k.accAt),
+				Outcome: native.OutcomeHandled,
+			}
+		}
+		s.cfg.Contexts = append(s.cfg.Contexts, cc)
+	}
+	for _, s := range r.sessions {
+		s.cfg.NewRequestID = requestIDs()
+		m, err := client.NewMachine(s.cfg)
+		if err != nil {
+			return nil, err
+		}
+		s.m = m
+	}
+	// Each context connects and reads what its position has not passed, which is nothing: the
+	// model's client starts up, with no read in progress.
+	r.connecting = true
+	for _, c := range contexts {
+		if s := r.sessions[sessionOf(c)]; s != nil && init.clients[c].st == "up" {
+			if err := r.input(s, client.Subscribed{Now: r.clock, Context: r.ids[c]}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	r.connecting = false
+	r.noteViews()
+	return r, r.compare()
+}
+
+// input steps session s's machine with in and takes every Effect it calls for, answering each at
+// once, until the machine calls for nothing more.
+func (r *replay) input(s *sessionRig, in client.Input) error {
+	queue := []client.Input{in}
+	for len(queue) > 0 {
+		in := queue[0]
+		queue = queue[1:]
+		s.log = append(s.log, in)
+		r.journal = append(r.journal, journalEntry{"in ", in})
+		var answers []client.Input
+		for _, e := range s.m.Step(in) {
+			r.journal = append(r.journal, journalEntry{"out", e})
+			next, err := r.effect(s, e)
+			if err != nil {
+				return fmt.Errorf("%T of %s: %w", e, r.describe(in), err)
+			}
+			answers = append(answers, next...)
+		}
+		// A registration's answer goes before the answers of the step's other requests: the
+		// model's library registers a context (registerN) before the scope change subscribes it
+		// (startN), so the registration was answered before the subscription's tail check.
+		slices.SortStableFunc(answers, func(a, b client.Input) int {
+			_, ra := a.(client.RegistrationAnswer)
+			_, rb := b.(client.RegistrationAnswer)
+			switch {
+			case ra && !rb:
+				return -1
+			case rb && !ra:
+				return 1
+			}
+			return 0
+		})
+		queue = append(queue, answers...)
+	}
+	return nil
+}
+
+// describe is one line naming an input or effect, with its context as the model names it, a
+// frame's kind, mailbox, sequence and predecessor, and a catch-up read's form and cursor.
+func (r *replay) describe(v any) string {
+	switch v := v.(type) {
+	case client.LiveMessage:
+		f, err := native.DecodeFrame(v.Header)
+		if err != nil {
+			return fmt.Sprintf("LiveMessage of %s refused: %v", r.byID[v.Context], err)
+		}
+		return fmt.Sprintf("LiveMessage of %s: %s frame of %s's mailbox, %s %d after %d, stream %s", r.byID[v.Context],
+			f.Kind, r.byMailbox(f.Subject), f.Item.Type, f.Sequence, f.LastSequence, f.MailboxStreamID)
+	case client.SendCatchup:
+		if q := v.Request.MailboxSeq; q != nil {
+			return fmt.Sprintf("SendCatchup of %s: request %s, its own mailbox after mailbox_seq %d", r.byID[v.Context], v.Request.RequestID, *q)
+		}
+		if q := v.Request.ReadSeq; q != nil {
+			return fmt.Sprintf("SendCatchup of %s: request %s, the merged view of %s after read_seq %d", r.byID[v.Context], v.Request.RequestID, v.Request.MailboxStreamID, *q)
+		}
+	case client.TailAnswer:
+		switch a := v.Answer; {
+		case a.Refusal != nil && a.Refusal.RetirementSeq != nil:
+			return fmt.Sprintf("TailAnswer of %s: %s, retirement record %d", r.byID[v.Context], a.Refusal.Code, *a.Refusal.RetirementSeq)
+		case a.Result != nil && v.RestoredThrough != nil:
+			return fmt.Sprintf("TailAnswer of %s: stream %s at %d, restored_through %d", r.byID[v.Context], a.Result.MailboxStreamID, a.Result.TailSeq, *v.RestoredThrough)
+		case a.Result != nil:
+			return fmt.Sprintf("TailAnswer of %s: stream %s at %d", r.byID[v.Context], a.Result.MailboxStreamID, a.Result.TailSeq)
+		}
+	}
+	text := strings.TrimPrefix(fmt.Sprintf("%T %+v", v, v), "nativeclient.")
+	for id, c := range r.byID {
+		text = strings.ReplaceAll(text, id, c)
+	}
+	if len(text) > 300 {
+		text = text[:300] + "…"
+	}
+	return text
+}
+
+func (r *replay) byMailbox(subject string) string {
+	for c, m := range r.mailbox {
+		if m == subject {
+			return c
+		}
+	}
+	return subject
+}
+
+// effect carries out one Effect and returns the inputs that answer it.
+func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) {
+	now := r.clock
+	switch e := e.(type) {
+	case client.SendTail:
+		c := r.byID[e.Context]
+		if r.leaving[c] {
+			return nil, fmt.Errorf("stopped context %s sent a tail request", c)
+		}
+		ans := listenerwire.CatchupTailAnswer{RequestID: e.Request.RequestID}
+		in := client.TailAnswer{Now: now, Context: e.Context}
+		if r.serviceRetired[c] {
+			seq := uint64(r.pre.retirement(c))
+			ans.Refusal = &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}
+		} else {
+			ans.Result = &listenerwire.CatchupTailResult{
+				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
+			}
+			r.heard[c] = r.post.now
+			// The answer for a mailbox identity a restore made names that restore's
+			// restored_through, as the service reads it from the stream's recovery record; the
+			// machine takes it on the stream_replaced path alone.
+			if through, ok := r.restoredThrough[r.post.sid]; ok {
+				in.RestoredThrough = &through
+			}
+		}
+		in.Answer = ans
+		return []client.Input{in}, nil
+	case client.SendRegistration:
+		c := r.byID[e.Context]
+		g := r.post.registrationOf(c)
+		if g == 0 {
+			return nil, fmt.Errorf("context %s registers, and the model holds no registration record of it", c)
+		}
+		k := r.post.clients[c]
+		r.serviceRetired[c] = false
+		// The registration is answered under the state of the model's step that registered the
+		// context: registerN's, which the scope change's subscription follows, maybe after a
+		// restore, or this step's, for a registration again after a retirement.
+		at, ok := r.registered[c]
+		if !ok {
+			at = registration{sid: r.post.sid, tail: len(r.post.items), now: r.post.now}
+		}
+		r.heard[c] = max(r.heard[c], at.now)
+		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context, Answer: listenerwire.CatchupRegisterAnswer{
+			RequestID: e.Request.RequestID,
+			Result: &listenerwire.CatchupRegisterResult{
+				MailboxStreamID: streamName(at.sid), TailSeq: uint64(at.tail), TailAt: epochTime(at.now),
+				AccountedAt: epochTime(k.accAt), RegistrationSeq: uint64(g),
+			},
+		}}}, nil
+	case client.SendCatchup:
+		c := r.byID[e.Context]
+		if r.leaving[c] {
+			return nil, fmt.Errorf("stopped context %s sent a catch-up read", c)
+		}
+		head := e.Request.MailboxSeq
+		if head == nil {
+			head = e.Request.ReadSeq
+		}
+		if head == nil {
+			return nil, errors.New("a catch-up read names no cursor")
+		}
+		if !r.connecting {
+			r.attempts[c] = &readAttempt{id: e.Request.RequestID, head: *head}
+			return nil, nil
+		}
+		if *head != uint64(len(r.post.items)) {
+			return nil, fmt.Errorf("context %s connects at %d, behind the mailbox tail %d", c, *head, len(r.post.items))
+		}
+		r.heard[c] = r.post.now
+		return []client.Input{client.CatchupAnswer{Now: now, Context: e.Context, Answer: listenerwire.CatchupCatchupAnswer{
+			RequestID: e.Request.RequestID,
+			Result: &listenerwire.CatchupFramesResult{
+				MailboxStreamID: streamName(r.post.sid), TailSeq: *head, TailAt: epochTime(r.post.now), LastFrameSeq: *head,
+			},
+		}}}, nil
+	case client.Deliver:
+		c := r.byID[e.Context]
+		if r.leaving[c] {
+			return nil, fmt.Errorf("stopped context %s gave its host a copy", c)
+		}
+		it, err := r.itemAt(e.Copy.MailboxSubject, e.Copy.MailboxSeq)
+		if err != nil {
+			return nil, fmt.Errorf("context %s delivered %w", c, err)
+		}
+		if it.kind != "copy" {
+			return nil, fmt.Errorf("context %s delivered mailbox message %d, a %s", c, e.Copy.MailboxSeq, it.kind)
+		}
+		r.fate[fateKey{sessionOf(c), it.src}] = "delivered"
+		return []client.Input{client.HostAnswer{Now: now, Context: e.Context, Ticket: e.Ticket, Outcome: client.HostApplied}}, nil
+	case client.ReportGap:
+		if c := r.byID[e.Context]; r.leaving[c] {
+			return nil, fmt.Errorf("stopped context %s showed its host a gap", c)
+		}
+		if err := r.showGap(r.byID[e.Context], e.Gap); err != nil {
+			return nil, err
+		}
+		return []client.Input{client.HostAnswer{Now: now, Context: e.Context, Ticket: e.Ticket, Outcome: client.HostApplied}}, nil
+	case client.WritePosition:
+		return []client.Input{client.PositionWritten{Now: now, Context: e.Context, Write: e.Write}}, nil
+	case client.Arm:
+		s.armed[e.Timer] = e.At
+	case client.Disarm:
+		delete(s.armed, e.Timer)
+	case client.SendRetirement:
+		// The scope change's fourth step. The model retires O only in its move profile, which no
+		// trace module runs, so the retirement stays in flight and O stays registered, as in the
+		// model.
+		if c := r.byID[e.Context]; !r.leaving[c] {
+			return nil, fmt.Errorf("context %s retires, and the model stops it at no step", c)
+		}
+	case client.Count:
+		if e.Reason == client.CountBufferOverflow {
+			r.overflows[r.byID[e.Context]]++
+		}
+	case client.SendRoleCatchup, client.SendReceipt, client.ReadLease:
+		// The model holds no role mailbox (its README, "What it leaves out"), and no context the
+		// replay configures holds a role.
+		return nil, fmt.Errorf("a role effect, and the model holds no role mailbox: %+v", e)
+	default:
+		return nil, fmt.Errorf("an effect the model has no counterpart of: %+v", e)
+	}
+	return nil, nil
+}
+
+// itemAt is the model's mailbox message the machine names by its mailbox and sequence.
+func (r *replay) itemAt(mailbox string, seq uint64) (mailboxItem, error) {
+	if seq < 1 || seq > uint64(len(r.post.items)) {
+		return mailboxItem{}, fmt.Errorf("mailbox message %d, past the model's %d", seq, len(r.post.items))
+	}
+	it := r.post.items[seq-1]
+	if r.mailbox[it.ctx] != mailbox {
+		return mailboxItem{}, fmt.Errorf("mailbox message %d of %s, which the model stores in %s's mailbox", seq, mailbox, it.ctx)
+	}
+	return it, nil
+}
+
+// showGap records the outcome of a gap the machine showed context c's host.
+func (r *replay) showGap(c string, g client.Gap) error {
+	session := sessionOf(c)
+	switch {
+	case g.MailboxSubject != "":
+		it, err := r.itemAt(g.MailboxSubject, g.MailboxSeq)
+		if err != nil {
+			return fmt.Errorf("context %s showed a %s gap of %w", c, g.Kind, err)
+		}
+		if it.kind != g.Kind {
+			return fmt.Errorf("context %s showed a %s gap of mailbox message %d, a %s", c, g.Kind, g.MailboxSeq, it.kind)
+		}
+		switch g.Kind {
+		case native.GapKindRepositoryWithheld:
+			r.markGap(session, []int{it.src}, "repository_withheld")
+		case native.GapKindStreamReplaced:
+			r.markGap(session, it.cover, "store_loss")
+		default:
+			return fmt.Errorf("context %s showed a stored %s gap, which no model message is", c, g.Kind)
+		}
+	case g.Kind == native.GapKindStreamReplaced:
+		// The machine shows the change of identity itself, which covers no message: the model's
+		// store_loss gaps are the stream_replaced markers fan-out stores. The machine's view
+		// restarts under the new identity with its watermark void.
+		r.voided[c] = true
+	case g.Kind == client.GapContextRetired:
+		r.retiredShown[c] = append(r.retiredShown[c], g.RetirementSeq)
+	case g.Kind == native.GapKindRetention:
+		r.retentionShown[c] = true
+		r.markGap(session, srcsOf(r.pending[c]), "retention")
+		r.pending[c] = nil
+	default:
+		return fmt.Errorf("context %s showed a %s gap, which the model has no counterpart of", c, g.Kind)
+	}
+	return nil
+}
+
+func srcsOf(keys []fateKey) []int {
+	var out []int
+	for _, k := range keys {
+		out = append(out, k.src)
+	}
+	return out
+}
+
+// markGap is the model's markGap: a gap of kind for each source with no outcome yet.
+func (r *replay) markGap(session string, srcs []int, kind string) {
+	for _, i := range srcs {
+		if _, ok := r.fate[fateKey{session, i}]; !ok {
+			r.fate[fateKey{session, i}] = kind
+		}
+	}
+}
+
+func (r *replay) view(c string) (client.ContextView, bool) {
+	s := r.sessions[sessionOf(c)]
+	if s == nil {
+		return client.ContextView{}, false
+	}
+	return s.m.View(r.ids[c])
+}
+
+// step drives the machines through the model's step from the last state the replay took to post,
+// and compares them with post. A disagreement names the inputs and effects of the step.
+func (r *replay) step(post *modelState) error {
+	r.pre, r.post = r.post, post
+	r.journal = nil
+	r.clock = r.clock.Add(time.Second)
+	if at := epochTime(post.now); r.clock.Before(at) {
+		r.clock = at
+	}
+	for _, c := range contexts {
+		r.serviceRetired[c] = r.pre.retirement(c) > 0
+		r.retiredShown[c] = nil
+	}
+	err := r.drive()
+	if err == nil {
+		r.noteViews()
+		err = r.settleFate()
+	}
+	if err == nil {
+		err = r.compare()
+	}
+	if err != nil && len(r.journal) > 0 {
+		lines := make([]string, len(r.journal))
+		for i, j := range r.journal {
+			lines[i] = "  " + j.dir + " " + r.describe(j.v)
+		}
+		return fmt.Errorf("%w\nthe step's inputs and effects:\n%s", err, strings.Join(lines, "\n"))
+	}
+	return err
+}
+
+// drive hands the machines the inputs post's action stands for.
+func (r *replay) drive() error {
+	pre, post := r.pre, r.post
+	switch post.action {
+	case "copyStep", "rebuildStep":
+		if post.sid != pre.sid || len(post.items) < len(pre.items) {
+			return fmt.Errorf("%s replaced the mailbox stream", post.action)
+		}
+		return r.arriveAll(len(pre.items))
+	case "restore":
+		v, ok := post.pick("k")
+		if !ok {
+			return errors.New("restore picked no snapshot length k")
+		}
+		k, err := intOf(v, "pick k")
+		if err != nil {
+			return err
+		}
+		// The model's restore keeps the first k messages of the mailbox stream under its new
+		// mailbox_stream_id, and its next messages, the stream_replaced markers first, reuse the
+		// sequences above them: so k, the restored stream's last kept sequence, is the restore's
+		// restored_through, taken from the model's restore step and never from the machine.
+		r.restoredThrough[post.sid] = uint64(k)
+		// The restore discards every frame of the old stream: the model clears each live list.
+		for _, c := range contexts {
+			r.wire[c], r.dropped[c], r.extra[c] = nil, nil, nil
+			if v, ok := r.view(c); ok {
+				r.staleLive[c] = len(v.Live)
+			}
+		}
+		return r.arriveAll(k)
+	case "handleLive":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		if len(r.wire[c]) == 0 {
+			return fmt.Errorf("the model's client %s handles a live frame, and no frame of it waits on the wire", c)
+		}
+		f := r.wire[c][0]
+		r.wire[c] = r.wire[c][1:]
+		return r.deliver(c, f)
+	case "readNext":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		return r.readNext(c)
+	case "heartbeat":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		s := r.sessions[sessionOf(c)]
+		timer := client.Timer{Kind: client.TimerHeartbeat, Context: r.ids[c]}
+		at, ok := s.armed[timer]
+		if !ok {
+			return fmt.Errorf("the model's client %s takes its heartbeat, and the machine has no heartbeat armed", c)
+		}
+		if r.clock.Before(at) {
+			r.clock = at
+		}
+		return r.input(s, client.TimerFired{Now: r.clock, Timer: timer})
+	case "connect":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		return r.input(r.sessions[sessionOf(c)], client.Subscribed{Now: r.clock, Context: r.ids[c]})
+	case "goOff":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		r.wire[c], r.attempts[c], r.staleLive[c], r.dropped[c], r.extra[c] = nil, nil, 0, nil, nil
+		r.retentionShown[c] = false
+		return r.input(r.sessions[sessionOf(c)], client.Disconnected{Now: r.clock, Context: r.ids[c]})
+	case "loseFrame":
+		c, err := post.pickedContext()
+		if err != nil {
+			return err
+		}
+		switch {
+		case len(r.wire[c]) > 0:
+			r.wire[c] = r.wire[c][:len(r.wire[c])-1]
+		case len(r.dropped[c]) > 0:
+			r.dropped[c] = r.dropped[c][:len(r.dropped[c])-1]
+		default:
+			return fmt.Errorf("the model loses a live frame of %s, and no frame of it waits on the wire", c)
+		}
+	case "startN":
+		s := r.sessions[sessionOf("N")]
+		if s == nil {
+			return errors.New("startN with no machine of N's session")
+		}
+		r.wire["O"], r.attempts["O"], r.leaving["O"] = nil, nil, true
+		r.retentionShown["O"] = false
+		if err := r.input(s, client.ChangeScope{Now: r.clock, From: r.ids["O"], To: client.ContextConfig{
+			ID: r.ids["N"], Scope: scopeOf("N"), Projects: []string{project}, Topics: []string{originSubject("A"), originSubject("B")},
+		}}); err != nil {
+			return err
+		}
+		return r.input(s, client.Subscribed{Now: r.clock, Context: r.ids["N"]})
+	case "stall", "unstall":
+		// The stalled host takes no frame: the frames of its window wait on the wire until the
+		// model's client handles them, so the machine meets nothing to wait for.
+	case "publish", "commitStep", "installCopyFence", "installMailboxFence", "activate", "writerPass",
+		"takeover", "retireO", "absenceRetire", "tick", "expire", "restoreFanout", "stutter":
+	case "registerN":
+		// The library's registration of N, which the machine sends when the scope change
+		// subscribes N (startN): the catch-up service answers it under this step's state.
+		r.registered["N"] = registration{sid: post.sid, tail: len(post.items), now: post.now}
+	default:
+		return fmt.Errorf("action %q, which the replay does not map", post.action)
+	}
+	return nil
+}
+
+// arriveAll hands each context the frames of the mailbox messages post appended from index from.
+func (r *replay) arriveAll(from int) error {
+	for q := from + 1; q <= len(r.post.items); q++ {
+		if err := r.arrive(r.post.items[q-1].ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// arrive is the live republish of mailbox message q to its context c: the model's frame. The
+// machine hands a frame it can handle to its host the moment it meets it, where the model's
+// client buffers it until handleLive, and a full window of the model discards that buffered frame
+// too. So the frame waits on the wire while the model's window holds it, and meets the machine
+// when the model's client handles it (handleLive), discards it at a read's tail (readNext), or
+// its window overflows; loseFrame drops it from the wire. At an overflow the machine meets the
+// new frame first, which its buffer holds, since its predecessor is the unhandled frame, and the
+// waiting frame after it, which passes the buffer's bound of one frame, the model's WINDOW.
+func (r *replay) arrive(c string, q int) error {
+	k := r.pre.clients[c]
+	if k.st != "up" && k.st != "waiting" {
+		return nil
+	}
+	f := wireFrame{seq: q, pred: r.post.pred(c, q), item: r.post.items[q-1], stream: streamName(r.post.sid)}
+	if len(r.wire[c])+len(r.dropped[c])+len(r.machineLive(c)) < 1 {
+		r.wire[c] = append(r.wire[c], f)
+		return nil
+	}
+	waiting := r.wire[c]
+	r.wire[c] = nil
+	if err := r.deliver(c, f); err != nil {
+		return err
+	}
+	for _, w := range waiting {
+		if err := r.deliver(c, w); err != nil {
+			return err
+		}
+	}
+	// The model's full window discards every frame it held: whatever the machine still buffers,
+	// where its buffer had room, is beyond the model's list.
+	v, _ := r.view(c)
+	r.dropped[c] = nil
+	r.extra[c] = slices.Clone(v.Live[min(r.staleLive[c], len(v.Live)):])
+	return nil
+}
+
+// machineLive is the frames of the model's live list of c that the machine buffers: those of the
+// current stream, less extra.
+func (r *replay) machineLive(c string) []uint64 {
+	v, _ := r.view(c)
+	var out []uint64
+	for _, seq := range v.Live[min(r.staleLive[c], len(v.Live)):] {
+		if !slices.Contains(r.extra[c], seq) {
+			out = append(out, seq)
+		}
+	}
+	return out
+}
+
+// deliver hands context c the republished frame f.
+func (r *replay) deliver(c string, f wireFrame) error {
+	mailbox := r.mailbox[f.item.ctx]
+	stored, body, err := storedHeader(r.post, f.item, mailbox, f.stream, r.sessionContexts(sessionOf(c)))
+	if err != nil {
+		return err
+	}
+	h, err := republished(stored, mailbox, uint64(f.seq), uint64(f.pred), storedAt(f.item.at, uint64(f.seq)))
+	if err != nil {
+		return err
+	}
+	return r.input(r.sessions[sessionOf(c)], client.LiveMessage{Now: r.clock, Context: r.ids[c], Header: h, Data: body})
+}
+
+// sessionContexts are the context ids of session, which fan-out names on each copy.
+func (r *replay) sessionContexts(session string) []string {
+	var out []string
+	for _, c := range contexts {
+		if sessionOf(c) == session {
+			out = append(out, r.ids[c])
+		}
+	}
+	return out
+}
+
+// readNext is one step of the model's catch-up read of c.
+func (r *replay) readNext(c string) error {
+	pre, post := r.pre, r.post
+	s := r.sessions[sessionOf(c)]
+	k := pre.clients[c]
+	a := r.attempts[c]
+	if k.sid != pre.sid {
+		// The model's read restarts the view under the new mailbox_stream_id. The machine
+		// learns it from a tail answer, which may have come already; else the read's answer
+		// names the new identity, and the machine asks the tail for it.
+		if v, _ := r.view(c); v.MailboxStreamID == streamName(pre.sid) {
+			return nil
+		}
+		if a == nil {
+			return fmt.Errorf("the model's read of %s restarts under mailbox stream %d, and the machine has no read in flight", c, pre.sid)
+		}
+		delete(r.attempts, c)
+		return r.input(s, client.CatchupAnswer{Now: r.clock, Context: r.ids[c], Answer: listenerwire.CatchupCatchupAnswer{
+			RequestID: a.id,
+			Result: &listenerwire.CatchupFramesResult{
+				MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
+			},
+		}})
+	}
+	if a == nil {
+		return fmt.Errorf("the model's client %s reads, and the machine has no catch-up read in flight", c)
+	}
+	kp := post.clients[c]
+	if !kp.reading {
+		// The read's tail: its answer, then the frames the model's client discards, which are
+		// behind the position the read reached.
+		delete(r.attempts, c)
+		result := &listenerwire.CatchupFramesResult{
+			MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
+		}
+		if k.gapFlag {
+			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: cmp.Or(a.first, uint64(len(post.items))+1)}
+		}
+		r.heard[c] = post.now
+		if err := r.input(s, client.CatchupAnswer{Now: r.clock, Context: r.ids[c], Answer: listenerwire.CatchupCatchupAnswer{RequestID: a.id, Result: result}}); err != nil {
+			return err
+		}
+		waiting := r.wire[c]
+		r.wire[c] = nil
+		for _, f := range waiting {
+			if err := r.deliver(c, f); err != nil {
+				return err
+			}
+		}
+		r.dropped[c], r.extra[c] = nil, nil
+		return nil
+	}
+	q := kp.rseq
+	if q < 1 || q > len(post.items) {
+		return fmt.Errorf("the model's read of %s handles mailbox message %d, past the mailbox", c, q)
+	}
+	held := r.machineLive(c)
+	overflows := r.overflows[c]
+	if err := r.sendFrame(c, a, q); err != nil {
+		return err
+	}
+	if r.overflows[c] == overflows {
+		return nil
+	}
+	// The read's frame passed the machine's buffer bound, which counts it beside the live frames
+	// the machine buffers: the machine discarded them all and asks again from its position, and
+	// the service's answer to that read brings the frame again.
+	for _, seq := range held {
+		r.dropped[c] = append(r.dropped[c], int(seq))
+	}
+	r.extra[c] = nil
+	b := r.attempts[c]
+	if b == nil || b == a {
+		return fmt.Errorf("the machine discarded the frame of mailbox message %d of its read of %s and asks for no read again", q, c)
+	}
+	return r.sendFrame(c, b, q)
+}
+
+// sendFrame hands context c the frame of mailbox message q of its read a.
+func (r *replay) sendFrame(c string, a *readAttempt, q int) error {
+	post := r.post
+	if uint64(q) <= a.head {
+		return fmt.Errorf("the model's read of %s handles mailbox message %d, and the machine's read is past %d", c, q, a.head)
+	}
+	it := post.items[q-1]
+	mailbox := r.mailbox[it.ctx]
+	stored, body, err := storedHeader(post, it, mailbox, streamName(post.sid), r.sessionContexts(sessionOf(c)))
+	if err != nil {
+		return err
+	}
+	h, err := catchupFrame(stored, mailbox, uint64(q), storedAt(it.at, uint64(q)), streamName(post.sid), a.id, a.head)
+	if err != nil {
+		return err
+	}
+	a.head = uint64(q)
+	if it.kind == "copy" && a.first == 0 {
+		a.first = uint64(q)
+	}
+	return r.input(r.sessions[sessionOf(c)], client.LiveMessage{Now: r.clock, Context: r.ids[c], Header: h, Data: body})
+}
+
+// noteViews takes what each context's view shows after a step: the frames of a replaced stream
+// the machine still buffers are gone once it holds the new identity or lost its connection, and a
+// completed read ends a voided watermark.
+func (r *replay) noteViews() {
+	for _, c := range contexts {
+		if v, ok := r.view(c); ok && (v.Held == streamName(r.post.sid) || !v.Subscribed) {
+			r.staleLive[c] = 0
+		}
+	}
+	if r.post.action == "readNext" {
+		if c, err := r.post.pickedContext(); err == nil && r.pre.clients[c].reading && !r.post.clients[c].reading {
+			r.voided[c] = false
+		}
+	}
+}
+
+// settleFate takes the model's new outcomes of the step: each must be one the machine's
+// deliveries and gaps of the step give, but the retention gaps of a read, which the machine shows
+// once in the read and may show at its tail.
+func (r *replay) settleFate() error {
+	pre, post := r.pre, r.post
+	keys := sortedKeys(post.fate, nil)
+	acting, _ := post.pickedContext()
+	for _, key := range keys {
+		kind := post.fate[key]
+		if pre.fate[key] == kind || kind != "retention" {
+			continue
+		}
+		if post.action != "readNext" || sessionOf(acting) != key.session {
+			return fmt.Errorf("the model gives source %d a retention gap at %s", key.src, post.action)
+		}
+		if r.retentionShown[acting] {
+			r.markGap(key.session, []int{key.src}, "retention")
+		} else {
+			r.pending[acting] = append(r.pending[acting], key)
+		}
+	}
+	for _, c := range contexts {
+		shown := r.retiredShown[c]
+		again := (post.action == "heartbeat" || post.action == "connect") && c == acting && pre.retirement(c) > 0
+		switch {
+		case again && (len(shown) != 1 || shown[0] != uint64(pre.retirement(c))):
+			return fmt.Errorf("the model registers %s again after its retirement record at %d, and the machine showed context_retired gaps from %v", c, pre.retirement(c), shown)
+		case again:
+			for _, key := range keys {
+				if post.fate[key] == "context_retired" && pre.fate[key] != "context_retired" && key.session == sessionOf(c) {
+					r.markGap(key.session, []int{key.src}, "context_retired")
+				}
+			}
+		case len(shown) > 0:
+			return fmt.Errorf("the machine showed %s a context_retired gap from %v, and the model registers it again at no step", c, shown)
+		}
+	}
+	// A retention gap the model gave is moot once the session holds the message.
+	for c, keys := range r.pending {
+		r.pending[c] = slices.DeleteFunc(keys, func(k fateKey) bool { _, ok := r.fate[k]; return ok })
+	}
+	if post.action == "readNext" && pre.clients[acting].reading && !post.clients[acting].reading {
+		if p := r.pending[acting]; len(p) > 0 {
+			return fmt.Errorf("the model's read of %s gave sources %v a retention gap, and the machine's read showed none", acting, srcsOf(p))
+		}
+		r.retentionShown[acting] = false
+	}
+	return nil
+}

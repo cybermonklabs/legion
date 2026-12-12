@@ -1064,7 +1064,10 @@
             "//packages/envoy/internal/senderbudget:senderbudget_test",
             "//packages/envoy/listenerwire/native:native_test",
             "//packages/envoy/presence:presence_test",
-            "//packages/envoy/positions:positions_test"
+            "//packages/envoy/positions:positions_test",
+            "//packages/envoy/publish:publish_test",
+            "//packages/envoy/nativeclient:nativeclient_test",
+            "//packages/envoy/natsdial:natsdial_test"
           ]
         }
       ]
@@ -1672,6 +1675,7 @@
           "patterns": [
             "//packages/envoy/modelreplay/fixturelock:fixturelock_test",
             "//packages/envoy/modelreplay/deliverypromise:deliverypromise_test",
+            "//packages/envoy/modelreplay/nativeclient:nativeclient_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
             "//packages/envoy/internal/cipher/proxyrules:airlock_model",

@@ -1,0 +1,474 @@
+package nativeclient_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The rig drives one Machine of session s1, whose context under test (ctx) has a sibling context
+// (sibling) of the same session, which a merged view reads. A copy frame is built from the
+// contract's own header builders: a stored copy's header from native.BuildFanoutCopyHeader, a
+// republished frame from it with the headers NATS adds on a republish, and a catch-up frame from
+// native.BuildServiceFrame. A marker's stored header is a hand-written map of the headers a marker
+// frame carries, without the writer's own lines native.BuildFanoutMarkerHeader adds.
+
+const (
+	session      = "s1"
+	streamA      = "mbx-a"
+	streamB      = "mbx-b"
+	sourceStream = "src-1"
+	originTopic  = "notifications.agent.INFRA.s1"
+	// contextCap is the deployment's context cap, under which fan-out writes a copy's
+	// Envoy-Session-Contexts; the session's two contexts keep it.
+	contextCap = 4
+	// registrationSeq is the record sequence of positionAt's registration in force.
+	registrationSeq = 5
+)
+
+var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+type rig struct {
+	t                       *testing.T
+	m                       *nativeclient.Machine
+	now                     time.Time
+	ctx, mailbox            string
+	sibling, siblingMailbox string
+	ids                     int
+}
+
+// newRig is a machine of one context, ctx, which configure shapes; opts shape the Config.
+func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...func(*nativeclient.Config)) *rig {
+	t.Helper()
+	r := &rig{t: t, now: t0}
+	r.ctx = contextID(t, "scope-o")
+	r.sibling = contextID(t, "scope-n")
+	r.mailbox = mailboxOf(t, r.ctx)
+	r.siblingMailbox = mailboxOf(t, r.sibling)
+	cc := nativeclient.ContextConfig{
+		ID:       r.ctx,
+		Scope:    "scope-o",
+		Projects: []string{"INFRA"},
+		Topics:   []string{originTopic},
+	}
+	if configure != nil {
+		configure(&cc)
+	}
+	cfg := nativeclient.Config{
+		Session:  session,
+		Contexts: []nativeclient.ContextConfig{cc},
+		NewRequestID: func() string {
+			r.ids++
+			return fmt.Sprintf("%032x", r.ids)
+		},
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	m, err := nativeclient.NewMachine(cfg)
+	if err != nil {
+		t.Fatalf("NewMachine: %v", err)
+	}
+	r.m = m
+	return r
+}
+
+func contextID(t *testing.T, scope string) string {
+	t.Helper()
+	id, err := native.ContextID(session, scope, false, []string{"INFRA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func mailboxOf(t *testing.T, ctx string) string {
+	t.Helper()
+	subject, err := native.SessionMailboxSubject(session, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subject
+}
+
+// positionAt is a position of context ctx in stream streamA: its own mailbox at mailboxSeq, its
+// merged view at readSeq, under registration registrationSeq, with a watermark the service set at
+// t0.
+func positionAt(ctx string, mailboxSeq, readSeq uint64) *native.NativePosition {
+	mailbox, err := native.SessionMailboxSubject(session, ctx)
+	if err != nil {
+		panic(err)
+	}
+	return &native.NativePosition{
+		MailboxStreamID: streamA,
+		MailboxSubject:  mailbox,
+		MailboxSeq:      mailboxSeq,
+		RegistrationSeq: registrationSeq,
+		ReadSeq:         readSeq,
+		SourceStreamID:  sourceStream,
+		SourceSeq:       mailboxSeq,
+		AccountedSeq:    readSeq,
+		AccountedAt:     t0,
+		Outcome:         native.OutcomeHandled,
+	}
+}
+
+// withPosition configures a context whose position is (mailboxSeq, readSeq) and whose activation
+// point the machine does not know.
+func withPosition(mailboxSeq, readSeq uint64) func(*nativeclient.ContextConfig) {
+	return func(cc *nativeclient.ContextConfig) {
+		cc.Position = positionAt(cc.ID, mailboxSeq, readSeq)
+	}
+}
+
+// activatedAt configures a context whose activation point is behind it, at position (seq, seq).
+func activatedAt(seq uint64) func(*nativeclient.ContextConfig) {
+	return func(cc *nativeclient.ContextConfig) {
+		cc.Position = positionAt(cc.ID, seq, seq)
+		cc.Activated = true
+	}
+}
+
+func (r *rig) step(in nativeclient.Input) []nativeclient.Effect {
+	r.t.Helper()
+	return r.m.Step(in)
+}
+
+func (r *rig) view() nativeclient.ContextView {
+	r.t.Helper()
+	v, ok := r.m.View(r.ctx)
+	if !ok {
+		r.t.Fatalf("View(%s) holds no context", r.ctx)
+	}
+	return v
+}
+
+// message is one live message: its header and body.
+type message struct {
+	header map[string][]string
+	data   []byte
+}
+
+func (r *rig) live(msg message) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: msg.header, Data: msg.data})
+}
+
+func envelopeBody(t *testing.T, seq uint64) []byte {
+	t.Helper()
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID:        fmt.Sprintf("event-%d", seq),
+		Source:         "agent",
+		SourceEventID:  fmt.Sprintf("source-%d", seq),
+		Topic:          originTopic,
+		DedupeKey:      fmt.Sprintf("dedupe-%d", seq),
+		IssuedAt:       t0.Unix(),
+		PayloadSummary: fmt.Sprintf("message %d", seq),
+		TraceID:        "trace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// sessionContexts is the context ids of the rig's session, which fan-out names on each copy.
+func sessionContexts(t *testing.T) []string {
+	t.Helper()
+	return []string{contextID(t, "scope-o"), contextID(t, "scope-n")}
+}
+
+// copyHeader is the header fan-out stores on the copy of source src in mailbox, under stream.
+func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]string {
+	t.Helper()
+	return copyHeaderOf(t, mailbox, stream, src, originTopic, "INFRA")
+}
+
+// copyHeaderOf is the header fan-out stores on the copy of source src in mailbox, under stream,
+// whose source subject is origin, of project.
+func copyHeaderOf(t *testing.T, mailbox, stream string, src uint64, origin, project string) map[string][]string {
+	t.Helper()
+	h, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
+		SourceSubject:   origin,
+		SourceStreamID:  sourceStream,
+		SourceSeq:       src,
+		Sender:          "s9",
+		PublicationID:   native.MsgIDPublicationID(fmt.Sprintf("publication-%d", src)),
+		OriginProject:   project,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: stream,
+		SessionContexts: sessionContexts(t),
+		ContextCap:      contextCap,
+		FenceSeq:        1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.Map()
+}
+
+// rebuildMarkerHeader is the header fan-out stores on a rebuild_complete marker, which names no
+// source.
+func rebuildMarkerHeader(stream string) map[string][]string {
+	return map[string][]string{
+		native.HeaderNatsTTL:         {native.FanoutCopyTTL},
+		native.HeaderMarker:          {native.MarkerRebuildComplete},
+		native.HeaderMailboxStreamID: {stream},
+	}
+}
+
+// registrationMarkerHeader is the header fan-out stores on the registration marker of the
+// registration whose record is at registration in ENVOY_NOTIFICATIONS (sourceStream): the record's
+// position in Envoy-Source-Stream-Id and Envoy-Source-Seq.
+func registrationMarkerHeader(stream string, registration uint64) map[string][]string {
+	return map[string][]string{
+		native.HeaderNatsTTL:         {native.FanoutCopyTTL},
+		native.HeaderMarker:          {native.MarkerRegistration},
+		native.HeaderMailboxStreamID: {stream},
+		native.HeaderSourceStreamID:  {sourceStream},
+		native.HeaderSourceSeq:       {native.FormatSequence(registration)},
+	}
+}
+
+// gapHeader is the header fan-out stores on a session mailbox's gap marker of kind.
+func gapHeader(stream, kind string) map[string][]string {
+	return map[string][]string{
+		native.HeaderNatsTTL:         {native.FanoutCopyTTL},
+		native.HeaderMarker:          {native.MarkerGap},
+		native.HeaderGapKind:         {kind},
+		native.HeaderMailboxStreamID: {stream},
+	}
+}
+
+func storedAt(seq uint64) time.Time {
+	return t0.Add(time.Duration(seq) * time.Second)
+}
+
+// republished is the frame NATS republishes of the copy stored at seq on mailbox: the stored
+// header, with Nats-Stream, Nats-Subject, Nats-Sequence, Nats-Time-Stamp and the subject's
+// predecessor in Nats-Last-Sequence.
+func republished(t *testing.T, stored map[string][]string, mailbox string, seq, last uint64, data []byte) message {
+	t.Helper()
+	stamp, err := native.FormatNatsTimeStamp(storedAt(seq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := maps.Clone(stored)
+	h[native.HeaderNatsStream] = []string{native.MailboxStream}
+	h[native.HeaderNatsSubject] = []string{mailbox}
+	h[native.HeaderNatsSequence] = []string{native.FormatSequence(seq)}
+	h[native.HeaderNatsTimeStamp] = []string{stamp}
+	h[native.HeaderNatsLastSequence] = []string{native.FormatSequence(last)}
+	return message{header: h, data: data}
+}
+
+// serviceFrame is the catch-up frame of request id of the copy stored at seq on mailbox, last its
+// chain predecessor, read from stream.
+func serviceFrame(t *testing.T, stored map[string][]string, mailbox string, seq uint64, stream, id string, last uint64, data []byte) message {
+	t.Helper()
+	h, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:         native.FrameKindCatchup,
+		Stored:       native.StoredCopy{Subject: mailbox, Sequence: seq, StoredAt: storedAt(seq), Headers: stored},
+		ReadStreamID: stream,
+		RequestID:    id,
+		LastSequence: last,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message{header: h.Map(), data: data}
+}
+
+// liveCopy is the republished copy at seq of the context's own mailbox in stream streamA.
+func (r *rig) liveCopy(seq, last uint64) message {
+	return r.liveCopyOf(streamA, seq, last)
+}
+
+func (r *rig) liveCopyOf(stream string, seq, last uint64) message {
+	r.t.Helper()
+	return republished(r.t, copyHeader(r.t, r.mailbox, stream, seq), r.mailbox, seq, last, envelopeBody(r.t, seq))
+}
+
+// catchCopy is the catch-up frame of request id of the copy at seq of mailbox in stream streamA.
+func (r *rig) catchCopy(id, mailbox string, seq, last uint64) message {
+	r.t.Helper()
+	return serviceFrame(r.t, copyHeader(r.t, mailbox, streamA, seq), mailbox, seq, streamA, id, last, envelopeBody(r.t, seq))
+}
+
+// catchRegistration is the catch-up frame of request id of the marker at seq of mailbox in stream
+// streamA of the registration whose record is at registration.
+func (r *rig) catchRegistration(id, mailbox string, seq, last, registration uint64) message {
+	r.t.Helper()
+	return serviceFrame(r.t, registrationMarkerHeader(streamA, registration), mailbox, seq, streamA, id, last, nil)
+}
+
+// subscribe confirms the live subscription, which sends a tail request it leaves unanswered, and
+// returns that request's id.
+func (r *rig) subscribe() string {
+	r.t.Helper()
+	return one[nativeclient.SendTail](r.t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request.RequestID
+}
+
+// tailOK answers tail request id: stream at tail, at the rig's now.
+func (r *rig) tailOK(id, stream string, tail uint64) []nativeclient.Effect {
+	r.t.Helper()
+	return r.tailRestored(id, stream, tail, nil)
+}
+
+// tailRestored answers tail request id: stream at tail, at the rig's now, naming through as the
+// restored_through of a new mailbox identity (nil for none).
+func (r *rig) tailRestored(id, stream string, tail uint64, through *uint64) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: id,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now},
+	}, RestoredThrough: through})
+}
+
+// connect subscribes and answers the tail request with streamA at tail; it returns the catch-up
+// read that follows.
+func (r *rig) connect(tail uint64) nativeclient.SendCatchup {
+	r.t.Helper()
+	return one[nativeclient.SendCatchup](r.t, r.tailOK(r.subscribe(), streamA, tail))
+}
+
+// readDone answers catch-up request id as a complete read: tail captured, last its last frame.
+func (r *rig) readDone(id string, tail, last uint64) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: id,
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: streamA, TailSeq: tail, TailAt: r.now, LastFrameSeq: last},
+	}})
+}
+
+// settle connects and completes the connect read with no frame, so the context is idle at its
+// position with nothing in progress.
+func (r *rig) settle() {
+	r.t.Helper()
+	v := r.view()
+	read := r.connect(v.ReadSeq)
+	none[nativeclient.WritePosition](r.t, r.readDone(read.Request.RequestID, v.ReadSeq, cursorOf(read.Request)))
+	if r.view().Reading {
+		r.t.Fatalf("the context still reads after its connect read: %+v", r.view())
+	}
+}
+
+func cursorOf(req listenerwire.CatchupCatchupRequest) uint64 {
+	if req.MailboxSeq != nil {
+		return *req.MailboxSeq
+	}
+	return *req.ReadSeq
+}
+
+func (r *rig) host(ticket uint64, outcome nativeclient.HostOutcome) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.HostAnswer{Now: r.now, Context: r.ctx, Ticket: ticket, Outcome: outcome})
+}
+
+func (r *rig) written(write uint64) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.PositionWritten{Now: r.now, Context: r.ctx, Write: write})
+}
+
+// handled answers the one Deliver or ReportGap of effects applied and confirms the position write
+// that follows; it returns that write and the effects of its confirmation.
+func (r *rig) handled(effects []nativeclient.Effect) (nativeclient.WritePosition, []nativeclient.Effect) {
+	r.t.Helper()
+	var ticket uint64
+	switch {
+	case len(all[nativeclient.Deliver](effects)) > 0:
+		ticket = one[nativeclient.Deliver](r.t, effects).Ticket
+	default:
+		ticket = one[nativeclient.ReportGap](r.t, effects).Ticket
+	}
+	w := one[nativeclient.WritePosition](r.t, r.host(ticket, nativeclient.HostApplied))
+	return w, r.written(w.Write)
+}
+
+// accounted requires one position write among effects, with outcome accounted, and confirms it;
+// it returns that write and the effects of its confirmation.
+func (r *rig) accounted(effects []nativeclient.Effect) (nativeclient.WritePosition, []nativeclient.Effect) {
+	r.t.Helper()
+	w := one[nativeclient.WritePosition](r.t, effects)
+	if w.Position.Outcome != native.OutcomeAccounted {
+		r.t.Fatalf("write %+v, want outcome accounted", w.Position)
+	}
+	return w, r.written(w.Write)
+}
+
+func (r *rig) fire(kind nativeclient.TimerKind, at time.Time) []nativeclient.Effect {
+	r.t.Helper()
+	r.now = at
+	return r.step(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: kind, Context: r.ctx}})
+}
+
+// armedAt is the time effects arm a timer of kind for.
+func (r *rig) armedAt(effects []nativeclient.Effect, kind nativeclient.TimerKind) time.Time {
+	r.t.Helper()
+	for _, a := range all[nativeclient.Arm](effects) {
+		if a.Timer.Kind == kind {
+			return a.At
+		}
+	}
+	r.t.Fatalf("no %s timer armed among %s", kind, show(effects))
+	return time.Time{}
+}
+
+func all[T nativeclient.Effect](effects []nativeclient.Effect) []T {
+	var out []T
+	for _, e := range effects {
+		if v, ok := e.(T); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func one[T nativeclient.Effect](t *testing.T, effects []nativeclient.Effect) T {
+	t.Helper()
+	found := all[T](effects)
+	if len(found) != 1 {
+		var zero T
+		t.Fatalf("want one %T, got %d among %s", zero, len(found), show(effects))
+	}
+	return found[0]
+}
+
+func none[T nativeclient.Effect](t *testing.T, effects []nativeclient.Effect) {
+	t.Helper()
+	if found := all[T](effects); len(found) != 0 {
+		var zero T
+		t.Fatalf("want no %T, got %d among %s", zero, len(found), show(effects))
+	}
+}
+
+// counts is the reason of each Count among effects, in order.
+func counts(effects []nativeclient.Effect) []string {
+	var out []string
+	for _, c := range all[nativeclient.Count](effects) {
+		out = append(out, c.Reason)
+	}
+	return out
+}
+
+func wantCounts(t *testing.T, effects []nativeclient.Effect, want ...string) {
+	t.Helper()
+	if got := counts(effects); !slices.Equal(got, want) {
+		t.Fatalf("counts %q, want %q, among %s", got, want, show(effects))
+	}
+}
+
+func show(effects []nativeclient.Effect) string {
+	out := ""
+	for _, e := range effects {
+		out += fmt.Sprintf("\n  %T %+v", e, e)
+	}
+	return out
+}

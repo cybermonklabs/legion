@@ -1,0 +1,551 @@
+package nativeclient_test
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// Rule 4, activation: before read_seq reaches the activation point, a live copy only starts the
+// next merged read and is never handled live; the merged read delivers it, and the live frame is
+// then a duplicate. The bug it catches is a context that hands the host a live copy before its
+// activation point, which skips the merged view's earlier copies of other mailboxes.
+func TestALiveCopyBeforeTheActivationPointOnlyStartsAMergedRead(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	r.settle()
+
+	effects := r.live(r.liveCopy(4, 3))
+	none[nativeclient.Deliver](t, effects)
+	read := one[nativeclient.SendCatchup](t, effects)
+	if read.Request.MailboxStreamID != streamA || read.Request.ReadSeq == nil || *read.Request.ReadSeq != 3 || read.Request.MailboxSeq != nil {
+		t.Fatalf("catch-up %+v, want the merged view of %s from read_seq 3", read.Request, streamA)
+	}
+	if v := r.view(); !slices.Equal(v.Live, []uint64{4}) || !v.Reading || v.Activated {
+		t.Fatalf("view %+v, want frame 4 buffered, a read in progress and no activation", v)
+	}
+
+	id := read.Request.RequestID
+	_, _ = r.handled(r.live(r.catchCopy(id, r.mailbox, 4, 3)))
+	effects = r.readDone(id, 4, 4)
+	wantCounts(t, effects, nativeclient.CountDuplicate)
+	none[nativeclient.Deliver](t, effects)
+}
+
+// Rule 4, activation: after the activation point, a frame of the context's own mailbox is taken
+// by the predecessor check alone. Its Nats-Last-Sequence at mailbox_seq hands it to the host; at
+// or behind mailbox_seq it is a duplicate that raises repeats, written within a second with no
+// later mail and no move of the position; above mailbox_seq it is a gap, filled by a catch-up read
+// from mailbox_seq before that frame or any later one is handled. The bugs it catches are a
+// client that delivers past an unfilled gap, one whose duplicate moves the position, and one
+// whose repeats wait for the next message to be written.
+func TestAfterActivationAnOwnFrameTakesThePredecessorCheckAlone(t *testing.T) {
+	t.Parallel()
+	t.Run("its predecessor is mailbox_seq", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		r.settle()
+		effects := r.live(r.liveCopy(4, 3))
+		if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 4 {
+			t.Fatalf("delivered %+v, want copy 4", d.Copy)
+		}
+		none[nativeclient.SendCatchup](t, effects)
+	})
+	t.Run("a duplicate", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(5))
+		r.settle()
+		effects := r.live(r.liveCopy(4, 3))
+		wantCounts(t, effects, nativeclient.CountDuplicate)
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		if at := r.armedAt(effects, nativeclient.TimerRepeats); !at.Equal(r.now.Add(time.Second)) {
+			t.Fatalf("repeats flush armed at %s, want one second after the duplicate", at)
+		}
+		if v := r.view(); v.MailboxSeq != 5 || v.ReadSeq != 5 || v.Repeats != 1 {
+			t.Fatalf("view %+v, want the position at 5 with repeats 1", v)
+		}
+		w := one[nativeclient.WritePosition](t, r.fire(nativeclient.TimerRepeats, r.now.Add(time.Second)))
+		want := *positionAt(r.ctx, 5, 5)
+		want.Repeats = 1
+		if w.Position != want {
+			t.Fatalf("repeats write %+v, want %+v: the position and its outcome unmoved", w.Position, want)
+		}
+	})
+	t.Run("a predecessor above mailbox_seq", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		r.settle()
+		effects := r.live(r.liveCopy(5, 4))
+		none[nativeclient.Deliver](t, effects)
+		read := one[nativeclient.SendCatchup](t, effects)
+		if got := read.Request.MailboxSeq; got == nil || *got != 3 {
+			t.Fatalf("catch-up %+v, want its own mailbox from mailbox_seq 3", read.Request)
+		}
+		none[nativeclient.Deliver](t, r.live(r.liveCopy(6, 5)))
+
+		id := read.Request.RequestID
+		_, effects = r.handled(r.live(r.catchCopy(id, r.mailbox, 4, 3)))
+		none[nativeclient.Deliver](t, effects)
+		_, _ = r.handled(r.live(r.catchCopy(id, r.mailbox, 5, 4)))
+		effects = r.readDone(id, 5, 5)
+		// The read filled the gap: frame 5 is behind the position, and frame 6 follows it.
+		wantCounts(t, effects, nativeclient.CountDuplicate)
+		if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 6 {
+			t.Fatalf("delivered %+v, want copy 6 once the gap before it is filled", d.Copy)
+		}
+	})
+}
+
+// Rule 4, activation: a new registration's activation point is its own registration marker, the
+// one whose Envoy-Source-Seq is the registration_seq its answer named; a merged read that passes
+// it activates the context, which then takes its own live frames by their predecessor. A
+// registration marker of another registration passes without activating, below the tail the
+// answer captured or above it, as one lies when fan-out writes an earlier registration's marker
+// after that capture. Each marker, the activation point too, carries nothing for the host: it is
+// written with outcome accounted at the marker, and the read's end above the marker likewise. The
+// bugs it catches are a context that takes another registration's marker for its activation
+// point, the first own registration marker above the captured tail included, one that never
+// activates and so reads its merged view for ever, and one that writes its activation point as a
+// handled copy.
+func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+	reg := one[nativeclient.SendRegistration](t, effects).Request
+	if reg.Scope != "scope-o" || !slices.Equal(reg.Projects, []string{"INFRA"}) || !slices.Equal(reg.Topics, []string{originTopic}) {
+		t.Fatalf("registration %+v, want the context's scope, projects and follows", reg)
+	}
+	none[nativeclient.SendCatchup](t, r.tailOK(tail, streamA, 25))
+
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{
+			MailboxStreamID: streamA, TailSeq: 20, TailAt: r.now, AccountedSeq: 20, AccountedAt: r.now, RegistrationSeq: 9,
+		},
+	}})
+	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
+	if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 0 || read.Request.MailboxStreamID != streamA {
+		t.Fatalf("catch-up %+v, want the merged view from read_seq 0", read.Request)
+	}
+	id := read.Request.RequestID
+
+	// The marker of registration 4, an earlier one, below the captured tail.
+	effects = r.live(r.catchRegistration(id, r.mailbox, 15, 0, 4))
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	if v := r.view(); v.Activated || v.ReadSeq != 15 || v.MailboxSeq != 15 {
+		t.Fatalf("view %+v, want registration 4's marker 15 passed and no activation", v)
+	}
+	w, _ := r.accounted(effects)
+	if p := w.Position; p.RegistrationSeq != 9 || p.ReadSeq != 15 || p.MailboxSeq != 15 || p.SourceStreamID != "" || p.SourceSeq != 0 {
+		t.Fatalf("marker 15's write %+v, want registration 9 at read_seq and mailbox_seq 15 with the empty source pair", p)
+	}
+	w, _ = r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 21, 15)))
+	if w.Position.RegistrationSeq != 9 || w.Position.ReadSeq != 21 || w.Position.MailboxSeq != 15 {
+		t.Fatalf("position %+v, want registration 9 with read_seq 21", w.Position)
+	}
+	// The marker of registration 7, another earlier one, which fan-out wrote after the captured tail.
+	effects = r.live(r.catchRegistration(id, r.mailbox, 22, 21, 7))
+	if v := r.view(); v.Activated || v.ReadSeq != 22 || v.MailboxSeq != 22 {
+		t.Fatalf("view %+v, want registration 7's marker 22 passed and no activation", v)
+	}
+	r.accounted(effects)
+	effects = r.live(r.catchRegistration(id, r.mailbox, 23, 22, 9))
+	if v := r.view(); !v.Activated || v.ReadSeq != 23 || v.MailboxSeq != 23 {
+		t.Fatalf("view %+v, want the context activated at registration 9's marker 23", v)
+	}
+	w, _ = r.accounted(effects)
+	if p := w.Position; p.ReadSeq != 23 || p.MailboxSeq != 23 || p.SourceStreamID != sourceStream || p.SourceSeq != 21 {
+		t.Fatalf("activation point 23's write %+v, want read_seq and mailbox_seq 23 with copy 21's source pair", p)
+	}
+	effects = r.readDone(id, 25, 23)
+	none[nativeclient.SendCatchup](t, effects)
+	if w, _ = r.accounted(effects); w.Position.ReadSeq != 25 || w.Position.MailboxSeq != 23 {
+		t.Fatalf("the read's end wrote %+v, want read_seq at its tail 25 and mailbox_seq at the marker 23", w.Position)
+	}
+
+	effects = r.live(r.liveCopy(26, 23))
+	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 26 {
+		t.Fatalf("delivered %+v, want live copy 26 by its predecessor", d.Copy)
+	}
+}
+
+// Rule 4, activation: a context restored from its position, whose activation point the machine
+// does not know, reads its merged view until it passes the registration marker of the position's
+// registration_seq, and activates there; the marker of another registration passes without
+// activating. Each marker is written with outcome accounted, the activation point at read_seq and
+// mailbox_seq at the marker with the source pair and watermark it had kept. The bugs it catches
+// are a restored context that takes the first registration marker its read meets for its
+// activation point, one that cannot activate without registering again, and one whose activation
+// point's write drops the source pair or names a handled copy.
+func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	read := r.connect(3)
+	if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 3 || read.Request.MailboxStreamID != streamA {
+		t.Fatalf("catch-up %+v, want the merged view from read_seq 3", read.Request)
+	}
+	id := read.Request.RequestID
+
+	// The marker of registration 2, an earlier one.
+	effects := r.live(r.catchRegistration(id, r.mailbox, 4, 3, 2))
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	if v := r.view(); v.Activated || v.ReadSeq != 4 || v.MailboxSeq != 4 {
+		t.Fatalf("view %+v, want registration 2's marker 4 passed and no activation", v)
+	}
+	r.accounted(effects)
+	w, _ := r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 5, 4)))
+	if w.Position.RegistrationSeq != registrationSeq || w.Position.ReadSeq != 5 || w.Position.MailboxSeq != 4 {
+		t.Fatalf("position %+v, want registration %d with read_seq 5", w.Position, registrationSeq)
+	}
+	effects = r.live(r.catchRegistration(id, r.mailbox, 6, 5, registrationSeq))
+	if v := r.view(); !v.Activated || v.ReadSeq != 6 || v.MailboxSeq != 6 {
+		t.Fatalf("view %+v, want the context activated at its registration's marker 6", v)
+	}
+	w, _ = r.accounted(effects)
+	want := *positionAt(r.ctx, 6, 6)
+	want.SourceSeq, want.AccountedSeq, want.Outcome = 5, 3, native.OutcomeAccounted
+	if w.Position != want {
+		t.Fatalf("activation point 6's write %+v, want %+v: read_seq and mailbox_seq at the marker, copy 5's source pair and the watermark kept", w.Position, want)
+	}
+	effects = r.readDone(id, 6, 6)
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+
+	effects = r.live(r.liveCopy(7, 6))
+	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 7 {
+		t.Fatalf("delivered %+v, want live copy 7 by its predecessor", d.Copy)
+	}
+}
+
+// Rule 6, host delivery: one copy is with the host at a time, in order; the copy goes with its
+// publication digest, its verified origin (the origin subject and project fan-out wrote, with no
+// agent input for a copy of another family) and decoded envelope; the position is written only
+// after the host applied it, and the next copy waits until that write is confirmed. The bug it
+// catches is a client that pipelines copies to the host before the last receipt is durable, so a
+// crash loses a receipt the host already acted on.
+func TestTheHostGetsOneCopyAtATimeAndTheNextWaitsForTheReceipt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	id := r.connect(3).Request.RequestID
+
+	frame := r.catchCopy(id, r.mailbox, 4, 3)
+	d := one[nativeclient.Deliver](t, r.live(frame))
+	c := d.Copy
+	if c.MailboxSubject != r.mailbox || c.MailboxSeq != 4 || c.PublicationDigest != frame.header[native.HeaderPublicationDigest][0] ||
+		c.Origin != (native.Origin{Subject: originTopic, Project: "INFRA"}) || c.Replay != "" || c.Envelope.EventID != "event-4" {
+		t.Fatalf("copy %+v, want copy 4's digest, origin and envelope", c)
+	}
+	none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
+
+	effects := r.host(d.Ticket, nativeclient.HostApplied)
+	none[nativeclient.Deliver](t, effects)
+	w := one[nativeclient.WritePosition](t, effects)
+	p := w.Position
+	if p.MailboxSeq != 4 || p.ReadSeq != 4 || p.SourceSeq != 4 || p.Outcome != native.OutcomeHandled || p.MailboxStreamID != streamA {
+		t.Fatalf("position %+v, want copy 4 handled", p)
+	}
+	if next := one[nativeclient.Deliver](t, r.written(w.Write)); next.Copy.MailboxSeq != 5 {
+		t.Fatalf("delivered %+v, want copy 5 after copy 4's receipt", next.Copy)
+	}
+}
+
+// Rule 6, host delivery: a copy the host's record already holds advances the position past it as
+// a repeat, with repeats raised, and is no handled receipt. The bug it catches is a client that
+// counts it as handled, or that does not advance and gives the host the same copy for ever.
+func TestAnAlreadyAppliedCopyAdvancesPastItAsARepeat(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	w := one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostAlreadyApplied))
+	if p := w.Position; p.Outcome != native.OutcomeRepeat || p.Repeats != 1 || p.MailboxSeq != 4 || p.ReadSeq != 4 {
+		t.Fatalf("position %+v, want copy 4 passed as a repeat with repeats 1", p)
+	}
+}
+
+// Rule 6, host delivery: a host that answers wait or error moves nothing; the same copy goes to
+// the host again after Periods.Retry, under a new ticket, and an answer to the old ticket changes
+// nothing. The bug it catches is a client that advances the position past a copy the host could
+// not handle, or that drops it.
+func TestAHostThatWaitsMovesNothingAndGetsTheSameCopyAgain(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostWait, nativeclient.HostError} {
+		t.Run(string(outcome), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+			effects := r.host(d.Ticket, outcome)
+			none[nativeclient.WritePosition](t, effects)
+			at := r.armedAt(effects, nativeclient.TimerHost)
+			if !at.Equal(r.now.Add(nativeclient.DefaultRetry)) {
+				t.Fatalf("host retry armed at %s, want Periods.Retry from now", at)
+			}
+			if v := r.view(); !v.HostWaiting || v.MailboxSeq != 3 {
+				t.Fatalf("view %+v, want the host waiting and the position at 3", v)
+			}
+			again := one[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, at))
+			if again.Copy.MailboxSeq != 4 || again.Ticket == d.Ticket {
+				t.Fatalf("redelivered %+v, want copy 4 under a new ticket", again)
+			}
+			effects = r.host(d.Ticket, nativeclient.HostApplied)
+			wantCounts(t, effects, nativeclient.CountStaleAnswer)
+			none[nativeclient.WritePosition](t, effects)
+			one[nativeclient.WritePosition](t, r.host(again.Ticket, nativeclient.HostApplied))
+		})
+	}
+}
+
+// Rule 6, host delivery: a copy of another mailbox, which the merged view reads, advances read_seq
+// and source_seq, never mailbox_seq. The bug it catches is a client that moves its own
+// mailbox_seq by a sibling's sequence, which other contexts read as its floor and gap detection
+// reads as its own last copy.
+func TestACopyOfAnotherMailboxAdvancesReadSeqOnly(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	id := r.connect(3).Request.RequestID
+	w, _ := r.handled(r.live(r.catchCopy(id, r.siblingMailbox, 4, 3)))
+	if p := w.Position; p.MailboxSeq != 3 || p.ReadSeq != 4 || p.SourceSeq != 4 || p.Outcome != native.OutcomeHandled {
+		t.Fatalf("position %+v, want read_seq and source_seq at 4 and mailbox_seq at 3", p)
+	}
+}
+
+// Rule 7, markers and gaps: a gap marker is shown to the host as a gap, never as a message, and
+// passes with outcome gap once the host holds it; a registration marker passes with no host at
+// all. The bug it catches is a client that hands the host a gap as a message, or that moves past
+// a gap the host never saw.
+func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	id := r.connect(3).Request.RequestID
+	effects := r.live(serviceFrame(t, gapHeader(streamA, native.GapKindRepositoryWithheld), r.mailbox, 4, streamA, id, 3, nil))
+	none[nativeclient.Deliver](t, effects)
+	g := one[nativeclient.ReportGap](t, effects)
+	want := nativeclient.Gap{Kind: native.GapKindRepositoryWithheld, MailboxStreamID: streamA, MailboxSubject: r.mailbox, MailboxSeq: 4}
+	if g.Gap != want {
+		t.Fatalf("gap %+v, want %+v", g.Gap, want)
+	}
+	if v := r.view(); v.MailboxSeq != 3 {
+		t.Fatalf("view %+v, want the position unmoved until the host holds the gap", v)
+	}
+	w := one[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied))
+	if p := w.Position; p.Outcome != native.OutcomeGap || p.MailboxSeq != 4 || p.ReadSeq != 4 {
+		t.Fatalf("position %+v, want the gap passed at 4 with outcome gap", p)
+	}
+
+	effects = r.written(w.Write)
+	effects = append(effects, r.live(r.catchRegistration(id, r.mailbox, 5, 4, registrationSeq))...)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	if v := r.view(); v.ReadSeq != 5 || v.MailboxSeq != 5 {
+		t.Fatalf("view %+v, want the registration marker passed at 5", v)
+	}
+}
+
+// Rule 7, markers and gaps: a marker that carries nothing for the host, here a registration
+// marker after activation, passes with no host at all and is written at once with outcome
+// accounted: read_seq and mailbox_seq at the marker, and the source pair and watermark of the
+// record before it kept. The next frame waits for that write, as it waits for any other. The bugs
+// it catches are a client that holds the marker's move until the next copy's write, so the stored
+// position stays behind a marker it passed for as long as no copy follows; one that writes it as
+// handled, a receipt for no copy; one that drops the source pair, the highest source the context
+// handled; and one that hands the host the next copy before the marker's write is durable.
+func TestAMarkerIsWrittenWithOutcomeAccountedAndKeepsTheSourcePair(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	id := r.connect(3).Request.RequestID
+	effects := r.live(r.catchRegistration(id, r.mailbox, 4, 3, registrationSeq))
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	w := one[nativeclient.WritePosition](t, effects)
+	want := *positionAt(r.ctx, 3, 3)
+	want.MailboxSeq, want.ReadSeq, want.Outcome = 4, 4, native.OutcomeAccounted
+	if w.Position != want {
+		t.Fatalf("marker 4's write %+v, want %+v: read_seq and mailbox_seq at the marker, the source pair and watermark kept, outcome accounted", w.Position, want)
+	}
+
+	none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
+	if d := one[nativeclient.Deliver](t, r.written(w.Write)); d.Copy.MailboxSeq != 5 {
+		t.Fatalf("delivered %+v, want copy 5 once the marker's write is durable", d.Copy)
+	}
+}
+
+// restoredRig is a rig whose context, activated at position (7, 7) under streamA with
+// registration registrationSeq, connects to a mailbox stream a restore replaced: the tail answer
+// names the new identity streamB with through as its restored_through (nil for none), and the host
+// holds the stream_replaced gap. It returns the rig and the request id of the merged read from 0
+// under streamB that follows.
+func restoredRig(t *testing.T, through *uint64) (*rig, string) {
+	t.Helper()
+	r := newRig(t, activatedAt(7))
+	_, effects := r.handled(r.tailRestored(r.subscribe(), streamB, 9, through))
+	read := one[nativeclient.SendCatchup](t, effects).Request
+	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
+		t.Fatalf("catch-up %+v, want the merged view from read_seq 0 under %s", read, streamB)
+	}
+	if v := r.view(); v.Activated || v.MailboxStreamID != streamB {
+		t.Fatalf("view %+v, want the view under %s and not activated", v, streamB)
+	}
+	return r, read.RequestID
+}
+
+// restoredMarker passes the marker with header stored at seq of the context's own mailbox under
+// streamB, a frame of read id chained to last, and requires it passed with nothing counted, the
+// context activated after it or not, and its write, outcome accounted at read_seq and mailbox_seq
+// seq with the source pair kept, confirmed.
+func (r *rig) restoredMarker(id string, stored map[string][]string, seq, last uint64, activated bool) {
+	r.t.Helper()
+	before := r.view()
+	effects := r.live(serviceFrame(r.t, stored, r.mailbox, seq, streamB, id, last, nil))
+	none[nativeclient.Deliver](r.t, effects)
+	wantCounts(r.t, effects)
+	if v := r.view(); v.ReadSeq != seq || v.MailboxSeq != seq || v.Activated != activated {
+		r.t.Fatalf("view %+v after marker %d, want it passed and the context activated %t", v, seq, activated)
+	}
+	w, _ := r.accounted(effects)
+	if p := w.Position; p.ReadSeq != seq || p.MailboxSeq != seq || p.SourceStreamID != before.SourceStreamID || p.SourceSeq != before.SourceSeq {
+		r.t.Fatalf("marker %d's write %+v, want read_seq and mailbox_seq %d with the source pair %s/%d kept", seq, p, seq, before.SourceStreamID, before.SourceSeq)
+	}
+}
+
+// restoredSibling has the host handle the sibling's copy of source seq, stored at seq under
+// streamB, a frame of read id chained to last, and requires the context not activated after it.
+// The restored view's watermark is void, so its read shows a retention gap before its first copy,
+// which the host records first.
+func (r *rig) restoredSibling(id string, seq, last uint64) {
+	r.t.Helper()
+	effects := r.live(serviceFrame(r.t, copyHeader(r.t, r.siblingMailbox, streamB, seq), r.siblingMailbox, seq, streamB, id, last, envelopeBody(r.t, seq)))
+	if gaps := all[nativeclient.ReportGap](effects); len(gaps) == 1 && gaps[0].Gap.Kind == native.GapKindRetention {
+		effects = r.host(gaps[0].Ticket, nativeclient.HostApplied)
+	}
+	r.handled(effects)
+	if v := r.view(); v.ReadSeq != seq || v.Activated {
+		r.t.Fatalf("view %+v after the sibling's copy %d, want it handled and the context not activated", v, seq)
+	}
+}
+
+// Rule 7, markers and gaps: after a restore whose restored_through is 1, a context whose
+// registration marker the restore kept, at 1, activates at the first rebuild_complete marker above
+// it. The bug it catches is a context that keeps the replaced stream's activation and takes live
+// copies of the rebuilt stream by their predecessor before the rebuild passed the restore boundary.
+func TestTheRebuildCompleteMarkerIsTheActivationPointAfterARestore(t *testing.T) {
+	t.Parallel()
+	through := uint64(1)
+	r, id := restoredRig(t, &through)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
+}
+
+// Rule 7, restore case O: a context whose registration marker the restore kept, stored at
+// restored_through 3, reads its merged view past that marker and past the sibling's copies on
+// both sides of it, and activates at the first rebuild_complete marker above restored_through. The
+// bugs it catches are a context that activates at a kept marker, which the restore's snapshot holds
+// from before the restore, and one that takes a marker at restored_through for one above it.
+func TestARestoredContextWhoseMarkerTheRestoreKeptWaitsForTheRebuildCompleteAboveIt(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 2, 0)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 3, 2, false)
+	r.restoredSibling(id, 4, 3)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 5, 4, true)
+}
+
+// Rule 7: a rebuild_complete marker at or below restored_through, which an earlier restore's
+// rebuild wrote and this restore kept, activates nothing; the first one above it activates the
+// context. The bugs it catches are a context that activates at any rebuild_complete marker, and one
+// that takes a marker at restored_through for one above it.
+func TestARebuildCompleteMarkerAtOrBelowRestoredThroughActivatesNothing(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 4, 3, true)
+}
+
+// Rule 7, restore case N: a context whose registration fan-out applied only after the rebuild has
+// its registration marker above restored_through, and no stream_replaced or rebuild_complete
+// marker in its mailbox: it reads the sibling's copies before its marker and activates at the
+// marker. The bug it catches is a context that activates only at a rebuild_complete marker, and so
+// reads its merged view for ever.
+func TestARestoredContextRegisteredAfterTheRebuildActivatesAtItsMarker(t *testing.T) {
+	t.Parallel()
+	through := uint64(3)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 2, 0)
+	r.restoredSibling(id, 4, 2)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 5, 4, true)
+}
+
+// Rule 7, restore case of a re-stored marker: a registration marker the restore lost and the
+// rebuild stores again is above restored_through, after the sibling's copies of earlier sources,
+// which fan-out writes before it in source order. The context reads those copies, activates at the
+// marker in its place in stored order, and takes no sibling copy after it, the rebuild_complete
+// marker that follows changing nothing. The bugs it catches are a context that activates before it
+// read the copies ahead of its marker, and one that activates only at the rebuild_complete marker,
+// so that its view takes the sibling's copy after its activation point.
+func TestARegistrationMarkerTheRebuildStoresAgainActivatesInItsPlace(t *testing.T) {
+	t.Parallel()
+	through := uint64(2)
+	r, id := restoredRig(t, &through)
+	r.restoredSibling(id, 3, 0)
+	r.restoredSibling(id, 4, 3)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 5, 4, true)
+	effects := r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 6), r.siblingMailbox, 6, streamB, id, 5, envelopeBody(t, 6)))
+	none[nativeclient.Deliver](t, effects)
+	wantCounts(t, effects, nativeclient.CountNotInView)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 7, 6, true)
+}
+
+// Rule 7: a tail answer for a new identity that names no restored_through leaves the context no
+// way to tell a marker the restore kept from a new one: no marker activates it, it counts nothing
+// for that, and it reads its merged view on. The bug it catches is a context that guesses, and
+// activates at a marker the restore kept.
+func TestWithNoRestoredThroughNoMarkerActivatesARestoredContext(t *testing.T) {
+	t.Parallel()
+	r, id := restoredRig(t, nil)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredSibling(id, 2, 1)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 4, 3, false)
+}
+
+// Rule 7, markers and gaps: a retention gap a read's answer names goes to the host before the
+// read's first copy at or above its first_seq, among the copies the host has not yet been given.
+// The bug it catches is a client that shows the gap after the copies the service placed it before.
+func TestARetentionGapAReadNamesGoesBeforeItsCopiesFromFirstSeq(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	id := r.connect(3).Request.RequestID
+	d := one[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 4, 3)))
+	r.live(r.catchCopy(id, r.mailbox, 5, 4))
+	r.live(r.catchCopy(id, r.mailbox, 6, 5))
+	none[nativeclient.ReportGap](t, r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: id,
+		Result: &listenerwire.CatchupFramesResult{
+			MailboxStreamID: streamA, TailSeq: 6, TailAt: r.now, LastFrameSeq: 6,
+			Gap: &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: 5},
+		},
+	}}))
+	w := one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+	effects := r.written(w.Write)
+	none[nativeclient.Deliver](t, effects)
+	g := one[nativeclient.ReportGap](t, effects)
+	if g.Gap.Kind != native.GapKindRetention || g.Gap.FirstSeq != 5 {
+		t.Fatalf("gap %+v, want the read's retention gap from 5", g.Gap)
+	}
+	effects = r.host(g.Ticket, nativeclient.HostApplied)
+	none[nativeclient.WritePosition](t, effects)
+	if next := one[nativeclient.Deliver](t, effects); next.Copy.MailboxSeq != 5 {
+		t.Fatalf("delivered %+v, want copy 5 after the gap", next.Copy)
+	}
+}

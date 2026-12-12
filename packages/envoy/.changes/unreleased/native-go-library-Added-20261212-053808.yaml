@@ -1,0 +1,49 @@
+kind: Added
+body: |-
+  Add Envoy's native Go session library on nats.go, in three public packages.
+  `natsdial` opens a session's NATS connection under one bound per dial across
+  DNS, every address and the handshake, fails at once on an early close,
+  redials only inside a pass budget, closes a connection that completes too
+  late, and names NATS and the server count, never a URL, in its error.
+  `publish` gives the daemon `Publisher.Stored` for its state lane and
+  agent-input family: a store under a publication id that ends in the outbox
+  row's nonce, answered stored or duplicate with the stream sequence, refused
+  for a subject neither builder made, a payload too large, a subject outside
+  the grant or one the stream does not capture, and an outage for a full
+  stream, a stream with no leader or a lost acknowledgement. Its
+  `SessionSender` gives a native session's own sends the same answers.
+  `nativeclient` holds the session's client state machine: it takes a live
+  frame only from a mailbox it may read and only once a tail answer requested
+  after its subscription names the frame's stream identity, takes catch-up
+  frames only in the pending attempt's chain, gives the host one copy at a time
+  and moves a position only after the host's durable record holds the copy,
+  writes a move that handles nothing, a passed marker, a read's end or a moved
+  watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
+  permanent refusal before its position moves, delivers a held role's copies
+  in stored order with ordered role receipts, and retires every context of a
+  session that ends.
+  `nativeclient.Start` runs that machine as a `Session` on a real connection:
+  it dials through `natsdial` with the context's reply prefix as its inbox,
+  confirms the context's position, read by its exact-key direct get, at the
+  stream's leader, subscribes only the context's live subject, the session's
+  agent-stream control subject and its reply prefix, takes a reply only on a
+  request's own token as the answer that request expects, writes each position
+  by a compare-and-set on the revision it holds, writes its presence, dials
+  again after a lost connection on its own period, and ends or suspends the
+  session, every period on a clock its caller can hold. It refuses a held role
+  for now: role delivery waits for the role catch-up contract, which declares
+  the ordered role read.
+  `Session.Send` stores a session's own send under a publication id of 128
+  random bits that every retry keeps (`Session.NewPublicationID`), so a lost
+  acknowledgement's retry is answered duplicate and the stream keeps one copy;
+  it reserves an agent's send with the catch-up service's sender budget before
+  it publishes, publishes nothing when the reservation goes unanswered or is
+  answered unavailable, returns the sender's empty budget as a retryable
+  `nativeclient.Unavailable` that names the reason `sender_rate_limited` and
+  the wait, after which the same publication id goes again, returns any other
+  refusal as the service answered it, settles the reservation by the publish's
+  answer under the instance the reservation named, and refuses a send with no
+  body or one past the source admission limit before anything is sent.
+time: 2026-12-12T05:38:08Z
+custom:
+    Issue: native-go-library

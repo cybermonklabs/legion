@@ -1,0 +1,419 @@
+package nativeclient
+
+import (
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The catch-up service's requests: the tail check, the catch-up read and the registration. A
+// context has at most one of each in progress. Each tail and catch-up attempt has a request id of
+// its own, so a new attempt after a refusal or a lost answer is never taken for an earlier one; a
+// registration keeps its request id across its retries, so the service answers a retry as it
+// answered the registration. The machine takes one answer per request: the first that names the
+// pending request's id. It counts any other, and a request with no answer within
+// Periods.CatchupAnswer (R) is lost.
+
+// sendTail sends a tail request for purpose. At the session's end the connection carries the
+// retirements alone.
+func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) {
+	if !c.subscribed || m.ending {
+		c.tail = nil
+		return
+	}
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true}
+	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id}})
+	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
+}
+
+// heartbeat is the period's tail check, of a context that reads nothing now.
+func (m *Machine) heartbeat(c *contextState, now time.Time) {
+	m.arm(c, TimerHeartbeat, now.Add(m.periods.Heartbeat))
+	if c.subscribed && c.registered && c.held != "" && c.tail == nil && !c.reading {
+		m.sendTail(c, now, tailHeartbeat)
+	}
+}
+
+// tailAnswer takes a tail request's answer, whose restored_through, for a new mailbox identity,
+// is restored (nil for none).
+func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.CatchupTailAnswer, restored *uint64) {
+	t := c.tail
+	if t == nil || !t.pending || ans.RequestID != t.id {
+		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbTail))
+		return
+	}
+	c.tail = nil
+	m.disarm(c, TimerTail)
+	if ref := ans.Refusal; ref != nil || ans.Result == nil {
+		m.tailRefused(c, now, t, ref)
+		return
+	}
+	r := ans.Result
+	m.seeServiceTime(c, r.TailAt)
+	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
+	if t.purpose == tailConnect {
+		// Live role frames go to the connected subscription only, so each held role mailbox reads
+		// what it missed.
+		m.readRoles(c)
+	}
+	switch {
+	case !c.registered:
+		// The registration's answer starts the read.
+	case c.replacing != "" || t.purpose == tailConnect:
+		m.startRead(c)
+	case t.purpose != tailHeartbeat:
+		// A frame's identity check that found the held identity current.
+	case r.TailSeq > c.pos.ReadSeq || m.retentionDue(c):
+		// Mail above the cursor that no live frame brought, a lost last republish among it, or a
+		// watermark old enough for a retention gap.
+		m.startRead(c)
+	default:
+		// The tail check is a read that found nothing above the cursor: a watermark it moves
+		// handles nothing, so it is written with outcome accounted.
+		if m.watermark(c, r.TailSeq, r.TailAt) {
+			m.queueWrite(c, native.OutcomeAccounted)
+		}
+	}
+}
+
+// tailRefused takes a tail request's refusal: a context retired or unknown registers again, and a
+// busy service is asked again after its interval.
+func (m *Machine) tailRefused(c *contextState, now time.Time, t *tailRequest, ref *listenerwire.CatchupRefusal) {
+	switch {
+	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
+		m.contextGone(c, now, ref)
+	default:
+		c.tail = &tailRequest{purpose: t.purpose}
+		m.arm(c, TimerTail, now.Add(m.refusalWait(c, ref)))
+	}
+}
+
+// startRead wants a catch-up read; sendRead sends it once the context can take its frames.
+func (m *Machine) startRead(c *contextState) {
+	if c.reading {
+		return
+	}
+	c.reading = true
+	c.gapReported, c.gapQueued = false, false
+	c.gapDue = m.retentionDue(c)
+}
+
+// sendRead sends the wanted read's next attempt: from read_seq with the view's mailbox_stream_id
+// before the activation point, from mailbox_seq after it. It waits until the context holds its
+// identity and is registered, no tail request is in progress, and nothing is with the host or
+// being written, so its cursor is the position every handled frame reached; and, for a scope
+// change's new context, until the old context's last position write is durable, so the merged view
+// reads the old mailbox only above every copy the old context handled.
+func (m *Machine) sendRead(c *contextState, now time.Time) {
+	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
+		return
+	}
+	if !c.idle() || len(c.notices) > 0 {
+		return
+	}
+	req := listenerwire.CatchupCatchupRequest{RequestID: m.newRequestID()}
+	var head uint64
+	if c.activated() {
+		head = c.pos.MailboxSeq
+		req.MailboxSeq = &head
+	} else {
+		head = c.pos.ReadSeq
+		req.MailboxStreamID = c.pos.MailboxStreamID
+		req.ReadSeq = &head
+	}
+	c.attempt = &attempt{id: req.RequestID, head: head}
+	if !c.gapReported && !c.gapQueued {
+		c.gapDue = m.retentionDue(c)
+	}
+	m.emit(SendCatchup{Context: c.id, Request: req})
+	m.arm(c, TimerCatchup, now.Add(m.periods.CatchupAnswer))
+}
+
+// closeAttempt ends the pending attempt's frames: it takes no frame and no answer after this.
+func (m *Machine) closeAttempt(c *contextState) {
+	c.attempt.closed = true
+	m.disarm(c, TimerCatchup)
+}
+
+func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire.CatchupCatchupAnswer) {
+	if mb := c.roleReadOf(ans.RequestID); mb != nil {
+		m.roleReadAnswer(c, mb, now, ans)
+		return
+	}
+	a := c.attempt
+	if a == nil || a.closed || ans.RequestID != a.id {
+		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbCatchup))
+		return
+	}
+	m.closeAttempt(c)
+	ref, r := ans.Refusal, ans.Result
+	switch {
+	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
+		m.contextGone(c, now, ref)
+		return
+	case ref != nil || r == nil:
+		c.readHold = true
+		m.arm(c, TimerCatchup, now.Add(m.refusalWait(c, ref)))
+		return
+	}
+	m.seeServiceTime(c, r.TailAt)
+	if r.MailboxStreamID != c.held || (r.Gap != nil && r.Gap.Kind == native.GapKindStreamReplaced) {
+		// The stream's identity changed during the read: a tail answer decides it before any
+		// sequence of the new stream is used, and the read starts again after it.
+		if c.tail == nil {
+			m.sendTail(c, now, tailIdentity)
+		}
+		return
+	}
+	if r.BoundEnded || r.LastFrameSeq != a.head {
+		// The read ended at its bound, or its last frame was lost: the next attempt starts from the
+		// cursor once the frames this one accepted are handled.
+		return
+	}
+	a.result = r
+	if g := r.Gap; g != nil && g.Kind == native.GapKindRetention && !c.gapReported && !c.gapQueued {
+		m.queueRetentionGap(c, g.FirstSeq)
+	}
+}
+
+// queueRetentionGap places a read's retention gap before the first of its accepted copies at or
+// above firstSeq, so the host sees it before them.
+func (m *Machine) queueRetentionGap(c *contextState, firstSeq uint64) {
+	e := &entry{state: entryChained, gap: &Gap{Kind: native.GapKindRetention, MailboxStreamID: c.pos.MailboxStreamID, FirstSeq: firstSeq}}
+	at := len(c.buf)
+	for i, b := range c.buf {
+		if b.state == entryChained && b.gap == nil && b.frame.Sequence >= firstSeq {
+			at = i
+			break
+		}
+	}
+	c.buf = slices.Insert(c.buf, at, e)
+	c.gapQueued = true
+}
+
+// finishRead completes a read whose every frame is handled: read_seq reaches the tail it
+// captured, since the view's copies up to it are handled or excluded, and the watermark moves to
+// that tail at the service's time. Either move handles nothing, so a read whose end moves either
+// is written with outcome accounted, and one whose end moves neither writes nothing.
+func (m *Machine) finishRead(c *contextState, r *listenerwire.CatchupFramesResult) {
+	moved := r.TailSeq > c.pos.ReadSeq
+	c.pos.ReadSeq = max(c.pos.ReadSeq, r.TailSeq)
+	if m.watermark(c, r.TailSeq, r.TailAt) || moved {
+		m.queueWrite(c, native.OutcomeAccounted)
+	}
+	c.reading = false
+	c.gapDue, c.gapReported, c.gapQueued = false, false, false
+}
+
+// watermark moves the retention watermark to (tail, at) after a read accounted for every eligible
+// copy up to tail, and says whether it moved: at is the catch-up service's time, never the host's,
+// and the watermark moves at most once an hour.
+func (m *Machine) watermark(c *contextState, tail uint64, at time.Time) bool {
+	if at.IsZero() || tail < c.pos.AccountedSeq {
+		return false
+	}
+	if !c.pos.AccountedAt.IsZero() && at.Before(c.pos.AccountedAt.Add(watermarkEvery)) {
+		return false
+	}
+	c.pos.AccountedSeq, c.pos.AccountedAt = tail, at
+	return true
+}
+
+// retentionDue says a read that starts now reports a retention gap: the watermark is void, or the
+// latest service time already meets the service's rule.
+func (m *Machine) retentionDue(c *contextState) bool {
+	if c.pos.AccountedAt.IsZero() {
+		return true
+	}
+	if c.serviceAt.IsZero() {
+		return false
+	}
+	r := m.retention
+	return !c.serviceAt.Add(r.ReadBound).Before(c.pos.AccountedAt.Add(r.Mailbox - 2*r.ClockSkew))
+}
+
+func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
+	if at.After(c.serviceAt) {
+		c.serviceAt = at
+	}
+}
+
+// register sends the context's registration, again under its request id when it is a retry. No
+// registration goes at the session's end or after, nor for a context a scope change stops.
+func (m *Machine) register(c *contextState, now time.Time) {
+	if m.ending || c.leaving() {
+		return
+	}
+	if c.reg == nil {
+		c.reg = &registration{id: m.newRequestID()}
+	}
+	if !c.subscribed {
+		c.reg.pending = false
+		return
+	}
+	c.reg.pending = true
+	m.emit(SendRegistration{Context: c.id, Request: listenerwire.CatchupRegisterRequest{
+		RequestID: c.reg.id,
+		Scope:     c.scope,
+		ReadOnly:  c.readOnly,
+		Projects:  slices.Clone(c.projects),
+		Topics:    slices.Clone(c.topics),
+	}})
+	m.arm(c, TimerRegistration, now.Add(m.periods.CatchupAnswer))
+}
+
+func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRegisterAnswer) {
+	g := c.reg
+	if g == nil || !g.pending || ans.RequestID != g.id {
+		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbRegister))
+		return
+	}
+	g.pending = false
+	m.disarm(c, TimerRegistration)
+	ref, r := ans.Refusal, ans.Result
+	if ref != nil || r == nil {
+		// transfer_pending and unavailable ask for the same registration again after their
+		// interval, with no gap and no delivery.
+		m.arm(c, TimerRegistration, now.Add(m.refusalWait(c, ref)))
+		return
+	}
+	c.reg = nil
+	m.seeServiceTime(c, r.TailAt)
+	c.notices = append(c.notices, notice{kind: noticeRegistered, reg: r})
+}
+
+// admit takes a registration in force. A new one sets registration_seq and starts read_seq again
+// at 0, since its topic set can admit copies below the earlier cursor, with the first watermark
+// its answer returns and, as the activation point, its own registration marker: the one whose
+// Envoy-Source-Seq is the new registration_seq, which fan-out writes after the registration and so
+// above any restore's restored_through. The context writes its position from its registration
+// on, so a new registration is written at once with outcome registered: its registration_seq,
+// read_seq 0 and its watermark, and the mailbox_seq and source pair of the context's earlier
+// position, the empty pair before its first handled copy. A retry of the same registration keeps
+// read_seq and writes nothing new.
+func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
+	c.registered = true
+	if c.pos.MailboxStreamID == "" {
+		c.pos.MailboxStreamID = r.MailboxStreamID
+	}
+	if r.RegistrationSeq != c.pos.RegistrationSeq {
+		c.pos.RegistrationSeq = r.RegistrationSeq
+		c.pos.ReadSeq = 0
+		c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
+		if r.MailboxStreamID == c.pos.MailboxStreamID {
+			c.pos.AccountedSeq, c.pos.AccountedAt = r.AccountedSeq, r.AccountedAt
+		}
+		c.act = activation{}
+		m.queueWrite(c, native.OutcomeRegistered)
+	}
+	if c.subscribed && c.tail == nil && (c.held == "" || r.MailboxStreamID != c.pos.MailboxStreamID) {
+		purpose := tailConnect
+		if c.held != "" {
+			purpose = tailIdentity
+		}
+		m.sendTail(c, now, purpose)
+	}
+	m.startRead(c)
+}
+
+// contextGone takes a retired or unknown context: it reports the gap, context_retired from the
+// retirement record's position or context_unknown, and registers the context again with the
+// follows the host holds. The read in progress ends; the registration's answer starts the next.
+func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.CatchupRefusal) {
+	if !c.registered {
+		// A registration already follows an earlier such answer.
+		return
+	}
+	c.registered = false
+	gap := Gap{Kind: GapContextUnknown, MailboxStreamID: c.pos.MailboxStreamID}
+	if ref.Code == listenerwire.CatchupRefusalRetired {
+		gap.Kind = GapContextRetired
+		if ref.RetirementSeq != nil {
+			gap.RetirementSeq = *ref.RetirementSeq
+		}
+	}
+	c.notices = append(c.notices, notice{kind: noticeGap, gap: gap})
+	for i := 0; i < len(c.buf); {
+		if e := c.buf[i]; e.state == entryChained && e.gap == nil {
+			m.count(c, CountStaleFrame, e.frame.CatchupRequestID)
+			c.remove(i)
+			continue
+		}
+		i++
+	}
+	m.dropGapEntries(c)
+	c.attempt = nil
+	c.readHold = false
+	m.disarm(c, TimerCatchup)
+	m.startRead(c)
+	m.register(c, now)
+}
+
+func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwire.CatchupVerb, id string) {
+	retryAt := now.Add(m.periods.Retry)
+	switch verb {
+	case listenerwire.CatchupVerbTail:
+		if t := c.tail; t != nil && t.pending && t.id == id {
+			t.pending = false
+			m.arm(c, TimerTail, retryAt)
+			return
+		}
+	case listenerwire.CatchupVerbCatchup:
+		if a := c.attempt; a != nil && !a.closed && a.id == id {
+			m.closeAttempt(c)
+			c.readHold = true
+			m.arm(c, TimerCatchup, retryAt)
+			return
+		}
+		if mb := c.roleReadOf(id); mb != nil {
+			m.roleReadFailed(c, mb, retryAt)
+			return
+		}
+	case listenerwire.CatchupVerbRegister:
+		if g := c.reg; g != nil && g.pending && g.id == id {
+			g.pending = false
+			m.arm(c, TimerRegistration, retryAt)
+			return
+		}
+	case listenerwire.CatchupVerbDeadLetter:
+		if m.deadLetterFailed(c, id, retryAt) {
+			return
+		}
+	case listenerwire.CatchupVerbRetire:
+		if rt := c.retiring; rt != nil && rt.id != "" && rt.id == id {
+			rt.id, rt.hold = "", true
+			m.arm(c, TimerRetirement, retryAt)
+			return
+		}
+	}
+	m.count(c, CountStaleAnswer, string(verb))
+}
+
+// retryable says a refusal asks for the same request again after its interval.
+func retryable(code listenerwire.CatchupRefusalCode) bool {
+	switch code {
+	case listenerwire.CatchupRefusalUnavailable, listenerwire.CatchupRefusalTransferPending:
+		return true
+	}
+	return false
+}
+
+// refusalWait is the wait before a request the service refused with ref goes again: the interval
+// a retry refusal asks for (retryAfter), and Periods.Heartbeat after any other refusal or an answer
+// with no result, which it counts.
+func (m *Machine) refusalWait(c *contextState, ref *listenerwire.CatchupRefusal) time.Duration {
+	if ref != nil && retryable(ref.Code) {
+		return m.retryAfter(ref)
+	}
+	m.count(c, CountRefusal, refusalCode(ref))
+	return m.periods.Heartbeat
+}
+
+func refusalCode(ref *listenerwire.CatchupRefusal) string {
+	if ref == nil {
+		return "no result"
+	}
+	return string(ref.Code)
+}

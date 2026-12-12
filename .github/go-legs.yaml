@@ -365,6 +365,9 @@ packages/envoy:
       - httpoutage
       - natsconn
       - natsurl
+      - natsdial
+      - publish
+      - nativeclient
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
@@ -468,5 +471,6 @@ packages/envoy:
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
     modelreplay/deliverypromise: formal-models
+    modelreplay/nativeclient: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go
