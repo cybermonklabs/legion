@@ -116,7 +116,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
 		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
 		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
-		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
+		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(), rig.fixtureIssueCreate(),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -1350,6 +1350,45 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 	}
 }
 
+// fixtureIssueCreate reaches the same registered issue writer with an empty primary. With no
+// document blocks its steps omit block nodes/rows, but still create the version fence and append
+// the primary's initial facts under issue.created.
+func (r *storeWriterRig) fixtureIssueCreate() storeWriter {
+	const nodes = "the fixture issue's and its primary's nodes"
+	return storeWriter{
+		name: "createIssueFrom through the fixture hook", projectOwner: true,
+		steps: []storeStep{
+			ownerLockStep(store.ProjectOwner(r.project)),
+			{
+				name: nodes, order: nodeStep,
+				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+			},
+			{
+				name: "the issue's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("issues"), at: "insert into issues (",
+				takes: []tableLock{{"issues", rowExclusiveMode}},
+			},
+			{
+				name: "the primary's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				takes: []tableLock{{"artifacts", rowExclusiveMode}},
+			},
+			newFenceStep(),
+			eventAppendStep(),
+			tupleAppendStep(),
+		},
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			input := fixtureIssueBody(r.project, "")
+			// Each held step creates another issue; unrelated UUID titles avoid duplicate refusals.
+			input.Title = input.Primary.ID
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/_test/create", input, "alice"), http.StatusCreated)
+			}}
+		},
+	}
+}
+
 // settleSteps are the steps of a delivery's settle: the owner's lock, then the receipt, and the
 // reached session's node with its two base attributes under it, in one statement right after the
 // receipt in the same batch (graphstore.QueueReached over graphstore.LatestEvent), which is what
@@ -1731,7 +1770,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour, testHooks: true, documentTestHooks: true})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{

@@ -68,9 +68,9 @@ type fixtureImportInput struct {
 }
 
 // fixtureImportArtifact is the artifact's row as the source recorded it: source_id is its id
-// there, id the id its copy takes. A primary is its issue's spec, whose pristine scaffold the
-// issue's create left: id names that scaffold, and created_by and created_at are the ones that
-// create gave it.
+// there, id the id its copy takes. A primary names its issue's pristine spec scaffold and the
+// provenance recorded at that scaffold's first node insertion. The fixture issue-create hook
+// supplies the mapped id and source provenance before that insertion.
 type fixtureImportArtifact struct {
 	SourceID  string      `json:"source_id" required:"true"`
 	ID        string      `json:"id" required:"true"`

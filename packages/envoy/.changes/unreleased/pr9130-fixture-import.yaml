@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Authenticated test hooks can copy artifact fixtures with mapped identities, source creators and
+  creation times, version metadata and verified selected bodies. Unselected bodies remain absent.
+  A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
+  provenance at its first graph node insertion; the existing artifact importer then replaces only
+  its pristine version history. The issue retains the caller's attribution and ordinary creation
+  rules. Ordinary issue creation gains no primary metadata overrides, and both fixture hooks
+  remain unavailable without the test-hook switches.
+time: 2026-12-12T04:13:43Z
+custom:
+    Issue: pr9130

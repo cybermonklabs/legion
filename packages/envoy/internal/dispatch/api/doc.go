@@ -355,6 +355,18 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
+// POST /api/v1/issues/_test/create creates an issue with an empty primary scaffold through the
+// ordinary issue writer. Its strict body takes project, title and primary {id, created_by,
+// created_at}: the copy map's target UUID and the source primary's creation provenance, recorded
+// before the primary's first graph statement. An optional actor follows ordinary issue creation's
+// credential-bound session attribution rule; primary.created_by grants no authority. The hook
+// accepts no document text. The issue keeps the caller, ordinary clock, numbering and creation
+// event. It returns the normal issue,
+// including primary_artifact_id, for artifacts/_test/import to reconcile with matching provenance.
+// An occupied primary identity or graph address, or a historical clock the store cannot order,
+// is 400 ARTIFACT_INPUT and commits no issue. A document service without test hooks answers
+// 404 TEST_HOOKS_OFF before decoding the body.
+//
 // POST /api/v1/artifacts/_test/import copies one artifact of another Dispatch into this database.
 //
 // The body names its owner (issue or project), the artifact as its source recorded it, every

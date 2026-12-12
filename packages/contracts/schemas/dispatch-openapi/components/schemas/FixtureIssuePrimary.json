@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "created_by",
+    "created_at"
+  ],
+  "type": "object"
+}

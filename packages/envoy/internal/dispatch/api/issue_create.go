@@ -85,11 +85,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createIssueFrom(w, r, input)
+	s.createIssueFrom(w, r, input, nil)
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read.
-func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
+// createIssueFrom is the shared issue writer. Only the fixture hook supplies primary metadata;
+// ordinary v1/v2 inputs cannot name it. The issue itself always keeps the caller and its clock.
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, primary *fixtureIssuePrimary) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -320,6 +321,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
+	// Refuse an occupied fixture identity before the near-copy gate can record a refusal of its
+	// own. The owner-locked read below checks again; the unique constraint arbitrates a concurrent
+	// create in another project.
+	if primary != nil {
+		var taken bool
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists(select 1 from artifacts where id = $1::uuid)`, primary.ID).Scan(&taken); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if taken {
+			writeError(w, r, apicode.ArtifactInput, "the primary's mapped id already exists")
+			return
+		}
+	}
 	if input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
@@ -394,9 +409,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+	var numberQuery string
+	var numberArgs []any
+	if primary == nil {
+		numberQuery = `select next_number, gen_random_uuid()::text from projects where key = $1`
+		numberArgs = []any{input.Project}
+	} else {
+		numberQuery = `select next_number, $2::text from projects where key = $1`
+		numberArgs = []any{input.Project, primary.ID}
+	}
+	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project),
+		numberQuery, numberArgs, &number, &artifactID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -466,6 +489,40 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	primaryActor, primaryActorJSON, primaryCreatedAt := actor, actorJSON, createdAt
+	if primary != nil {
+		// Check the supplied clock under the same owner lock as StatementTime, before pending
+		// references or SeedText can use the mapped identity. A later node write cannot repair
+		// made_by or made_at, so an address that already has a node is not a fresh scaffold.
+		orders, err := graphstore.OrdersAt(r.Context(), tx, graphstore.KindArtifact, specRef, primary.CreatedAt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !orders {
+			writeError(w, r, apicode.ArtifactInput, fmt.Sprintf("the creation time %s of %s is not after every statement the store already holds about that address, so the store cannot order it",
+				primary.CreatedAt.UTC().Format(time.RFC3339Nano), specRef))
+			return
+		}
+		var idTaken, nodeTaken bool
+		if err := tx.QueryRow(r.Context(), `
+			select exists(select 1 from artifacts where id = $1::uuid),
+			       exists(select 1 from graph_nodes where kind = $2 and id = $3)
+		`, artifactID, graphstore.KindArtifact, specRef).Scan(&idTaken, &nodeTaken); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if idTaken || nodeTaken {
+			writeError(w, r, apicode.ArtifactInput, "the primary's mapped id or graph address already exists")
+			return
+		}
+		primaryActor, primaryCreatedAt = primary.CreatedBy.Recorded(), primary.CreatedAt.UTC()
+		primaryActorJSON, err = encodeJSON(primaryActor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var markdown string
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
@@ -489,12 +546,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, primaryActor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
+	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{primaryActor}, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -593,7 +650,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
-		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
+		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", primaryActor, primaryCreatedAt)),
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
@@ -650,7 +707,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if _, err := tx.Exec(r.Context(), `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
-	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
+	`, artifactID, key, input.Project, primaryActorJSON, primaryCreatedAt); err != nil {
+		if primary != nil && isUniqueViolation(err) {
+			writeError(w, r, apicode.ArtifactInput, "the primary's mapped id already exists")
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}

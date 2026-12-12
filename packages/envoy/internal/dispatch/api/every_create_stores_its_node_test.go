@@ -163,8 +163,9 @@ var pathParameter = regexp.MustCompile(`\{([a-z_]+)\}`)
 // path fills a route pattern's parameters from the fixture: a key is the project's under
 // /projects/ and the issue's elsewhere, an id is the object of the collection it follows - the
 // suggestion's for an accept, which only a suggestion takes, and the unloadable document's for a
-// rebuild, which only such a document takes - and a parameter no object answers takes a value
-// that addresses nothing.
+// rebuild, which only such a document takes. Test hooks address no object, since their noObject
+// calls must not corrupt the documents required ordinary writes use. A parameter no object answers
+// also takes a value that addresses nothing.
 func (f everyKindFixture) path(pattern string) string {
 	return pathParameter.ReplaceAllStringFunc(pattern, func(match string) string {
 		at := strings.Index(pattern, match)
@@ -191,6 +192,9 @@ func (f everyKindFixture) path(pattern string) string {
 		case "{owner}", "{repo}":
 			return "nobody"
 		case "{id}":
+			if strings.Contains(pattern, "/_test/") {
+				break
+			}
 			switch {
 			case strings.HasSuffix(before, "/artifacts/") && strings.HasSuffix(pattern, "/rebuild"):
 				return f.unloadable
@@ -306,7 +310,11 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 // of Dispatch's system actor on the child and one on the issue it names; every other route
 // creates none.
 var postCalls = map[string]postCall{
-	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
+	"POST /api/v1/issues": {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
+	"POST /api/v1/issues/_test/create": {succeeds: true, body: fixtureIssueInput{
+		Project: "LOCK", Title: "Mapped primary scaffold for the creation census",
+		Primary: fixtureIssuePrimary{ID: "61971d60-b6bf-4ed4-84db-d4a4b80aab18", CreatedBy: fixtureBob, CreatedAt: importTime(1, 0)},
+	}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
 	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
 	"POST /api/v1/issues/{key}/asks":            {succeeds: true, body: map[string]any{"question": "Does the issue's ask name its project?"}},

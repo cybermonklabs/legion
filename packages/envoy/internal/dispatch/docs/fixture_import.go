@@ -722,11 +722,11 @@ func importedAskBlocks(number int, latestText string, seeds bool, requested []Im
 }
 
 // primaryScaffold is the primary the issue's create left, which a primary import reconciles: row
-// names its id, its slug, name and kind, and the creator and the time of the issue's create, which
-// a primary keeps, since the node store stated the spec's node then and cannot order an earlier
-// time before it. The scaffold is pristine - one version, number 1, empty Markdown with no bytes or
-// hash, at the head of the document's stored history, and no ask of its blocks - or it is refused:
-// anything else holds something no source recorded.
+// names its id, slug, name, kind and the provenance its first node insertion recorded. The fixture
+// issue-create hook can supply the source primary's creator and historical time at that insertion;
+// an import cannot replace them later. The scaffold is pristine - one version, number 1, empty
+// Markdown with no bytes or hash, at the head of its stored history, and no ask of its blocks - or
+// it is refused: anything else holds something no source recorded.
 func primaryScaffold(ctx context.Context, tx pgx.Tx, row NewArtifact) (model.Artifact, error) {
 	artifact, err := ScanArtifact(tx.QueryRow(ctx, `select `+ArtifactColumns+` from artifacts where id = $1`, row.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -743,7 +743,7 @@ func primaryScaffold(ctx context.Context, tx pgx.Tx, row NewArtifact) (model.Art
 		return model.Artifact{}, importRefusal("the primary of %s is %s (%s, %s); the import names %s (%s, %s)",
 			issue, artifact.Slug, artifact.Name, artifact.Kind, row.Slug, row.Name, row.Kind)
 	case !artifact.CreatedBy.SameAs(row.CreatedBy) || !artifact.CreatedAt.Equal(row.CreatedAt):
-		return model.Artifact{}, importRefusal("the primary of %s was created by %s %s at %s with its issue, and keeps that: the node store stated its node then and cannot order an earlier creation",
+		return model.Artifact{}, importRefusal("the primary of %s was created by %s %s at %s and keeps that provenance from its first node insertion; an import cannot replace it",
 			issue, artifact.CreatedBy.Kind, artifact.CreatedBy.ID, artifact.CreatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	var versions, number, asked int

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch's generated API shapes declare the fixture artifact-import and issue-creation test
+  hooks, including version metadata, selected-body receipts and primary creation provenance.
+  The API also declares the DOCUMENT_BODY_ABSENT refusal for a document whose current body
+  was omitted, separately from a valid empty document.
+time: 2026-12-12T04:16:02Z
+custom:
+    Issue: pr9130
